@@ -1,5 +1,7 @@
 # Bloodstone
 
+[![BloodPkg](https://bloodpkg.org/badge/tpateeq/bloodstone.svg)](https://bloodpkg.org/pkg/tpateeq/bloodstone/)
+
 **Your Obsidian vault in a small native Mac app, written in [Blood](https://github.com/anomalyco/blood).**
 
 Bloodstone opens a folder of plain Markdown notes as they are. No conversion, no database, no web view, no account: a native
