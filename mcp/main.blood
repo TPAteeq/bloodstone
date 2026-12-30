@@ -91,7 +91,7 @@ priv fn call(name: str, args: str, who: str) -> (str, bool) needs { std.sys.Env,
     }
     let place = bridge.place() ?? return ("There is no folder for the socket, so Bloodstone cannot be reached.", true)
     let sent = args.trim()
-    if name == "change_look" && sent.starts_with("{") {
+    if tools().any({ t => t.name == name && t.writes }) && sent.starts_with("{") {
         // The name comes first, so that it counts whatever the agent wrote.
         let rest = sent[1..sent.len()].trim()
         sent = "{\"who\":${std.json.encode(who)}${if rest.starts_with("}") { "" } else { "," }}$rest"

@@ -7,7 +7,9 @@ struct Arg { name: str, kind: str = "string", about: str, must: bool = false }
 /// `writes` is true for tools that change a note.
 struct Tool { name: str, about: str, args: Vec<Arg> = [], writes: bool = false }
 
-const ABOUT: str = "Bloodstone is a note app that is open on the user's screen. Start with get_context: it tells which note is open and what the user selected. Notes are Markdown. To change one, give the version you last saw; if the note changed since, nothing is written and you get the new text. Every change shows at once, and the user can undo it with one key. When the user wants the app itself to look different, use get_look and change_look. A code block with the language psycho is a small JavaScript program that shows controls, charts and shapes in the note: test it with check_script before you insert it."
+const ABOUT: str = "Bloodstone is a note app that is open on the user's screen. Start with get_context: it tells which note is open and what the user selected. Notes are Markdown. To change one, give the version you last saw; if the note changed since, nothing is written and you get the new text. A change of a note on the user's screen shows at once, and the user can undo it with one key. A change of any other note, named by path, only waits: the user sees it before and after, and accepts or rejects it. Tell the user when something waits, and never write such a file yourself instead. When the user wants the app itself to look different, use get_look and change_look. A code block with the language psycho is a small JavaScript program that shows controls, charts and shapes in the note: test it with check_script before you insert it."
+
+const OTHER_NOTE: str = "The note to change, such as Projects/Plan.md. Leave it out for the open note. Another note needs old_text or after_text to say where; without after_text a block goes to its end."
 
 fn tools() -> Vec<Tool> {
     [
@@ -15,13 +17,14 @@ fn tools() -> Vec<Tool> {
         Tool { name: "read_note", about: "The whole text of a note as it is now, with what was typed but not saved yet, and its version.", args: [Arg { name: "path", about: "The note's path in the vault, such as Projects/Plan.md. Leave it out for the open note." }] }
         Tool { name: "open_note", about: "Shows a note to the user.", args: [Arg { name: "path", about: "The note's path in the vault.", must: true }, Arg { name: "heading", about: "A heading to go to." }] }
         Tool {
-            name: "replace_selection", writes: true, about: "Replaces what the user selected in the open note, or exactly the text in old_text. Everything else in the note stays as it is."
-            args: [Arg { name: "text", about: "The new text, as Markdown.", must: true }, Arg { name: "version", about: "The note's version this change was made for.", must: true }, Arg { name: "old_text", about: "The text to replace, copied exactly. It must occur once in the note. Leave it out to replace the user's selection." }]
+            name: "replace_selection", writes: true, about: "Replaces what the user selected in the open note, or exactly the text in old_text. In a note that is not on screen the change waits until the user accepts it. Everything else in the note stays as it is."
+            args: [Arg { name: "text", about: "The new text, as Markdown.", must: true }, Arg { name: "version", about: "The note's version this change was made for.", must: true }, Arg { name: "old_text", about: "The text to replace, copied exactly. It must occur once in the note. Leave it out to replace the user's selection." }, Arg { name: "path", about: OTHER_NOTE }]
         }
         Tool {
-            name: "insert_block", writes: true, about: "Adds Markdown as its own block to the open note, with empty lines around it."
-            args: [Arg { name: "text", about: "The new block, as Markdown.", must: true }, Arg { name: "version", about: "The note's version this change was made for.", must: true }, Arg { name: "after_text", about: "A text that occurs once in the note: the new block goes under the block with this text. Leave it out to insert under the cursor, or at the end when the cursor is not in the note." }]
+            name: "insert_block", writes: true, about: "Adds Markdown as its own block to the open note, with empty lines around it. In a note that is not on screen the change waits until the user accepts it."
+            args: [Arg { name: "text", about: "The new block, as Markdown.", must: true }, Arg { name: "version", about: "The note's version this change was made for.", must: true }, Arg { name: "after_text", about: "A text that occurs once in the note: the new block goes under the block with this text. Leave it out to insert under the cursor, or at the end when the cursor is not in the note." }, Arg { name: "path", about: OTHER_NOTE }]
         }
+        Tool { name: "list_changes", about: "The last 20 changes agents made or asked for, and what became of each: waits, accepted or rejected by the user, applied at once, or undone by the user. A change taken back with the undo key still counts as applied: read_note tells what a note says now." }
         Tool { name: "get_look", about: "How the app looks: every colour, size, space and part that can be changed, with its value now and what is allowed, and the last changes." }
         Tool {
             name: "change_look", writes: true, about: "Changes how the app looks, at once and for all notes. Letters that would be hard to read and hidden parts that the app needs are refused, with the reason. The user can undo it with one key."

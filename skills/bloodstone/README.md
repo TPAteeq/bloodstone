@@ -26,6 +26,7 @@ A thin line in the accent colour marks what an agent wrote, until you change tha
 
 ## What agents cannot do
 
-Run code blocks, delete or rename notes, change a note that is not open, or read anything outside the vault. Their scripts
+Run code blocks, make, delete or rename notes, or read anything outside the vault. A change of a note that is not on your screen
+waits in the list of changes by agents (`Cmd+Shift+A`) until you accept it. Their scripts
 run without files and network, for one second at most. Only programs of your own user can open the socket,
 `~/Library/Application Support/Bloodstone/bloodstone.sock` on a Mac, `$XDG_RUNTIME_DIR/bloodstone.sock` on Linux.

@@ -17,7 +17,11 @@ what you write appears there at once, and one press of Ctrl+Z takes your last ch
    - `insert_block` puts the block under the cursor, or under the block that contains `after_text`.
 4. If the answer says that the note changed, nothing was written. Read the new text in the answer, and decide again.
 
-Change as little as possible, and leave the user's words as they are. Never edit the open note's file yourself.
+Another note than the open one: give its `path` and its `version` from `read_note`, and `old_text` or `after_text`. If the answer says
+`"state":"waits"`, nothing is written yet: tell the user that it waits under "Changes by agents" (Cmd+Shift+A). `list_changes` tells whether it was
+accepted or rejected. After a rejection, ask before trying again.
+
+Change as little as possible, and leave the user's words as they are. Never edit a note's file yourself.
 
 ## What a note can show
 

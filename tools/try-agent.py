@@ -9,7 +9,20 @@ shutil.copytree(root / "testdata/vault", vault)
 before = {p: p.read_bytes() for p in vault.rglob("*") if p.is_file()}
 sock = tmp / "bloodstone.sock"
 env = dict(os.environ, XDG_STATE_HOME=str(tmp / "state"), XDG_CONFIG_HOME=str(tmp / "config"), XDG_RUNTIME_DIR=str(tmp), BLOODSTONE_SOCKET=str(sock))
-app = subprocess.Popen([root / "bin/bloodstone", vault, "--edit", "--note", "Garden plan.md", "--off-screen", "14"], env=env)
+
+
+def start(seconds):
+    return subprocess.Popen([root / "bin/bloodstone", vault, "--edit", "--note", "Garden plan.md", "--off-screen", str(seconds)], env=env)
+
+
+def wait_for_socket():
+    for _ in range(200):
+        if sock.exists():
+            return
+        time.sleep(0.05)
+
+
+app = start(14)
 mcp = subprocess.Popen([root / "bin/bloodstone-mcp"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 META = {"io.modelcontextprotocol/clientInfo": {"name": "trial", "version": "1"}, "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}
 count = 0
@@ -35,10 +48,7 @@ def tool(name, **args):
 
 
 try:
-    for _ in range(100):
-        if sock.exists():
-            break
-        time.sleep(0.05)
+    wait_for_socket()
     assert stat.S_IMODE(sock.stat().st_mode) == 0o600, "others can open the socket"
     # Both kinds of clients find the tools.
     assert send("server/discover")["result"]["supportedVersions"] == ["2026-07-28"]
@@ -62,6 +72,17 @@ try:
     said, bad = tool("insert_block", text="Again", version=here["version"])
     assert bad and "slider" in said, "an old version was accepted"
     assert tool("read_note", path="../state")[1] and tool("open_note", path="Nothing.md")[1]
+    # A change of a note that is not open waits in the list, and the note stays as it is.
+    log = json.loads(tool("read_note", path="Watering log.md")[0])
+    said, bad = tool("insert_block", path="Watering log.md", text="- An agent was here", version="1")
+    assert bad and "not the version" in said, said
+    said, bad = tool("insert_block", path="Watering log.md", text="- An agent was here", version=log["version"])
+    waits = json.loads(said)
+    assert not bad and waits["state"] == "waits" and "Nothing is written yet" in waits["told"], said
+    assert json.loads(tool("read_note", path="Watering log.md")[0]) == log
+    changes = {c["change"]: c for c in json.loads(tool("list_changes")[0])["changes"]}
+    assert changes[waits["change"]]["state"] == "waits" and changes[waits["change"]]["who"] == "trial", changes
+    assert [c["path"] for c in changes.values() if c["state"] == "applied"] == ["Garden plan.md"], changes
     # The look: read it, change it, and be refused what cannot be used.
     said, bad = tool("get_look")
     assert said.startswith("{"), (said[:300], bad)
@@ -104,7 +125,21 @@ try:
     app.wait(20)
     assert app.returncode == 0 and not sock.exists()
     assert "not open" in tool("get_context")[0]
-    print("ok: an agent found the open note, tested a script and wrote it into the note")
+    # What waits is still there after a restart, and the agent hears what the user decided.
+    app = start(8)
+    wait_for_socket()
+    inbox = next((tmp / "state/bloodstone").glob("inbox-*.json"))
+    assert {c["change"]: c["state"] for c in json.loads(tool("list_changes")[0])["changes"]}[waits["change"]] == "waits"
+    kept = json.loads(inbox.read_text())
+    for c in kept["all"]:
+        if c["id"] == waits["change"]:
+            c["how"] = "rejected"  # as another window of this vault writes it
+    inbox.write_text(json.dumps(kept))
+    assert {c["change"]: c["state"] for c in json.loads(tool("list_changes")[0])["changes"]}[waits["change"]] == "rejected"
+    app.wait(20)
+    assert [p.name for p, old in before.items() if p.read_bytes() != old] == ["Garden plan.md"]
+    assert {p for p in vault.rglob("*") if p.is_file()} == set(before), "something was put into the vault"
+    print("ok: an agent found the open note, tested a script and wrote it into the note; its change of another note waited")
 finally:
     app.poll() is None and app.kill()
     mcp.stdin.close()
