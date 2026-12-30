@@ -56,6 +56,30 @@ fn State.take_turn(mut s: State, name: str, last: bool) -> i64 needs { Turns, st
 
 const TURN_AGAIN_NS: u64 = 250_000_000
 
+/// The name of this copy of the app for the lists of `name`. It is a number whose lock this copy keeps until it ends, and the time, because
+/// a later copy may get the same number. Nothing when there can be no lock.
+fn State.take_copy(mut s: State, name: str) -> Option<str> needs { Turns, std.sys.Clock } {
+    if s.copy.is_empty() {
+        for n in 1..10 {
+            let key = Turns.take("$name-copy-$n")
+            if key == TURN_TAKEN { continue }
+            if key < 0 { return .None }
+            s.copy = "$n ${local_seconds()} ${std.sys.Clock.now()}"
+            break
+        }
+    }
+    if s.copy.is_empty() { .None } else { .Some(s.copy.clone()) }
+}
+
+/// Whether the copy `who` still runs. While a later copy has its number this says yes, and that later copy knows better.
+fn State.copy_runs(s: State, name: str, who: str) -> bool needs { Turns } {
+    let n = who.split(" ").get_cloned(0) ?? ""
+    if !s.copy.is_empty() && s.copy.starts_with("$n ") { return false }
+    let key = Turns.take("$name-copy-$n")
+    if key >= 0 { let _ = Turns.give(key) }
+    key < 0
+}
+
 /// A list that could not be saved is tried again after this long.
 const LIST_RETRY_NS: u64 = 3_000_000_000
 

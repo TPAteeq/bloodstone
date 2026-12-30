@@ -10,6 +10,8 @@ pub struct NoteLook { len: u64, print: u32 }
 @derive(Eq, Show, std.Json)
 pub struct Halfway {
     how: str, before: NoteLook, after: NoteLook
+    /// The copy of the app that does it, see `take_copy`. While that runs, only it knows how far it is: the change may be in a draft.
+    by: str
     /// The note says neither, so only the user can tell.
     unsure: bool = false
 }
@@ -37,6 +39,9 @@ pub enum InboxOp {
     Moved { from: str, to: str }
 }
 
+/// The user decided these. `unsure` are those that were shown as uncertain then.
+pub struct InboxAsk { ids: Vec<u64>, yes: bool, unsure: Vec<u64> = [] }
+
 pub struct Inbox {
     on: bool = false
     /// In the order they came.
@@ -49,7 +54,9 @@ pub struct Inbox {
     /// The file has to be read again: another window of this vault may have written it.
     stale: bool = true
     /// What the user decided, and is done before the next frame.
-    asks: Vec<(Vec<u64>, bool)> = []
+    asks: Vec<InboxAsk> = []
+    /// When to look again at what another window does.
+    look_at: u64 = 0
     print: Option<(u64, u32)> = .None
     /// The chosen change, and the first row on show.
     chosen: u64 = 0
@@ -93,6 +100,8 @@ const DECIDED_BYTES: u64 = 4 * 1024 * 1024
 priv fn AgentChange.is_same(c: AgentChange, o: AgentChange) -> bool { c.path == o.path && c.from == o.from && c.to == o.to && c.text == o.text && c.was == o.was }
 fn AgentChange.waits(c: AgentChange) -> bool { c.how == "waits" }
 fn AgentChange.is_unsure(c: AgentChange) -> bool { c.doing is .Some(d) && d.unsure }
+/// Whether another window is at it, or was when the list was read.
+fn AgentChange.is_elsewhere(c: AgentChange) -> bool { c.doing is .Some(d) && !d.unsure }
 /// Whether its text was put into the note.
 fn AgentChange.is_in(c: AgentChange) -> bool { c.how == "applied" || c.how == "accepted" }
 fn AgentChange.edit(c: AgentChange) -> index.Edit { index.Edit { from: c.from, to: c.to, text: c.text.clone() } }
@@ -277,7 +286,7 @@ priv fn State.inbox_failed(mut s: State) {
 /// that was asked for. True when something is new.
 fn State.tend_inbox(mut s: State, name: str, last: bool) -> bool needs { state.Shelf, Turns, std.sys.Clock, save.Notes, vault.Files } {
     let new = s.hear_undone()
-    let halfway = s.inbox.all.any({ c => c.doing is .Some(_) && !c.is_unsure() })
+    let halfway = s.now >= s.inbox.look_at && s.inbox.all.any({ c => c.is_elsewhere() })
     if s.inbox.asks.is_empty() && s.inbox.ops.is_empty() && !halfway {
         if !s.inbox.stale { return new }
         s.inbox.stale = false
@@ -302,19 +311,22 @@ fn State.tend_inbox(mut s: State, name: str, last: bool) -> bool needs { state.S
         if !s.inbox.ops.is_empty() || halfway { s.inbox_failed() }
         return new || decides
     }
-    s.look_halfway()
+    let quiet = !decides && s.inbox.ops.is_empty()
+    let print = s.inbox.print
+    s.look_halfway(name)
     let _ = s.run_inbox(name)
     if !s.inbox.ops.is_empty() && !s.write_inbox(name) { s.inbox_failed() }
     let _ = Turns.give(key)
-    true
+    new || !quiet || s.inbox.print != print
 }
 
-/// Changes that a window began to write and did not finish. With the turn taken nobody is at it any more, so the note itself tells.
+/// Changes that a copy of the app began to write and did not finish. Once that copy is gone the note itself tells.
 /// Nothing is written: when the note tells nothing, the user is asked.
-priv fn State.look_halfway(mut s: State) needs { vault.Files } {
+priv fn State.look_halfway(mut s: State, name: str) needs { vault.Files, Turns } {
+    s.inbox.look_at = s.now + LIST_RETRY_NS
     for c in s.inbox.all.clone() {
         let .Some(d) = c.doing.clone() else { continue }
-        if d.unsure { continue }
+        if d.unsure || s.copy_runs(name, d.by) { continue }
         let now: Option<NoteLook> = match vault.read_note(s.lib.root, c.path) { .Ok(text) => .Some(look_of(text)), .Err(_) => .None }
         if now == .Some(d.after) { s.inbox.make(.Set { id: c.id, from: c.how.clone(), how: d.how.clone(), doing: .None }) }
         else if now == .Some(d.before) { s.inbox.make(.Set { id: c.id, from: c.how.clone(), how: c.how.clone(), doing: .None }) }
@@ -326,11 +338,11 @@ priv fn State.look_halfway(mut s: State) needs { vault.Files } {
 }
 
 /// Does what the user decided, with the turn taken. True when notes changed.
-fn State.run_inbox(mut s: State, name: str) -> bool needs { save.Notes, vault.Files, state.Shelf, std.sys.Clock } {
+fn State.run_inbox(mut s: State, name: str) -> bool needs { save.Notes, vault.Files, state.Shelf, Turns, std.sys.Clock } {
     if s.inbox.asks.is_empty() { return false }
     s.do_waiting()
     let changed = false
-    for (ids, yes) in std.mem.take(mut s.inbox.asks) { if s.decide_changes(name, ids, yes) { changed = true } }
+    for a in std.mem.take(mut s.inbox.asks) { if s.decide_changes(name, a) { changed = true } }
     changed
 }
 
@@ -398,7 +410,7 @@ fn State.act_on_inbox(mut s: State, act: InboxAct) {
         }
         // Only what is on show is decided.
         .Decide { id, yes } => { if id != 0 && s.inbox.seen == id { s.ask_decision([id], yes) } }
-        .DecideAll { last, yes } => s.ask_decision([c.id for c in s.inbox.all if c.waits() && !c.is_unsure() && c.id <= last], yes)
+        .DecideAll { last, yes } => s.ask_decision([c.id for c in s.inbox.all if c.waits() && c.doing is .None && c.id <= last], yes)
         .Unfold { at } => {
             s.inbox.open.push(at)
             s.inbox.panel = .None
@@ -425,7 +437,7 @@ priv fn State.ask_decision(mut s: State, ids: Vec<u64>, yes: bool) {
     if !s.may_edit { s.inbox.said = "Bloodstone was opened for reading only."; return }
     // One answer after the other: the first may still wait for another window.
     if ids.is_empty() || !s.inbox.asks.is_empty() { return }
-    s.inbox.asks.push((ids.clone(), yes))
+    s.inbox.asks.push(InboxAsk { ids: ids.clone(), yes, unsure: [c.id for c in s.inbox.all if c.is_unsure()] })
 }
 
 /// So much of the note on each side of a change finds its place again when the note was changed before and behind it.
@@ -469,13 +481,20 @@ priv fn only_spot(text: str, words: str, lines: bool) -> Option<u64> {
 }
 
 /// Accepts or rejects changes. True when notes changed.
-fn State.decide_changes(mut s: State, name: str, ids: Vec<u64>, yes: bool) -> bool needs { save.Notes, vault.Files, state.Shelf, std.sys.Clock } {
+fn State.decide_changes(mut s: State, name: str, a: InboxAsk) -> bool needs { save.Notes, vault.Files, state.Shelf, Turns, std.sys.Clock } {
+    let yes = a.yes
     let touched: Vec<str> = []
     let (done, left, why) = (0u64, 0u64, "")
     let last = ""
-    for id in ids {
+    for id in a.ids {
         let i = s.inbox.place_of(id) ?? continue
         let c = s.inbox.all[i].clone()
+        // What came out since the user decided has to be seen first.
+        if c.is_elsewhere() || (c.is_unsure() && !a.unsure.contains(id)) {
+            left += 1
+            why = if c.is_elsewhere() { ELSEWHERE.clone() } else { HALFWAY.clone() }
+            continue
+        }
         // Another window was faster.
         if c.is_in() == yes && !(c.waits() && !yes) { continue }
         if c.waits() && !yes { s.inbox.make(.Set { id, from: c.how.clone(), how: "rejected", doing: .None }) } else {
@@ -541,7 +560,8 @@ priv fn State.say_ahead(mut s: State, name: str, c: AgentChange, d: Halfway) -> 
 }
 
 /// Makes a change in its note as it is now, or takes it out again, by the rules of `change_note`. The list hears of it before and after.
-priv fn State.put_change(mut s: State, name: str, c: AgentChange, yes: bool) -> Result<(), str> needs { save.Notes, vault.Files, state.Shelf, std.sys.Clock } {
+priv fn State.put_change(mut s: State, name: str, c: AgentChange, yes: bool) -> Result<(), str> needs { save.Notes, vault.Files, state.Shelf, Turns, std.sys.Clock } {
+    let by = s.take_copy(name) ?? return .Err(NOT_KEPT.clone())
     let how: str = if yes { "accepted" } else { "undone" }
     let path = c.path.clone()
     let why = GONE_NOTE.clone()
@@ -549,8 +569,8 @@ priv fn State.put_change(mut s: State, name: str, c: AgentChange, yes: bool) -> 
         if !s.is_own_file(path) { return .Err(GONE_NOTE.clone()) }
         let now = s.says(path) ?? return .Err(GONE_NOTE.clone())
         let fit = s.fit_now(c, now, yes) ?? return .Err(if yes { NO_PLACE.clone() } else { NOT_SURE.clone() })
-        let d = Halfway { how: how.clone(), before: look_of(now), after: look_of(index.apply(now, [fit.clone()])) }
-        if !s.say_ahead(name, c, d) { return .Err("The list of changes cannot be saved now, so the note was left alone. Try again.") }
+        let d = Halfway { how: how.clone(), before: look_of(now), after: look_of(index.apply(now, [fit.clone()])), by: by.clone() }
+        if !s.say_ahead(name, c, d) { return .Err(NOT_KEPT.clone()) }
         match s.change_note(path, print_all(now), [fit.clone()]) {
             .Ok(_) => {
                 s.inbox.make(.Set { id: c.id, from: c.how.clone(), how: how.clone(), doing: .None })
@@ -568,7 +588,9 @@ priv fn State.put_change(mut s: State, name: str, c: AgentChange, yes: bool) -> 
 
 const GONE_NOTE: str = "The note is not there any more."
 const NO_PLACE: str = "This part of the note was changed since, so it stays as it is."
+const NOT_KEPT: str = "The list of changes cannot be saved now, so the note was left alone. Try again."
 const HALFWAY: str = "Bloodstone stopped while it wrote this, so it may be in the note already. Look at the note first."
+const ELSEWHERE: str = "Another window is doing this now."
 const NOT_SURE: str = "It is not certain any more which text is the agent's, so the note stays as it is."
 
 /// Compares and lays out the chosen change before a frame. True when something is new.
@@ -585,7 +607,7 @@ fn State.lay_inbox(mut s: State) -> bool needs { vault.Files, Ruler } {
         let c = s.inbox.all[i].clone()
         let now: Option<str> = if s.tree.find(c.path) is .None { .None } else { s.says(c.path) }
         let fit: Option<index.Edit> = if now is .Some(n) { s.fit_now(c, n, !c.is_in()) } else { .None }
-        s.inbox.trouble = if now is .None { GONE_NOTE.clone() } else if fit is .None { if c.is_in() { NOT_SURE.clone() } else { NO_PLACE.clone() } } else { "" }
+        s.inbox.trouble = if c.is_elsewhere() { ELSEWHERE.clone() } else if now is .None { GONE_NOTE.clone() } else if fit is .None { if c.is_in() { NOT_SURE.clone() } else { NO_PLACE.clone() } } else { "" }
         // A change that is not in its note yet is shown as it would be made now.
         s.inbox.got = if !c.is_in() && now is .Some(n) && fit is .Some(e) { compared(c.path, n, index.apply(n, [e]), false) } else { compared(c.path, c.was, c.after(), false) }
         s.inbox.seen = c.id

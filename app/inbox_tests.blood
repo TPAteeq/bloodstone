@@ -11,17 +11,31 @@ priv fn mailbox() -> State needs { std.sys.Fs, vault.Files, Ruler, Board, save.N
     s
 }
 
-/// Every copy of the app gets the turn, unless `/held` is there. Without a place for lists it is `TURN_BROKEN`.
+/// Locks that are files. The list itself is free, unless `/held` is there; what a copy of the app keeps for itself is in `/locks`.
 layer FakeTurns: Turns needs { std.sys.Fs } {
-    fn take(_name: str) -> i64 { if on_disk("/held") is .Some(_) { TURN_TAKEN } else { 7 } }
-    fn give(key: i64) -> i64 { if key == 7 { 0 } else { -1 } }
+    fn take(name: str) -> i64 {
+        if name == "e" { return if on_disk("/held") is .Some(_) { TURN_TAKEN } else { 7 } }
+        if on_disk("/locks/$name") is .Some(_) { return TURN_TAKEN }
+        put("/locks/$name", name)
+        100 + name.byte(name.len() - 1).to_i64()
+    }
+    fn give(key: i64) -> i64 {
+        if key == 7 { return 0 }
+        let n: str = ""
+        n.push_byte((key - 100).to_u8())
+        try { std.sys.Fs.remove("/locks/e-copy-$n")? } catch { std.sys.IoError { .. } => return -1 }
+        0
+    }
 }
+
+/// Every copy of the app ends.
+priv fn all_end() needs { std.sys.Fs } { for n in 1..10 { let _ = try { std.sys.Fs.remove("/locks/e-copy-$n")? } catch { std.sys.IoError { .. } => continue } } }
 
 /// Like `tell`, and then what the window does with the list, but without its file.
 priv fn tell_list(mut s: State, move msg: Msg) needs { std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
     tell(mut s, move msg)
     let _ = s.hear_undone()
-    provide { state.Shelf.Disk("/lists") } { let _ = s.run_inbox("e") }
+    provide { state.Shelf.Disk("/lists"), FakeTurns } { let _ = s.run_inbox("e") }
     tell(mut s, .Noted)
 }
 
@@ -349,6 +363,7 @@ test "a change is never made twice, also when the list cannot be written meanwhi
             // Nothing is touched before the list says what comes.
             if full == "/full" { assert on_disk("/e/log.md") == .Some("red red red\n") && s.inbox.waiting() == 1 && !s.inbox.said.is_empty() }
             std.sys.Fs.remove("/full")?
+            all_end()
             click_answer(mut t, 1, true)
             t.now += LIST_RETRY_NS
             let _ = t.tend_inbox("e", false)
@@ -372,6 +387,7 @@ test "a change that was cut off is looked up in the note, and the user is asked 
             let _ = s.tend_inbox("e", false)
             assert on_disk("/e/log.md") == .Some(LOG.replace("no rain", "fog")) && list_file().contains("\"doing\":{")
             std.sys.Fs.remove("/full")?
+            all_end()
             put("/e/log.md", now.clone())
             let t = desk("One")
             let _ = t.tend_inbox("e", false)
@@ -392,6 +408,75 @@ test "a change that was cut off is looked up in the note, and the user is asked 
             let _ = t.tend_inbox("e", false)
             assert hows(t) == "accepted" && on_disk("/e/log.md") == .Some(now.replace("no rain", "fog"))
         }
+    } }
+}
+
+test "only the copy that began a change settles it while it runs" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } { provide { save.Notes.Disk("/e", "/b"), FullShelf, FakeTurns } {
+        for ends in [false, true] {
+            put("/s/inbox-e.json", "")
+            all_end()
+            let s = mailbox()
+            put("/e/log.md", "red red red\n")
+            assert call_swap(mut s, "red red red", "red red").contains("waits")
+            s.open("log.md", "", true)
+            tell(mut s, .Noted)
+            tell(mut s, .Begin)
+            // The change is in the draft, the list could not be told, and the note is not saved yet.
+            put("/once", "")
+            click_answer(mut s, 1, true)
+            let _ = s.tend_inbox("e", false)
+            std.sys.Fs.remove("/full")?
+            assert draft_text(s) == "red red\n" && on_disk("/e/log.md") == .Some("red red red\n")
+            let t = desk("One")
+            if ends { all_end() }
+            for _ in 0..3 {
+                let _ = t.tend_inbox("e", false)
+                t.now += LIST_RETRY_NS
+            }
+            assert list_file().contains("\"doing\":{") != ends && t.inbox.waiting() == 1
+            if ends { continue }
+            click_answer(mut t, 1, true)
+            let _ = t.tend_inbox("e", false)
+            assert t.inbox.said == ELSEWHERE && on_disk("/e/log.md") == .Some("red red red\n")
+            for job in s.take_saves(true) { s.save_done(job.clone(), save.Notes.write(job.path, job.base, job.text, job.keep)) }
+            click_answer(mut t, 1, true)
+            t.now += LIST_RETRY_NS
+            let _ = t.tend_inbox("e", false)
+            assert on_disk("/e/log.md") == .Some("red red\n")
+            s.now += LIST_RETRY_NS
+            let _ = s.tend_inbox("e", false)
+            t.now += LIST_RETRY_NS
+            let _ = t.tend_inbox("e", false)
+            assert hows(t) == "accepted" && on_disk("/e/log.md") == .Some("red red\n") && !list_file().contains("\"doing\":{")
+        }
+    } }
+}
+
+test "a decision that waited is dropped when the change became uncertain" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } { provide { save.Notes.Disk("/e", "/b"), FullShelf, FakeTurns } {
+        let s = mailbox()
+        put("/e/log.md", "red red red\n")
+        assert call_swap(mut s, "red red red", "red red").contains("waits")
+        let t = desk("One")
+        let _ = t.tend_inbox("e", false)
+        put("/held", "")
+        click_answer(mut t, 1, true)
+        let _ = t.tend_inbox("e", false)
+        std.sys.Fs.remove("/held")?
+        put("/once", "")
+        click_answer(mut s, 1, true)
+        let _ = s.tend_inbox("e", false)
+        std.sys.Fs.remove("/full")?
+        all_end()
+        put("/e/log.md", "red red\nMore\n")
+        t.now += LIST_RETRY_NS
+        let _ = t.tend_inbox("e", false)
+        assert on_disk("/e/log.md") == .Some("red red\nMore\n") && t.inbox.all[0].is_unsure() && t.inbox.said == HALFWAY && t.inbox.asks.is_empty()
+        // Now the user knows, and may still want it.
+        click_answer(mut t, 1, false)
+        let _ = t.tend_inbox("e", false)
+        assert hows(t) == "rejected"
     } }
 }
 

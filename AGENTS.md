@@ -43,8 +43,8 @@
   refuses. Taking one out needs certainty: the draft follows the agent's text (`Draft.spots`, also through undo and redo), and without that `fit_undo`
   takes only what is there once and never was there before. An agent may name only what `is_own_file` allows. The list is `inbox-NAME.json` in the app's
   state, never in the vault. All windows of a vault share it, so never write it whole: every change is an `InboxOp`, made to the file as it is now, with the turn taken
-  (`app/turns.blood`), and kept until that worked. Before a note is touched the list says what comes (`Halfway`); whoever finds that later compares the note
-  (`look_halfway`) and asks the user when it tells nothing. No frame waits for the turn: it is tried again after `TURN_AGAIN_NS`. An agent hears `waits` only after that. `app/inbox_panel.blood` draws it with `draw_compared` of the versions panel. `--show inbox|inbox-empty`.
+  (`app/turns.blood`), and kept until that worked. Before a note is touched the list says what comes (`Halfway`); once the copy of the app that
+  wrote it is gone (`copy_runs`), another one compares the note (`look_halfway`) and asks the user when it tells nothing. No frame waits for the turn: it is tried again after `TURN_AGAIN_NS`. An agent hears `waits` only after that. `app/inbox_panel.blood` draws it with `draw_compared` of the versions panel. `--show inbox|inbox-empty`.
 - **Quick capture:** `app/native/capture_mac.m` has the key for all apps (⌃⌥⌘N, `RegisterEventHotKey`, which needs no permission) and the small box, a
   panel that does not make the app active. It only hands lines over: `app/quick_capture.blood` keeps every line in `captured-NAME.json` until today's note is on disk with it
   (`tend_captured`), offers what is left at the next start, and tells by the number of equal lines whether one got there. Off by default,

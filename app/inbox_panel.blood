@@ -106,7 +106,7 @@ priv fn draw_inbox_list(s: State, b: Inbox, w: f32, mut v: ui.View<Msg>) {
             v.stack("r${x.id}", ui.Box { h: .Fixed(PAST_ROW), style }) { mut v =>
                 v.on_click(inbox(.Pick { id: x.id }))
                 let (size, low) = (look.text.found.size, look.text.small.size)
-                let how = if x.is_unsure() { "Not sure" } else if x.waits() { "Waits" } else if x.is_in() { "In the note" } else if x.how == "rejected" { "Rejected" } else { "Undone" }
+                let how = if x.is_elsewhere() { "Being done" } else if x.is_unsure() { "Not sure" } else if x.waits() { "Waits" } else if x.is_in() { "In the note" } else if x.how == "rejected" { "Rejected" } else { "Undone" }
                 let wide = s.kind.kit.width(how, low, .Body) + 12.0
                 let _ = v.paint_text(s.kind.kit.cut(file_title(x.path), size, .Body, w - 24.0 - wide), ui.PaintText { at: ui.Rect { x: 12.0, y: 4.0, w: w - 16.0 - wide, h: size * 1.5 }, color: rgb(if x.waits() || x.is_in() { c.text } else { c.muted }), font: font(.Body, size) })
                 let _ = v.paint_text(how, ui.PaintText { at: ui.Rect { x: w - wide, y: 6.0, w: wide, h: low * 1.5 }, color: rgb(if x.waits() { c.link } else { c.muted }), font: font(.Body, low) })
