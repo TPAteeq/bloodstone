@@ -112,7 +112,7 @@ fn at_end(text: str, line: str) -> index.Edit {
 }
 
 /// What a note says now: in its draft, or on disk.
-priv fn State.says(s: State, path: str) -> Option<str> needs { vault.Files } {
+fn State.says(s: State, path: str) -> Option<str> needs { vault.Files } {
     if s.draft_at(path) is .Some(i) { return .Some(s.drafts[i].doc.to_str()) }
     match vault.read_note(s.lib.root, path) { .Ok(t) => .Some(t), .Err(_) => .None }
 }

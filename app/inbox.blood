@@ -1,0 +1,393 @@
+/// The list of changes by agents. A change of a note on screen is there at once, and listed here so that it can be undone.
+/// A change of any other note waits here, and touches nothing until the user accepts it. The list is kept in the app's state.
+namespace bloodsidian
+
+/// The note `path` said `was`, and in it `from..to` becomes `text`. `how` is `waits`, `applied` at once, `accepted`,
+/// `rejected` or `undone`. `at` is in seconds on the clock in the room.
+@derive(Eq, Show, std.Json)
+pub struct AgentChange { id: u64, path: str, who: str, at: i64 = 0, how: str, was: str, from: u64, to: u64, text: str }
+
+@derive(Eq, Show, std.Json)
+pub struct InboxFile { version: u64 = 1, next: u64 = 1, all: Vec<AgentChange> = [] }
+
+pub struct Inbox {
+    on: bool = false
+    /// In the order they came.
+    all: Vec<AgentChange> = []
+    next: u64 = 1
+    /// The list is newer than its file, or the file has to be read again: another window of this vault may have written it.
+    unsaved: bool = false
+    stale: bool = true
+    /// The file could not be written, so what it says is old.
+    cut_off: bool = false
+    print: Option<(u64, u32)> = .None
+    /// The chosen change, and the first row on show.
+    chosen: u64 = 0
+    first: u64 = 0
+    said: str = ""
+    /// The change that is drawn, and why it can be neither accepted nor undone now.
+    seen: u64 = 0
+    trouble: str = ""
+    got: Compared = Compared {}
+    panel: Option<DiffPanel> = .None
+    wide: f32 = 0.0
+    top: f32 = 0.0
+    open: Vec<u64> = []
+}
+
+@derive(Eq, Show)
+pub enum InboxAct {
+    Open
+    Close
+    Step { down: bool }
+    Pick { id: u64 }
+    /// Accepts or rejects one change. Rejecting one that is in its note undoes it.
+    Decide { id: u64, yes: bool }
+    /// The same for all that wait, up to the last one that was on show.
+    DecideAll { last: u64, yes: bool }
+    Unfold { at: u64 }
+    Wheel { down: bool }
+    Scroll { dy: f32 }
+}
+
+fn inbox(move act: InboxAct) -> Msg { .Inbox { act: move act } }
+
+/// No more changes than this wait, and their notes are no longer than this together.
+const MOST_WAITING: u64 = 50
+const WAITING_BYTES: u64 = 16 * 1024 * 1024
+/// The same for the changes that were decided. Older ones are forgotten.
+const MOST_DECIDED: u64 = 50
+const DECIDED_BYTES: u64 = 4 * 1024 * 1024
+
+fn AgentChange.waits(c: AgentChange) -> bool { c.how == "waits" }
+/// Whether its text was put into the note.
+fn AgentChange.is_in(c: AgentChange) -> bool { c.how == "applied" || c.how == "accepted" }
+fn AgentChange.edit(c: AgentChange) -> index.Edit { index.Edit { from: c.from, to: c.to, text: c.text.clone() } }
+fn AgentChange.after(c: AgentChange) -> str { index.apply(c.was, [c.edit()]) }
+priv fn AgentChange.bytes(c: AgentChange) -> u64 { c.was.len() + c.text.len() }
+/// A file may be damaged.
+priv fn AgentChange.is_whole(c: AgentChange) -> bool { c.from <= c.to && c.to <= c.was.len() && c.was.is_char_boundary(c.from) && c.was.is_char_boundary(c.to) }
+
+/// The change in a few words.
+fn AgentChange.words(c: AgentChange) -> str {
+    let (old, new) = (short_words(c.was[c.from..c.to].clone()), short_words(c.text))
+    if old.is_empty() { "Adds: $new" } else if new.is_empty() { "Removes: $old" } else { "$old → $new" }
+}
+
+priv fn short_words(text: str) -> str {
+    let line = std.text.join([w.clone() for w in text.replace("\n", " ").replace("\r", " ").replace("\t", " ").split(" ") if !w.is_empty()], " ")
+    if line.len() <= 60 { return line }
+    let end: u64 = 60
+    while !line.is_char_boundary(end) { end -= 1 }
+    "${line[0..end]}…"
+}
+
+fn Inbox.waiting(b: Inbox) -> u64 { b.all.count({ c => c.waits() }) }
+
+/// The changes as they are listed: those that wait first, and the newest of each kind on top.
+fn Inbox.rows(b: Inbox) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for waits in [true, false] { for i in 0..b.all.len() { if b.all[b.all.len() - 1 - i].waits() == waits { out.push(b.all.len() - 1 - i) } } }
+    out
+}
+
+fn Inbox.place_of(b: Inbox, id: u64) -> Option<u64> { b.all.find_index() { c => c.id == id } }
+
+/// Forgets decided changes that are too many or too long. The newest one always stays.
+priv fn Inbox.trim(mut b: Inbox) {
+    let (n, bytes) = (0u64, 0u64)
+    let keep: Vec<AgentChange> = []
+    for i in 0..b.all.len() {
+        let c = b.all[b.all.len() - 1 - i].clone()
+        if !c.waits() {
+            n += 1
+            bytes += c.bytes()
+            if n > 1 && (n > MOST_DECIDED || bytes > DECIDED_BYTES) { continue }
+        }
+        keep.push(c)
+    }
+    b.all = [keep[keep.len() - 1 - i].clone() for i in 0..keep.len()]
+}
+
+/// Puts a change on the list. Returns its number, or why it cannot wait.
+fn Inbox.add(mut b: Inbox, move c: AgentChange) -> Result<u64, str> {
+    if c.waits() {
+        // An agent that asks twice gets the same answer.
+        for old in b.all { if old.waits() && old.path == c.path && old.from == c.from && old.to == c.to && old.text == c.text && old.was == c.was { return .Ok(old.id) } }
+        let bytes = c.bytes()
+        for old in b.all { if old.waits() { bytes += old.bytes() } }
+        if b.waiting() >= MOST_WAITING || bytes > WAITING_BYTES { return .Err("Too many changes wait for the user already. Ask the user to look at them first.") }
+    }
+    let id = b.next
+    b.next += 1
+    c.id = id
+    b.all.push(move c)
+    b.trim()
+    b.unsaved = true
+    // The note on show may be this one.
+    b.seen = 0
+    .Ok(id)
+}
+
+/// A note got another name.
+fn Inbox.moved(mut b: Inbox, from: str, to: str) {
+    for c in mut b.all {
+        if c.path == from {
+            c.path = to.clone()
+            b.unsaved = true
+        }
+    }
+}
+
+/// What agents hear about their changes: the newest 20, the newest first.
+fn Inbox.tell(b: Inbox) -> str {
+    let out: Vec<str> = []
+    for i in 0..std.num.min(b.all.len(), 20) {
+        let c = b.all[b.all.len() - 1 - i].clone()
+        out.push("{\"change\":${c.id},\"path\":${std.json.encode(c.path)},\"who\":${std.json.encode(c.who)},\"state\":${std.json.encode(c.how)},\"words\":${std.json.encode(c.words())}}")
+    }
+    "{\"changes\":[${std.text.join(out, ",")}]}"
+}
+
+/// Writes the list when it changed, or reads it again when that was asked for. True when it is another one now.
+fn State.sync_inbox(mut s: State, name: str) -> bool needs { state.Shelf, std.sys.Clock } {
+    let file = "inbox-$name"
+    if s.inbox.unsaved {
+        s.inbox.unsaved = false
+        for c in mut s.inbox.all { if c.at == 0 { c.at = local_seconds() } }
+        let text = std.json.encode(InboxFile { next: s.inbox.next, all: s.inbox.all.clone() })
+        try {
+            state.Shelf.save(file, text)?
+            s.inbox.print = .Some(print_all(text))
+            s.inbox.cut_off = false
+        } catch { std.sys.IoError { .. } => {
+            s.inbox.cut_off = true
+            s.notice = "The list of changes by agents could not be saved, and is forgotten when the app closes."
+        } }
+        return true
+    }
+    if !s.inbox.stale || s.inbox.cut_off { return false }
+    s.inbox.stale = false
+    let text = try { state.Shelf.load(file)? } catch { std.sys.IoError { .. } | std.Malformed { .. } => return false }
+    if s.inbox.print == .Some(print_all(text)) { return false }
+    let f = try { std.json.decode<InboxFile>(text)? } catch { std.json.Bad { .. } => return false }
+    if f.version != 1 { return false }
+    s.inbox.print = .Some(print_all(text))
+    s.inbox.all = [c.clone() for c in f.all if c.is_whole()]
+    s.inbox.next = std.num.max(f.next, s.inbox.next)
+    for c in s.inbox.all { s.inbox.next = std.num.max(s.inbox.next, c.id + 1) }
+    s.inbox.seen = 0
+    true
+}
+
+fn State.act_on_inbox(mut s: State, act: InboxAct) {
+    match act {
+        .Open => {
+            s.close_panels()
+            // What is typed belongs to the note as it is now.
+            s.save_soon()
+            s.inbox.on = true
+            s.inbox.stale = true
+            s.inbox.said = ""
+            s.inbox.first = 0
+            s.inbox.choose(match s.inbox.rows().get_cloned(0) { .Some(i) => s.inbox.all[i].id, .None => 0 })
+        }
+        .Close => {
+            s.inbox.on = false
+            s.inbox.seen = 0
+            s.inbox.got = Compared {}
+            s.inbox.panel = .None
+        }
+        .Step { down } => {
+            let rows = s.inbox.rows()
+            if rows.is_empty() { return }
+            let at = rows.find_index() { i => s.inbox.all[i].id == s.inbox.chosen } ?? 0
+            let to = if down { std.num.min(at + 1, rows.len() - 1) } else if at > 0 { at - 1 } else { 0 }
+            let room = s.inbox_rows()
+            if to < s.inbox.first { s.inbox.first = to }
+            if to >= s.inbox.first + room { s.inbox.first = to + 1 - room }
+            s.inbox.said = ""
+            s.inbox.choose(s.inbox.all[rows[to]].id)
+        }
+        .Pick { id } => {
+            s.inbox.said = ""
+            s.inbox.choose(id)
+        }
+        // Only what is on show is decided.
+        .Decide { id, yes } => { if id != 0 && s.inbox.seen == id { s.ask_decision([id], yes) } }
+        .DecideAll { last, yes } => s.ask_decision([c.id for c in s.inbox.all if c.waits() && c.id <= last], yes)
+        .Unfold { at } => {
+            s.inbox.open.push(at)
+            s.inbox.panel = .None
+        }
+        .Wheel { down } => {
+            if down { if s.inbox.first + s.inbox_rows() < s.inbox.all.len() { s.inbox.first += 1 } } else if s.inbox.first > 0 { s.inbox.first -= 1 }
+        }
+        .Scroll { dy } => {
+            let most = match s.inbox.panel { .Some(p) => std.num.max(p.h - s.inbox_view(), 0.0), .None => 0.0 }
+            s.inbox.top = std.num.clamp(s.inbox.top + dy, 0.0, most)
+        }
+    }
+}
+
+priv fn Inbox.choose(mut b: Inbox, id: u64) {
+    b.chosen = id
+    b.seen = 0
+    b.top = 0.0
+    b.open = []
+}
+
+/// It is done between two frames, after everything typed so far, and after the list was read again.
+priv fn State.ask_decision(mut s: State, ids: Vec<u64>, yes: bool) {
+    if !s.may_edit { s.inbox.said = "Bloodstone was opened for reading only."; return }
+    if ids.is_empty() { return }
+    s.inbox.stale = true
+    s.jobs.push(.Inbox { ids: ids.clone(), yes })
+}
+
+/// So much of the note on each side of a change finds its place again when the note was changed before and behind it.
+const AROUND_CHANGE: u64 = 60
+/// Fewer letters could stand anywhere.
+const LEAST_AROUND: u64 = 12
+
+/// Where a change that was made for the text `was` belongs in `now`. Nothing when that place was changed, or already says it.
+fn fit_change(was: str, now: str, e: index.Edit) -> Option<index.Edit> {
+    let fit = match index.carry(was, now, [e.clone()]).0.get_cloned(0) { .Some(c) => c, .None => find_again(was, now, e)? }
+    let there = e.text.len() > e.to - e.from && now[fit.from..].starts_with(e.text) && !was[e.from..].starts_with(e.text)
+    if there { .None } else { .Some(fit) }
+}
+
+/// Finds the place by what stands around it, or at least by its own whole lines, which must be there once.
+priv fn find_again(was: str, now: str, e: index.Edit) -> Option<index.Edit> {
+    let a = e.from - std.num.min(e.from, AROUND_CHANGE)
+    while !was.is_char_boundary(a) { a -= 1 }
+    let b = std.num.min(e.to + AROUND_CHANGE, was.len())
+    while !was.is_char_boundary(b) { b += 1 }
+    let at = match only_spot(now, was[a..b].clone(), false) {
+        .Some(at) => at + e.from - a
+        .None => {
+            let (first, last) = (note.line_around(was, e.from).0, std.num.max(note.line_around(was, e.to).1, e.to))
+            only_spot(now, was[first..last].clone(), true)? + e.from - first
+        }
+    }
+    .Some(index.Edit { from: at, to: at + e.to - e.from, text: e.text.clone() })
+}
+
+/// The only place of `words` in `text`, or nothing when there is none or could be another. `lines` asks for whole lines.
+priv fn only_spot(text: str, words: str, lines: bool) -> Option<u64> {
+    if words.trim_view().len() < LEAST_AROUND { return .None }
+    let at = text.find(words) ?? return .None
+    let next = at + 1
+    while !text.is_char_boundary(next) { next += 1 }
+    if text[next..].contains(words) { return .None }
+    let end = at + words.len()
+    if lines && ((at > 0 && text.byte(at - 1) != '\n') || (end < text.len() && text.byte(end) != '\n' && text.byte(end) != '\r')) { return .None }
+    .Some(at)
+}
+
+/// Accepts or rejects changes. True when notes changed.
+fn State.decide_changes(mut s: State, ids: Vec<u64>, yes: bool) -> bool needs { save.Notes, vault.Files } {
+    let touched: Vec<str> = []
+    let (done, left, why) = (0u64, 0u64, "")
+    let last = ""
+    for id in ids {
+        let i = s.inbox.place_of(id) ?? continue
+        let c = s.inbox.all[i].clone()
+        // Another window was faster.
+        if c.is_in() == yes && !(c.waits() && !yes) { continue }
+        if c.waits() && !yes { s.inbox.all[i].how = "rejected" } else {
+            let out = if yes { s.put_change(c.path, c.was, c.edit()) } else { s.put_change(c.path, c.after(), index.back(c.was, [c.edit()])[0].clone()) }
+            if out is .Err(e) {
+                left += 1
+                why = e.clone()
+                continue
+            }
+            s.inbox.all[i].how = if yes { "accepted" } else { "undone" }
+            touched.push(c.path.clone())
+        }
+        done += 1
+        last = file_title(c.path)
+        s.inbox.unsaved = true
+    }
+    if done > 0 && s.inbox.place_of(s.inbox.chosen) is .Some(i) && !s.inbox.all[i].waits() {
+        // The next one that waits is up, if there is one.
+        let next = s.inbox.rows()[0]
+        if s.inbox.all[next].waits() { s.inbox.choose(s.inbox.all[next].id) }
+        s.inbox.first = 0
+    }
+    s.inbox.seen = 0
+    let told = if done == 0 { "" } else if done > 1 { "${count_of(done, "change")} ${if yes { "accepted" } else { "rejected" }}." } else if touched.is_empty() { "Rejected. $last stays as it is." } else if yes { "Accepted, and written into $last." } else { "Undone in $last." }
+    if left > 0 { told = if done + left == 1 { why } else { "$told ${count_of(left, "change")} could not be made: $why" }.trim() }
+    s.inbox.said = told
+    if touched.is_empty() { return false }
+    s.renamed = .None
+    s.heard(touched)
+    s.refresh(vault.list_all(s.lib.root))
+    true
+}
+
+/// Makes a change in a note that said `was` then, by the rules of `change_note`.
+priv fn State.put_change(mut s: State, path: str, was: str, e: index.Edit) -> Result<(), str> needs { save.Notes, vault.Files } {
+    let why = GONE_NOTE.clone()
+    for _ in 0..TRIES {
+        if s.tree.find(path) is .None { return .Err(GONE_NOTE.clone()) }
+        let now = s.says(path) ?? return .Err(GONE_NOTE.clone())
+        let fit = fit_change(was, now, e) ?? return .Err(NO_PLACE.clone())
+        match s.change_note(path, print_all(now), [fit]) {
+            .Ok(_) => return .Ok(())
+            .Err(reason) => { why = "The note was left alone: $reason." }
+        }
+    }
+    .Err(why)
+}
+
+const GONE_NOTE: str = "The note is not there any more."
+const NO_PLACE: str = "This part of the note was changed since, so it stays as it is."
+
+/// Compares and lays out the chosen change before a frame. True when something is new.
+fn State.lay_inbox(mut s: State) -> bool needs { vault.Files, Ruler } {
+    if !s.inbox.on { return false }
+    let i = s.inbox.place_of(s.inbox.chosen) ?? {
+        // The list was read again, or its first change just came.
+        let first = s.inbox.rows().get_cloned(0) ?? return false
+        s.inbox.choose(s.inbox.all[first].id)
+        first
+    }
+    let fresh = s.inbox.seen != s.inbox.chosen
+    if fresh {
+        let c = s.inbox.all[i].clone()
+        let now: Option<str> = if s.tree.find(c.path) is .None { .None } else { s.says(c.path) }
+        let fit: Option<index.Edit> = if now is .Some(n) { if c.is_in() { fit_change(c.after(), n, index.back(c.was, [c.edit()])[0]) } else { fit_change(c.was, n, c.edit()) } } else { .None }
+        s.inbox.trouble = if now is .None { GONE_NOTE.clone() } else if fit is .None { NO_PLACE.clone() } else { "" }
+        // A change that is not in its note yet is shown as it would be made now.
+        s.inbox.got = if !c.is_in() && now is .Some(n) && fit is .Some(e) { compared(c.path, n, index.apply(n, [e]), false) } else { compared(c.path, c.was, c.after(), false) }
+        s.inbox.seen = c.id
+        s.inbox.panel = .None
+    }
+    let wide = s.past_diff_wide()
+    if s.inbox.panel is .Some(_) && s.inbox.wide == wide { return fresh }
+    let .Some(c) = s.inbox.got.change.clone() else { return fresh }
+    let p = lay_change(c, Glance { path: "", nth: 0, view: .Some(.Column), open: s.inbox.open.clone() }, wide, s.kind, s.look)
+    p.h -= s.look.space.diff_head
+    s.inbox.top = std.num.clamp(s.inbox.top, 0.0, std.num.max(p.h - s.inbox_view(), 0.0))
+    s.inbox.panel = .Some(move p)
+    s.inbox.wide = wide
+    true
+}
+
+/// Fills the list for a picture: `inbox`, or `inbox-empty`. False for another name.
+fn State.show_inbox(mut s: State, name: str) -> bool needs { vault.Files } {
+    if name != "inbox" && name != "inbox-empty" { return false }
+    if name == "inbox" {
+        let noon = s.days.today * 86400 + 12 * 3600
+        for (path, old, new, how, ago) in [("Seeds/Tomato.md", "", "\n\nSow indoors in the first week of March.\n", "applied", 95i64), ("Watering log.md", "", "\n\n- [ ] Check the drip line before the warm weeks\n", "waits", 12), ("Garden plan.md", "south wall", "south wall, where it is warmest", "waits", 3)] {
+            let was = s.says(path) ?? continue
+            let from = if old.is_empty() { was.trim_end_view().len() } else { was.find(old) ?? continue }
+            let to = if old.is_empty() { was.len() } else { from + old.len() }
+            let _ = s.inbox.add(AgentChange { id: 0, path: path.clone(), who: "claude-code", at: noon - ago * 60, how: how.clone(), was, from, to, text: new.clone() })
+        }
+    }
+    s.act_on_inbox(.Open)
+    s.now += 1_000_000_000
+    true
+}

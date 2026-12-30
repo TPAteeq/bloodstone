@@ -21,7 +21,7 @@ fi
 # Agents and script blocks must have no way to git, to Graphify or to running code.
 reach=$(
     grep -rnE '\b(runner|repo|graphify|eyes)\b' lib/bridge lib/script mcp --include='*.blood' || true
-    grep -nE '\b(runner|repo|graphify|eyes)\.|\.Run\b|run_jobs|want_run|agree_to_run|start_run|agreed|act_on_git|git\.jobs|GitJob|map_jobs|ask_for_map|update\(' app/agent.blood app/blocks/script.blood || true
+    grep -nE '\b(runner|repo|graphify|eyes)\.|\.Run\b|run_jobs|want_run|agree_to_run|start_run|agreed|act_on_git|git\.jobs|GitJob|map_jobs|ask_for_map|update\(' app/agent.blood app/inbox.blood app/inbox_panel.blood app/blocks/script.blood || true
 )
 if [ -n "$reach" ]; then
     echo "$reach" >&2

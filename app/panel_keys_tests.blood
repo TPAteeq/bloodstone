@@ -6,12 +6,12 @@ priv fn piled(s: State) -> str {
     let out: Vec<str> = []
     for (name, on) in [
         ("graph", s.graph.on), ("looks", s.looks.on), ("drawer", s.drawer), ("around", s.around.over), ("quick", s.quick.on), ("find", s.find.on), ("tasks", s.tasks.on)
-        ("columns", s.bases.columns.on), ("git", s.git.on), ("past", s.more.past.on), ("menu", s.tidying.menu is .Some(_)), ("ask", s.ask.on is .Some(_)), ("large", s.large is .Some(_))
+        ("columns", s.bases.columns.on), ("git", s.git.on), ("past", s.more.past.on), ("inbox", s.inbox.on), ("menu", s.tidying.menu is .Some(_)), ("ask", s.ask.on is .Some(_)), ("large", s.large is .Some(_))
     ] { if on { out.push(name.clone()) } }
     std.text.join(out, " ")
 }
 
-const PANELS: u64 = 14
+const PANELS: u64 = 15
 
 priv fn open_panel(mut s: State, mut w: ui.Scene<Msg>, n: u64) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
     let msg: Msg = match n {
@@ -27,6 +27,7 @@ priv fn open_panel(mut s: State, mut w: ui.Scene<Msg>, n: u64) needs { vault.Fil
         9 => .Git { act: .Open }
         10 => .More { act: .Past { act: .Deleted } }
         11 => .Around { act: .Show { tab: .Links } }
+        14 => inbox(.Open)
         13 => .Folder { act: .Open { path: "", x: 5.0, y: 5.0 } }
         _ => .Noted
     }
@@ -51,7 +52,7 @@ priv fn shortcuts() -> Vec<(ui.KeyIn, ui.Mods)> {
     let out: Vec<(ui.KeyIn, ui.Mods)> = []
     let plain: Vec<u32> = ['o', 'p', 't', ',', '\\', 'g', 'f', 'n', 'd', 'e', ';', 'h', 'z', 'w']
     for ch in plain { out.push((.Char { ch }, ui.Mods { cmd: true })) }
-    let shifted: Vec<u32> = ['o', 'g', 'b', 'f', 'x', 'h', 'l', 'n', 'd', 'k', 'v', 'm']
+    let shifted: Vec<u32> = ['a', 'o', 'g', 'b', 'f', 'x', 'h', 'l', 'n', 'd', 'k', 'v', 'm']
     for ch in shifted { out.push((.Char { ch }, ui.Mods { cmd: true, shift: true })) }
     out.push((.F { n: 2 }, ui.Mods {}))
     out.push((.F { n: 5 }, ui.Mods {}))

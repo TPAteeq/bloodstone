@@ -1,0 +1,235 @@
+/// Changes by agents: those that wait, those that were made at once, and what the user does with them.
+namespace bloodsidian
+
+priv const LOG: str = "# Log\n\nFirst day, a little rain.\n\nSecond day, no rain at all.\n\nThird day, the wind came.\n"
+
+/// `n.md` is open, and `log.md` is not.
+priv fn mailbox() -> State needs { std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    put("/e/log.md", LOG)
+    let s = desk("One two three.\n\nFour five six.\n")
+    tell(mut s, .Noted)
+    s
+}
+
+priv fn agent(mut s: State, method: str, path: str, more: str) -> str needs { vault.Files, Ruler, Board } {
+    let version = version_of(match s.says(path) { .Some(t) => t, .None => "" })
+    match s.answer_agent(method, "{\"who\":\"trial\",\"path\":\"$path\",\"version\":\"$version\",$more}") { .Ok(j) => j, .Err(t) => "refused: ${t.message}" }
+}
+
+priv fn swap_words(mut s: State, path: str, old: str, new: str) -> str needs { vault.Files, Ruler, Board } { agent(mut s, "replace_selection", path, "\"old_text\":\"$old\",\"text\":\"$new\"") }
+
+/// Opens the list, lays it out, and decides the chosen change.
+priv fn decide(mut s: State, yes: bool) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    let _ = s.lay_inbox()
+    tell(mut s, inbox(.Decide { id: s.inbox.chosen, yes }))
+}
+
+priv fn hows(s: State) -> str { std.text.join([c.how.clone() for c in s.inbox.all], " ") }
+
+test "a change of a note that is not open waits, and is written only once it is accepted" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } { provide { save.Notes.Disk("/e", "/b") } {
+        let s = mailbox()
+        let said = swap_words(mut s, "log.md", "a little rain", "much rain")
+        assert said.contains("\"state\":\"waits\"") && said.contains("\"change\":1")
+        // Asking again changes nothing.
+        assert swap_words(mut s, "log.md", "a little rain", "much rain").contains("\"change\":1")
+        tell(mut s, .Noted)
+        assert on_disk("/e/log.md") == .Some(LOG) && s.path() == "n.md" && s.draft_at("log.md") is .None && s.inbox.waiting() == 1 && s.shows_inbox()
+        tell(mut s, inbox(.Open))
+        assert s.has_panel() && s.lay_inbox() && s.inbox.trouble.is_empty() && (s.inbox.got.added, s.inbox.got.removed) == (1, 2) && s.inbox.panel is .Some(_)
+        decide(mut s, true)
+        assert on_disk("/e/log.md") == .Some(LOG.replace("a little rain", "much rain")) && hows(s) == "accepted" && !s.shows_inbox()
+        assert s.inbox.said == "Accepted, and written into log." && s.answer_agent("list_changes", "{}") is .Ok(j) && j.contains("\"state\":\"accepted\"") && j.contains("trial")
+        // The version from before is kept, as with every save.
+        assert !save.versions("/b", "log.md").is_empty()
+        decide(mut s, false)
+        assert on_disk("/e/log.md") == .Some(LOG) && hows(s) == "undone"
+        decide(mut s, true)
+        assert on_disk("/e/log.md") == .Some(LOG.replace("a little rain", "much rain")) && hows(s) == "accepted"
+        tell(mut s, inbox(.Close))
+        assert !s.has_panel()
+    } }
+}
+
+test "a rejected change touches nothing, and can be accepted after all" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } { provide { save.Notes.Disk("/e", "/b") } {
+        let s = mailbox()
+        assert agent(mut s, "insert_block", "log.md", "\"text\":\"Fourth day.\"").contains("waits")
+        tell(mut s, inbox(.Open))
+        // Nothing is decided that was not on show.
+        tell(mut s, inbox(.Decide { id: 1, yes: true }))
+        assert s.inbox.waiting() == 1
+        decide(mut s, false)
+        assert on_disk("/e/log.md") == .Some(LOG) && hows(s) == "rejected" && s.answer_agent("list_changes", "{}") is .Ok(j) && j.contains("\"state\":\"rejected\"")
+        decide(mut s, true)
+        assert on_disk("/e/log.md") == .Some("${LOG}\nFourth day.\n")
+    } }
+}
+
+test "an accepted change goes to its place in the note as it is now, or nowhere" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } { provide { save.Notes.Disk("/e", "/b") } {
+        let s = mailbox()
+        let _ = swap_words(mut s, "log.md", "no rain", "some rain")
+        // Another program writes above and below it, and the app has not heard of it.
+        let now = LOG.replace("# Log", "# My log").replace("the wind came", "the wind went")
+        put("/e/log.md", now)
+        tell(mut s, inbox(.Open))
+        decide(mut s, true)
+        assert on_disk("/e/log.md") == .Some(now.replace("no rain", "some rain"))
+        // Now the place itself says something else.
+        let _ = swap_words(mut s, "log.md", "some rain", "hail")
+        put("/e/log.md", LOG.replace("no rain", "snow"))
+        tell(mut s, inbox(.Open))
+        let _ = s.lay_inbox()
+        assert !s.inbox.trouble.is_empty()
+        decide(mut s, true)
+        assert on_disk("/e/log.md") == .Some(LOG.replace("no rain", "snow")) && s.inbox.waiting() == 1 && s.inbox.said.contains("changed since")
+        try { std.sys.Fs.remove("/e/log.md")? } catch { std.sys.IoError { .. } => assert false }
+        s.refresh(vault.list_all("/e"))
+        decide(mut s, true)
+        assert on_disk("/e/log.md") is .None && s.inbox.said.contains("not there")
+        decide(mut s, false)
+        assert s.inbox.waiting() == 0
+    } }
+}
+
+test "a change of the open note is there at once, and undoing it keeps what was typed since" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } { provide { save.Notes.Disk("/e", "/b") } {
+        let s = mailbox()
+        assert swap_words(mut s, "n.md", "Four", "Forty").contains("\"state\":\"applied\"")
+        assert draft_text(s) == "One two three.\n\nForty five six.\n" && s.inbox.waiting() == 0 && !s.shows_inbox()
+        let i = s.open_draft() ?? 0
+        s.drafts[i].swap(0, 0, "Before. ")
+        let end = s.drafts[i].doc.len()
+        s.drafts[i].swap(end, end, "After.\n")
+        tell(mut s, inbox(.Open))
+        decide(mut s, false)
+        assert draft_text(s) == "Before. One two three.\n\nFour five six.\nAfter.\n" && hows(s) == "undone"
+        tell(mut s, inbox(.Close))
+        assert on_disk("/e/n.md") == .Some("Before. One two three.\n\nFour five six.\nAfter.\n")
+        // One the user went on with stays.
+        let _ = swap_words(mut s, "n.md", "five", "5")
+        let at = s.drafts[i].text().find("5") ?? 0
+        s.drafts[i].swap(at, at + 1, "fifty")
+        tell(mut s, inbox(.Open))
+        decide(mut s, false)
+        assert draft_text(s).contains("Four fifty six") && s.inbox.all[1].how == "applied"
+    } }
+}
+
+test "a change that was taken back with the undo key is not undone twice" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } { provide { save.Notes.Disk("/e", "/b") } {
+        for (old, new) in [("two", "two and a half"), ("two three", "two"), (" two", "")] {
+            let s = mailbox()
+            assert swap_words(mut s, "n.md", old, new).contains("applied")
+            tell(mut s, .Edit { op: .Undo })
+            assert draft_text(s).starts_with("One two three.")
+            tell(mut s, inbox(.Open))
+            decide(mut s, false)
+            assert draft_text(s) == "One two three.\n\nFour five six.\n"
+        }
+    } }
+}
+
+test "a note open in the other side counts as seen, and one behind another tab does not" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } { provide { save.Notes.Disk("/e", "/b") } {
+        let s = mailbox()
+        s.open("log.md", "", true)
+        tell(mut s, .Noted)
+        assert s.path() == "log.md"
+        assert swap_words(mut s, "n.md", "Four", "Forty").contains("waits")
+        tell(mut s, inbox(.Open))
+        decide(mut s, true)
+        // It has a draft, which is changed and saved.
+        tell(mut s, .Noted)
+        assert on_disk("/e/n.md") == .Some("One two three.\n\nForty five six.\n") && s.path() == "log.md"
+        tell(mut s, inbox(.Close))
+        tell(mut s, .Split)
+        s.open("n.md", "", false)
+        tell(mut s, .Noted)
+        beat(mut s)
+        assert s.other_path() == "log.md" && swap_words(mut s, "log.md", "no rain", "fog").contains("applied") && s.path() == "n.md"
+    } }
+}
+
+test "all that wait are accepted together, but none that came later" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } { provide { save.Notes.Disk("/e", "/b") } {
+        let s = mailbox()
+        for (old, new) in [("First", "1st"), ("Third", "3rd"), ("Second", "2nd")] { let _ = swap_words(mut s, "log.md", old, new) }
+        let _ = swap_words(mut s, "other.md", "Other", "Later")
+        tell(mut s, inbox(.Open))
+        tell(mut s, inbox(.DecideAll { last: 3, yes: true }))
+        assert on_disk("/e/log.md") == .Some(LOG.replace("First", "1st").replace("Second", "2nd").replace("Third", "3rd")) && s.inbox.said == "3 changes accepted."
+        assert on_disk("/e/other.md") == .Some("Other") && s.inbox.waiting() == 1 && s.inbox.all[3].id == s.inbox.chosen
+        // A new name of the note goes along.
+        tell(mut s, inbox(.Close))
+        s.open("other.md", "", false)
+        tell(mut s, .Ask { question: .Rename { path: "other.md" } })
+        tell(mut s, .AskType { text: "more" })
+        tell(mut s, .AskEnter)
+        assert s.inbox.all[3].path == "more.md"
+    } }
+}
+
+test "what waits is there again after a restart, and another window's answer counts" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } { provide { save.Notes.Disk("/e", "/b"), state.Shelf.Disk("/s") } {
+        let s = mailbox()
+        assert !s.sync_inbox("e")
+        let _ = swap_words(mut s, "log.md", "no rain", "fog")
+        assert s.sync_inbox("e") && !s.inbox.unsaved && on_disk("/s/inbox-e.json") is .Some(_)
+        let t = mailbox()
+        assert t.sync_inbox("e") && t.inbox.waiting() == 1 && t.inbox.all == s.inbox.all && t.inbox.next == 2
+        tell(mut t, inbox(.Open))
+        decide(mut t, true)
+        assert t.sync_inbox("e") && on_disk("/e/log.md") == .Some(LOG.replace("no rain", "fog"))
+        // The first window still shows it, and hears of it before it does anything.
+        let _ = update(mut s, inbox(.Open), ui.Cmds.new<Msg>())
+        let _ = s.lay_inbox()
+        let _ = update(mut s, inbox(.Decide { id: 1, yes: true }), ui.Cmds.new<Msg>())
+        assert s.sync_inbox("e")
+        let _ = s.run_jobs()
+        assert on_disk("/e/log.md") == .Some(LOG.replace("no rain", "fog")) && hows(s) == "accepted"
+        // A damaged file is no reason to fail.
+        put("/s/inbox-e.json", "{\"version\":1,\"next\":9,\"all\":[{\"id\":4,\"path\":\"log.md\",\"who\":\"x\",\"how\":\"waits\",\"was\":\"ä\",\"from\":1,\"to\":7,\"text\":\"\"}]}")
+        let u = mailbox()
+        assert u.sync_inbox("e") && u.inbox.all.is_empty() && u.inbox.next == 9
+        put("/s/inbox-e.json", "{")
+        let z = mailbox()
+        assert !z.sync_inbox("e")
+    } }
+}
+
+test "agents cannot fill the list without end, and bad requests are refused" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } { provide { save.Notes.Disk("/e", "/b") } {
+        let s = mailbox()
+        for n in 0..MOST_WAITING { assert agent(mut s, "insert_block", "log.md", "\"text\":\"Line $n\"").contains("waits") }
+        assert agent(mut s, "insert_block", "log.md", "\"text\":\"One more\"").contains("Too many")
+        assert agent(mut s, "insert_block", "../secret.md", "\"text\":\"x\"").contains("no note")
+        assert swap_words(mut s, "log.md", "day", "night").contains("more than once")
+        assert agent(mut s, "replace_selection", "log.md", "\"text\":\"x\"").contains("selected nothing")
+        assert s.answer_agent("insert_block", "{\"path\":\"log.md\",\"version\":\"1\",\"text\":\"x\"}") is .Err(t) && t.code == bridge.CHANGED && t.data.contains("little rain")
+        s.may_edit = false
+        assert agent(mut s, "insert_block", "log.md", "\"text\":\"x\"").contains("reading only")
+        for n in 0..MOST_DECIDED + 5 { let _ = s.inbox.add(AgentChange { id: 0, path: "n.md", who: "x", how: "applied", was: "", from: 0, to: 0, text: "$n" }) }
+        assert s.inbox.waiting() == MOST_WAITING && s.inbox.all.len() == MOST_WAITING + MOST_DECIDED
+        assert on_disk("/e/log.md") == .Some(LOG)
+    } }
+}
+
+test "a change finds its place again, or none" {
+    let e = index.Edit { from: 20, to: 25, text: "new" }
+    let was = "aaaa bbbb cccc dddd eeeee ffff gggg hhhh"
+    assert fit_change(was, was, e) == .Some(e.clone())
+    assert fit_change(was, "x $was x", e) is .Some(f) && f.from == 22 && f.to == 27
+    assert fit_change(was, was.replace("eeeee", "other"), e) is .None && fit_change(was, "$was, $was", index.Edit { from: 20, to: 25, text: "" }) is .Some(_)
+    // Changed on both sides, only its own line is left. As a part of another line it does not count.
+    let log = LOG.replace("First", "The first").replace("Third", "The third")
+    let end = index.Edit { from: LOG.find("\n\nThird") ?? 0, to: LOG.find("\n\nThird") ?? 0, text: "\n\nNew." }
+    assert fit_change(LOG, log, end) is .Some(f) && index.apply(log, [f]) == log.replace("at all.", "at all.\n\nNew.")
+    assert fit_change(LOG, log.replace("at all.", "at all. None."), end) is .None
+    assert fit_change(LOG, log.replace("at all.", "at all.\n\nNew."), end) is .None
+    // It is there already.
+    let add = index.Edit { from: 20, to: 20, text: "more " }
+    assert fit_change(was, index.apply(was, [add.clone()]), add) is .None
+    assert fit_change("", "", index.Edit { from: 0, to: 0, text: "x" }) is .Some(_) && fit_change("", "x", index.Edit { from: 0, to: 0, text: "x" }) is .None
+}

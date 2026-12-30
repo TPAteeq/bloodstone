@@ -64,6 +64,8 @@ pub enum FileJob {
     /// Goes on with a change in many notes.
     Sweep
     Vault { job: VaultJob }
+    /// Accepts or rejects changes by agents.
+    Inbox { ids: Vec<u64>, yes: bool }
     /// Writes a new base for a folder.
     NewBase { folder: str }
     /// Moves the chosen text of the note at `path` to the new note `to`.
@@ -350,6 +352,7 @@ pub fn State.run_jobs(mut s: State) -> bool needs { save.Notes, vault.Files, std
             .Diary { week, day } => { if s.open_diary(week, day) { changed = true } }
             .Sweep => { if s.run_work() { changed = true } }
             .Vault { job } => { if s.run_vault_job(job) { changed = true } }
+            .Inbox { ids, yes } => { if s.decide_changes(ids, yes) { changed = true } }
             .NewBase { folder } => { if s.make_base(folder) { changed = true } }
             .Extract { path, to, embed } => { if s.extract(path, to, embed) { changed = true } }
             .Fill { path, right, what } => {
@@ -453,6 +456,7 @@ fn State.moved(mut s: State, from: str, to: str) {
     s.more.renamed(from, to)
     if s.draft_at(from) is .Some(i) { s.drafts[i].path = to.clone() }
     s.sweep.moved(from, to)
+    s.inbox.moved(from, to)
     for w in mut s.ops { if w.path == from { w.path = to.clone() } }
     for e in mut s.bases.edits { if e.path == from { e.path = to.clone() } }
     s.touched = true

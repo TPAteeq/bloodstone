@@ -58,8 +58,9 @@ pub fn State.answer_agent(mut s: State, method: str, params: str) -> Result<str,
             s.open(path, arg(params, "heading") ?? "", false)
             .Ok("{\"opened\":${std.json.encode(path)}}")
         }
-        "replace_selection" => s.agent_replaces(params)
-        "insert_block" => s.agent_inserts(params)
+        "replace_selection" => s.agent_changes(params, false)
+        "insert_block" => s.agent_changes(params, true)
+        "list_changes" => .Ok(s.inbox.tell())
         "get_look" => .Ok(s.tell_look())
         "change_look" => s.agent_looks(arg(params, "who") ?? "An agent", raw_arg(params, "changes") ?? "")
         _ => .Err(bridge.Trouble { code: bridge.NO_METHOD, message: "Bloodstone cannot do $method." })
@@ -99,20 +100,15 @@ priv fn State.context(s: State) -> str needs { vault.Files } {
     out
 }
 
-/// The draft an agent wants to change, when it may, and knows its text.
-priv fn State.draft_for_agent(s: State, params: str) -> Result<u64, bridge.Trouble> {
-    if !s.may_edit { return .Err(bridge.Trouble { code: bridge.REFUSED, message: "Bloodstone was opened for reading only, so notes cannot be changed." }) }
-    let i = s.open_draft() ?? return .Err(bridge.Trouble { code: bridge.REFUSED, message: "No note is open." })
-    if s.drafts[i].path != s.path() { return .Err(bridge.Trouble { code: bridge.REFUSED, message: "Another note is being opened. Ask again." }) }
-    if !(sheet_of(s.drafts[i].path) is .Note) { return .Err(bridge.Trouble { code: bridge.REFUSED, message: "A canvas is open, and only notes can be changed this way." }) }
-    if s.drafts[i].needs_care() { return .Err(bridge.Trouble { code: bridge.REFUSED, message: "This note waits for a decision of the user, because it was changed in two places or cannot be saved." }) }
-    let text = s.drafts[i].text()
+/// Why an agent may not change this draft now, or nothing. It must know the text it changes.
+priv fn trouble_with(d: Draft, params: str) -> Option<bridge.Trouble> {
+    if !(sheet_of(d.path) is .Note) { return .Some(bridge.Trouble { code: bridge.REFUSED, message: "This is a canvas or a drawing, and only notes can be changed this way." }) }
+    if d.needs_care() { return .Some(bridge.Trouble { code: bridge.REFUSED, message: "This note waits for a decision of the user, because it was changed in two places or cannot be saved." }) }
+    let text = d.text()
     let version = arg(params, "version") ?? ""
-    if version != version_of(text) {
-        let now = "{\"path\":${std.json.encode(s.drafts[i].path)},\"version\":\"${version_of(text)}\",\"text\":${std.json.encode(text.clone())}}"
-        return .Err(bridge.Trouble { code: bridge.CHANGED, message: "Nothing was written, because this is not the version of the open note. This is the note now:", data: now })
-    }
-    .Ok(i)
+    if version == version_of(text) { return .None }
+    let now = "{\"path\":${std.json.encode(d.path)},\"version\":\"${version_of(text)}\",\"text\":${std.json.encode(text.clone())}}"
+    .Some(bridge.Trouble { code: bridge.CHANGED, message: "Nothing was written, because this is not the version of the note. This is the note now:", data: now })
 }
 
 /// The only place of `part` in the note.
@@ -122,45 +118,80 @@ priv fn only_place(text: view str, part: str) -> Result<u64, bridge.Trouble> {
     .Ok(at)
 }
 
-priv fn State.agent_replaces(mut s: State, params: str) -> Result<str, bridge.Trouble> needs { vault.Files, Ruler } {
-    let i = match s.draft_for_agent(params) { .Ok(i) => i, .Err(t) => return .Err(t) }
-    let text = arg(params, "text") ?? return refused("replace_selection needs a text.")
-    if arg(params, "old_text") is .Some(old) {
-        let from = match only_place(s.drafts[i].text(), old) { .Ok(at) => at, .Err(t) => return .Err(t) }
-        return s.agent_writes(i, from, from + old.len(), text)
+/// Changes the note the user is looking at, or puts the change of another one on the list, where it waits for the user.
+priv fn State.agent_changes(mut s: State, params: str, adds: bool) -> Result<str, bridge.Trouble> needs { vault.Files, Ruler } {
+    if !s.may_edit { return refused("Bloodstone was opened for reading only, so notes cannot be changed.") }
+    let path = arg(params, "path") ?? ""
+    if !path.is_empty() && path != s.path() {
+        if path != s.other_path() { return s.agent_proposes(path, params, adds) }
+        s.flip()
+        let said = s.agent_changes(params, adds)
+        s.flip()
+        return said
     }
-    if !s.pane.editing || !s.drafts[i].has_selection() { return refused("The user selected nothing. Give old_text, or use insert_block.") }
-    s.agent_writes(i, s.drafts[i].low(), s.drafts[i].high(), text)
+    let i = s.open_draft() ?? return refused("No note is open.")
+    if s.drafts[i].path != s.path() { return refused("Another note is being opened. Ask again.") }
+    if trouble_with(s.drafts[i], params) is .Some(t) { return .Err(t) }
+    let (from, to, text) = match planned(s.drafts[i], params, adds, s.pane.editing) { .Ok(p) => p, .Err(t) => return .Err(t) }
+    s.agent_writes(i, from, to, text, arg(params, "who") ?? "An agent")
 }
 
-priv fn State.agent_inserts(mut s: State, params: str) -> Result<str, bridge.Trouble> needs { vault.Files, Ruler } {
-    let i = match s.draft_for_agent(params) { .Ok(i) => i, .Err(t) => return .Err(t) }
-    let block = arg(params, "text") ?? return refused("insert_block needs a text.")
-    if block.trim().is_empty() { return refused("The new block is empty.") }
-    let at = s.drafts[i].doc.len()
-    if arg(params, "after_text") is .Some(near) {
-        at = match only_place(s.drafts[i].text(), near) { .Ok(from) => from, .Err(t) => return .Err(t) }
-        if s.drafts[i].note.piece_at(at) is .Ok(p) { at = s.drafts[i].note.pieces[p].end }
-    } else if s.pane.editing { at = s.drafts[i].raw_range().1 }
-    let (from, whole) = s.drafts[i].block_at(at, block.replace("\r\n", "\n"))
-    s.agent_writes(i, from, from, whole)
+/// What `from..to` of the note becomes. `writing` is true while the user's cursor is in it.
+priv fn planned(d: Draft, params: str, adds: bool, writing: bool) -> Result<(u64, u64, str), bridge.Trouble> {
+    let (from, to) = (0u64, 0u64)
+    let text = arg(params, "text") ?? return .Err(bridge.Trouble { code: bridge.REFUSED, message: "This needs a text." })
+    if adds {
+        if text.trim().is_empty() { return .Err(bridge.Trouble { code: bridge.REFUSED, message: "The new block is empty." }) }
+        let at = d.doc.len()
+        if arg(params, "after_text") is .Some(near) {
+            at = match only_place(d.text(), near) { .Ok(from) => from, .Err(t) => return .Err(t) }
+            if d.note.piece_at(at) is .Ok(p) { at = d.note.pieces[p].end }
+        } else if writing { at = d.raw_range().1 }
+        let (place, whole) = d.block_at(at, text.replace("\r\n", "\n"))
+        from = place
+        to = place
+        text = whole
+    } else if arg(params, "old_text") is .Some(old) {
+        from = match only_place(d.text(), old) { .Ok(at) => at, .Err(t) => return .Err(t) }
+        to = from + old.len()
+    } else {
+        if !writing || !d.has_selection() { return .Err(bridge.Trouble { code: bridge.REFUSED, message: "The user selected nothing in this note. Give old_text, or use insert_block." }) }
+        from = d.low()
+        to = d.high()
+    }
+    let plain = text.replace("\r\n", "\n").replace("\r", "\n").replace("\u{0}", "")
+    let end = d.line_break()
+    if end != "\n" { plain = plain.replace("\n", end) }
+    if d.text()[from..to] == plain { return .Err(bridge.Trouble { code: bridge.REFUSED, message: "The note already says this." }) }
+    .Ok((from, to, plain))
+}
+
+/// Puts a change of a note that is not on screen on the list. The note itself stays as it is.
+priv fn State.agent_proposes(mut s: State, path: str, params: str, adds: bool) -> Result<str, bridge.Trouble> needs { vault.Files } {
+    let was = s.text_at(path) ?? return refused("There is no note $path in this vault.")
+    if s.draft_at(path) is .Some(i) && s.drafts[i].needs_care() { return refused("This note waits for a decision of the user, because it was changed in two places or cannot be saved.") }
+    let d = Draft.new(path, was)
+    if trouble_with(d, params) is .Some(t) { return .Err(t) }
+    let (from, to, text) = match planned(d, params, adds, false) { .Ok(p) => p, .Err(t) => return .Err(t) }
+    match s.inbox.add(AgentChange { id: 0, path: path.clone(), who: arg(params, "who") ?? "An agent", how: "waits", was, from, to, text }) {
+        .Ok(id) => .Ok("{\"change\":$id,\"state\":\"waits\",\"told\":\"Nothing is written yet: this note is not on the user's screen, so the change waits until the user accepts or rejects it. list_changes tells what became of it.\"}")
+        .Err(why) => refused(why)
+    }
 }
 
 /// Makes one change, as a step of its own for undo, and shows it.
-priv fn State.agent_writes(mut s: State, i: u64, from: u64, to: u64, text: str) -> Result<str, bridge.Trouble> needs { vault.Files, Ruler } {
-    let plain = text.replace("\r\n", "\n").replace("\r", "\n").replace("\u{0}", "")
-    let end = s.drafts[i].line_break()
-    if end != "\n" { plain = plain.replace("\n", end) }
-    if s.drafts[i].text()[from..to] == plain { return refused("The note already says this.") }
-    s.drafts[i].agent_swap(from, to, plain)
+priv fn State.agent_writes(mut s: State, i: u64, from: u64, to: u64, text: str, who: str) -> Result<str, bridge.Trouble> needs { vault.Files, Ruler } {
+    let was = s.drafts[i].doc.to_str()
+    s.drafts[i].agent_swap(from, to, text)
     s.renamed = .None
     s.drafts[i].touch(s.now)
     s.touched = true
     s.names.on = false
     s.lay_draft(i)
     s.show_change(from)
+    let id = match s.inbox.add(AgentChange { id: 0, path: s.drafts[i].path.clone(), who: who.clone(), how: "applied", was, from, to, text: text.clone() }) { .Ok(n) => n, .Err(_) => 0 }
     let now = s.drafts[i].doc.to_str()
-    .Ok("{\"version\":\"${version_of(now)}\",\"line\":${line_of(now, from)}}")
+    .Ok("{\"change\":$id,\"state\":\"applied\",\"version\":\"${version_of(now)}\",\"line\":${line_of(now, from)}}")
 }
 
 /// Goes to the block at byte `at`, unless it is on screen or the user is writing.

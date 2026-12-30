@@ -1,0 +1,136 @@
+/// The panel with the changes by agents: the list, and the chosen one before and after. It looks like the panel of versions.
+namespace bloodsidian
+
+priv fn State.inbox_list_high(s: State) -> f32 { if s.past_is_stacked() { std.num.min(PAST_ROW * 4.0, (s.past_high() * 0.4).floor()) } else { s.past_high() } }
+
+/// How many rows of the list are on show.
+fn State.inbox_rows(s: State) -> u64 { std.num.max((s.inbox_list_high() / PAST_ROW).to_u64(), 1) }
+
+/// The room for the text itself.
+fn State.inbox_view(s: State) -> f32 { std.num.max(s.past_high() - s.past_say() - (if s.past_is_stacked() { s.inbox_list_high() } else { 0.0 }), 40.0) }
+
+/// The change that is on show.
+priv fn Inbox.shown(b: Inbox) -> Option<AgentChange> { if b.seen == 0 || b.seen != b.chosen { .None } else { b.all.get_cloned(b.place_of(b.seen)?) } }
+
+fn draw_inbox_keys(b: Inbox, mut v: ui.View<Msg>) {
+    let plain = ui.Mods {}
+    v.key(.Escape, plain, inbox(.Close))
+    v.key(.Up, plain, inbox(.Step { down: false }))
+    v.key(.Down, plain, inbox(.Step { down: true }))
+    v.key(.PageDown, plain, inbox(.Scroll { dy: 400.0 }))
+    v.key(.Space, plain, inbox(.Scroll { dy: 400.0 }))
+    v.key(.PageUp, plain, inbox(.Scroll { dy: -400.0 }))
+    let c = b.shown() ?? return
+    if !b.trouble.is_empty() && !c.waits() { return }
+    if !c.is_in() && b.trouble.is_empty() { v.key(.Enter, plain, inbox(.Decide { id: c.id, yes: true })) }
+    if c.waits() || c.is_in() { v.key(.Delete, plain, inbox(.Decide { id: c.id, yes: false })) }
+}
+
+/// The quiet number beside the tabs, while something waits.
+const INBOX_WIDE: f32 = 84.0
+fn State.shows_inbox(s: State) -> bool { s.inbox.waiting() > 0 }
+fn draw_inbox_button(s: State, mut v: ui.View<Msg>) { draw_tool("inbox", "${s.inbox.waiting()} to review", INBOX_WIDE, false, s.look, mut v, inbox(.Open)) }
+
+fn draw_inbox(s: State, b: Inbox, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    let sp = look.space
+    let (w, inner) = (s.past_wide(), s.past_inner())
+    let veil = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(c.ground, 0.62)), opacity: s.risen(), transition: .Curve(gentle(look)), animate: true })
+    v.col("inbox", ui.Box { h: .Fill, pad: ui.Insets { left: ((s.width - w) / 2.0).floor(), top: s.past_top() }, style: veil }) { mut v =>
+        draw_keys(s, mut v)
+        let box = v.style(ui.Style {
+            pad: ui.Insets.all(sp.quick_pad), radius: sp.quick_corner, bg: .Some(rgb(c.panel)), border_w: sp.rule, border: .Some(rgb(c.strong_rule))
+            enter_dy: -sp.quick_drop, transition: .Curve(gentle(look)), animate: true
+        })
+        v.col("box", ui.Box { w: .Fixed(w), style: box }) { mut v =>
+            let line = s.past_head()
+            v.stack("head", ui.Box { h: .Fixed(line) }) { mut v =>
+                let _ = v.paint_text("Changes by agents", mark_at(12.0, inner - 200.0, look.text.hit, rgb(c.text), .Bold))
+                if b.waiting() > 1 && s.may_edit {
+                    let last: u64 = 0
+                    for x in b.all { if x.waits() { last = std.num.max(last, x.id) } }
+                    draw_quiet_on("none", "Reject all", ui.Rect { x: inner - 184.0, y: 4.0, w: 86.0, h: line - 8.0 }, false, look, mut v, inbox(.DecideAll { last, yes: false }))
+                    draw_quiet_on("all", "Accept all", ui.Rect { x: inner - 92.0, y: 4.0, w: 88.0, h: line - 8.0 }, false, look, mut v, inbox(.DecideAll { last, yes: true }))
+                }
+            }
+            if s.past_is_stacked() {
+                draw_inbox_list(s, b, inner, mut v)
+                draw_inbox_text(s, b, mut v)
+            } else {
+                v.row("both", ui.Box { h: .Fixed(s.past_high()), gap: 10.0 }) { mut v =>
+                    draw_inbox_list(s, b, PAST_LIST, mut v)
+                    v.col("side", ui.Box { w: .Fixed(s.past_diff_wide()), h: .Fill }) { mut v => draw_inbox_text(s, b, mut v) }
+                }
+            }
+            v.stack("foot", ui.Box { h: .Fixed(look.text.hit.line) }) { mut v => draw_inbox_foot(s, b, inner, mut v) }
+        }
+        v.on_input() { move e => match e.kind { .Down { .. } | .Wheel { .. } => .Take, _ => .Pass } }
+    }
+    v.on_input() { move e => match e.kind { .Down { .. } => .Send(inbox(.Close)), .Wheel { .. } => .Take, _ => .Pass } }
+}
+
+/// What can be done with the change on show, and what was done last.
+priv fn draw_inbox_foot(s: State, b: Inbox, inner: f32, mut v: ui.View<Msg>) {
+    let look = s.look
+    let h = look.text.hit.line - 8.0
+    let fits = b.trouble.is_empty()
+    let shown: Option<AgentChange> = if s.may_edit { b.shown() } else { .None }
+    let hint = if !b.said.is_empty() { b.said.clone() } else if shown is .Some(c) {
+        if !fits { b.trouble.clone() } else if c.waits() { "Enter accepts, Delete rejects." } else if c.is_in() { "Delete undoes it. What you typed since stays." } else { "" }
+    } else { "" }
+    let bad = b.said.is_empty() && !fits
+    let room = inner - 24.0 - if shown is .Some(_) { 206.0 } else { 0.0 }
+    // What is painted after a button would not show.
+    let _ = v.paint_text(s.kind.kit.cut(hint, look.text.small.size, .Body, room), mark_at(12.0, room + 8.0, theme.TextSize { size: look.text.small.size, line: look.text.hit.line }, rgb(if bad { look.color.removed } else { look.color.muted }), .Body))
+    let c = shown ?? return
+    let (one, two) = (ui.Rect { x: inner - 118.0, y: 4.0, w: 114.0, h }, ui.Rect { x: inner - 204.0, y: 4.0, w: 80.0, h })
+    if c.is_in() {
+        if fits { draw_quiet_on("undo", "Undo this", one, true, look, mut v, inbox(.Decide { id: c.id, yes: false })) }
+        return
+    }
+    if fits { draw_quiet_on("yes", if c.waits() { "Accept" } else { "Accept after all" }, one, true, look, mut v, inbox(.Decide { id: c.id, yes: true })) }
+    if c.waits() { draw_quiet_on("no", "Reject", if fits { two } else { one }, false, look, mut v, inbox(.Decide { id: c.id, yes: false })) }
+}
+
+priv fn draw_inbox_list(s: State, b: Inbox, w: f32, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    let clip = v.style(ui.Style { clip_children: true })
+    v.col("list", ui.Box { w: .Fixed(w), h: .Fixed(s.inbox_list_high()), style: clip }) { mut v =>
+        let rows = b.rows()
+        if rows.is_empty() { v.stack("none", ui.Box { h: .Fixed(PAST_ROW) }) { mut v => let _ = v.paint_text("Nothing yet.", mark_at(12.0, w - 16.0, theme.TextSize { size: look.text.found.size, line: PAST_ROW }, rgb(c.muted), .Body)) } }
+        for i in b.first..std.num.min(b.first + s.inbox_rows(), rows.len()) {
+            let x = b.all[rows[i]]
+            let style = v.style(ui.Style { radius: look.space.row_corner, bg: if x.id == b.chosen { .Some(rgb(c.chosen)) } else { .None }, hover_bg: .Some(rgb(c.chosen)), transition: .Curve(gentle(look)), animate: true })
+            v.stack("r${x.id}", ui.Box { h: .Fixed(PAST_ROW), style }) { mut v =>
+                v.on_click(inbox(.Pick { id: x.id }))
+                let (size, low) = (look.text.found.size, look.text.small.size)
+                let how = if x.waits() { "Waits" } else if x.is_in() { "In the note" } else if x.how == "rejected" { "Rejected" } else { "Undone" }
+                let wide = s.kind.kit.width(how, low, .Body) + 12.0
+                let _ = v.paint_text(s.kind.kit.cut(file_title(x.path), size, .Body, w - 24.0 - wide), ui.PaintText { at: ui.Rect { x: 12.0, y: 4.0, w: w - 16.0 - wide, h: size * 1.5 }, color: rgb(if x.waits() || x.is_in() { c.text } else { c.muted }), font: font(.Body, size) })
+                let _ = v.paint_text(how, ui.PaintText { at: ui.Rect { x: w - wide, y: 6.0, w: wide, h: low * 1.5 }, color: rgb(if x.waits() { c.link } else { c.muted }), font: font(.Body, low) })
+                let more = if x.at == 0 { x.words() } else { "${past_time(x.at, s.days.today)}  ·  ${x.words()}" }
+                let _ = v.paint_text(s.kind.kit.cut(more, low, .Body, w - 24.0), ui.PaintText { at: ui.Rect { x: 12.0, y: 24.0, w: w - 16.0, h: low * 1.5 }, color: rgb(c.muted), font: font(.Body, low) })
+            }
+        }
+    }
+    v.on_input() { move e => match e.kind { .Wheel { dy, .. } => .Send(inbox(.Wheel { down: dy > 0.0 })), _ => .Pass } }
+}
+
+/// The change before and after: what goes is red, what comes is green.
+priv fn draw_inbox_text(s: State, b: Inbox, mut v: ui.View<Msg>) {
+    let look = s.look
+    let (w, h) = (s.past_diff_wide(), s.inbox_view())
+    let shown = b.shown()
+    v.stack("say", ui.Box { w: .Fixed(w), h: .Fixed(s.past_say()) }) { mut v =>
+        if shown is .Some(c) {
+            let does = if c.is_in() { "changed" } else if c.waits() { "wants to change" } else { "wanted to change" }
+            let said = "${c.who} $does ${file_title(c.path)}: ${past_words((b.got.added, b.got.removed))}"
+            let _ = v.paint_text(s.kind.kit.cut(said, look.text.small.size, .Bold, w - 24.0), mark_at(12.0, w - 16.0, theme.TextSize { size: look.text.small.size, line: s.past_say() }, rgb(look.color.text), .Bold))
+        }
+    }
+    let empty = if b.all.is_empty() { "When a coding agent changes the note you are looking at, the change is there at once and is listed here. A change of any other note waits here until you accept it." } else if shown is .None { "" } else if b.got.change is .None { "This note is too long to be compared here. The change can still be accepted or rejected." } else { "" }
+    draw_compared(s, b.panel, empty, b.top, w, h, mut v, { at => inbox(.Unfold { at }) })
+    v.on_input() { move e => match e.kind { .Wheel { dy, .. } => .Send(inbox(.Scroll { dy })), _ => .Pass } }
+}

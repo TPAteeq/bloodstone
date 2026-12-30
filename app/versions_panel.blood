@@ -1,23 +1,23 @@
 /// The panel with a note's versions: the list, and what changed since the chosen one.
 namespace bloodsidian
 
-priv fn State.past_wide(s: State) -> f32 { std.num.min(1080.0, s.width * 0.94) }
-priv fn State.past_inner(s: State) -> f32 { s.past_wide() - 2.0 * s.look.space.quick_pad }
-priv fn State.past_top(s: State) -> f32 { (s.height * 0.06).floor() }
+fn State.past_wide(s: State) -> f32 { std.num.min(1080.0, s.width * 0.94) }
+fn State.past_inner(s: State) -> f32 { s.past_wide() - 2.0 * s.look.space.quick_pad }
+fn State.past_top(s: State) -> f32 { (s.height * 0.06).floor() }
 
 /// Below this width the list stands above the text and not beside it.
-priv fn State.past_is_stacked(s: State) -> bool { s.past_inner() < 620.0 }
+fn State.past_is_stacked(s: State) -> bool { s.past_inner() < 620.0 }
 
 const PAST_LIST: f32 = 236.0
 
 /// How high the list and the text are together, between the head and the foot.
-priv fn State.past_high(s: State) -> f32 { std.num.max(s.height - 2.0 * s.past_top() - 2.0 * s.look.space.quick_pad - s.past_head() - s.look.text.hit.line - 2.0, 120.0).floor() }
-priv fn State.past_head(s: State) -> f32 { s.look.text.hit.line }
+fn State.past_high(s: State) -> f32 { std.num.max(s.height - 2.0 * s.past_top() - 2.0 * s.look.space.quick_pad - s.past_head() - s.look.text.hit.line - 2.0, 120.0).floor() }
+fn State.past_head(s: State) -> f32 { s.look.text.hit.line }
 
 fn State.past_list_high(s: State) -> f32 { if s.past_is_stacked() && s.more.past.part is .One { std.num.min(PAST_ROW * 4.0, (s.past_high() * 0.4).floor()) } else { s.past_high() } }
 
 /// The line above the text, which says what is compared.
-priv fn State.past_say(s: State) -> f32 { s.look.text.hit.line }
+fn State.past_say(s: State) -> f32 { s.look.text.hit.line }
 
 /// The room for the text itself.
 fn State.past_view(s: State) -> f32 { std.num.max(s.past_high() - s.past_say() - (if s.past_is_stacked() { s.past_list_high() } else { 0.0 }), 40.0) }
@@ -35,7 +35,7 @@ fn draw_past_keys(p: Past, mut v: ui.View<Msg>) {
     v.key(.PageUp, plain, .More { act: .Past { act: .Scroll { dy: -400.0 } } })
 }
 
-priv fn past_words(n: (u64, u64)) -> str {
+fn past_words(n: (u64, u64)) -> str {
     let (added, removed) = n
     if added == 0 && removed == 0 { return "no word changed" }
     if removed == 0 { return "${count_of(added, "word")} added" }
@@ -165,31 +165,36 @@ priv fn draw_past_text(s: State, p: Past, mut v: ui.View<Msg>) {
             let _ = v.paint_text(s.kind.kit.cut(said, look.text.small.size, .Bold, w - 24.0), mark_at(12.0, w - 16.0, theme.TextSize { size: look.text.small.size, line: s.past_say() }, rgb(c.text), .Bold))
         }
     }
-    let ground = v.style(ui.Style { bg: .Some(rgb(c.code_ground)), radius: look.space.corner, clip_children: true })
+    draw_compared(s, p.panel, s.past_empty(p), p.top, w, h, mut v, { at => .More { act: .Past { act: .Unfold { at } } } })
+    v.on_input() { move e => match e.kind { .Wheel { dy, .. } => .Send(.More { act: .Past { act: .Scroll { dy } } }), _ => .Pass } }
+}
+
+/// Two texts compared, scrolled by `top`. `empty` stands there instead when it is not empty.
+fn draw_compared(s: State, panel: Option<DiffPanel>, empty: str, top: f32, w: f32, h: f32, mut v: ui.View<Msg>, unfold: u64 -> Msg) {
+    let c = s.look.color
+    let ground = v.style(ui.Style { bg: .Some(rgb(c.code_ground)), radius: s.look.space.corner, clip_children: true })
     v.stack("text", ui.Box { w: .Fixed(w), h: .Fixed(h), style: ground }) { mut v =>
-        let empty = s.past_empty(p)
         if !empty.is_empty() {
-            let _ = v.paint_text(empty, ui.PaintText { at: ui.Rect { x: 14.0, y: 12.0, w: w - 28.0, h: 80.0 }, color: rgb(c.muted), font: font(.Body, look.text.found.size) })
+            let _ = v.paint_text(empty, ui.PaintText { at: ui.Rect { x: 14.0, y: 12.0, w: w - 28.0, h: 80.0 }, color: rgb(c.muted), font: font(.Body, s.look.text.found.size) })
             return
         }
-        let .Some(d) = p.panel else { return }
+        let .Some(d) = panel else { return }
         let page = d.pages.get_view(0) ?? return
         let at = ui.Rect { x: 0.0, y: 0.0, w, h }
-        for it in page.items { if !draw_item(d, it, .None, 1.0, it.y - p.top, at, s, (0.0, h), mut v) { break } }
+        for it in page.items { if !draw_item(d, it, .None, 1.0, it.y - top, at, s, (0.0, h), mut v) { break } }
         for i in 0..page.items.len() {
             let it = page.items.get_view(i) ?? break
-            let y = it.y - p.top
+            let y = it.y - top
             if it.fold is .Some(n) && y + it.h > 0.0 && y < h {
                 // A node cannot begin above the box it is in.
                 let low = std.num.max(y, 0.0)
                 let spot = ui.Rect { x: 0.0, y: low, w, h: y + it.h - low }
-                v.stack("f$n", around(spot)) { mut v => v.stack("on", within(spot, ui.StyleId.none())) { mut v => v.on_click(.More { act: .Past { act: .Unfold { at: n } } }) } }
+                v.stack("f$n", around(spot)) { mut v => v.stack("on", within(spot, ui.StyleId.none())) { mut v => v.on_click(unfold(n)) } }
             }
         }
         if d.h > h {
             let long = std.num.max(h * h / d.h, 24.0)
-            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: w - 5.0, y: (h - long) * p.top / (d.h - h), w: 3.0, h: long }, fill: rgb(c.strong_rule), radius: 1.5 })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: w - 5.0, y: (h - long) * top / (d.h - h), w: 3.0, h: long }, fill: rgb(c.strong_rule), radius: 1.5 })
         }
     }
-    v.on_input() { move e => match e.kind { .Wheel { dy, .. } => .Send(.More { act: .Past { act: .Scroll { dy } } }), _ => .Pass } }
 }

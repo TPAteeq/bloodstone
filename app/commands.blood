@@ -41,6 +41,7 @@ pub fn State.commands(s: State) -> Vec<Command> {
     if s.pane.sheet() is .Sketch { out.append_move(s.sketch_commands()) }
     if s.may_switch { out.push(command("Open another vault", "", .OtherVault)) }
     if !s.in_page { out.push(command("Git: commit changes", "Ctrl+Shift+G", .Git { act: .Open })) }
+    if !s.in_page { out.push(command("Changes by agents", "Ctrl+Shift+A", inbox(.Open))) }
     out.append_move(s.vault_commands())
     if s.pane.sheet() is .Base { out.push(command("Next view of this base", "Ctrl+Shift+V", .Base { block: .None, act: .NextView })) }
     s.more_commands(mut out)

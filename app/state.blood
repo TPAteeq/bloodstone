@@ -100,6 +100,8 @@ pub enum Msg {
     Vault { act: VaultAct }
     /// Text in pictures, and notes in Spotlight.
     Sight { act: SightAct }
+    /// Changes by agents.
+    Inbox { act: InboxAct }
     Spot { act: SpotAct }
     /// Shows or hides the properties of notes.
     Props
@@ -178,6 +180,7 @@ pub struct State {
     quick: Quick = Quick {}
     find: Find = Find {}
     sweep: Sweep = Sweep {}
+    inbox: Inbox = Inbox {}
     tools: Tools = Tools {}
     /// The picture that fills the window.
     large: Option<draw.Drawing> = .None
@@ -534,6 +537,7 @@ pub fn State.refresh(mut s: State, move all: vault.Listing) needs { vault.Files 
     s.bases.check = true
     s.pics.asked = std.Map.new()
     s.here.stale = true
+    s.inbox.seen = 0
     s.vault = vault.read_settings(s.lib.root)
     s.lib.look = dataview.read_look(vault.read_plugin(s.lib.root, "dataview"))
     s.tree = Tree.new(vault.in_order(s.lib.root, move all.entries, s.tools.order))
@@ -698,7 +702,7 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
     if s.is_for_notes(msg) { return cmds }
     match move msg {
         // A question waits for its answer, and lies over everything else.
-        .QuickOpen | .NewTab | .Commands | .FindOpen | .Look { act: .Open } | .Tasks { act: .Open } | .Git { act: .Open } | .Graph { act: .Open } | .Sweep { act: .Open { .. } } if s.ask.on is .Some(_) => {}
+        .QuickOpen | .NewTab | .Commands | .FindOpen | .Look { act: .Open } | .Tasks { act: .Open } | .Inbox { act: .Open } | .Git { act: .Open } | .Graph { act: .Open } | .Sweep { act: .Open { .. } } if s.ask.on is .Some(_) => {}
         // In a base, the keys that move a note move its rows.
         .ScrollNote { dy } if s.pane.sheet() is .Base => return take(mut s, .Base { block: .None, act: .Scroll { dx: 0.0, dy } }, move cmds)
         .Page { by } if s.pane.sheet() is .Base => return take(mut s, .Base { block: .None, act: .Page { by } }, move cmds)
@@ -943,6 +947,12 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         }
         .Sweep { act } => { if s.act_on_sweep(act) is .Some(id) { cmds.focus(id) } }
         .Vault { act } => { if s.act_on_vault(act) is .Some(id) { cmds.focus(id) } }
+        .Inbox { act } => {
+            let was = s.inbox.on
+            s.act_on_inbox(act)
+            if s.inbox.on && !was { cmds.focus(ui.Id.none()) }
+            if was && !s.inbox.on && s.pane.editing { cmds.focus(s.note_field()) }
+        }
         .Sight { act } => {
             s.act_on_sight(act)
             // The button took the keyboard.
@@ -1076,6 +1086,7 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'F' }, ctrl_shift, .FindOpen)
     v.key(.Char { ch: 'x' }, ctrl_shift, .Tasks { act: .Open })
     v.key(.Char { ch: 'X' }, ctrl_shift, .Tasks { act: .Open })
+    if !s.in_page { for ch in [0x61u32, 0x41] { v.key(.Char { ch }, ctrl_shift, inbox(.Open)) } }
     if s.large is .Some(_) {
         v.key(.Escape, plain, .Shrink)
         return
@@ -1120,6 +1131,7 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
         return
     }
     if s.more.past.on { return draw_past_keys(s.more.past, mut v) }
+    if s.inbox.on { return draw_inbox_keys(s.inbox, mut v) }
     if s.git.on {
         v.key(.Escape, plain, .Git { act: .Close })
         v.key(.Up, plain, .Git { act: .Step { down: false } })
@@ -1350,6 +1362,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         if s.bases.columns.on { draw_columns(s, s.bases.columns, mut v) }
         if s.git.on { draw_git(s, s.git, mut v) }
         if s.more.past.on { draw_past(s, s.more.past, mut v) }
+        if s.inbox.on { draw_inbox(s, s.inbox, mut v) }
         draw_folders(s, mut v)
         if s.ask.on is .Some(q) { draw_ask(s, q, mut v) }
         if s.large is .Some(d) { draw_large(s, d, mut v) }

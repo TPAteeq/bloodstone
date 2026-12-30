@@ -71,8 +71,9 @@ pub fn draw_tabs(s: State, p: Pane, right: bool, mut v: ui.View<Msg>) {
     }
     // Of two sides, the right one has the button for the panel beside the note.
     let shows_button = s.shows("sections") && (right || s.other is .None)
+    let shows_inbox = s.shows_inbox() && (right || s.other is .None)
     let under = if right { 0.0 } else { s.under_buttons() }
-    let room = s.pane_box(right).1 - under - 2.0 * sp.tab_gap - (if right { 0.0 } else { sp.side_button }) - (if shows_button && p.sheet() is .Note { sp.side_button } else { 0.0 }) - (if p.reader.steps > 0 && s.shows("step-by-step") { STEPS_WIDE } else { 0.0 }) - (if p.board.on { BOARD_WIDE } else { 0.0 })
+    let room = s.pane_box(right).1 - under - 2.0 * sp.tab_gap - (if right { 0.0 } else { sp.side_button }) - (if shows_button && p.sheet() is .Note { sp.side_button } else { 0.0 }) - (if p.reader.steps > 0 && s.shows("step-by-step") { STEPS_WIDE } else { 0.0 }) - (if p.board.on { BOARD_WIDE } else { 0.0 }) - (if shows_inbox { INBOX_WIDE } else { 0.0 })
     // Of two sides, only the one with the keyboard shows the accent line.
     let has_keys = s.other is .None || s.right == right
     v.row("tabs", ui.Box { h: .Fixed(sp.tabs), pad: ui.Insets { left: if right { sp.tab_gap } else { sp.tight + under }, top: sp.tight, right: sp.sidebar_pad } }) { mut v =>
@@ -103,6 +104,7 @@ pub fn draw_tabs(s: State, p: Pane, right: bool, mut v: ui.View<Msg>) {
             draw_tool("steps", label, STEPS_WIDE, p.reveal is .Some(_), look, mut v, .Reveal { act: .Toggle })
         }
         if p.board.on { draw_tool("board", if s.on_board(p) { "Markdown" } else { "Board" }, BOARD_WIDE, false, look, mut v, .Board { act: .Toggle }) }
+        if shows_inbox { draw_inbox_button(s, mut v) }
         if shows_button && p.sheet() is .Note { draw_around_button(s, mut v) }
     }
 }

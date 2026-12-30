@@ -51,6 +51,7 @@ fn ready(mut s: State, sh: ui.Window) -> bool needs { ui.WindowHost, vault.Files
         if s.run_queries() { loaded = true }
         s.count_note()
         if s.lay_past() { loaded = true }
+        if s.lay_inbox() { loaded = true }
         if s.run_offers() { loaded = true }
         if s.run_find() { loaded = true }
         if s.run_graph() { loaded = true }
@@ -93,7 +94,7 @@ fn sized(args: Args, saved: state.Saved) -> state.Saved {
 
 /// Brings up a box for a picture.
 priv fn show_box(mut s: State, name: str) needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, vault.Files } {
-    if s.show_base(name) || s.show_sketch(name) || s.show_more(name) || s.show_folders(name) { return }
+    if s.show_base(name) || s.show_sketch(name) || s.show_more(name) || s.show_folders(name) || s.show_inbox(name) { return }
     if name.starts_with("versions") || name == "deleted" { return s.show_past(name) }
     match name {
         "replace" | "tag" | "tagnames" | "key" => {
@@ -566,7 +567,12 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
             w.invalidate()
         }
         while calls.try_recv() is .Ok(c) {
-            let _ = replies.send(answer_call(mut s, sh, c))
+            // The list of changes is on disk before the agent hears that one waits.
+            s.inbox.stale = true
+            let _ = s.sync_inbox(name)
+            let said = answer_call(mut s, sh, c)
+            let _ = s.sync_inbox(name)
+            let _ = replies.send(move said)
             w.invalidate()
         }
         // Only without a window, so that it cannot be started on a vault by mistake.
@@ -574,7 +580,9 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
             typist.act(mut s, now)
             w.invalidate()
         }
+        if s.sync_inbox(name) { w.invalidate() }
         if s.run_jobs() { w.invalidate() }
+        if s.sync_inbox(name) { w.invalidate() }
         if s.tend_look(now) { w.invalidate() }
         if s.run_export() { w.invalidate() }
         if ready(mut s, sh) {
@@ -680,6 +688,7 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
         save_rest(mut s, saves, saved_ones)
         let _ = s.run_jobs()
     }
+    let _ = s.sync_inbox(name)
     if args.torture { std.sys.Stdio.eprintln("typed ${typist.typed} words, settled ${typist.settled} conflicts, renamed ${typist.renamed} times, pasted ${typist.pasted} pictures, changed many notes ${typist.swept} times") }
     if args.off_screen > 0 { std.sys.Stdio.eprintln("first frame after ${first / 1000000} ms, $frames frames, $refreshes refreshes, ${s.lib.notes} notes, ${s.pics.items.len()} pictures") }
     if !state.save(name, s.to_save()) { std.sys.Stdio.eprintln("bloodstone: could not save where you stopped reading") }
