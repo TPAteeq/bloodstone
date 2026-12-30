@@ -168,6 +168,7 @@ priv fn Maker.words(mut m: Maker, t: note.Text, art: Art, lines: bool) -> str {
         }
         if s.code { text = "<code>$text</code>" }
         if s.strike { text = "<del>$text</del>" }
+        if s.under { text = "<u>$text</u>" }
         if s.italic { text = "<em>$text</em>" }
         if s.bold { text = "<strong>$text</strong>" }
         if s.mark { text = "<mark>$text</mark>" }
@@ -306,6 +307,8 @@ test "blocks become the tags they are" {
     assert body_of("| a | b |\n|---|--:|\n| 1 | 2 |") == "<div class=\"table\"><table><thead><tr><th>a</th><th class=\"right\">b</th></tr></thead><tbody><tr><td>1</td><td class=\"right\">2</td></tr></tbody></table></div>"
     assert body_of("<script>x</script>") == "<pre class=\"html\">&lt;script&gt;x&lt;/script&gt;</pre>"
 }
+
+test "underlined and marked words stay so" { assert body_of("<u>a</u> <mark>b</mark>") == "<p><u>a</u> <mark>b</mark></p>" }
 
 test "headings in any script can be led to" {
     assert body_of("# Über größe, 私は!\n\n[[#Über größe, 私は!]]").contains("<h1 id=\"über-größe-私は\">")

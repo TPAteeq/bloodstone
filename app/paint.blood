@@ -49,6 +49,7 @@ fn paint_runs(p: rich.Placed, text: note.Text, at: Pen, set: rich.Setting, kind:
         let color = at.ink
         let strike = false
         let under = false
+        let drawn = false
         if r.mark is .Some(m) && text.marks.get_view(m.to_u64()) is .Some(mark) {
             color = tone_ink(mark.tone, at.ink, look)
             match mark.link {
@@ -61,6 +62,7 @@ fn paint_runs(p: rich.Placed, text: note.Text, at: Pen, set: rich.Setting, kind:
             }
             if mark.style.mark { color = look.color.on_blue }
             strike = mark.style.strike
+            drawn = mark.style.under && !under
         }
         if r.face is .Math && r.mark is .Some(m) {
             let one: Option<draw.Formula> = formulas.get_cloned(m.to_u64()) ?? .None
@@ -75,6 +77,7 @@ fn paint_runs(p: rich.Placed, text: note.Text, at: Pen, set: rich.Setting, kind:
         let box = ui.Rect { x: at.x + r.x, y: line_y + drop + (p.line - tall) / 2.0, w: r.w + 2.0, h: tall }
         let _ = v.paint_text(text.plain[r.start.to_u64()..r.end.to_u64()].clone(), ui.PaintText { at: box, color: rgb(color), font: font(r.face, r.size) })
         if strike { rule(at.x + r.x, line_y + p.line * 0.55, r.w, color, look, mut v) }
+        if drawn { rule(at.x + r.x, line_y + p.line * 0.5 + r.size * 0.52, r.w, color, look, mut v) }
         if under { faint_rule(at.x + r.x, line_y + p.line * 0.5 + r.size * 0.52, r.w, color, look, mut v) }
     }
 }

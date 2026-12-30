@@ -12,6 +12,7 @@ priv fn said(src: str) -> str {
         if m.style.bold { words = "B($words)" }
         if m.style.italic { words = "I($words)" }
         if m.style.strike { words = "S($words)" }
+        if m.style.under { words = "U($words)" }
         if m.style.mark { words = "M($words)" }
         if m.style.code { words = "C($words)" }
         match m.link { .Note { target } => { words = "<$target|$words>" }, .Web { url } => { words = "<$url|$words>" }, _ => () }
@@ -131,5 +132,26 @@ test "a line break stays unless it is to be a space" {
         t.settle(false)
         u.settle(true)
         assert t.plain == kept && u.plain == joined && !t.marks.any({ m => m.style.hard })
+    }
+}
+
+test "HTML that only says how words look is followed" {
+    assert wrong([
+        ("a <mark>b</mark> c", "a M(b) c"), ("<mark>**b. word**</mark>  ", "M(B(b. word))"), ("<u>==both==</u>", "M(U(both))")
+        ("<MARK style=\"background: #ff0\">x</mark>", "M(x)"), ("<b>a</b> <strong>b</strong> <i>c</i> <em>d</em> <s>e</s> <del>f</del>", "B(a) B(b) I(c) I(d) S(e) S(f)")
+        ("<u>a <u>b</u> c</u> d", "U(a b c) d"), ("<mark>a\n</mark>", "M(a)"), ("**a <u>b** c</u>", "B(a )U(B(b))U( c)")
+        // Without a partner, in code, or of another kind they stay as they are.
+        ("a <u>b", "a <u>b"), ("a</mark> b", "a</mark> b"), ("`<u>x</u>`", "C(<u>x</u>)"), ("<kbd>x</kbd>", "<kbd>x</kbd>"), ("a <ul x", "a <ul x")
+    ]) == []
+}
+
+test "each letter between such tags is found in the file" {
+    for src in ["<u>u</u> mark <mark>mark</mark> k", "<b>b</b><i>i</i>", "a <u>u", "<mark style=\"a\">a</mark>", "x <u>&amp;</u>"] {
+        let b = read(src).blocks[0].clone()
+        let t = b.trace(src, 0)
+        for p in 0..b.text.plain.len() { assert src.byte(t[p]) == b.text.plain.byte(p) }
+        for i in 1..t.len() { assert t[i] > t[i - 1] }
+        let first = b.text.plain.find("u") catch { std.NotFound { .. } => 0 }
+        assert src != "<u>u</u> mark <mark>mark</mark> k" || (t[first] == 3 && t[2] == 9 && t[7] == 20)
     }
 }

@@ -10,6 +10,10 @@ struct Builder {
     strike: u64 = 0
     link: Link = .None
     mark: bool = false
+    under: u64 = 0
+    marked: u64 = 0
+    /// For each of `looks`, how many are open, and how many of its closing signs are still to come.
+    tags: Vec<(u64, u64)> = []
     /// Where addresses stand that were written without brackets. A `==` in one is part of it.
     urls: Vec<(u64, u64)> = []
     /// How many `==` were written that may close a highlight, up to `counted`.
@@ -36,7 +40,8 @@ priv fn Builder.add(mut b: Builder, text: [u8], code: bool) {
 fn Builder.add_as(mut b: Builder, text: [u8], given: Style, move link: Link) {
     if text.len == 0 { return }
     let style = given
-    if b.mark { style.mark = true }
+    if b.mark || b.marked > 0 { style.mark = true }
+    if b.under > 0 { style.under = true }
     let start = b.out.len()
     b.out.push_bytes(text)
     let plain = style == (Style {})
@@ -58,7 +63,7 @@ priv fn Builder.take(mut b: Builder, x: md.Inline, src: view str, held: Vec<Held
         .Code { text } => b.add(as_written(text, held), true)
         .Html { text } => {
             let tag = as_written(text, held)
-            if std.text.lower(tag).starts_with("<br") { b.add_as("\n", Style { hard: true }, .None) } else { b.add(tag, false) }
+            if std.text.lower(tag).starts_with("<br") { b.add_as("\n", Style { hard: true }, .None) } else if !b.take_look(tag, src) { b.add(tag, false) }
         }
         .Autolink { text, kind, .. } => {
             let shown = as_written(text, held)
@@ -99,6 +104,46 @@ priv fn Builder.take(mut b: Builder, x: md.Inline, src: view str, held: Vec<Held
         // As in Obsidian, a new line in the file is a new line on the page, unless the vault's settings say otherwise.
         .Break { kind } => if kind is .Hard { b.add_as("\n", Style { hard: true }, .None) } else { b.out.push_byte('\n') }
     }
+}
+
+/// The HTML that only says how words look. Obsidian shows it, and so do notes that were pasted from the web.
+priv fn looks() -> Vec<str> { ["b", "strong", "i", "em", "s", "del", "u", "mark"] }
+
+/// Which of `looks` the tag is, whether it closes, and its length. `s` starts with it. A tag may have attributes, which are not followed.
+fn look_tag(s: view str) -> Option<(u64, bool, u64)> {
+    if s.len() < 3 || s.byte(0) != '<' { return .None }
+    let shuts = s.byte(1) == '/'
+    let from: u64 = if shuts { 2 } else { 1 }
+    let to = from
+    while to < s.len() && std.text.is_ascii_alnum(s.byte(to)) { to += 1 }
+    if to == from || to - from > 6 || to == s.len() || !(s.byte(to) == '>' || (is_space(s.byte(to)) && !shuts)) { return .None }
+    let name = std.text.lower(s[from..to])
+    let .Some(k) = looks().find_index() { x => x == name } else { return .None }
+    let .Some(end) = next_of(s, ">", to) else { return .None }
+    .Some((k, shuts, end + 1))
+}
+
+/// Takes a tag from `looks`. False when it is none, or has no partner in the paragraph: then it is shown as it is written.
+priv fn Builder.take_look(mut b: Builder, tag: str, src: view str) -> bool {
+    let .Some((k, shuts, _)) = look_tag(tag) else { return false }
+    if b.tags.is_empty() {
+        let all = std.text.lower(src)
+        b.tags = [(0u64, all.count("</$name>")) for name in looks()]
+    }
+    let (open, left) = b.tags[k]
+    if shuts {
+        b.tags[k] = (if open > 0 { open - 1 } else { 0 }, if left > 0 { left - 1 } else { 0 })
+        if open == 0 { return false }
+    } else {
+        if left <= open { return false }
+        b.tags[k] = (open + 1, left)
+    }
+    if k < 2 { b.bold = if shuts { b.bold - 1 } else { b.bold + 1 } }
+    else if k < 4 { b.italic = if shuts { b.italic - 1 } else { b.italic + 1 } }
+    else if k < 6 { b.strike = if shuts { b.strike - 1 } else { b.strike + 1 } }
+    else if k == 6 { b.under = if shuts { b.under - 1 } else { b.under + 1 } }
+    else { b.marked = if shuts { b.marked - 1 } else { b.marked + 1 } }
+    true
 }
 
 /// Where an address ends that was written without brackets: signs of the sentence, and those that close a highlight, are no part of it.
@@ -180,6 +225,15 @@ priv fn read_words(mut inl: md.Inlines, src: [u8], cell: bool, held: Vec<Held>) 
     if cell { inl.parse_cell(src) { x => b.take(x, whole, held) } } else { inl.parse(src) { x => b.take(x, whole, held) } }
     let urls = std.mem.take(mut b.urls)
     let text = b.text()
+    if !b.tags.is_empty() {
+        // A line that has only a closing tag shows nothing.
+        let n = text.plain.trim_end_view().len()
+        if text.plain[n..text.plain.len()].contains("\n") {
+            text.plain = text.plain[0..n].clone()
+            text.marks.retain() { m => m.start < n }
+            for i in 0..text.marks.len() { text.marks[i].end = std.num.min(text.marks[i].end, n) }
+        }
+    }
     if text.plain.contains("==") { find_highlights(text, urls) } else { text }
 }
 

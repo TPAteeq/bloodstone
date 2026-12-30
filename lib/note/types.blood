@@ -4,7 +4,7 @@ namespace note
 /// How a stretch of text looks. `math` is a formula: the text is its TeX source.
 @derive(Copy, Eq, Show)
 pub struct Style {
-    bold: bool = false, italic: bool = false, strike: bool = false, code: bool = false, mark: bool = false, math: bool = false
+    bold: bool = false, italic: bool = false, strike: bool = false, under: bool = false, code: bool = false, mark: bool = false, math: bool = false
     /// The small number that calls a footnote, and the arrow that leads back from it.
     sup: bool = false, back: bool = false
     /// It stands for a piece of code: the answer to a query between words.

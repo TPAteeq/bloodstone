@@ -381,6 +381,7 @@ priv fn trace_text(src: view str, from: u64, to: u64, plain: str, code: bool, ma
                 s = e + 1
                 continue
             }
+            if c == '<' && look_tag(src[s..to]) is .Some((_, _, n)) && !has(plain, p, src[s..s + n]) { s += n; continue }
             if c == '<' && want == '\n' {
                 out.push(s)
                 p += 1

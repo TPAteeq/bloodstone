@@ -70,6 +70,7 @@ test "the cursor never stands in the signs of a list or a quote" {
     assert seen("- one\n    - [ ]| two") == "nowhere, next 16, before 5"
     assert seen("> a\n>| b") == "nowhere, next 6, before 3"
     assert seen("> a **b|** c") == "a **b|** c"
+    assert seen("a <u>b|</u> c") == "a <u>b|</u> c" && seen("a| <u>b</u> c") == "a| b c"
     assert seen("- a\n  mo|re") == "a\nmo|re"
     let src = "- a\n\n- b"
     assert read(src).stop_near(src, 4, false, 3) == 7 && read(src).stop_near(src, 4, true, 7) == 3 && read(src).stop_near(src, 4, false, 4) == 4

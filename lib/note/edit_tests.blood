@@ -1,9 +1,9 @@
 namespace note
 
-const WORDS: [str; 36] = [
+const WORDS: [str; 40] = [
     "word", " ", "\n", "\n\n", "\n\n", "# ", "## Head\n", "- item\n", "- [ ] task\n", "  - deeper\n", "1. one\n", "> quote\n", "> [!note] T\n> in\n", "```\n",
     "```go\ncode\n```\n", "| a | b |\n|---|---|\n| 1 | 2 |\n", "**bold**", "*", "[[note]]", "[a](b)", "`x`", "---\n", "    ", "<div>\n", "</div>\n", "^id",
-    "![[pic.png]]", "\\", "\t", "é", "\r\n", "<!--", "===\n", "==x==", "&copy;", "&"
+    "![[pic.png]]", "\\", "\t", "é", "\r\n", "<!--", "===\n", "==x==", "&copy;", "&", "<u>", "</u>", "<mark a>", "</mark>"
 ]
 
 /// Random numbers that are the same for the same seed.
@@ -20,7 +20,7 @@ fn wide(mut d: Dice) -> str { ["", "", "", "\u{e9}", "\u{8a9e}", "\u{1f600}"][d.
 
 fn random_text(mut d: Dice, max: u64) -> str {
     let s: str = ""
-    for _ in 0..d.below(max + 1) { s.push("${WORDS[d.below(36)]}${wide(mut d)}") }
+    for _ in 0..d.below(max + 1) { s.push("${WORDS[d.below(40)]}${wide(mut d)}") }
     s
 }
 
