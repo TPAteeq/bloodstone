@@ -1,11 +1,12 @@
 namespace vault
 
-test "only pictures and PDFs in the vault may be opened outside" {
+test "only pictures, PDFs, sound and video in the vault may be opened outside" {
     provide { std.sys.MemFs, Files.Disk } {
         std.sys.Fs.make_dir_all("/v/sub")?
-        for f in [("a.pdf", "%PDF-1.7 x"), ("fake.pdf", "#!/bin/sh"), ("run.sh", "%PDF-1.7"), ("a.gif", "GIF89a"), ("a.svg", "<svg>"), ("empty.pdf", ""), ("cut.webp", "RIFF")] { std.sys.write_text("/v/${f.0}", f.1)? }
+        for f in [("a.pdf", "%PDF-1.7 x"), ("fake.pdf", "#!/bin/sh"), ("run.sh", "%PDF-1.7"), ("a.gif", "GIF89a"), ("a.svg", "<svg>"), ("empty.pdf", ""), ("cut.webp", "RIFF"), ("s.mp3", "ID3x"), ("s.MOV", "....ftypqt  "), ("s.wav", "RIFF....WAVEfmt "), ("fake.mp3", "#!/bin/sh"), ("fake.mp4", "#!/bin/sh"), ("page.html", "<html>")] { std.sys.write_text("/v/${f.0}", f.1)? }
         std.sys.write_text("/out.pdf", "%PDF-1.7")?
         assert for_outside("/v", "a.pdf") == .Ok("/v/a.pdf") && for_outside("/v", "a.gif") == .Ok("/v/a.gif")
-        for bad in ["fake.pdf", "run.sh", "a.svg", "empty.pdf", "cut.webp", "../out.pdf", "/out.pdf", "sub/../../out.pdf", "none.pdf", "sub"] { assert for_outside("/v", bad) is .Err(_) }
+        for good in ["s.mp3", "s.MOV", "s.wav"] { assert for_outside("/v", good) == .Ok("/v/$good") }
+        for bad in ["fake.mp3", "fake.mp4", "page.html", "fake.pdf", "run.sh", "a.svg", "empty.pdf", "cut.webp", "../out.pdf", "/out.pdf", "sub/../../out.pdf", "none.pdf", "sub"] { assert for_outside("/v", bad) is .Err(_) }
     }
 }

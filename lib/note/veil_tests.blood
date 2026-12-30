@@ -1,0 +1,100 @@
+/// Private remarks are never on show, and never in what others get to see.
+namespace note
+
+/// All text on show, one block after the other.
+priv fn shown(src: str, strict: bool = false) -> str {
+    let n = read(src, strict)
+    std.text.join([if b.cells.is_empty() { b.text.plain.clone() } else { std.text.join([c.plain.clone() for c in b.cells], ",") } for b in n.blocks if !b.is_veiled()], "/")
+}
+
+test "remarks are hidden as Obsidian hides them" {
+    let all = [
+        ("Visible %%hidden%% text.", "Visible  text."), ("%%\nA hidden block\n%%\nafter", "after"), ("%% a %%", ""), ("a\n%%\nc\n%%\nb", "a/b")
+        ("- a\n  %%\n  c\n  %%\n- b", "a/b"), ("> %%\n> c\n> %%\n> d", "d"), ("- a\n%%\nc\n%%\n- b", "a/b"), ("# T %%c%%", "T"), ("%%a%%%%b%% c", "c")
+        ("a <!-- b --> c", "a  c"), ("<!-- a\n\nb -->\nc", "c"), ("<!--\nprivate\n-->", ""), ("a <!-- b\nc --> d", "a  d"), ("%%%%\nb\n%%%%", "")
+        ("| a | b |\n|--|--|\n| x %%y%% | %%z\\|w%% |", "a,b,x,"), ("[%%a%%b](http://x.y)", "b"), ("1. a\n\n   %%\n   - [ ] c\n   %%\n2. b", "a/b")
+        ("---\na: 1\n---\n%%\nx\n%%\ny", "y"), ("a\r\n\r\n%%\r\nx\r\n%%\r\n\r\nb", "a/b"), ("%%\n- [ ] no task\n%%\n\n- [ ] one", "one")
+        ("- %%x%%\n- b", "/b"), ("%%\nx\n%%\n---\nb", "/b"), ("**a**%%b%% c", "a c")
+    ]
+    let bad: Vec<str> = []
+    for (src, want) in all { for strict in [false, true] { if shown(src, strict) != want || read(src, strict).cut is .Some(_) { bad.push("$src => ${shown(src, strict)}") } } }
+    assert bad == []
+}
+
+test "code and escaped signs stay" {
+    let all = [
+        ("`%%a%%` b %%c%%", "%%a%% b"), ("```\n%% x %%\n<!-- y -->\n```", "%% x %%\n<!-- y -->"), ("    %%\n    a\n    %%", "%%\na\n%%")
+        ("- ```\n  %% a %%\n  ```\n- b", "%% a %%/b"), ("``a ` %%b%%`` c", "a ` %%b%% c"), ("> ~~~\n> %%\n> ~~~\n> d", "%%/d"), ("\\<!-- a", "<!-- a")
+        ("```mermaid\n%% words\ngraph TD\n```", "%% words\ngraph TD"), ("- a\n\n      %%b%%", "a/%%b%%")
+    ]
+    let bad: Vec<str> = []
+    for (src, want) in all { for strict in [false, true] { if shown(src, strict) != want || read(src, strict).cut is .Some(_) { bad.push("$src => ${shown(src, strict)}") } } }
+    assert bad == []
+}
+
+test "a remark without an end is text in the app, and hides the rest for others" {
+    let all = [
+        ("x\n%%\nsecret\n\n# H", "x"), ("a %%b\n\nc", "a"), ("100%% sure, %%secret%%", "100"), ("100%% sure\nand %%secret%%", "100")
+        ("a <!-- b\n\nc", "a"), ("> %%\n> c\n\nafter %%x%%", ""), ("- a ` b %%\n- c ` d\n\ne", "a ` b")
+        ("text\n      ```\n%%\nx", "text\n```"), ("- ```\n  %%\ny %%\nz", "%%/y")
+        ("%%", ""), ("a %%", "a")
+    ]
+    let bad: Vec<str> = []
+    for (src, want) in all { if shown(src, true) != want || read(src, true).cut is .None { bad.push("$src => ${shown(src, true)}") } }
+    assert bad == []
+    assert read("x\n%%\ny", true).cut == .Some(2) && read("x\n%%\ny").cut is .None
+    // Signs in code inside a remark do not end it for others, though they do in Obsidian.
+    assert shown("%%\n```\na %% b\n```\n%%\nz", true) == "z" && shown("\\%\\%a\\%\\%", true) == "%%a%%" && shown("\\%%a%% b") == "%%a%% b"
+    assert shown("x\n%%\nsecret") == "x\n%%\nsecret" && shown("a %%b\n\nc") == "a %%b/c"
+}
+
+const REMARKS: [str; 30] = ["%%", "%%", "%% ", "%%\n", "\n%%\n", "<!--", "-->", "`", "``", "```\n", "\n```\n", "~~~\n", "SECRET", "word", " ", "\n", "\n\n", "- ", "> ", "1. ", "    ", "| a | b |\n|---|---|\n", "|", "\\", "[a](b)", "[[", "]]", "$$", "<div>\n", "\t"]
+
+test "whatever the text, a strict reading never shows a sign that could be a remark's" (seed: u64) {
+    let d = Dice { state: seed + 9000 }
+    for _ in 0..1500 {
+        let src = ""
+        for _ in 0..d.below(16) { src.push(REMARKS[d.below(30)]) }
+        let n = read(src, true)
+        for b in n.blocks {
+            if b.kind is .Code { continue }
+            let all = [c.clone() for c in b.cells]
+            all.push(b.text.clone())
+            for t in all {
+                let bare = t.plain.clone()
+                for m in t.marks { if m.style.code || m.style.math { bare = bare.replace(t.plain[m.start..m.end].clone(), "") } }
+                assert src.contains("\\") || !(bare.contains("%%") || bare.contains("<!--"))
+            }
+            assert !b.text.plain.contains("\u{2}")
+        }
+    }
+}
+
+test "a remark says where the next step begins" {
+    let n = read("a\n\n%% Step %%\n\nb\n\n%%\nstep by step\n%%")
+    assert n.blocks[1].is_veiled() && n.blocks[1].info == "step" && n.blocks[3].is_veiled() && n.blocks[3].info.is_empty()
+}
+
+test "a backtick in a tag or an address is no code to hide behind" {
+    for src in ["Seen <b title=\"`\">%%SECRET%%</b title=\"`\">", "<https://a.org/`> %%SECRET%% <https://b.org/`>", "| <https://a.org/`> %%SECRET%% <https://b.org/`> |\n|--|", "> [!tip] <https://a.org/`> <!-- SECRET --> <https://b.org/`>"] {
+        assert !shown(src, true).contains("SECRET")
+    }
+}
+
+test "a remark can be written in, and the rest keeps its places" {
+    let src = "Seen %%not seen%% text"
+    let b = read(src).blocks[0].clone()
+    let at = b.trace(src, 0)
+    assert src[at[6]..].starts_with("text") && at[4] == 4 && at[5] == 17
+    let table = "| a | b |\n|--|--|\n| x %%y|z%% | w |"
+    let t = read(table).blocks[0].clone()
+    assert table[t.trace(table, 3)[0]..].starts_with("w")
+    let in_it = read(src).live_at(src, 8) ?? Live { block: 9, kind: .Rule, marker: .None, text: Text {}, places: [] }
+    assert in_it.on && in_it.text.plain == src
+    let own = "a\n\n%%\nb\n%%\n\nc"
+    let l = read(own).live_at(own, 6) ?? in_it
+    assert l.on && l.block == 1 && l.text.plain == "%%\nb\n%%" && l.kind is .Para
+    let item = "- %%b%%\n- c"
+    let i = read(item).live_at(item, 4) ?? in_it
+    assert i.on && i.text.plain == "%%b%%" && i.marker is .Bullet
+}

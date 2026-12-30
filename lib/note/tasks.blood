@@ -183,22 +183,25 @@ pub fn task_at(src: view str, start: u64) -> Option<Task> {
     .Some(Task { start, mark: start + at, done: is_done(line.byte(at)), raw: line.clone(), signs: read_signs(line[words..to]) })
 }
 
-/// All tasks of a note, in order. Code and properties are left out, and so are tasks without words.
+/// All tasks of a note, in order. Code, comments and properties are left out, and so are tasks without words.
 pub fn tasks_of(src: str) -> Vec<Task> {
     let out: Vec<Task> = []
+    // Nothing else can be a task, and then the note need not be read.
+    if !src.contains("] ") && !src.contains("]\t") { return out }
     let i = front_end(src)
-    let fence: Option<(u8, u64)> = .None
+    let all = stretches(src, i)
+    let hidden = [(g.from, g.to) for g in all if g.kind is .Code || (g.kind is .Html && has(src, past_spaces(src, g.from), "<!--"))]
+    let said = comments(src, all)
+    let (h, c): (u64, u64) = (0, 0)
     while i < src.len() {
         let from = i
-        let at = i
-        while at < src.len() && (src.byte(at) == ' ' || src.byte(at) == '>' || src.byte(at) == '\t') { at += 1 }
-        let c: u8 = if at < src.len() { src.byte(at) } else { 0 }
-        let n: u64 = 0
-        if c == '`' || c == '~' { while at + n < src.len() && src.byte(at + n) == c { n += 1 } }
         while i < src.len() && src.byte(i) != '\n' { i += 1 }
-        if fence is .Some((sign, long)) { if c == sign && n >= long { fence = .None } }
-        else if n >= 3 { fence = .Some((c, n)) }
-        else if i - from >= 5 && task_at(src, from) is .Some(t) && !t.signs.text.is_empty() { out.push(move t) }
+        if i - from >= 5 && task_at(src, from) is .Some(t) && !t.signs.text.is_empty() {
+            while h < hidden.len() && hidden[h].1 <= t.mark { h += 1 }
+            while c < said.len() && said[c].1 <= t.mark { c += 1 }
+            let shut = (h < hidden.len() && hidden[h].0 <= t.mark) || (c < said.len() && said[c].0 <= t.mark)
+            if !shut { out.push(move t) }
+        }
         i += 1
     }
     out

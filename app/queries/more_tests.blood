@@ -203,14 +203,14 @@ test "without settings of the Tasks plugin ticks do what they always did" {
     provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
         provide { save.Notes.Disk("/v", "/b") } {
             let again = "🔁 every day 📅 2026-12-29"
-            // A note draws no box for other letters, so nothing is clicked there.
+            // In a note any other letter is taken out, as in Obsidian.
             // The line, and what stands in its place in an answer, in the note, and in a board: put to what is done, taken out, and ticked.
             let next = "- [ ] a 🔁 every day 📅 2026-12-30"
             for (line, answer, own, into, out, turned) in [
                 ("- [ ] a", "- [x] a", "- [x] a", "- [x] a", "- [ ] a", "- [x] a")
                 ("- [x] a", "- [ ] a", "- [ ] a", "- [x] a", "- [ ] a", "- [ ] a")
-                ("- [-] a", "- [ ] a", "- [-] a", "- [-] a", "- [ ] a", "- [ ] a")
-                ("- [/] a", "- [x] a", "- [/] a", "- [x] a", "- [/] a", "- [x] a")
+                ("- [-] a", "- [ ] a", "- [ ] a", "- [-] a", "- [ ] a", "- [ ] a")
+                ("- [/] a", "- [x] a", "- [ ] a", "- [x] a", "- [/] a", "- [x] a")
                 ("- [ ] a $again", "$next\n- [x] a $again ✅ 2026-12-16", "$next\n- [x] a $again ✅ 2026-12-16", "- [x] a $again ✅ 2026-12-16", "- [ ] a $again", "$next\n- [x] a $again ✅ 2026-12-16")
                 ("- [x] a $again", "- [ ] a $again", "- [ ] a $again", "- [x] a $again", "- [ ] a $again", "- [ ] a $again")
             ] {

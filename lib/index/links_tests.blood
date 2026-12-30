@@ -9,6 +9,26 @@ test "links are found, and code is left alone" {
     assert links_in("a lone ` and [[yes]]") == ["yes"]
 }
 
+priv fn only_yes(src: str) -> bool { links_in(src) == ["yes"] }
+
+test "links are lost to no fence that is none, and no code has any" {
+    assert only_yes("```ls``` lists files.\n\nSee [[yes]].")
+    assert only_yes("1. ```\n   [[no]]\n\n   [[no]]\n   ```\n\n[[yes]]")
+    assert only_yes("a\\\n```\n[[no]]\n\n[[no]]\n```\n[[yes]]")
+    assert only_yes("```\n```js\n[[no]]\n```\n[[yes]]")
+    assert only_yes("- a ` b\n- [[yes]] ` c") && only_yes("# a ` b\n[[yes]] ` c") && only_yes("| a ` | b |\n|---|---|\n| [[yes]] | ` |")
+    assert only_yes("x\n\n    [[no]]\n\n[[yes]]") && only_yes("- x\n    - [[yes]]") && only_yes("  <pre>\n[[no]]\n</pre>\n\n[[yes]]")
+    assert only_yes("%% [[yes]] %%")
+}
+
+test "addresses below the text are links, and footnotes are none" {
+    let src = "[the plan][b] [c]\n\n[b]: Budget.md#Top \"Title\"\n[c]: <My plan.md>\n[d]:\n  a/D%20e.md\n[w]: https://example.org\n[h]: #part\n\n> [q]: Q.md\n\n[^1]: Foot.md\n\ntext\n[n]: No.md\n\n```\n[n]: No.md\n```"
+    let all = links_at(src)
+    assert [l.name.clone() for l in all] == ["Budget.md", "My plan.md", "a/D e.md", "Q.md"]
+    assert [src[l.from..l.to].clone() for l in all] == ["Budget.md", "My plan.md", "a/D%20e.md", "Q.md"]
+    assert all[1].how is .Pointed && all[2].how is .Address
+}
+
 priv fn small() -> Books {
     let l = Books {}
     l.put("B.md", "[[A]] [[A]] [[C]] [[B]] [[Nothing]]", [])
@@ -50,4 +70,38 @@ test "around a note is only what is near" {
     let two = w.around("A.md", 2)
     assert two.paths == ["A.md", "B.md", "C.md"] && two.near[2] == [1]
     assert w.around("D.md", 2).paths == ["D.md"] && w.around("Nothing.md", 2) == Web {}
+}
+
+priv fn crowd(sign: str, size: u64) -> str {
+    let s = "x "
+    while s.len() < size { s.push(sign) }
+    "$s [[yes]]\n"
+}
+
+test "a long line full of signs is read at once by links and closed parts" {
+    for sign in ["<", "< ", "<a ", "[", "[a", "[[", "[[a ", "[ ", "] ", "](", "](( ", "a](b ", "(", "`", "` ``", "\\`", "$$", "$$a ", "$$$$", "%%", "<!--", "~~~", " #a", "[a]: <", "[^a]: ", "http:/", "<[[](`$$", "[[ ](( < ", "\n[a]: b", "\n[a]: <b", "\n[a]: b\n\"", "\n[a]: b (", "[^"] {
+        let s = crowd(sign, 200000)
+        let _ = links_at(s)
+        let _ = closed_parts(s)
+    }
+    // Brackets in brackets, all of them closed.
+    let deep = ""
+    for _ in 0..60000 { deep.push("[ ") }
+    for _ in 0..60000 { deep.push("] ") }
+    assert closed_parts(deep).is_empty() && links_at(deep).is_empty()
+}
+
+test "the title of an address below the text is no link" {
+    for title in ["\"[fake]: B.md title\"", "'[fake]: B.md'", "([fake]: B.md t)", "\"a \\\" [fake]: B.md\"", "\n  \"[fake]: B.md\"", "\"one\n[fake]: B.md\"", "\"[[B]]\""] {
+        assert links_in("[r]: A.md $title\n[s]: C.md\n") == ["A.md", "C.md"]
+        assert links_in("> [r]: <A.md> ${title.replace("\n", "\n> ")}\n> [s]: C.md\n") == ["A.md", "C.md"]
+    }
+    assert links_in("[r]: A.md\n[s]: C.md 't'\n\n[t]: D.md") == ["A.md", "C.md", "D.md"]
+    // What is no title hides nothing.
+    for no in ["\"one", "'one", "(one", "\"one\" two", "(one (two)", "\"one\\"] {
+        let s = "[r]: A.md $no\n\n[s]: C.md 't'\n[u]: \"\n[t]: D.md"
+        let out: Vec<LinkAt> = []
+        links_between(s, 0, s.len(), true, mut out)
+        assert [l.name.clone() for l in out if l.name.ends_with(".md")] == ["A.md", "C.md", "D.md"]
+    }
 }

@@ -31,7 +31,7 @@ pub fn read_swap(text: str, with: str, case: bool, whole: bool) -> Swap {
         if quoted { i += 1 }
         let from = i
         while i < low.len() && (if quoted { low.byte(i) != '"' } else { low.byte(i) != ' ' }) { i += 1 }
-        let part = low[from..i].clone()
+        let part = in_small(text[from..i].clone())
         i = std.num.min(i + if quoted { 2 } else { 1 }, low.len())
         if part.trim_view().is_empty() { continue }
         if skip == 5 { w.paths.push(part) } else { w.tags.push(part.strip_prefix("#") ?? part) }
@@ -52,30 +52,21 @@ priv fn goes_on(text: str, from: u64, to: u64) -> bool {
 
 /// Whether this note can hold a place for `w`. Quick, so that most notes need not be put together.
 pub fn Doc.may_hold(d: Doc, w: Swap) -> bool {
-    for p in w.paths { if !d.low_path.contains(p) { return false } }
-    for t in w.tags { if !has_tag(d, t) { return false } }
-    !w.words.is_empty() && d.low.contains(std.text.ascii_lower_str(w.words))
+    if w.words.is_empty() || !d.low.contains(plain(w.words)) { return false }
+    let path = if w.paths.is_empty() { "" } else { in_small(d.path) }
+    for p in w.paths { if !path.contains(p) { return false } }
+    for t in w.tags { if !d.tags.any({ own => in_small(own) == t || in_small(own).starts_with("$t/") }) { return false } }
+    true
 }
 
-/// Every place of the words from byte `front` on, in order. Without `case`, large and small letters from A to Z count as the same.
+/// Every place of the words from byte `front` on, in order. Without `case`, large and small letters count as the same.
+/// Accents always count, because the text is changed.
 /// Places that already say what they would say are left out.
 pub fn Swap.places(w: Swap, text: str, front: u64) -> Vec<Place> {
     let out: Vec<Place> = []
     if w.words.is_empty() { return out }
-    let low = if w.case { text.clone() } else { std.text.ascii_lower_str(text) }
-    let want = if w.case { w.words.clone() } else { std.text.ascii_lower_str(w.words) }
-    let at = front
-    while out.len() < PLACES_MAX && next_match(low, want, at) is .Some(from) {
-        let to = from + want.len()
-        if w.whole && goes_on(text, from, to) {
-            // The next one may begin inside this one.
-            at = from + 1
-            while at < low.len() && !low.is_char_boundary(at) { at += 1 }
-            continue
-        }
-        at = to
-        if text[from..to] != w.with { out.push(Place { from, to }) }
-    }
+    let own = text[front..].clone()
+    for (a, b) in places_of(own, w.words, Loose { case: !w.case }, PLACES_MAX, { a, b => !(w.whole && goes_on(own, a, b)) }, w.with) { out.push(Place { from: front + a, to: front + b }) }
     if out.is_empty() { return out }
     let l: u64 = 0
     let links = links_at(text)

@@ -47,6 +47,18 @@ priv fn is_word_of_yaml(s: view str) -> bool {
     false
 }
 
+/// Whether text would be a number, a date or a word of YAML without quotes. Rather too often than too seldom.
+priv fn is_loaded(s: view str) -> bool {
+    if is_word_of_yaml(s) { return true }
+    let i: u64 = if s.starts_with("-") || s.starts_with("+") { 1 } else { 0 }
+    if i < s.len() && s.byte(i) == '.' { i += 1 }
+    if i >= s.len() { return false }
+    if i > 0 && s.byte(i - 1) == '.' && (std.text.ascii_lower_str(s[i..].clone()) == "inf" || std.text.ascii_lower_str(s[i..].clone()) == "nan") { return true }
+    if !std.text.is_ascii_digit(s.byte(i)) { return false }
+    for k in i..s.len() { if !std.text.is_ascii_digit(s.byte(k)) && !"abcdefABCDEFxoXO_.:+-TtZz ".contains(s[k..k + 1]) { return false } }
+    true
+}
+
 /// Reads one plain or quoted value that takes up all of `s`.
 priv fn scalar(s: view str) -> Option<str> {
     if s.is_empty() { return .Some("") }
@@ -89,32 +101,64 @@ priv fn value_end(line: view str) -> u64 {
     line[0..std.num.min(i, line.len())].trim_end_view().len()
 }
 
+/// One item of a list: where its value stands, and what it says.
+priv struct Item { from: u64, to: u64, text: str }
+
 /// The items of `[a, "b, c"]`.
-priv fn flow_items(s: view str) -> Option<Vec<str>> {
+priv fn flow_items(s: view str) -> Option<Vec<Item>> {
     if s.len() < 2 || s.byte(0) != '[' || s.byte(s.len() - 1) != ']' { return .None }
-    let inside = s[1..s.len() - 1]
-    let out: Vec<str> = []
-    if inside.trim_view().is_empty() { return .Some(out) }
+    let out: Vec<Item> = []
+    let end = s.len() - 1
+    if s[1..end].trim_view().is_empty() { return .Some(move out) }
     let quote: u8 = 0
-    let from: u64 = 0
-    for i in 0..=inside.len() {
-        if i < inside.len() {
-            let c = inside.byte(i)
+    let from: u64 = 1
+    for i in 1..=end {
+        if i < end {
+            let c = s.byte(i)
             if quote != 0 {
                 if c == quote { quote = 0 }
                 continue
             }
-            if (c == '"' || c == '\'') && inside[from..i].trim_view().is_empty() { quote = c }
+            if (c == '"' || c == '\'') && s[from..i].trim_view().is_empty() { quote = c }
             if c == '[' || c == ']' || c == '{' || c == '}' { return .None }
             if c != ',' { continue }
         }
         if quote != 0 { return .None }
-        let item = scalar(inside[from..i].trim_view()) ?? return .None
-        if item.is_empty() { return .None }
-        out.push(item.clone())
+        let item = item_in(s, from, i) ?? return .None
+        out.push(move item)
         from = i + 1
     }
-    .Some(out)
+    .Some(move out)
+}
+
+/// The value between `from` and `to`, without the spaces around it. Nothing when it is empty or unusual.
+priv fn item_in(s: view str, from: u64, to: u64) -> Option<Item> {
+    let start = to - s[from..to].trim_start_view().len()
+    let text = scalar(s[from..to].trim_view()) ?? return .None
+    if text.is_empty() { return .None }
+    .Some(Item { from: start, to: start + s[from..to].trim_view().len(), text: text.clone() })
+}
+
+/// The items of a list with one item a line, which starts at the end of the line above it. All must be moved in as far as the first.
+priv fn line_items(s: view str) -> Option<Vec<Item>> {
+    let out: Vec<Item> = []
+    let indent: Option<u64> = .None
+    let at = s.find_byte_from(0, |c: u8| c == '\n') ?? return .None
+    if !s[0..at].trim_view().is_empty() { return .None }
+    while at < s.len() {
+        let from = at + 1
+        let next = s.find_byte_from(from, |c: u8| c == '\n') ?? s.len()
+        let line = s[from..next]
+        let deep = indent ?? (line.len() - line.trim_start_view().len())
+        indent = .Some(deep)
+        if line.len() < deep + 2 || !line[deep..].starts_with("- ") || !line[0..deep].trim_view().is_empty() { return .None }
+        let item = item_in(s, from + deep + 2, next) ?? return .None
+        // A comment behind an item would go with it.
+        if value_end(s[item.from..item.to]) != item.to - item.from { return .None }
+        out.push(move item)
+        at = next
+    }
+    .Some(move out)
 }
 
 /// The lines of a note's frontmatter as `(start, end)`, without the fences.
@@ -163,7 +207,7 @@ pub fn read_props(src: str, front: u64) -> Vec<Prop> {
         let end = start + value_end(src[start..to])
         let shown = src[start..end]
         if below.is_empty() {
-            let value: Value = if flow_items(shown) is .Some(items) { .List { items: items.clone() } }
+            let value: Value = if flow_items(shown) is .Some(items) { .List { items: [t.text.clone() for t in items] } }
                 else if shown == "true" || shown == "false" { .YesNo { on: shown == "true" } }
                 else if is_date(shown) { .Date { text: shown.clone() } }
                 else if scalar(shown) is .Some(text) { .Text { text: text.clone() } }
@@ -171,22 +215,8 @@ pub fn read_props(src: str, front: u64) -> Vec<Prop> {
             out.push(Prop { name, value, start, end })
             continue
         }
-        let items: Vec<str> = []
-        let plain = end == start && start == to
-        let lead = src[below[0].0..below[0].1].clone()
-        let indent = lead.len() - lead.trim_start_view().len()
-        for (a, b) in below {
-            let l = src[a..b]
-            if !plain || l.len() < indent + 2 || !l[indent..].starts_with("- ") || !l[0..indent].trim_view().is_empty() {
-                plain = false
-                break
-            }
-            let v = l[indent + 2..].trim_view()
-            // A comment behind an item would be lost when the list is written again.
-            if value_end(v) != v.len() { plain = false }
-            match scalar(v) { .Some(t) => { if t.is_empty() { plain = false } else { items.push(t.clone()) } }, .None => { plain = false } }
-        }
-        if plain { out.push(Prop { name, value: .List { items }, start, end: last }) }
+        let items: Option<Vec<Item>> = if end == start && start == to { line_items(src[to..last]) } else { .None }
+        if items is .Some(all) { out.push(Prop { name, value: .List { items: [t.text.clone() for t in all] }, start, end: last }) }
         else { out.push(Prop { name, value: .Raw { text: src[start..last].trim() }, start, end: last }) }
     }
     out
@@ -196,7 +226,10 @@ pub fn read_props(src: str, front: u64) -> Vec<Prop> {
 priv fn written(text: str, was: view str, in_list: bool) -> str {
     let single = was.starts_with("'")
     let double = was.starts_with("\"")
-    let bare = is_bare(text) && !(in_list && (text.contains(",") || text.contains("[") || text.contains("]") || text.contains("{") || text.contains("}")))
+    // Yes in place of no, or a number that reads as another one: 007 would be 7.
+    let word = is_word_of_yaml(text) && is_word_of_yaml(was)
+    let zeros = has_zeros(text) && !has_zeros(was)
+    let bare = (is_bare(text) || word) && !zeros && !(in_list && (text.contains(",") || text.contains("[") || text.contains("]") || text.contains("{") || text.contains("}")))
     if text.is_empty() && !single && !double { return "" }
     if single { return "'${text.replace("'", "''")}'" }
     if double || !bare { return "\"${text.replace("\\", "\\\\").replace("\"", "\\\"")}\"" }
@@ -216,19 +249,101 @@ pub fn Prop.write(p: Prop, src: str, text: str) -> Result<str, str> {
         .Date { .. } => if is_date(clean) || clean.is_empty() { .Ok(clean) } else { .Err("A date looks like 2026-12-31.") }
         .Text { .. } => .Ok("$gap${written(clean, was, false)}")
         .List { .. } => {
-            let items = [t.trim() for t in clean.split(",") if !t.trim_view().is_empty()]
-            if !was.contains("\n") && !(was.is_empty()) { return .Ok("[${std.text.join([written(t, "", true) for t in items], ", ")}]") }
-            if items.is_empty() { return .Ok("$gap[]") }
-            // One item a line, moved in as far as before.
-            let first = was.find_byte_from(0, |c: u8| c == '-') ?? 0
-            let from = first
-            while from > 0 && was.byte(from - 1) != '\n' { from -= 1 }
-            let end: str = if was.contains("\r\n") { "\r\n" } else { "\n" }
-            let out: str = ""
-            for t in items { out.push("$end${was[from..first]}- ${written(t, "", false)}") }
-            .Ok(out)
+            let fresh = [t.trim() for t in clean.split(",") if !t.trim_view().is_empty()]
+            let below = was.contains("\n")
+            let old = (if below { line_items(was) } else { flow_items(was) }) ?? return .Err("This list is written in an unusual way. Change it in a text editor.")
+            if fresh.is_empty() { return .Ok(if old.is_empty() { was.clone() } else if below { "$gap[]" } else { "[]" }) }
+            .Ok(relisted(was, old, fresh, below))
         }
     }
+}
+
+/// Where the line of an item starts, with the end of the line above.
+priv fn item_line(was: view str, item: Item) -> u64 {
+    let p = item.from
+    while was.byte(p) != '\n' { p -= 1 }
+    if p > 0 && was.byte(p - 1) == '\r' { p - 1 } else { p }
+}
+
+priv fn is_quoted(raw: view str) -> bool { raw.starts_with("'") || raw.starts_with("\"") }
+
+/// Whether these are only digits after a zero, which as a number would lose it.
+priv fn has_zeros(s: view str) -> bool {
+    if s.len() < 2 || s.byte(0) != '0' { return false }
+    for i in 0..s.len() { if !std.text.is_ascii_digit(s.byte(i)) { return false } }
+    true
+}
+
+/// The list `was` with the items `fresh`. What did not change keeps its bytes, with the spaces around it.
+priv fn relisted(was: view str, old: Vec<Item>, fresh: Vec<str>, below: bool) -> str {
+    if old.is_empty() { return "[${std.text.join([written(t, "", true) for t in fresh], ", ")}]" }
+    let (n, m) = (old.len(), fresh.len())
+    let least = std.num.min(n, m)
+    let head: u64 = 0
+    while head < least && old[head].text == fresh[head] { head += 1 }
+    let tail: u64 = 0
+    while tail < least - head && old[n - 1 - tail].text == fresh[m - 1 - tail] { tail += 1 }
+    // Between them the items take the old places one after the other. One that only moved brings its bytes along.
+    let used = [false for _ in old]
+    let values: Vec<str> = []
+    for k in head..m - tail {
+        let from: Option<u64> = .None
+        for j in head..n - tail { if from is .None && !used[j] && old[j].text == fresh[k] { from = .Some(j) } }
+        if from is .Some(j) {
+            used[j] = true
+            values.push(was[old[j].from..old[j].to].clone())
+        } else {
+            // Text such as "007" is meant as text, and so is what takes its place or stands beside it.
+            let like: str = if k < n - tail && is_loaded(fresh[k]) && is_loaded(old[k].text) { was[old[k].from..old[k].to].clone() } else { "" }
+            if like.is_empty() && is_loaded(fresh[k]) {
+                for o in old { if like.is_empty() && is_loaded(o.text) && is_quoted(was[o.from..o.to]) { like = was[o.from..o.to].clone() } }
+            }
+            values.push(written(fresh[k], like, !below))
+        }
+    }
+    let places = std.num.min(n - tail - head, values.len())
+    let out: str = ""
+    let at: u64 = 0
+    for k in 0..places {
+        out.push(was[at..old[head + k].from])
+        out.push(values[k])
+        at = old[head + k].to
+    }
+    let next = head + places
+    if next < n - tail {
+        // Items that are gone take their comma or their line along.
+        let last = n - tail
+        if below {
+            out.push(was[at..item_line(was, old[next])])
+            at = if last < n { item_line(was, old[last]) } else { was.len() }
+        } else if next > 0 {
+            out.push(was[at..old[next - 1].to])
+            at = old[last - 1].to
+        } else {
+            out.push(was[at..old[0].from])
+            at = old[last].from
+        }
+    } else if places < values.len() {
+        let more = values[places..].to_vec()
+        if below {
+            let to = if next < n { item_line(was, old[next]) } else { was.len() }
+            out.push(was[at..to])
+            at = to
+            let start = item_line(was, old[0])
+            let dash = was.find_byte_from(start, |c: u8| c == '-') ?? start
+            for v in more { out.push("${was[start..dash]}- $v") }
+        } else if next > 0 {
+            out.push(was[at..old[next - 1].to])
+            at = old[next - 1].to
+            for v in more { out.push(", $v") }
+        } else {
+            out.push(was[at..old[0].from])
+            at = old[0].from
+            for v in more { out.push("$v, ") }
+        }
+    }
+    out.push(was[at..])
+    out
 }
 
 /// A change of the file: `from..to` becomes `text`.
@@ -304,34 +419,6 @@ pub fn tags_of(src: str, front: u64) -> Vec<str> {
             _ => ()
         }
     }
-    let fenced = false
-    let at = front
-    while at < src.len() {
-        let (from, to) = line_around(src, at)
-        let next = next_line(src, at)
-        let line = src[from..to]
-        if line.trim_start_view().starts_with("```") { fenced = !fenced } else if !fenced && line.contains("#") {
-            let code = false
-            let i: u64 = 0
-            while i < line.len() {
-                let c = line.byte(i)
-                if c == '`' { code = !code }
-                if c == '#' && !code && (i == 0 || line.byte(i - 1) == ' ' || line.byte(i - 1) == '\t') {
-                    let j = i + 1
-                    let letter = false
-                    while j < line.len() && (std.text.is_ascii_alnum(line.byte(j)) || line.byte(j) == '-' || line.byte(j) == '_' || line.byte(j) == '/' || line.byte(j) >= 128) {
-                        if !std.text.is_ascii_digit(line.byte(j)) { letter = true }
-                        j += 1
-                    }
-                    if letter { out.push(line[i + 1..j].clone()) }
-                    i = j
-                    continue
-                }
-                i += 1
-            }
-        }
-        if next == at { break }
-        at = next
-    }
+    for t in tags_at(src, front) { out.push(t.name.clone()) }
     out
 }

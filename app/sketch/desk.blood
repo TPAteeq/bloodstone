@@ -219,7 +219,7 @@ priv fn State.follow_sketch(mut s: State, path: str, n: u64, tab: bool) {
         .Web { url } => { s.errands.url = url.clone() }
         .File { target } => match s.lib.path_for(target.name, path) {
             .Some(to) => if vault.is_picture(to) { s.notice = "This link leads to a picture." } else { s.open(to, target.part, tab) }
-            .None => { s.notice = "There is no note called ${target.name}." }
+            .None => if s.lib.outside_for(target.name, path) is .Some(_) { s.want_outside(target.name, path) } else { s.notice = "There is no note called ${target.name}." }
         }
         .Refused { .. } => { s.notice = "This link cannot be followed." }
     }

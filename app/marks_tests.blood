@@ -1,0 +1,58 @@
+/// Task states, linked pictures and line breaks in a note that is on show.
+namespace bloodsidian
+
+test "a click on a task with another state makes it open, then done" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = desk("- [/] half\n- [✓] odd\n- [ ] ")
+        turn(mut s)
+        let r = s.pane.reader.page.note.blocks.clone()
+        assert r.len() == 3 && r[0].state == "/" && r[1].state == "✓" && r[2].marker == .Task { done: false }
+        for (n, want) in [(0u64, "- [ ] half\n- [✓] odd\n- [ ] "), (0, "- [x] half\n- [✓] odd\n- [ ] "), (1, "- [x] half\n- [ ] odd\n- [ ] "), (2, "- [x] half\n- [ ] odd\n- [x] ")] {
+            act(mut s, .Tick { start: s.pane.reader.page.note.blocks[n].start })
+            assert draft_text(s) == want
+        }
+        act(mut s, .Undo)
+        assert draft_text(s) == "- [x] half\n- [ ] odd\n- [ ] "
+    }
+}
+
+test "a click moves no row beside a state, a name, a remark or a break" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        for joins in [false, true] {
+            let text = "## Costs ^abc\n\n- [/] half **N:**b\n- [ ] \n\nH~2~O and [[_other_]]\nmore %%not%% words  \nlast\n\n> quoted\n> tail"
+            let s = desk(text)
+            s.lib.joins = joins
+            turn(mut s)
+            let rows = s.pane.reader.rows.len()
+            let was = [s.pane.reader.list.rows.top(i) for i in 0..rows]
+            for words in ["Costs", "half", "H~2", "more", "words", "last", "tail"] {
+                tap(mut s, words, 1)
+                assert ahead(s, words.len()) == words && s.pane.reader.caret is .Some(_)
+                assert s.pane.reader.rows.len() == rows && [s.pane.reader.list.rows.top(i) for i in 0..rows] == was
+            }
+            act(mut s, .Leave)
+            let shown = s.pane.reader.page.note.blocks[3].text.plain.clone()
+            assert shown == (if joins { "H~2~O and _other_ more  words\nlast" } else { "H~2~O and _other_\nmore  words\nlast" }) && draft_text(s) == text
+        }
+    }
+}
+
+test "a picture in a link opens the address, in the app and in the exported page" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { export.Outbox.Disk("/out") } {
+            std.sys.Fs.make_dir_all("/out")?
+            put("/e/logo.png", "png")
+            let s = desk("[![logo](logo.png)](https://a.org)\n\n[![gone](gone.png)](https://b.org)")
+            turn(mut s)
+            let b = s.pane.reader.page.note.blocks.clone()
+            assert b.len() == 2 && b[0].linked && b[0].target == "logo.png" && b[1].target.is_empty()
+            assert b[1].text.plain.ends_with("gone.png in this vault. gone") && b[1].text.plain[b[1].text.marks[0].start..b[1].text.marks[0].end] == "gone"
+            let _ = update(mut s, .Follow { row: 0, cell: 0, mark: 0, tab: false }, ui.Cmds.new<Msg>())
+            assert s.errands.url == "https://a.org"
+            s.more.exports = true
+            assert s.run_export()
+            let page = std.sys.Fs.read_text("/out/n.html")?
+            assert page.contains("<a href=\"https://a.org\"><img ") && page.contains("<a href=\"https://b.org\">gone</a>")
+        }
+    }
+}

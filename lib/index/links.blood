@@ -16,8 +16,9 @@ pub fn run_of(text: str, at: u64, what: u8) -> u64 {
 }
 
 /// A link in a note. `name` is what it says, and `from..to` are the bytes that say it, without `#part` and the shown text.
+/// `start..end` is all of the link, with its signs.
 @derive(Eq, Show)
-pub struct LinkAt { name: str, from: u64, to: u64, how: LinkKind }
+pub struct LinkAt { name: str, from: u64, to: u64, how: LinkKind, start: u64, end: u64 }
 
 /// `Pointed` is `[text](<name>)`, where spaces need no `%20`.
 @derive(Copy, Eq, Show)
@@ -34,78 +35,66 @@ priv fn trimmed(text: str, from: u64, to: u64) -> (u64, u64) {
     (a, b)
 }
 
-/// All links of a note, with their places.
+/// All links of a note, with their places, also those in its properties and the addresses that stand below, `[name]: address`.
 pub fn links_at(text: str) -> Vec<LinkAt> {
     let out: Vec<LinkAt> = []
-    let i: u64 = 0
-    let fresh = true
+    // Most notes without a bracket have no link at all.
+    if !text.contains("[") { return out }
+    let front = note.front_end(text)
+    let at: u64 = 0
+    while at < front {
+        let end = std.num.min(line_end(text, at) + 1, front)
+        links_between(text, at, end, false, mut out)
+        at = end
+    }
+    for g in note.stretches(text, front) { if !(g.kind is .Code) { links_between(text, g.from, g.to, g.kind is .Between, mut out) } }
+    out
+}
+
+/// The links in one part of a note, which no code or link reaches out of.
+priv fn links_between(text: str, start: u64, stop: u64, between: bool, mut out: Vec<LinkAt>) {
+    let i = start
     // Up to here no `[[` can end, so that a line full of them is read once.
-    let open: u64 = 0
-    while i < text.len() {
+    let open = start
+    // The brackets that are open, for where a link starts.
+    let texts: Vec<u64> = []
+    let ahead = note.Ahead { from: start, stop }
+    while i < stop {
         let c = text.byte(i)
-        if fresh {
-            // A fence: skip to the line that closes it.
-            let at = i
-            while at < text.len() && (text.byte(at) == ' ' || text.byte(at) == '>') { at += 1 }
-            let mark: u8 = if at < text.len() && text.byte(at) == '~' { '~' } else { '`' }
-            let n = run_of(text, at, mark)
-            fresh = false
-            if n >= 3 {
-                i = line_end(text, at) + 1
-                while i < text.len() {
-                    let from = i
-                    while from < text.len() && (text.byte(from) == ' ' || text.byte(from) == '>') { from += 1 }
-                    let closes = run_of(text, from, mark) >= n
-                    i = line_end(text, from) + 1
-                    if closes { break }
-                }
-                fresh = true
-                continue
-            }
-        }
-        if c == '\n' {
-            fresh = true
-            i += 1
-            continue
-        }
         if c == '\\' {
             i += 2
             continue
         }
-        if c == '`' {
-            // Code in a line ends with as many marks as it began with. Without an end it is no code.
-            let n = run_of(text, i, '`')
-            let j = i + n
-            let end = i + n
-            while j < text.len() && !(text.byte(j) == '\n' && j + 1 < text.len() && text.byte(j + 1) == '\n') {
-                let m = run_of(text, j, '`')
-                if m == n {
-                    end = j + m
-                    break
-                }
-                j += std.num.max(m, 1)
-            }
-            i = end
+        if c == '`' || c == '$' {
+            // Without an end it is no code.
+            i = ahead.past_closed(text, i) ?? i + run_of(text, i, c)
             continue
         }
-        if c == '[' && i + 1 < text.len() && text.byte(i + 1) == '[' && i + 2 >= open {
+        if c == '[' && i + 1 < stop && text.byte(i + 1) == '[' && i + 2 >= open {
             let j = i + 2
-            while j < text.len() && text.byte(j) != ']' && text.byte(j) != '\n' { j += 1 }
-            if j + 1 < text.len() && text.byte(j) == ']' && text.byte(j + 1) == ']' {
+            while j < stop && text.byte(j) != ']' && text.byte(j) != '\n' { j += 1 }
+            if j + 1 < stop && text.byte(j) == ']' && text.byte(j + 1) == ']' {
                 let end = i + 2
                 while end < j && text.byte(end) != '|' && text.byte(end) != '#' { end += 1 }
                 if end < j && text.byte(end) == '|' && text.byte(end - 1) == '\\' { end -= 1 }
                 let (from, to) = trimmed(text, i + 2, end)
-                if from < to { out.push(LinkAt { name: text[from..to].clone(), from, to, how: .Wiki }) }
+                if from < to { out.push(LinkAt { name: text[from..to].clone(), from, to, how: .Wiki, start: i, end: j + 2 }) }
                 i = j + 2
                 continue
             }
             open = j
         }
-        if c == ']' && i + 1 < text.len() && text.byte(i + 1) == '(' {
+        if between && c == '[' && address_below(text, i, stop, mut ahead) is .Some((from, to)) {
+            let pointed = text.byte(from - 1) == '<'
+            let end = past_title(text, if pointed { to + 1 } else { to }, stop)
+            put_address(text, from, to, if pointed { .Pointed } else { .Address }, (i, end), mut out)
+            i = end
+            continue
+        }
+        if c == ']' && i + 1 < stop && text.byte(i + 1) == '(' {
             let j = i + 2
             let deep: u64 = 1
-            while j < text.len() && text.byte(j) != '\n' {
+            while j < stop && text.byte(j) != '\n' {
                 if text.byte(j) == '(' { deep += 1 }
                 if text.byte(j) == ')' { deep -= 1 }
                 if deep == 0 { break }
@@ -128,17 +117,80 @@ pub fn links_at(text: str) -> Vec<LinkAt> {
                     }
                 }
             }
-            if aim_of(text[from..to].clone()) is .File { target } && !target.name.is_empty() {
-                let end = from
-                while end < to && text.byte(end) != '#' { end += 1 }
-                out.push(LinkAt { name: target.name, from, to: trimmed(text, from, end).1, how })
-            }
+            // Without its last sign on this line, it may reach to the end of the part.
+            let end = if j < stop && text.byte(j) == ')' { j + 1 } else { stop }
+            put_address(text, from, to, how, (texts.pop() ?? start, end), mut out)
             i = j
             continue
         }
+        if c == '[' { texts.push(i) } else if c == ']' && !texts.is_empty() { texts.truncate(texts.len() - 1) }
         i += 1
     }
-    out
+}
+
+/// Puts the address at `from..to` among the links when it leads to a file.
+priv fn put_address(text: str, from: u64, to: u64, how: LinkKind, whole: (u64, u64), mut out: Vec<LinkAt>) {
+    let .File { target } = aim_of(text[from..to].clone()) else { return }
+    if target.name.is_empty() { return }
+    let end = from
+    while end < to && text.byte(end) != '#' { end += 1 }
+    out.push(LinkAt { name: target.name, from, to: trimmed(text, from, end).1, how, start: whole.0, end: whole.1 })
+}
+
+/// Where the address in `[name]: address` stands, when that starts at `at`. It may be on the next line. A footnote is none.
+priv fn address_below(text: str, at: u64, stop: u64, mut ahead: note.Ahead) -> Option<(u64, u64)> {
+    let i = at + 1
+    if i >= stop || text.byte(i) == '^' { return .None }
+    while i < stop && text.byte(i) != ']' {
+        if text.byte(i) == '[' { return .None }
+        i += if text.byte(i) == '\\' { 2 } else { 1 }
+    }
+    if i + 1 >= stop || text.byte(i + 1) != ':' { return .None }
+    i += 2
+    let fresh = false
+    while i < stop && (text.byte(i) <= 32 || (fresh && text.byte(i) == '>')) {
+        if text.byte(i) == '\n' { fresh = true }
+        i += 1
+    }
+    if i >= stop { return .None }
+    if text.byte(i) == '<' { return .Some((i + 1, ahead.angle_from(text, i)?)) }
+    let to = i
+    while to < stop && text.byte(to) > 32 { to += 1 }
+    .Some((i, to))
+}
+
+/// Where an address below the text ends together with its title, `"…"`, `'…'` or `(…)`, which may begin on the next line.
+priv fn past_title(text: str, at: u64, stop: u64) -> u64 {
+    let i = at
+    let lines: u64 = 0
+    while i < stop && (text.byte(i) <= 32 || (lines > 0 && text.byte(i) == '>')) {
+        if text.byte(i) == '\n' { lines += 1 }
+        i += 1
+    }
+    if i == at || i >= stop || lines > 1 { return at }
+    let c = text.byte(i)
+    let close: u8 = if c == '(' { ')' } else if c == '"' || c == '\'' { c } else { return at }
+    i += 1
+    while i < stop && text.byte(i) != close {
+        // This also keeps a list of titles without an end from being read over and over.
+        if c == '(' && text.byte(i) == '(' { return at }
+        // No title goes on behind an empty line.
+        if text.byte(i) == '\n' {
+            let j = i + 1
+            while j < stop && text.byte(j) != '\n' && (text.byte(j) <= 32 || text.byte(j) == '>') { j += 1 }
+            if j >= stop || text.byte(j) == '\n' { return at }
+        }
+        i += if text.byte(i) == '\\' && i + 1 < stop && text.byte(i + 1) != '\n' { 2 } else { 1 }
+    }
+    if i >= stop { return at }
+    // Behind a title nothing else stands on the line.
+    let end = i + 1
+    i = end
+    while i < stop && text.byte(i) != '\n' {
+        if text.byte(i) > 32 { return at }
+        i += 1
+    }
+    end
 }
 
 /// A link between two notes, and how often it is written, in either direction.

@@ -68,6 +68,10 @@ fn State.grow(mut s: State, from: str, name: str, spot: Option<LinkSpot>) -> boo
         if !vault.is_picture(p) { s.open(p, "", false) }
         return false
     }
+    if s.lib.outside_for(want, from) is .Some(_) {
+        s.want_outside(want, from)
+        return false
+    }
     let low = std.text.lower(want)
     for end in [".pdf", ".canvas", ".base", ".mp3", ".mp4", ".mov", ".m4a", ".wav", ".webm", ".csv", ".txt", ".html", ".zip"] {
         if low.ends_with(end) {

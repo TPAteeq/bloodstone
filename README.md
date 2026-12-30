@@ -166,12 +166,13 @@ text("In", years, "years")
 
 - `Cmd+Shift+F` searches the text of every note and opens the result at the matching line.
 - All words must match; `"exact words"` must stay together; `path:folder` and `tag:name` narrow the search.
+  Large and small letters and accents do not matter, so `santier` finds `ȘANTIER`. Replacing words ignores case, but never accents.
 - On a Mac the search also finds words in pictures and PDFs, with the page. A picture opens in the note that shows it, and a PDF in its own app. The Mac reads
   them by itself, in the background from the first search on, and what it read stays in `~/.local/state/bloodstone/`.
 - **Copy text** shows on a picture under the pointer, and is in the command palette too.
 - **Show my notes in Spotlight** (command palette, off until you turn it on) puts one vault's notes into this Mac's own search. A click there
   opens the note. **Take my notes out of Spotlight** removes them.
-- `Cmd+O` opens a note by part of its name.
+- `Cmd+O` opens a note by part of its name, or of another name from its `aliases`.
 - `Cmd+F` finds words in the open note, and `Cmd+H` finds and replaces.
 - `Cmd+Shift+H` replaces words in all notes. Every change is shown first and can be left out, and `Cmd+Z` takes all of them back.
 - The same panel renames or merges a tag, with the tags below it, and renames a property. Code, links and addresses stay as they are.
@@ -228,8 +229,8 @@ These are in the command palette (`Cmd+P`).
 - Folders are made, renamed, moved and thrown away in the file tree: right-click one, use its three dots, or the plus above the tree.
   A note or folder can be dragged onto a folder, and all links follow. A new note with `Logs/2026/` in front of its name gets those folders.
   What was just made or moved is marked in the tree. Every opened note is, when "Auto-reveal current file" is on in Obsidian.
-- Undo and redo, bold and italic, list indentation, find and replace, property editing, `[[` note-name completion and
-  pasted pictures.
+- Undo and redo, bold and italic, list indentation, find and replace, property editing, `[[` note-name completion with aliases and
+  pasted pictures. After `[[Note#` the note's headings are offered, and after `[[Note#^` its named blocks.
 - Type `/` for a menu of blocks, dates and templates, and `#` for the vault's tags. Pasting a web address over chosen text makes a link.
 - Headings and list items fold; what is folded is remembered by the app and never written into the note.
 - Footnotes are numbered, shown at the end, and lead there and back.

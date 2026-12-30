@@ -2,7 +2,7 @@
 namespace bloodsidian
 
 @derive(Copy, Eq, Show)
-pub enum Offer { Note, Slash, Tag, Template }
+pub enum Offer { Note, Slash, Tag, Template, Part }
 
 /// What an entry of the menu does with the line. `^` stands where the cursor goes.
 priv enum Piece {
@@ -82,12 +82,13 @@ fn State.offer_more(mut s: State, i: u64) {
         let typed = s.drafts[i].text()[s.names.from..s.drafts[i].sel.caret].clone()
         s.names.list.search(typed, [t.clone() for t in s.templates() if !t.is_empty()], [])
         s.names.on = !s.names.list.hits.is_empty() && !typed.contains("\n")
+        s.hold_names(i)
         return
     }
     s.names.on = false
     if s.drafts[i].typed_after('/', true) is .Some((from, typed)) && !typed.starts_with(" ") {
         let want = std.text.lower(typed)
-        s.offer(.Slash, from, [e.name.clone() for e in entries() if fits(e, want)])
+        s.offer(i, .Slash, from, [e.name.clone() for e in entries() if fits(e, want)])
         return
     }
     let (from, typed) = s.drafts[i].typed_after('#', false) ?? return
@@ -97,16 +98,18 @@ fn State.offer_more(mut s: State, i: u64) {
     s.more.wants_tags = s.now + 1
     let want = std.text.lower(typed)
     let all = s.tags_like(want)
-    if !all.contains("#$want") { s.offer(.Tag, from, all) }
+    if !all.contains("#$want") { s.offer(i, .Tag, from, all) }
 }
 
-priv fn State.offer(mut s: State, kind: Offer, from: u64, hits: Vec<str>) {
+fn State.offer(mut s: State, i: u64, kind: Offer, from: u64, hits: Vec<str>) {
     if s.names.quiet == .Some(from) { return }
     s.names.quiet = .None
     s.names.kind = kind
     s.names.from = from
     s.names.list.hits = hits.clone()
+    s.names.list.labels = []
     s.names.on = !hits.is_empty()
+    s.hold_names(i)
 }
 
 /// The vault's tags that start with `want` or have it after a slash, those that are used most first.
@@ -124,8 +127,11 @@ priv fn State.tags_like(s: State, want: str) -> Vec<str> {
     ["#${t.1}" for t in all]
 }
 
-/// Reads the vault's notes for their tags, a few with each frame. True when another frame is needed.
+/// Reads what the lists need: other names, the headings of a note, and the vault's tags, a few notes with each frame. True when
+/// another frame is needed.
 pub fn State.run_offers(mut s: State) -> bool needs { vault.Files } {
+    let read = s.run_parts()
+    if s.run_aliases() || read { return true }
     if s.more.wants_tags == 0 { return false }
     s.find.used = s.now
     if s.read_books() { return true }
@@ -150,6 +156,7 @@ fn State.offer_templates(mut s: State, i: u64) {
     s.names.kind = .Template
     s.names.from = s.drafts[i].sel.caret
     s.names.on = true
+    s.hold_names(i)
 }
 
 /// Does what was chosen in one of these lists.
@@ -159,7 +166,7 @@ fn State.put_offer(mut s: State, i: u64, hit: u64) {
     if from > at { return }
     let job: Option<Fill> = .None
     match s.names.kind {
-        .Note => ()
+        .Note | .Part => ()
         .Tag => {
             s.drafts[i].go(from - 1, false)
             s.drafts[i].go(at, true)

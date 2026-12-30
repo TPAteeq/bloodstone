@@ -1,14 +1,14 @@
 /// Finds text in all notes at once. The notes are kept in memory, and a search simply reads through them.
 namespace index
 
-/// A note as the search sees it. `low` is its text with small letters, and `caps` tells which letters were large: the
-/// distance from each one to the next, where 255 means 255 further and none there. So a note is kept only once.
-pub struct Doc { path: str, low: str, caps: Vec<u8>, low_path: str, tags: Vec<str>, links: Vec<str> = [] }
+/// A note as the search sees it. `low` is its text with small letters and without accents, `caps` and `odd` tell what was changed
+/// (see `Plain`), and `size` is how many bytes the text itself has. So a note is kept only once.
+pub struct Doc { path: str, low: str, caps: Vec<u8>, odd: Vec<u8>, size: u64, low_path: str, tags: Vec<str>, links: Vec<str> = [] }
 
 /// `rev` grows whenever something in it changes.
 pub struct Books { docs: Vec<Doc> = [], rev: u64 = 0 }
 
-/// What to look for. All of it must be in a note. Everything is in small letters.
+/// What to look for. All of it must be in a note. Everything is in small letters without accents.
 @derive(Eq, Show)
 pub struct Query { words: Vec<str> = [], paths: Vec<str> = [], tags: Vec<str> = [] }
 
@@ -32,7 +32,7 @@ pub fn Query.is_empty(q: Query) -> bool { q.words.is_empty() && q.paths.is_empty
 /// Reads `two words "exact words" path:folder tag:name`.
 pub fn read_query(text: str) -> Query {
     let q = Query {}
-    let low = std.text.ascii_lower_str(text)
+    let low = plain(text)
     let i: u64 = 0
     while i < low.len() {
         if low.byte(i) <= 32 {
@@ -58,10 +58,11 @@ pub fn read_query(text: str) -> Query {
 }
 
 priv fn read_doc(path: str, text: str, tags: Vec<str>) -> Doc {
-    Doc { path: path.clone(), low: std.text.ascii_lower_str(text), caps: caps_of(text), low_path: std.text.ascii_lower_str(path), tags: [std.text.lower(t) for t in tags], links: links_in(text) }
+    let p = plain_of(text, ANY)
+    Doc { path: path.clone(), low: p.low, caps: p.caps, odd: p.odd, size: text.len(), low_path: plain(path), tags: [std.text.lower(t) for t in tags], links: links_in(text) }
 }
 
-priv fn caps_of(text: [u8]) -> Vec<u8> {
+fn caps_of(text: [u8]) -> Vec<u8> {
     let out: Vec<u8> = []
     let gap: u64 = 0
     for c in text {
@@ -78,22 +79,11 @@ priv fn caps_of(text: [u8]) -> Vec<u8> {
     out
 }
 
-/// The text from `from` to `to`, as it is written in the note. Both lie between letters.
-fn Doc.part(d: Doc, from: u64, to: u64) -> str {
-    // Only the letters are put back; everything else is the same in both.
-    let out: Vec<u8> = Vec.with_capacity<u8>(to - from)
-    out.push_str_range(d.low, from, to - from)
-    let at: u64 = 0
-    for gap in d.caps {
-        at += gap.to_u64()
-        if at >= to { break }
-        if gap != 255 && at >= from { out[at - from] = out[at - from] - 32 }
-    }
-    std.text.from_utf8_lossy(out)
-}
-
 /// The whole text, as it is written in the note.
-pub fn Doc.text(d: Doc) -> str { d.part(0, d.low.len()) }
+pub fn Doc.text(d: Doc) -> str {
+    let w = walk_along(d.odd)
+    w.part(d.low, d.caps, d.odd, 0, d.low.len())
+}
 
 /// Puts a note in that is not there yet.
 pub fn Books.add(mut l: Books, path: str, text: str, tags: Vec<str>) {
@@ -112,7 +102,7 @@ pub fn Books.put(mut l: Books, path: str, text: str, tags: Vec<str>) {
 /// Whether the note at `path` has this text here. Nothing when the note is not known.
 pub fn Books.has(l: Books, path: str, text: str) -> Option<bool> {
     let i = l.docs.find_index() { d => d.path == path } ?? return .None
-    .Some(l.docs[i].low.len() == text.len() && l.docs[i].text() == text)
+    .Some(l.docs[i].size == text.len() && l.docs[i].text() == text)
 }
 
 /// Forgets all notes that are not in `paths`. Returns those of `paths` that are not known yet.
@@ -141,63 +131,75 @@ pub fn Books.close(mut l: Books) {
 
 fn next_match(low: str, what: str, from: u64) -> Option<u64> { try { .Some(low.find_from(what, from)?) } catch { std.NotFound { .. } => .None } }
 
-/// A tag also stands for those below it: `work` finds `work/plan`.
+/// A tag also stands for those below it: `work` finds `work/plan`. `want` is plain.
 priv fn has_tag(d: Doc, want: str) -> bool {
-    for t in d.tags { if t == want || t.starts_with("$want/") { return true } }
+    for tag in d.tags {
+        let t = plain(tag)
+        if t == want || t.starts_with("$want/") { return true }
+    }
     false
 }
 
-/// The part of a line that is shown: bytes `from` to `to` of the note, with `…` where something was cut off.
+/// The part of a line that is shown: bytes `from` to `to` of a text, with `…` where something was cut off.
 @derive(Copy)
 struct Cut { from: u64, to: u64, line: u64, front: bool, end: bool }
 
 /// Cuts the line around `at` to what is shown.
-fn Doc.cut(d: Doc, at: u64) -> Cut {
+fn cut_line(text: str, at: u64) -> Cut {
     let from = at
-    while from > 0 && d.low.byte(from - 1) != '\n' { from -= 1 }
+    while from > 0 && text.byte(from - 1) != '\n' { from -= 1 }
     let to = at
-    while to < d.low.len() && d.low.byte(to) != '\n' { to += 1 }
-    let number: u64 = 1 + d.low[0..from].count("\n")
-    while from < at && d.low.byte(from) <= 32 { from += 1 }
+    while to < text.len() && text.byte(to) != '\n' { to += 1 }
+    let number: u64 = 1 + text[0..from].count("\n")
+    while from < at && text.byte(from) <= 32 { from += 1 }
     let (front, end) = (at - from > WIDTH / 2, to - from > WIDTH)
     if front {
         from = at - WIDTH / 3
-        while !d.low.is_char_boundary(from) { from += 1 }
+        while !text.is_char_boundary(from) { from += 1 }
     }
     if to - from > WIDTH {
         to = from + WIDTH
-        while !d.low.is_char_boundary(to) { to -= 1 }
+        while !text.is_char_boundary(to) { to -= 1 }
     }
-    Cut { from, to, line: number, front, end: end && to < d.low.len() && d.low.byte(to) != '\n' }
+    Cut { from, to, line: number, front, end: end && to < text.len() && text.byte(to) != '\n' }
 }
 
-/// The cut line as it is shown. `marks` are places in the note; what lies outside the cut is left out.
-fn Doc.shown(d: Doc, c: Cut, at: u64, move marks: Vec<(u64, u64)>) -> HitLine {
+/// The cut line as it is shown. `text` is what lies in the cut, and `marks` are places in it.
+fn Cut.shown(c: Cut, move text: str, at: u64, marks: Vec<(u64, u64)>) -> HitLine {
     let lead: str = if c.front { "…" } else { "" }
-    marks.sort()
     let clean: Vec<(u64, u64)> = []
     for m in marks {
-        if m.0 < c.from || m.1 > c.to { continue }
-        let (a, b) = (m.0 - c.from + lead.len(), m.1 - c.from + lead.len())
+        let (a, b) = (m.0 + lead.len(), m.1 + lead.len())
         if !clean.is_empty() && a < clean[clean.len() - 1].1 { clean[clean.len() - 1].1 = std.num.max(clean[clean.len() - 1].1, b) } else { clean.push((a, b)) }
     }
-    let text = d.part(c.from, c.to)
     if text.contains("\t") || text.contains("\r") { text = text.replace("\t", " ").replace("\r", " ") }
     HitLine { at, line: c.line, text: "$lead$text${if c.end { "…" } else { "" }}", marks: clean }
 }
 
-/// The part of the line around `at` that is shown, with every word marked in it.
-priv fn line_at(d: Doc, at: u64, q: Query) -> HitLine {
-    let c = d.cut(at)
+/// The part of the line around `at` that is shown, with every word marked in it. `w` stands before that line.
+priv fn Doc.line_at(d: Doc, at: u64, q: Query, mut w: Walk) -> HitLine {
+    let c = cut_line(d.low, at)
     let marks: Vec<(u64, u64)> = []
-    for w in q.words {
+    for word in q.words {
         let i = c.from
-        while next_match(d.low, w, i) is .Some(m) && m + w.len() <= c.to {
-            marks.push((m, m + w.len()))
-            i = m + w.len()
+        while next_match(d.low, word, i) is .Some(m) && m + word.len() <= c.to {
+            marks.push((m, m + word.len()))
+            i = m + word.len()
         }
     }
-    d.shown(c, at, move marks)
+    marks.sort()
+    let (from, _) = w.spot(d.odd, c.from, false)
+    let (starts, ends) = (w.clone(), w.clone())
+    let own: Vec<(u64, u64)> = []
+    let far: u64 = 0
+    for m in marks {
+        // Two words may lie over each other, and the way only goes forward.
+        far = std.num.max(far, m.1)
+        own.push((starts.spot(d.odd, m.0, false).0 - from, ends.spot(d.odd, far, true).0 - from))
+    }
+    let first = w.clone()
+    let own_at = first.spot(d.odd, at, false).0
+    c.shown(w.part(d.low, d.caps, d.odd, c.from, c.to), own_at, own)
 }
 
 /// Whether `q` matches the note: if so, how often, and whether all words are in its name. Without `names` only the text counts.
@@ -235,11 +237,12 @@ priv fn Doc.show(d: Doc, q: Query, total: u64, named: bool) -> Hit {
         }
     }
     ats.sort()
+    let w = walk_along(d.odd)
     let line_end: u64 = 0
     for at in ats {
         if hit.lines.len() == LINES_MAX { break }
         if !hit.lines.is_empty() && at < line_end { continue }
-        hit.lines.push(line_at(d, at, q))
+        hit.lines.push(d.line_at(at, q, mut w))
         line_end = at
         while line_end < d.low.len() && d.low.byte(line_end) != '\n' { line_end += 1 }
     }
@@ -270,5 +273,6 @@ priv fn Books.best(l: Books, q: Query, names: bool, most: u64) -> Vec<Hit> {
 /// The page of a PDF's text where byte `at` lies. A form feed stands between two pages.
 pub fn Books.page_at(l: Books, path: str, at: u64) -> u64 {
     let i = l.docs.find_index() { d => d.path == path } ?? return 1
-    1 + l.docs[i].low[0..std.num.min(at, l.docs[i].low.len())].count("\u{c}")
+    let text = l.docs[i].text()
+    1 + text[0..std.num.min(at, text.len())].count("\u{c}")
 }

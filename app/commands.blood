@@ -77,6 +77,7 @@ fn State.search_commands(mut s: State, text: str) {
     s.quick.text = text.clone()
     s.quick.chosen = 0
     s.quick.hits = []
+    s.quick.labels = []
     if text.trim_view().is_empty() {
         for n in names { if s.quick.hits.len() < COMMANDS { s.quick.hits.push(n.clone()) } }
         return

@@ -23,6 +23,16 @@ pub fn Note.is_found(n: Note, b: Block) -> bool {
     found
 }
 
+/// True for a block that stands in the place of any query, also one in another note.
+pub fn Note.is_answer(n: Note, b: Block) -> bool {
+    let at = b.group
+    while at is .Some(g) {
+        if n.groups[g].kind is .Found { return true }
+        at = n.groups[g].parent
+    }
+    false
+}
+
 /// True for a block of another note, but not for this note's own footnotes.
 fn Note.is_in_embed(n: Note, b: Block) -> bool {
     let at = b.group
@@ -54,13 +64,15 @@ priv fn plain_words(s: str) -> str {
 }
 
 /// The blocks that `part` names, as a range. `part` is what follows `#` in a link: a heading, headings under each
-/// other such as `Beds#South`, or `^name` for one block.
+/// other such as `Beds#South`, or `^name` for one block or a whole list or quote.
 pub fn Note.find_part(n: Note, part: str) -> Option<(u64, u64)> {
     if n.find_foot(part) is .Some(at) { return .Some((at, at + 1)) }
     if part.starts_with("^") {
         let id = std.text.lower(part[1..part.len()].clone())
-        let at = n.blocks.find_index() { b => !b.id.is_empty() && std.text.lower(b.id) == id && !n.is_embedded(b) } ?? return .None
-        return .Some((at, at + 1))
+        let at = n.blocks.find_index() { b => ((!b.id.is_empty() && std.text.lower(b.id) == id) || (!b.whole.is_empty() && std.text.lower(b.whole) == id)) && !n.is_embedded(b) } ?? return .None
+        let end = at + 1
+        if std.text.lower(n.blocks[at].id) != id { while end < n.blocks.len() && (n.blocks[end].piece == n.blocks[at].piece || n.is_embedded(n.blocks[end])) { end += 1 } }
+        return .Some((at, end))
     }
     let from: u64 = 0
     let found: Option<(u64, u64)> = .None
@@ -85,4 +97,53 @@ pub fn Note.find_part(n: Note, part: str) -> Option<(u64, u64)> {
         if found is .None { return .None }
     }
     found
+}
+
+/// What a link can name in a note: a heading, or a block with a name of its own, whose `level` is 0. `name` is what follows `#` in the
+/// link, and `shown` what the block says.
+@derive(Eq, Show)
+pub struct Part { name: str, shown: str, level: u64, start: u64, end: u64 }
+
+/// How many headings with the name of another one are looked at. Each takes a search through the note.
+const TWINS_MAX: u64 = 100
+
+/// A heading without the signs that mean something in a link.
+priv fn link_words(s: str) -> str {
+    let out = s.replace("%%", " ")
+    for sign in ["#", "|", "^", ":", "[", "]", "\\", "\n", "\r", "\t"] { out = out.replace(sign, " ") }
+    std.text.join([w.clone() for w in out.split(" ") if !w.is_empty()], " ")
+}
+
+/// Everything in this note that a link can name, in order. Each name leads to its own block: of two headings that say the same, the
+/// second one is named together with the one above it, or left out.
+pub fn Note.parts(n: Note) -> Vec<Part> {
+    let out: Vec<Part> = []
+    let seen: std.Map<str, bool> = std.Map.new()
+    let above: Vec<(u64, str)> = []
+    let twins: u64 = 0
+    for i in 0..n.blocks.len() {
+        let b = n.blocks.get_view(i) ?? break
+        if n.is_embedded(b) { continue }
+        // As `find_part` does: of two names that differ only in case, the first one counts.
+        let id = std.text.lower("^${b.id}")
+        if !b.id.is_empty() && !seen.contains(id) {
+            seen.insert(id, true)
+            if !b.is_foot() { out.push(Part { name: "^${b.id}", shown: b.text.plain.replace("\n", " "), level: 0, start: b.start, end: b.end }) }
+        }
+        let .Heading { level } = b.kind else { continue }
+        let own = link_words(b.text.plain)
+        let plain = plain_words(own)
+        while !above.is_empty() && above[above.len() - 1].0 >= level { above.truncate(above.len() - 1) }
+        let name = own.clone()
+        if plain.is_empty() { continue }
+        if seen.contains(plain) {
+            name = if above.is_empty() { "" } else { "${above[above.len() - 1].1}#$own" }
+            twins += 1
+            if name.is_empty() || twins > TWINS_MAX || !(n.find_part(name) is .Some((at, _)) && at == i) { name = "" }
+        }
+        seen.insert(plain, true)
+        above.push((level, own))
+        if !name.is_empty() { out.push(Part { name, shown: b.text.plain.clone(), level, start: b.start, end: b.end }) }
+    }
+    out
 }

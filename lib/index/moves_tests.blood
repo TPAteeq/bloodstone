@@ -18,6 +18,23 @@ test "a new name is written into every kind of link, and the rest of it stays" {
     assert after(all(), "a/Plan.md", "a/New (big) plan.md", "Home.md", src) == "[[New (big) plan]] ![[New (big) plan#Part|the plan]] [[New (big) plan]] | [[New (big) plan\\|p]] | `[[Plan]]`\n[x](a/New%20%28big%29%20plan.md#top) [y](<a/New (big) plan.md> \"T\") [z](a/New%20%28big%29%20plan)\n```\n[[Plan]]\n```\n[[Other]] [[Side]]"
 }
 
+test "addresses below the text change, and code between odd signs does not" {
+    let src = "[p][b]\n- a ` b\n- [[Plan]] ` c\n\n[b]: a/Plan.md \"T\"\n[c]: <a/Plan.md>\n\n    [[Plan]]\n"
+    assert after(all(), "a/Plan.md", "a/New plan.md", "Home.md", src) == "[p][b]\n- a ` b\n- [[New plan]] ` c\n\n[b]: a/New%20plan.md \"T\"\n[c]: <a/New plan.md>\n\n    [[Plan]]\n"
+}
+
+test "a link with ./ leads only to what is beside the note" {
+    let paths: Vec<str> = ["n.md", "Sub/n.md", "Sub/log.md", "Sub/Deep/d.md"]
+    assert after(paths, "n.md", "m.md", "Sub/log.md", "[x](./n.md)") == "[x](./n.md)"
+    assert after(paths, "n.md", "m.md", "Sub/Deep/d.md", "[x](../n.md)") == "[x](../n.md)"
+    assert after(paths, "Sub/n.md", "Sub/m.md", "Sub/log.md", "[x](./n.md)") == "[x](m.md)"
+}
+
+test "a link to any other file follows a note that moves" {
+    let m = Move.new(["Sub/k.md", "pic.png"], "Sub/k.md", "k.md", ["plan.pdf"])
+    assert apply("[a](../pic.png) [b](../plan.pdf)", m.edits("Sub/k.md", "[a](../pic.png) [b](../plan.pdf)")) == "[a](pic.png) [b](plan.pdf)"
+}
+
 test "links in properties change too" {
     let src = "---\nup: \"[[Plan]]\"\nof: '[[Plan]]'\n---\n'[[Plan]]'"
     assert after(all(), "a/Plan.md", "a/Bob's.md", "Home.md", src) == "---\nup: \"[[Bob's]]\"\nof: '[[Bob''s]]'\n---\n'[[Bob's]]'"
@@ -83,4 +100,9 @@ test "a file that is not shown is only meant when nothing else is" {
     assert apply("[[manual.pdf]] [[plan.pdf]]", m.edits("a.md", "[[manual.pdf]] [[plan.pdf]]")) == "[[Guide]] [[plan.pdf]]"
     let f = Move.folder(["Notes/n.md", "a.md"], "in", "out", ["in/plan.pdf", "in/n"])
     assert apply("[p](in/plan.pdf) [[n]]", f.edits("a.md", "[p](in/plan.pdf) [[n]]")) == "[p](out/plan.pdf) [[n]]"
+}
+
+test "the title of an address below the text stays" {
+    let src = "[r]: A.md \"[fake]: B.md title\"\n[b]: B.md\n"
+    assert after(["A.md", "B.md", "Home.md"], "B.md", "C.md", "Home.md", src) == "[r]: A.md \"[fake]: B.md title\"\n[b]: C.md\n"
 }

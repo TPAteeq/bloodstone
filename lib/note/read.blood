@@ -30,6 +30,7 @@ priv struct Reader {
     depth: u64 = 0
     quote: u64 = 0
     marker: Marker = .None
+    state: str = ""
     /// The open item's place in the file, until its first block takes it.
     item: Option<md.Span> = .None
     /// The number of the piece that is being read, and what it holds so far.
@@ -37,6 +38,12 @@ priv struct Reader {
     open: bool = false
     /// The first group of the next piece. Empty quotes make groups too; like their lines, they go to the piece before.
     next_group: u64 = 0
+    /// The note's private remarks, and the first one that no block has yet.
+    veils: Vec<Veil> = []
+    veil: u64 = 0
+    /// In a strict reading, where a remark was found that should have been hidden.
+    strict: bool = false
+    leak: Option<u64> = .None
 }
 
 priv fn Reader.innermost(r: Reader) -> Option<u64> {
@@ -50,18 +57,55 @@ priv fn Reader.put(mut r: Reader, move b: Block, src: md.Span) {
     b.quote = r.quote
     b.group = r.innermost()
     b.marker = r.marker
+    b.state = std.mem.take(mut r.state)
     if !r.open {
         r.open = true
         r.pieces.push(Piece { start: b.start, end: b.end, block: r.blocks.len(), group: r.next_group })
     }
     let last = r.pieces.len() - 1
     b.piece = last
+    while r.veil < r.veils.len() && r.veils[r.veil].to <= b.start { r.veil += 1 }
+    for i in r.veil..r.veils.len() {
+        let v = r.veils[i]
+        if v.from >= b.end { break }
+        b.veils.push((std.num.max(v.from, b.start) - b.start, std.num.min(v.to, b.end) - b.start))
+    }
     r.pieces[last].start = std.num.min(r.pieces[last].start, b.start)
     r.pieces[last].end = std.num.max(r.pieces[last].end, b.end)
     r.fresh = false
     r.marker = .None
     r.item = .None
     r.blocks.push(move b)
+}
+
+/// A remark on lines of its own. The sign of a list item waits for the item's words.
+priv fn Reader.put_veiled(mut r: Reader, src: md.Span) {
+    let (marker, item, fresh) = (r.marker, r.item, r.fresh)
+    r.marker = .None
+    r.put(Block { kind: .Para, start: 0, end: 0, tight: true }, src)
+    let last = r.blocks.len() - 1
+    if r.veil < r.veils.len() && r.veils[r.veil].step { r.blocks[last].info = "step" }
+    r.marker = marker
+    r.item = item
+    r.fresh = fresh
+}
+
+/// Reads the words of a block, and in a strict reading looks whether a remark is among them.
+priv fn Reader.words(mut r: Reader, mut inl: md.Inlines, bytes: [u8], cell: bool, src: md.Span) -> Text {
+    let s = std.text.from_utf8_lossy(bytes)
+    r.look_for(s, src)
+    if s.contains("\u{2}") { r.inline(mut inl, unveil(s).trim(), cell, src) } else { r.inline(mut inl, s, cell, src) }
+}
+
+/// Reads words from which the remarks were taken out. A sign of one that is still on show was taken for code by mistake.
+priv fn Reader.inline(mut r: Reader, mut inl: md.Inlines, s: view str, cell: bool, src: md.Span) -> Text {
+    let t = read_inline(mut inl, s, cell)
+    if r.strict && r.leak is .None && t.shows_remark(s) { r.leak = .Some(src.start + r.front) }
+    t
+}
+
+priv fn Reader.look_for(mut r: Reader, s: view str, src: md.Span) {
+    if r.strict && r.leak is .None && shows_remark(s) { r.leak = .Some(src.start + r.front) }
 }
 
 /// Ends the piece when nothing is open around it.
@@ -87,9 +131,65 @@ priv fn cut_id(raw: view str) -> (view str, str) {
 }
 
 /// Something shown in place, found in a paragraph's source at `start..end`.
-priv struct Shown { start: u64, end: u64, target: str, label: str, info: str }
+/// `link` is where it leads when it stands in a link.
+priv struct Shown { start: u64, end: u64, target: str, label: str, info: str, link: str = "" }
+
+/// Where the text of the link that starts at the `[` at `at` ends, and where all of it does. `[text][name]` counts too.
+priv fn link_around(s: view str, at: u64) -> Option<(u64, u64)> {
+    let mid = pair_end(s, at, '[', ']') ?? return .None
+    if mid + 1 >= s.len() { return .None }
+    let c = s.byte(mid + 1)
+    if c != '(' && c != '[' { return .None }
+    let end = pair_end(s, mid + 1, c, if c == '(' { ')' } else { ']' }) ?? return .None
+    .Some((mid, end + 1))
+}
+
+/// The sign that closes the one at `at`, in the same paragraph.
+priv fn pair_end(s: view str, at: u64, open: u8, close: u8) -> Option<u64> {
+    let deep: u64 = 0
+    let i = at
+    while i < s.len() {
+        let c = s.byte(i)
+        if c == '\\' { i += 2; continue }
+        if c == '`' && open == '[' {
+            let n = run_here(s, i)
+            i = code_end(s, i, n, s.len()) ?? i + n
+            continue
+        }
+        if c == open { deep += 1 }
+        if c == close {
+            deep -= 1
+            if deep == 0 { return .Some(i) }
+        }
+        i += 1
+    }
+    .None
+}
+
+/// The address between `(` and `)`, without a title: `address "title"`.
+priv fn address_in(s: view str) -> str {
+    let address = unveil(s).trim()
+    if next_of(address, " \"", 0) is .Some(q) { address = address[0..q].trim() }
+    if address.starts_with("<") && address.ends_with(">") { address = address[1..address.len() - 1].clone() }
+    address
+}
+
+/// The box of a task at the start of an item: the letter in it, and where the words start. Markdown itself knows only `[ ]` and `[x]`
+/// with words behind them. `more` is whether a space follows the paragraph in the file.
+priv fn box_at(s: view str, more: bool) -> Option<(str, u64)> {
+    if !s.starts_with("[") || s.len() < 3 { return .None }
+    let to: u64 = 2
+    while to < s.len() && !s.is_char_boundary(to) { to += 1 }
+    let c = s.byte(1)
+    if c == ']' || c == '[' || c == '^' || c == '\\' || c == '\t' || c < ' ' || to >= s.len() || s.byte(to) != ']' { return .None }
+    if to + 1 == s.len() { return if more { .Some((s[1..to].clone(), to + 1)) } else { .None } }
+    if is_blank(s.byte(to + 1)) { .Some((s[1..to].clone(), to + 2)) } else { .None }
+}
 
 priv fn next_of(s: view str, what: str, from: u64) -> Option<u64> { try { .Some(s.find_from(what, from)?) } catch { std.NotFound { .. } => .None } }
+
+/// Whether nothing is on show in a paragraph's source: only blanks and private remarks.
+priv fn says_nothing(s: view str) -> bool { if s.contains("\u{2}") { unveil(s).trim().is_empty() } else { s.trim_view().is_empty() } }
 
 /// The next `![[target]]`, `![label](address)` or `$$formula$$` on lines of its own at or after `from`, outside inline
 /// code.
@@ -108,14 +208,24 @@ priv fn next_shown(s: view str, from: u64) -> Option<Shown> {
         if c == '$' {
             let .Some((a, z, e)) = formula_at(s, i) else { i += 1; continue }
             let alone = a == i + 2 && s[line_start(s, i)..i].trim_view().is_empty() && s[e..line_stop(s, e)].trim_view().is_empty()
-            if alone { return .Some(Shown { start: i, end: e, target: "", label: s[a..z].trim(), info: "math" }) }
+            if alone { return .Some(Shown { start: i, end: e, target: "", label: unveil(s[a..z]).trim(), info: "math" }) }
             i = e
+            continue
+        }
+        if c == '[' && link_around(s, i) is .Some((mid, end)) && next_of(s[i..mid], "![", 0) is .Some(_) {
+            // A picture alone in a link leads somewhere. With words beside it, or from the web, it is only its label.
+            let inner = next_shown(s[0..mid], i + 1)
+            if inner is .Some(p) && s.byte(mid + 1) == '(' && !p.target.is_empty() && !p.target.contains("://") && says_nothing(s[i + 1..p.start]) && says_nothing(s[p.end..mid]) {
+                let link = address_in(s[mid + 2..end - 1])
+                return .Some(Shown { start: i, end, link, ..p.clone() })
+            }
+            i = end
             continue
         }
         if c != '!' || i + 1 >= s.len() || s.byte(i + 1) != '[' { i += 1; continue }
         let wiki = i + 2 < s.len() && s.byte(i + 2) == '['
         if wiki && next_of(s, "]]", i + 3) is .Some(e) {
-            let inside = s[i + 3..e].clone()
+            let inside = unveil(s[i + 3..e])
             let bar = next_of(inside, "|", 0) ?? inside.len()
             let target = inside[0..bar].trim()
             if !target.is_empty() && !inside.contains("\n") {
@@ -124,11 +234,8 @@ priv fn next_shown(s: view str, from: u64) -> Option<Shown> {
             }
         }
         if !wiki && next_of(s, "](", i + 2) is .Some(mid) && next_of(s, ")", mid) is .Some(e) {
-            let label = s[i + 2..mid].clone()
-            let address = s[mid + 2..e].trim()
-            // A title may follow the address: ![label](address "title").
-            if next_of(address, " \"", 0) is .Some(q) { address = address[0..q].trim() }
-            if address.starts_with("<") && address.ends_with(">") { address = address[1..address.len() - 1].clone() }
+            let label = unveil(s[i + 2..mid])
+            let address = address_in(s[mid + 2..e])
             if !address.is_empty() && !label.contains("\n") && !address.contains("\n") {
                 let info = match next_of(label, "|", 0) { .Some(b) => label[b + 1..label.len()].trim(), .None => "" }
                 return .Some(Shown { start: i, end: e + 1, target: address, label, info })
@@ -151,7 +258,7 @@ priv fn line_stop(s: view str, at: u64) -> u64 { next_of(s, "\n", at) ?? s.len()
 priv fn callout_head(line: view str) -> Option<(str, bool, bool, u64)> {
     if !line.starts_with("[!") { return .None }
     let .Some(end) = next_of(line, "]", 2) else { return .None }
-    let style = std.text.lower(line[2..end].clone())
+    let style = std.text.lower(unveil(line[2..end]))
     if next_of(style, "|", 0) is .Some(bar) { style = style[0..bar].clone() }
     if style.trim().is_empty() { return .None }
     let at = end + 1
@@ -173,24 +280,36 @@ priv fn piece(b: md.Batch, span: md.Span, src: md.Span, from: u64, to: u64, last
     md.Span { start, end: if to >= last { src.end } else { std.num.min(s.end, src.end) } }
 }
 
+/// Whether `[sign]` is a link, because the note says elsewhere where it leads.
+priv fn leads(mut inl: md.Inlines, sign: str) -> bool { std.text.is_ascii_alnum(sign.byte(0)) && sign != "x" && sign != "X" && !read_inline(mut inl, "[$sign]", false).marks.is_empty() }
+
 /// Reads a paragraph: it may open a callout, carry a `^name`, and hold embeds, which become blocks of their own.
-priv fn Reader.para(mut r: Reader, b: md.Batch, span: md.Span, mut inl: md.Inlines, tight: bool, src: md.Span) {
+priv fn Reader.para(mut r: Reader, b: md.Batch, span: md.Span, mut inl: md.Inlines, tight: bool, src: md.Span, all: view str) {
     let whole = std.text.from_utf8_lossy(span.slice(b.text))
     // Broken letters would shift every position, so such text is kept in one piece.
     if whole.len() != span.end - span.start {
-        let t = read_inline(mut inl, span.slice(b.text), false)
+        let t = r.words(mut inl, span.slice(b.text), false, src)
         r.put(Block { kind: .Para, start: 0, end: 0, text: move t, tight }, src)
         return
     }
+    r.look_for(whole, src)
     if whole.contains("\u{1}") {
         r.put_feet(b, span, mut inl, whole, src)
         return
     }
     let at: u64 = 0
+    if r.item is .Some(_) && r.marker is .Bullet | .Number { .. } {
+        let to = b.source_span(span).end
+        if box_at(whole, to < all.len() && is_blank(all.byte(to))) is .Some((sign, words)) && !leads(mut inl, sign) {
+            r.marker = .Task { done: sign == "x" || sign == "X" }
+            if sign != " " && sign != "x" && sign != "X" { r.state = sign }
+            at = words
+        }
+    }
     if r.fresh && callout_head(whole) is .Some((style, folds, open, title)) {
         let line = next_of(whole, "\n", 0) ?? whole.len()
-        let words = whole[std.num.min(title, line)..line].trim()
-        let t = read_inline(mut inl, if words.is_empty() { title_of(style) } else { words }, false)
+        let words = unveil(whole[std.num.min(title, line)..line]).trim()
+        let t = r.inline(mut inl, if words.is_empty() { title_of(style) } else { words }, false, src)
         if r.innermost() is .Some(g) { r.groups[g].kind = .Callout { style, folds, open } }
         let used = b.source_span(md.Span { start: span.start, end: span.start + line })
         r.put(Block { kind: .Title, start: 0, end: 0, text: move t }, md.Span { start: src.start, end: std.num.min(used.end, src.end) })
@@ -199,11 +318,17 @@ priv fn Reader.para(mut r: Reader, b: md.Batch, span: md.Span, mut inl: md.Inlin
     }
     let (kept, id) = cut_id(whole)
     let end = std.num.max(kept.len(), at)
-    if !id.is_empty() && whole[at..end].trim_view().is_empty() {
+    if !id.is_empty() && says_nothing(whole[at..end]) {
         // A name on a line of its own belongs to the block before it.
-        if !r.blocks.is_empty() && r.item is .None {
-            let last = r.blocks.len() - 1
-            r.blocks[last].id = id
+        let last = r.blocks.len()
+        while last > 0 && r.blocks[last - 1].is_veiled() { last -= 1 }
+        if last > 0 && r.item is .None {
+            last -= 1
+            // Behind a list, and in or behind a quote, it is the name of all of it.
+            let p = r.pieces[r.blocks[last].piece]
+            let first = r.blocks[p.block].clone()
+            let one = p.block == last && first.marker is .None && first.group is .None
+            if r.depth > 0 || one { r.blocks[last].id = id } else { r.blocks[p.block].whole = id }
             return
         }
     }
@@ -211,21 +336,22 @@ priv fn Reader.para(mut r: Reader, b: md.Batch, span: md.Span, mut inl: md.Inlin
     loop {
         let shown = next_shown(whole[0..end], at)
         let stop = match shown { .Some(s) => s.start, .None => end }
-        if !whole[at..stop].trim_view().is_empty() || (shown is .None && r.blocks.len() == first) {
-            let t = read_inline(mut inl, whole[at..stop].trim_view(), false)
+        if !says_nothing(whole[at..stop]) || (shown is .None && r.blocks.len() == first) {
+            let t = r.inline(mut inl, unveil(whole[at..stop]).trim(), false, src)
             r.put(Block { kind: .Para, start: 0, end: 0, text: move t, tight }, piece(b, span, src, at, stop, end))
         }
         let .Some(s) = shown else { break }
         at = s.end
         if s.target.is_empty() {
             r.put(Block { kind: .Code, start: 0, end: 0, text: Text { plain: s.label }, info: s.info, tight }, piece(b, span, src, s.start, s.end, end))
-            if whole[at..end].trim_view().is_empty() { break }
+            if says_nothing(whole[at..end]) { break }
             continue
         }
         let label = if s.label.is_empty() || s.label == s.info { s.target.clone() } else { s.label.clone() }
-        let link = Inline { start: 0, end: label.len(), link: .Note { target: s.target.clone() } }
-        r.put(Block { kind: .Embed, start: 0, end: 0, text: Text { plain: label, marks: [link] }, target: s.target, info: s.info, tight }, piece(b, span, src, s.start, s.end, end))
-        if whole[at..end].trim_view().is_empty() { break }
+        let linked = !s.link.is_empty()
+        let link = Inline { start: 0, end: label.len(), link: if linked { .Web { url: s.link.clone() } } else { .Note { target: s.target.clone() } } }
+        r.put(Block { kind: .Embed, start: 0, end: 0, text: Text { plain: label, marks: [link] }, target: s.target, info: s.info, tight, linked }, piece(b, span, src, s.start, s.end, end))
+        if says_nothing(whole[at..end]) { break }
     }
     if !id.is_empty() && r.blocks.len() > first { r.blocks[first].id = id }
 }
@@ -236,7 +362,7 @@ priv fn Reader.put_feet(mut r: Reader, b: md.Batch, span: md.Span, mut inl: md.I
     for (name, from, to) in definitions_in(whole) {
         // A later paragraph of a footnote starts with the sign alone.
         let more = name.is_empty() && from < last && whole.byte(from) == 1
-        let t = read_inline(mut inl, whole[from + if more { 1 } else { 0 }..to].trim_view(), false)
+        let t = r.inline(mut inl, unveil(whole[from + if more { 1 } else { 0 }..to]).trim(), false, src)
         if t.plain.is_empty() && name.is_empty() { continue }
         let place = piece(b, span, src, if from > 0 { from - name.len() - 4 } else { 0 }, to, last)
         r.put(Block { kind: .Para, start: 0, end: 0, text: move t, tight: true }, place)
@@ -249,16 +375,16 @@ priv fn Reader.put_feet(mut r: Reader, b: md.Batch, span: md.Span, mut inl: md.I
 }
 
 priv fn code_text(bytes: [u8]) -> Text {
-    let s = std.text.from_utf8_lossy(bytes)
+    let s = unveil(std.text.from_utf8_lossy(bytes))
     if s.ends_with("\n") { s = s[0..s.len() - 1].clone() }
     if s.contains("\u{1}") { s = s.replace("\u{1}", ":") }
     Text { plain: s.replace("\t", "    ") }
 }
 
-priv fn read_table(mut inl: md.Inlines, b: md.Batch, table: [u8], layout: md.TableLayout) -> Vec<Text> {
+priv fn Reader.table(mut r: Reader, mut inl: md.Inlines, b: md.Batch, table: [u8], layout: md.TableLayout, src: md.Span) -> Vec<Text> {
     let cols = layout.end - layout.start
     let cells: Vec<Text> = []
-    for c in b.columns[layout.start..layout.end] { cells.push(read_inline(mut inl, c.cell.slice(table), true)) }
+    for c in b.columns[layout.start..layout.end] { cells.push(r.words(mut inl, c.cell.slice(table), true, src)) }
     let spans: Vec<md.Span> = []
     let at = layout.body
     while at < table.len {
@@ -266,14 +392,14 @@ priv fn read_table(mut inl: md.Inlines, b: md.Batch, table: [u8], layout: md.Tab
         let row = table[at..end]
         md.split_table_row(row, mut spans)
         for c in 0..cols {
-            if c < spans.len() { cells.push(read_inline(mut inl, spans[c].slice(row), true)) } else { cells.push(Text {}) }
+            if c < spans.len() { cells.push(r.words(mut inl, spans[c].slice(row), true, src)) } else { cells.push(Text {}) }
         }
         at = end + 1
     }
     cells
 }
 
-priv fn Reader.take(mut r: Reader, b: md.Batch, mut inl: md.Inlines) {
+priv fn Reader.take(mut r: Reader, b: md.Batch, mut inl: md.Inlines, all: view str) {
     for i in 0..b.events.len {
         let src = b.sources[i]
         let leaf = match b.events[i] { .Quote { .. } | .EndQuote { .. } | .Item { .. } | .EndItem | .EndList { .. } => false, _ => true }
@@ -312,10 +438,12 @@ priv fn Reader.take(mut r: Reader, b: md.Batch, mut inl: md.Inlines) {
                 r.close_piece()
             }
             .Heading { level, text } => {
-                let t = read_inline(mut inl, text.slice(b.text), false)
-                r.put(Block { kind: .Heading { level }, start: 0, end: 0, text: move t }, src)
+                let whole = std.text.from_utf8_lossy(text.slice(b.text))
+                let (kept, id) = cut_id(whole)
+                let t = r.words(mut inl, kept.trim(), false, src)
+                r.put(Block { kind: .Heading { level }, start: 0, end: 0, text: move t, id }, src)
             }
-            .Para { text, .. } => r.para(b, text, mut inl, md.is_tight_para(b.events, i), src)
+            .Para { text, .. } => r.para(b, text, mut inl, md.is_tight_para(b.events, i), src, all)
             .Rule => r.put(Block { kind: .Rule, start: 0, end: 0 }, src)
             .Code { info, text } => {
                 let word = std.text.from_utf8_lossy(info.slice(b.text)).trim()
@@ -323,9 +451,15 @@ priv fn Reader.take(mut r: Reader, b: md.Batch, mut inl: md.Inlines) {
                 colour_code(mut code, word)
                 r.put(Block { kind: .Code, start: 0, end: 0, text: move code, info: word }, src)
             }
-            .Raw { text } => r.put(Block { kind: .Html, start: 0, end: 0, text: code_text(text.slice(b.text)) }, src)
+            .Raw { text } => {
+                let whole = std.text.from_utf8_lossy(text.slice(b.text))
+                if says_nothing(whole) { r.put_veiled(src) } else {
+                    r.look_for(whole.replace("`", ""), src)
+                    r.put(Block { kind: .Html, start: 0, end: 0, text: code_text(text.slice(b.text)) }, src)
+                }
+            }
             .Table { text, layout } => {
-                let cells = read_table(mut inl, b, text.slice(b.text), layout)
+                let cells = r.table(mut inl, b, text.slice(b.text), layout, src)
                 let aligns = [match c.align { .Right => Align.Right, .Center => Align.Center, _ => Align.Left } for c in b.columns[layout.start..layout.end]]
                 r.put(Block { kind: .Table { cols: layout.end - layout.start }, start: 0, end: 0, cells: move cells, aligns }, src)
             }
@@ -335,10 +469,26 @@ priv fn Reader.take(mut r: Reader, b: md.Batch, mut inl: md.Inlines) {
     }
 }
 
-/// Reads a note. Anything that is not Markdown comes out as plain text; nothing makes this fail.
-pub fn read(src: str) -> Note {
+/// Reads a note. Anything that is not Markdown comes out as plain text; nothing makes this fail. A `strict` reading is for a page
+/// that others will see: a private remark without a clear end hides all that follows it, and `Note.cut` says where.
+pub fn read(src: str, strict: bool = false) -> Note {
     let front = front_end(src)
-    let n = read_body(src[front..src.len()], front)
+    let veils = find_veils(src, front, strict)
+    let (n, leak) = read_body(src[front..src.len()], front, veils.all, strict)
+    let known = src.len()
+    while leak is .Some(found) {
+        // What was not understood is not shown, nor what follows it.
+        let at = if found < known { found } else { front }
+        known = at
+        veils.all = [Veil { to: std.num.min(v.to, at), ..v } for v in veils.all if v.from < at]
+        veils.all.push(Veil { from: at, to: src.len(), alone: src.len() >= at + 5 })
+        veils.cut = .Some(at)
+        let (again, more) = read_body(src[front..src.len()], front, veils.all, strict)
+        n = again
+        leak = more
+        if at == front { break }
+    }
+    n.cut = veils.cut
     n.front = front
     n.take_all_lines(src)
     if may_define(src) { n.number_feet() }
@@ -347,7 +497,7 @@ pub fn read(src: str) -> Note {
 
 /// Reads a part of a note that starts at byte `at` with a new piece.
 fn read_from(part: view str, at: u64) -> Note {
-    let n = read_body(part, 0)
+    let (n, _) = read_body(part, 0, [], false)
     n.take_all_lines(part.clone())
     for b in mut n.blocks {
         b.start += at
@@ -361,10 +511,13 @@ fn read_from(part: view str, at: u64) -> Note {
 }
 
 /// Reads Markdown that stands `front` bytes from the start.
-priv fn read_body(src: view str, front: u64) -> Note {
-    let r = Reader { front }
+/// The second value is where a strict reading found a remark that nobody hid.
+priv fn read_body(src: view str, front: u64, veils: Vec<Veil>, strict: bool) -> (Note, Option<u64>) {
+    let r = Reader { front, strict, veils: veils.clone() }
+    let shown = if veils.is_empty() { "" } else { veiled(src, [Veil { from: v.from - front, to: v.to - front, alone: v.alone } for v in veils], false) }
+    let src: view str = if veils.is_empty() { src } else { shown }
     let held = if src.contains("[^") && src.contains("]:") { hold_definitions(src) } else { "" }
     let text: view str = if held.is_empty() { src } else { held }
-    md.parse_events(text, .Gfm) { b, mut inl => r.take(b, mut inl) }
-    Note { blocks: move r.blocks, groups: move r.groups, pieces: move r.pieces }
+    md.parse_events(text, .Gfm) { b, mut inl => r.take(b, mut inl, text) }
+    (Note { blocks: move r.blocks, groups: move r.groups, pieces: move r.pieces }, r.leak)
 }

@@ -1,4 +1,4 @@
-/// Which files of the vault may be handed to another program: pictures and PDFs, and only when they are what they are called.
+/// Which files of the vault may be handed to another program: pictures, PDFs, sound and video, and only when they are what they are called.
 namespace vault
 
 /// Whether a path can only name something inside the vault, outside hidden folders. Any name that a disk can hold is fine.
@@ -8,9 +8,25 @@ pub fn is_pdf(path: str) -> bool { std.text.lower(path).ends_with(".pdf") }
 
 priv fn begins(b: [u8], what: str) -> bool { b.len >= what.len() && std.bytes.of_str(what).view_of() == b[0..what.len()] }
 
+const PLAYED: [str; 12] = [".mp3", ".wav", ".m4a", ".mp4", ".mov", ".m4v", ".3gp", ".ogg", ".oga", ".ogv", ".flac", ".webm"]
+
+priv fn ends_with_one_of(low: str, all: [str]) -> bool { all.any({ e => low.ends_with(e) }) }
+
+/// Whether sound or video begins as its name says.
+priv fn is_played(low: str, b: [u8]) -> bool {
+    if low.ends_with(".mp3") { return begins(b, "ID3") || (b.len > 2 && b[0] == 255 && b[1] >= 224) }
+    if low.ends_with(".wav") { return b.len > 12 && begins(b, "RIFF") && b[8] == 'W' && b[9] == 'A' && b[10] == 'V' && b[11] == 'E' }
+    if low.ends_with(".flac") { return begins(b, "fLaC") }
+    if low.ends_with(".webm") { return b.len > 4 && b[0] == 26 && b[1] == 69 && b[2] == 223 && b[3] == 163 }
+    if low.ends_with(".ogg") || low.ends_with(".oga") || low.ends_with(".ogv") { return begins(b, "OggS") }
+    // The others are one family.
+    b.len > 8 && b[4] == 'f' && b[5] == 't' && b[6] == 'y' && b[7] == 'p'
+}
+
 /// Whether the bytes begin like a file with this name does. A drawing in SVG can hold scripts, so it is never among them.
 fn is_what_it_says(path: str, b: [u8]) -> bool {
     let low = std.text.lower(path)
+    if ends_with_one_of(low, PLAYED) { return is_played(low, b) }
     if low.ends_with(".pdf") { return begins(b, "%PDF-") }
     if low.ends_with(".png") { return b.len > 8 && b[0] == 137 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G' }
     if low.ends_with(".jpg") || low.ends_with(".jpeg") { return b.len > 3 && b[0] == 255 && b[1] == 216 && b[2] == 255 }
@@ -19,8 +35,10 @@ fn is_what_it_says(path: str, b: [u8]) -> bool {
     low.ends_with(".bmp") && begins(b, "BM")
 }
 
-/// The real place of a picture or PDF that another program may open, or why it may not.
+/// The real place of a picture, PDF, sound or video that another program may open, or why it may not.
 pub fn for_outside(root: str, path: str) -> Result<str, str> needs { Files } {
+    let low = std.text.lower(path)
+    if !is_picture(low) && !is_pdf(low) && !ends_with_one_of(low, PLAYED) { return .Err("only pictures, PDFs, sound and video are opened in other apps") }
     let bytes = match read_picture(root, path) { .Ok(b) => b, .Err(why) => return .Err(why) }
     let real = try { real_inside(root, path)? } catch { std.sys.IoError { .. } => return .Err("it no longer exists") }
     // A link in the vault may have another ending than the file it leads to.

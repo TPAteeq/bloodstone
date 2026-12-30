@@ -5,7 +5,32 @@ namespace note
 @derive(Eq, Show)
 pub struct TagAt { name: str, from: u64, to: u64 }
 
+/// A letter that a tag in the properties may have. There a tag ends with its value.
 priv fn is_tag_byte(c: u8) -> bool { std.text.is_ascii_alnum(c) || c == '-' || c == '_' || c == '/' || c >= 128 }
+
+/// How many bytes of a tag stand at `at`, or 0 where it ends. As in Obsidian it ends at spaces of any kind, at dashes, quotes and dots
+/// outside ASCII (U+2000 to U+206F, U+2E00 to U+2E7F), but not at the joiner inside an emoji.
+priv fn tag_letter(s: str, at: u64) -> u64 {
+    let c = s.byte(at)
+    if c < 128 { return if is_tag_byte(c) { 1 } else { 0 } }
+    let d = std.text.decode_char(s, at)
+    let ends = (d.c >= 0x2000 && d.c <= 0x206f && d.c != 0x200d) || (d.c >= 0x2e00 && d.c <= 0x2e7f) || is_wide_space(d.c)
+    if ends { 0 } else { d.len }
+}
+
+/// Spaces outside ASCII that are not among the signs above.
+priv fn is_wide_space(c: u32) -> bool { c == 0xa0 || c == 0x1680 || c == 0x3000 || c == 0xfeff }
+
+/// Whether a tag may begin at `at`: at the start of a line, or behind a space of any kind.
+priv fn after_space(s: str, at: u64) -> bool {
+    if at == 0 { return true }
+    let c = s.byte(at - 1)
+    if c < 128 { return c == ' ' || c == '\t' || c == '\n' }
+    let from = at - 1
+    while from > 0 && !s.is_char_boundary(from) { from -= 1 }
+    let d = std.text.decode_char(s, from)
+    is_wide_space(d.c) || (d.c >= 0x2000 && d.c <= 0x200a) || d.c == 0x202f || d.c == 0x205f
+}
 
 /// The tag that was typed, without `#`, or why it cannot be one.
 pub fn tag_from(text: str) -> Result<str, str> {
@@ -13,9 +38,12 @@ pub fn tag_from(text: str) -> Result<str, str> {
     let name = trimmed.strip_prefix("#") ?? trimmed.clone()
     if name.is_empty() { return .Err("Type a name.") }
     let letter = false
-    for i in 0..name.len() {
-        if !is_tag_byte(name.byte(i)) { return .Err("A tag has only letters, digits, - and _, and / for tags below it.") }
+    let i: u64 = 0
+    while i < name.len() {
+        let n = tag_letter(name, i)
+        if n == 0 { return .Err("A tag has only letters, digits, - and _, and / for tags below it.") }
         if !std.text.is_ascii_digit(name.byte(i)) { letter = true }
+        i += n
     }
     if !letter { return .Err("A tag needs at least one letter.") }
     if name.starts_with("/") || name.ends_with("/") || name.contains("//") { return .Err("A name has to stand on each side of a /.") }
@@ -32,77 +60,37 @@ priv fn how_many(src: str, at: u64, c: u8) -> u64 {
 /// Every tag in the text of a note, from byte `front` on. What stands in code, formulas, links and addresses is no tag.
 pub fn tags_at(src: str, front: u64) -> Vec<TagAt> {
     let out: Vec<TagAt> = []
-    let i = front
-    let fresh = true
-    while i < src.len() {
-        if fresh {
-            fresh = false
-            let at = i
-            while at < src.len() && (src.byte(at) == ' ' || src.byte(at) == '\t' || src.byte(at) == '>') { at += 1 }
-            let mark: u8 = if at < src.len() && (src.byte(at) == '~' || src.byte(at) == '$') { src.byte(at) } else { '`' }
-            let n = how_many(src, at, mark)
-            if n >= (if mark == '$' { 2 } else { 3 }) {
-                // A block of code or a formula, up to the line that closes it. A formula may close on its own line.
-                let line = line_around(src, at)
-                if mark == '$' && src[at + n..line.1].contains("$$$$") {
-                    i = next_line(src, at)
-                    fresh = true
-                    continue
-                }
-                let next = next_line(src, at)
-                i = src.len()
-                while next < src.len() {
-                    let (from, to) = line_around(src, next)
-                    let after = next_line(src, next)
-                    let text = src[from..to]
-                    while from < to && (src.byte(from) == ' ' || src.byte(from) == '\t' || src.byte(from) == '>') { from += 1 }
-                    let closes = if mark == '$' { text.contains("$$$$") } else { how_many(src, from, mark) >= n }
-                    if closes || after == next {
-                        i = if after == next { src.len() } else { after }
-                        break
-                    }
-                    next = after
-                }
-                fresh = true
-                continue
-            }
-        }
+    if !src[front..].contains("#") { return out }
+    for g in stretches(src, front) { if g.kind is .Words | .Html { tags_between(src, front, g.from, g.to, mut out) } }
+    out
+}
+
+/// The tags in one part of a note, which no code or link reaches out of.
+priv fn tags_between(src: str, front: u64, start: u64, stop: u64, mut out: Vec<TagAt>) {
+    let i = start
+    let ahead = Ahead { from: start, stop }
+    while i < stop {
         let c = src.byte(i)
-        if c == '\n' { fresh = true; i += 1; continue }
         if c == '\\' { i += 2; continue }
-        if c == '`' {
-            let n = how_many(src, i, '`')
-            let j = i + n
-            let end = j
-            while j < src.len() && !(src.byte(j) == '\n' && j + 1 < src.len() && src.byte(j + 1) == '\n') {
-                let m = how_many(src, j, '`')
-                if m == n { end = j + m; break }
-                j += std.num.max(m, 1)
-            }
-            i = end
+        if c == '`' || c == '$' {
+            i = ahead.past_closed(src, i) ?? i + how_many(src, i, c)
             continue
         }
-        if (c == '[' && i + 1 < src.len() && src.byte(i + 1) == '[') || (c == ']' && i + 1 < src.len() && src.byte(i + 1) == '(') || c == '<' {
-            let j = i + 1
-            let deep: u64 = 0
-            while j < src.len() && src.byte(j) != '\n' {
-                let d = src.byte(j)
-                if c == '<' { if d == '>' { break } } else if c == '[' { if d == ']' && src.byte(j - 1) == ']' { break } } else if d == '(' { deep += 1 } else if d == ')' {
-                    deep -= 1
-                    if deep == 0 { break }
-                }
-                j += 1
-            }
+        let next: u8 = if i + 1 < stop { src.byte(i + 1) } else { 0 }
+        if (c == '[' && next == '[') || (c == ']' && next == '(') || c == '<' {
+            let end = if c == '<' { ahead.angle_from(src, i + 1) } else if c == ']' { ahead.partner(src, i + 1) } else { ahead.double_from(src, i + 1) }
             // Without an end it is only a sign.
-            i = if j < src.len() && src.byte(j) != '\n' { j + 1 } else { i + 1 }
+            i = if end is .Some(e) { if c == '[' { e + 2 } else { e + 1 } } else { i + 1 }
             continue
         }
-        if c == '#' && (i == front || src.byte(i - 1) == ' ' || src.byte(i - 1) == '\t' || src.byte(i - 1) == '\n') {
+        if c == '#' && (i == front || after_space(src, i)) {
             let j = i + 1
             let letter = false
-            while j < src.len() && is_tag_byte(src.byte(j)) {
+            while j < stop {
+                let n = tag_letter(src, j)
+                if n == 0 { break }
                 if !std.text.is_ascii_digit(src.byte(j)) { letter = true }
-                j += 1
+                j += n
             }
             if letter { out.push(TagAt { name: src[i + 1..j].clone(), from: i + 1, to: j }) }
             i = j
@@ -110,7 +98,6 @@ pub fn tags_at(src: str, front: u64) -> Vec<TagAt> {
         }
         i += 1
     }
-    out
 }
 
 /// The part of `tag` that is `old`: all of it, or the front of a tag below it.

@@ -34,6 +34,9 @@ test "of two notes with one name, the nearest wins, then the shallowest, then th
 test "paths may start at the note's own folder, and never leave the vault" {
     assert found("../Boat/Notes.md", "Projects/Kiln/Plan.md") == "Projects/Boat/Notes.md"
     assert found("./Notes.md", "Projects/Kiln/Plan.md") == "Projects/Kiln/Notes.md"
+    let x = Index.new(["Budget.md", "Sub/Budget.md", "Sub/Other.md"])
+    assert x.find("./Budget.md", "Sub/Other.md") == .Some(1) && x.find("Budget.md", "Sub/Other.md") == .Some(0)
+    assert x.find("../Budget.md", "Sub/Other.md") == .Some(0) && x.find("./Other.md", "Budget.md") is .None && x.find("./Budget.md", "Budget.md") == .Some(0)
     assert found("../../../Home.md", "Projects/Kiln/Plan.md") == "-"
     assert found("../Home.md", "Projects/Kiln/Plan.md") == "-"
 }

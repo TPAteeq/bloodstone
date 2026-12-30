@@ -41,8 +41,12 @@ fn State.extract(mut s: State, path: str, typed: str, embed: bool) -> bool needs
     if s.path() != path || s.pane.reader.page.path != path { return false }
     let i = s.open_draft() ?? return false
     let end = s.drafts[i].line_break()
+    // Its links are written for the folder of the open note.
+    let from = s.drafts[i].low() + text.len() - text.trim_start().len()
+    let led = index.led_along(s.lib.index.paths, s.lib.hidden, s.drafts[i].text(), from, from + text.trim().len(), path, to)
+    let words = index.apply(text.trim(), led)
     let _ = save.Notes.folder(std.path.parent(to) ?? "")
-    let outcome = save.Notes.create(to, "${text.trim()}$end")
+    let outcome = save.Notes.create(to, "$words$end")
     if !(outcome is .Done) {
         s.say_failed("Cannot make this note", outcome)
         return false
@@ -51,6 +55,7 @@ fn State.extract(mut s: State, path: str, typed: str, embed: bool) -> bool needs
     s.show_in_tree(to)
     let title = file_title(to)
     let name = if s.lib.path_for(title, path) is .Some(p) && p == to { title } else { to[0..to.len() - 3].clone() }
+    if !led.is_empty() { s.notice = "Changed ${count_of(led.len(), "link")} in the moved text, so that ${if led.len() == 1 { "it leads" } else { "they lead" }} where ${if led.len() == 1 { "it" } else { "they" }} led." }
     // Empty lines and spaces around the text stay where they are.
     let lead = text[0..text.len() - text.trim_start().len()].clone()
     let tail = text[text.trim_end().len()..].clone()

@@ -37,8 +37,8 @@ pub enum Op {
     Undo
     Redo
     Tick { start: u64 }
-    /// Changes a property at the top of the note.
-    SetProp { at: u64, name: str, text: str }
+    /// Changes a property at the top of the note. With `was`, only while it still says that.
+    SetProp { at: u64, name: str, text: str, was: Option<str> = .None }
     /// Adds a property, or takes away the one at `at` with this name.
     AddProp { name: str, text: str }
     DropProp { at: u64, name: str }
@@ -136,7 +136,7 @@ fn key_op(s: State, key: ui.KeyIn, m: ui.Mods) -> Option<Op> {
 
 /// The keys that names on offer take for themselves.
 priv fn name_op(s: State, key: ui.KeyIn, m: ui.Mods) -> Option<Op> {
-    if !s.names.on || m.cmd || m.opt || m.shift { return .None }
+    if !s.names_fit() || m.cmd || m.opt || m.shift { return .None }
     match key {
         .Up => .Some(.StepName { down: false })
         .Down => .Some(.StepName { down: true })
@@ -246,7 +246,7 @@ fn State.read_draft(mut s: State, path: str, view: f32) needs { vault.Files } {
     let i = s.draft_at(path) ?? return
     if sheet_of(path) is .Canvas { return s.show_board(path, s.drafts[i].doc.to_str()) }
     let page = make_page(s.drafts[i].note, path, s.lib, .None, mut s.inside)
-    s.pane.reader = if page.note.blocks.is_empty() { Reader.say("This note is empty. Click here to write.") } else { Reader.open(move page, view, s.look) }
+    s.pane.reader = if page.words_when_bare() is .Some(why) { Reader.say("$why Click here to write.") } else { Reader.open(move page, view, s.look) }
     s.pane.reader.set_props(note.read_props(s.drafts[i].doc.to_str(), s.drafts[i].note.front), PropsShown { open: s.props, may_add: s.may_edit }, s.look, view)
     s.pane.shown.rev = .Some(s.drafts[i].doc.rev())
 }
@@ -300,9 +300,9 @@ fn State.show_draft(mut s: State, i: u64, always: bool) needs { vault.Files } {
     s.pane.shown = want
     let page = make_page(s.drafts[i].note, s.drafts[i].path, s.lib, part, mut s.inside, live)
     let view = s.note_view()
-    if page.note.blocks.is_empty() {
+    if page.words_when_bare() is .Some(why) {
         let path = s.drafts[i].path.clone()
-        s.pane.reader = Reader.say("This note is empty. Click here to write.")
+        s.pane.reader = Reader.say("$why Click here to write.")
         s.pane.reader.page.path = path
         s.pane.reader.set_props(props, PropsShown { open: s.props, may_add: s.may_edit }, s.look, view)
         return
@@ -449,6 +449,7 @@ const STILL: f32 = 4.0
 priv fn State.run_op(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, Board } {
     let rev = s.drafts[i].doc.rev()
     let offers = op is .Type { .. } || op is .Erase { .. }
+    s.check_names()
     if !offers && !(op is .PutName { .. } || op is .StepName { .. } || op is .Save || op is .Release) { s.names.on = false }
     match op {
         .PutName { hit } => s.put_name(i, hit)
@@ -552,7 +553,11 @@ priv fn State.run_op(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, B
             let found = s.drafts[i].note.blocks.find_index() { b => b.start == start && b.marker is .Task { .. } }
             if found is .Some(b) && s.drafts[i].note.blocks[b].task_mark(s.drafts[i].text()) is .Some(at) && !s.turn_repeating(i, at) { s.drafts[i].tick(b) }
         }
-        .SetProp { at, name, text } => { if !s.drafts[i].set_prop(at, name, text) { s.notice = "The property $name changed in the meantime, so it was left alone." } }
+        .SetProp { at, name, text, was } => {
+            let now = note.read_props(s.drafts[i].doc.to_str(), s.drafts[i].note.front).get_cloned(at)
+            if was is .Some(w) && !(now is .Some(p) && p.name == name && p.value.shown() == w) { s.notice = "$name changed in the meantime, so “$text” was not written over it." }
+            else if !s.drafts[i].set_prop(at, name, text) { s.notice = "The property $name changed in the meantime, so it was left alone." }
+        }
         .KeepValues { start, values } => { if !s.drafts[i].keep_values(start, values) { s.notice = "The values cannot be saved here. A script block in a list or a quote keeps its text as it is." } }
         .Rewrite { start, was, text } => { if !s.drafts[i].rewrite(start, was, text) { s.notice = "This block cannot be changed here. In a list or a quote it keeps its text as it is." } }
         .AddBlock { text } => {

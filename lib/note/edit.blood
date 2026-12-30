@@ -56,8 +56,9 @@ fn Note.take_all_lines(mut n: Note, src: str) {
 @derive(Copy, Eq, Show)
 pub struct Change { at: u64, deleted: u64, inserted: u64 }
 
-/// Whether a part of the note may change how the rest is read: definitions, and footnotes, which are numbered through all of it.
-pub fn may_define(src: view str) -> bool { src.contains("]:") || src.contains("^[") }
+/// Whether a part of the note may change how the rest is read: definitions, private remarks, and footnotes, which are numbered
+/// through all of it.
+pub fn may_define(src: view str) -> bool { src.contains("]:") || src.contains("^[") || may_veil(src) }
 
 /// Moves a place behind the change to where it is now.
 priv fn shifted(at: u64, c: Change) -> u64 { at + c.inserted - c.deleted }
@@ -165,6 +166,14 @@ fn has(s: view str, at: u64, what: str) -> bool {
 
 priv fn is_blank(c: u8) -> bool { c == ' ' || c == '\t' }
 
+/// Behind the box `[x]` at `at`. One letter stands in it, whatever its length.
+fn box_end(src: view str, at: u64, to: u64) -> Option<u64> {
+    if at + 3 > to || src.byte(at) != '[' { return .None }
+    let e = at + 2
+    while e < to && !src.is_char_boundary(e) { e += 1 }
+    if e < to && src.byte(e) == ']' { .Some(e + 1) } else { .None }
+}
+
 /// Skips what stands in front of a block's text: quote signs, list signs, a task's box and a heading's signs.
 priv fn skip_signs(src: view str, b: Block) -> u64 {
     let i = b.start
@@ -178,8 +187,8 @@ priv fn skip_signs(src: view str, b: Block) -> u64 {
             i = std.num.min(j + 1, b.end)
             while i < b.end && is_blank(src.byte(i)) { i += 1 }
         }
-        if b.marker is .Task { .. } && i + 3 <= b.end && src.byte(i) == '[' && src.byte(i + 2) == ']' {
-            i += 3
+        if b.marker is .Task { .. } && box_end(src, i, b.end) is .Some(e) {
+            i = e
             while i < b.end && is_blank(src.byte(i)) { i += 1 }
         }
     }
@@ -222,6 +231,12 @@ priv fn cell_range(src: view str, from: u64, to: u64, col: u64) -> (u64, u64) {
 /// Signs such as `**` have no byte of their own in the text. A letter whose place is unclear gets one close by.
 pub fn Block.trace(b: Block, src: view str, cell: u64) -> Vec<u64> {
     if b.start > src.len() || b.end > src.len() { return [b.start] }
+    if b.veils.is_empty() { return b.trace_in(src, cell) }
+    // What a remark says must not be taken for a letter on show.
+    b.trace_in(veiled(src, [Veil { from: b.start + v.0, to: b.start + v.1 } for v in b.veils], true), cell)
+}
+
+priv fn Block.trace_in(b: Block, src: view str, cell: u64) -> Vec<u64> {
     if b.kind is .Table { cols } {
         // The second line of a table holds only signs.
         let row = cell / std.num.max(cols, 1)
@@ -299,7 +314,7 @@ priv fn trace_text(src: view str, from: u64, to: u64, plain: str, code: bool, ma
             if c == '[' && has(src, s, "[[") && !has(plain, p, "[[") {
                 // A label, if there is one, stands after the bar.
                 let close = next_of(src, "]]", s) ?? to
-                s = match next_of(src[0..std.num.min(close, to)], "|", s) { .Some(bar) => bar + 1, .None => s + 2 }
+                s = match next_of(src[0..std.num.min(close, to)], "|", s) { .Some(bar) if bar + 1 < close => bar + 1, _ => s + 2 }
                 continue
             }
             if c == ']' && has(src, s, "](") && !has(plain, p, "](") {
@@ -374,8 +389,7 @@ pub fn Block.task_mark(b: Block, src: view str) -> Option<u64> {
     let (from, to) = line_around(src, b.start)
     for i in from..to {
         if src.byte(i) == '[' {
-            if i + 2 < to && src.byte(i + 2) == ']' { return .Some(i + 1) }
-            return .None
+            return if box_end(src, i, to) is .Some(_) { .Some(i + 1) } else { .None }
         }
     }
     .None

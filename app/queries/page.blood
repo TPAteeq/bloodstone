@@ -92,6 +92,17 @@ fn fill_inline(mut page: Page, mut t: note.Text, path: str, lib: Library) {
     t = move out
 }
 
+/// Takes private remarks out of the answers, which repeat words from other notes.
+fn Page.hush(mut p: Page) {
+    for i in 0..p.note.blocks.len() {
+        let found = p.note.is_answer(p.note.blocks[i])
+        if found || p.note.blocks[i].text.marks.any({ m => m.style.given }) { p.note.blocks[i].text.hush() }
+        for c in 0..p.note.blocks[i].cells.len() {
+            if found || p.note.blocks[i].cells[c].marks.any({ m => m.style.given }) { p.note.blocks[i].cells[c].hush() }
+        }
+    }
+}
+
 /// Keeps only the blocks from `from` up to `to`, with the boxes in them.
 fn Page.keep_blocks(mut p: Page, from: u64, to: u64) {
     p.note.blocks = [b.clone() for b in p.note.blocks[from..to]]

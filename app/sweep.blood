@@ -303,7 +303,7 @@ fn State.plan_sweep(mut s: State) {
                 edits = as_edits(all)
             }
             .Key => {
-                if !ready || !d.low.contains(std.text.ascii_lower_str(text)) { continue }
+                if !ready || !d.low.contains(index.plain(text)) { continue }
                 src = d.text()
                 match note.rename_key(src, text, with) {
                     .Ok(.Some(p)) => { edits = as_edits([p.clone()]) }

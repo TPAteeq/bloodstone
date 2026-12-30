@@ -180,20 +180,6 @@ fn State.fold_tag(mut s: State, row: u64) {
     s.around.width = 0.0
 }
 
-/// The other names that the open note gives itself in its properties.
-priv fn State.aliases(s: State) -> Vec<str> {
-    let out: Vec<str> = []
-    for p in s.pane.reader.props {
-        if p.name != "aliases" && p.name != "alias" { continue }
-        match p.value {
-            .List { items } => { for i in items { out.push(i.clone()) } }
-            .Text { text } => out.push(text.clone())
-            _ => ()
-        }
-    }
-    out
-}
-
 /// Brings links and tags up to date before a frame, while they are on show. True when there is something new to draw.
 pub fn State.run_around(mut s: State) -> bool needs { vault.Files, Ruler } {
     if !s.shows_around() { return false }
@@ -231,8 +217,8 @@ pub fn State.run_around(mut s: State) -> bool needs { vault.Files, Ruler } {
     if s.around.tab is .Tags { s.around.tags = s.books.tag_tree() } else if !path.is_empty() {
         s.around.back = s.books.links_to(s.lib.index, path)
         for h in s.boards_to(path) { s.around.back.push(h.clone()) }
-        s.around.said = s.books.mentions(path, s.aliases())
-        s.around.ways = s.books.ways_from(s.lib.index, s.lib.notes, path)
+        s.around.said = s.books.mentions(path, note.aliases_in(s.pane.reader.props))
+        s.around.ways = s.books.ways_from(s.lib.index, s.lib.notes, path, s.lib.rest)
     }
     s.around.stale = false
     s.around.typed = typed

@@ -82,6 +82,8 @@
 - **The look:** `lib/theme/settings.blood` names every setting that may change and refuses what could not be read or used; add new
   colours and sizes there as well. `app/look.blood` wears, undoes and lists changes; `lib/state/look_file.blood` alone writes
   `~/.config/bloodstone/look.json`. Runs without a window touch it only when `XDG_CONFIG_HOME` is set. `--show look` draws the list.
+- **Code or words:** `lib/note/stretch.blood` (`stretches`) alone says what in a note is code, with the parser that `read` uses. Links, tags, tasks and
+  `closed_parts` ask it; never look for fences anywhere else. `stretch_tests` compares it with `read` on random notes.
 - **Links and tags:** `lib/index/around.blood` finds what links to a note, what only names it, and all tags; `app/around.blood` draws them in
   the panel beside the note, `app/peek.blood` the card at a link, `app/grow.blood` makes missing notes. `--show links|tags|peek` draws them.
 - **Looks:** Blood is the default (`Colors` in `lib/theme/theme.blood`); `lib/theme/looks.blood` has Dark and Light as changes of it. `--show light|dark`,
@@ -89,7 +91,10 @@
 - **Commands:** `app/commands.blood` lists what the palette offers (`--show commands`). Add a new key there as well.
 - **Memory and rest:** `app/memory.blood` makes the C library give large pieces back, and forgets the text of all notes a minute
   after the last search. The window loop waits 250 ms at a time once nothing was drawn for two seconds. `index.Doc` keeps
-  a note once, in small letters; `Doc.text()` puts the large ones back.
+  a note once, in small letters without accents; `Doc.text()` puts back what was changed.
+- **Same letters:** `lib/index/letters.blood` says which letters count as the same. The search uses `plain`, which drops accents; whatever changes
+  text or names a note uses `CASE`, which only joins the two ways of writing a letter. Places in a plain text are not those of the note: `Walk` turns
+  one into the other. `letters_table.blood` comes from Unicode's list.
 - **Keys in panels:** a panel that covers the window holds back all other keys, so call `draw_keys` inside each panel.
   Only one panel is open at a time (`State.close_panels`), and a question (`State.ask`) lies over all of them and gets every key.
   A new panel or shortcut belongs in `app/panel_keys_tests.blood`, which presses all keys over all panels.
@@ -103,6 +108,9 @@
 - **Never edit `pkg/`.** It is an unmodified copy of Blood's packages.
 - **Writing:** the file's text is the only truth. Every change replaces one range of bytes in a `Draft`
   (`app/editor/draft.blood`); never rebuild a note from its blocks. Without `--edit` the app only reads. Try `--edit` on a copy: `just try-edit`.
+- **Private remarks and Obsidian's own signs:** `lib/note/veil.blood` hides `%% %%` and `<!-- -->` before Markdown is read. `read(src, strict: true)`
+  is for what others see: an unclosed remark hides the rest of the note (`Note.cut`). `lib/note/held.blood` takes note links, formulas and
+  escaped signs out of a paragraph and puts them back.
 - **What is shown at the cursor:** `lib/note/live.blood` gives the block being written as it reads, with only the touched signs open, and a place in the
   file for each letter; `app/editor/live.blood` says which blocks stay raw (`is_special`). `app/editor/live_tests.blood` fails when a click moves a row.
   `app/editor/compose.blood` turns the Mac's input method on for notes and has the Ctrl keys.
@@ -114,8 +122,9 @@
   `Outcome.Unsure` means moved, but not confirmed by the disk: ask `is_done()` after a move. `State.as_on_disk` gives folders the disk's spelling.
 - **Two sides:** `State.pane` is always the side with the keyboard, `State.other` the second one. To work on the other one,
   call `s.flip()`, do it, and flip back. Drafts are shared by both sides; what is typed is an `Op` for one side.
-- **Who may write:** `lib/save/save.blood` alone changes notes. It compares, swaps and checks, and never replaces a
-  version it has not seen. `lib/state/saved.blood` writes only the app's state in `~/.local/state/bloodstone/`, and
+- **Who may write:** `lib/save/save.blood`, with `disk.blood` beside it, alone changes notes. It compares, swaps and checks, and never replaces a
+  version it has not seen. On disks that cannot swap (ExFAT, FAT, HFS+) `take_place` in
+  `lib/save/disk.blood` renames the new file over the note right after a last look, so there is nothing to repair at the next start. Set `BLOODSTONE_TEST_DISK` to a folder on such a disk and run `disks_tests.blood`. `lib/state/saved.blood` writes only the app's state in `~/.local/state/bloodstone/`, and
   `app/browser.blood` alone may start a program. The app reads the vault only through `vault.Files`. `just check` fails
   on anything else. Run `just torture` after changing drafts, saving or watching.
 - **Names and links:** `lib/index/moves.blood` decides which links must change after a move, `app/rename.blood` changes them, through
@@ -139,7 +148,7 @@
   goes through `app/tasks.blood` (`TasksAct.TurnAt`). Every loop in the evaluator pays from `Spot.left`; `random_tests.blood` checks that with
   random queries. `ways.blood` reads the settings of both plugins. Try `--note Queries.md`.
 - **Obsidian's settings:** `lib/vault/settings.blood` reads `.obsidian/`, and nothing writes there. `lib/note/template.blood` knows the
-  date signs. `State.open_diary` makes daily and weekly notes.
+  date signs, and `note.unknown_sign` names one it cannot fill in: never make a note with such a name. `State.open_diary` makes daily and weekly notes.
 - **Copied pictures:** `Clip` in `app/browser.blood` starts `wl-paste` on a thread of its own, until Blood can do it (its issue 171).
 - **Text in pictures:** `lib/eyes` alone starts the reader: this same program with `--read-pictures` (`app/native/reading_mac.m`), which shuts itself in a sandbox, loads
   Vision or PDFKit only there, and ends when nothing is left to read. `app/sight.blood` asks for it at the first search and puts what it finds below the notes. Files come only
@@ -154,7 +163,7 @@
   `lib/note/task_set.blood` and `app/task_edit.blood` set days and priorities (`--show pickday|newtask`).
 - **Help with writing:** `app/more.blood` joins the small features to the shared files: one message, `Msg.More`, and one field, `State.more`.
   `app/folds.blood` folds sections and lists (kept in the app's state, never in the note), `app/editor/offers.blood` is the menu after `/`, `#`
-  and `[[`, `app/stars.blood` the stars and Obsidian's bookmarks, `app/counts.blood` the word count, `app/extract.blood` moves text to a new note.
+  and `[[`, `app/editor/parts.blood` the headings and blocks after `[[Note#`, `app/aliases.blood` the other names of notes for that list and quick open, `app/stars.blood` the stars and Obsidian's bookmarks, `app/counts.blood` the word count, `app/extract.blood` moves text to a new note.
   `lib/note/footnote.blood` numbers footnotes. `--show folded|folds|slash|hashtags|templates|stars|focus|extract` draws them.
 - **Versions:** `lib/save/versions.blood` lists what `lib/save` kept and says what is let go (`to_drop`), by the number in a name, never by the clock; `repo.past` and `repo.text_at` only read git.
   `app/versions.blood` asks both on a thread of its own and restores through the draft; `app/versions_panel.blood` draws. Call

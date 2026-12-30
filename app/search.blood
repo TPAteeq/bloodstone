@@ -43,12 +43,14 @@ pub fn State.heard(mut s: State, paths: Vec<str>) {
     for p in paths {
         s.books.drop(p)
         s.bases.heard(p)
+        s.aliases.heard(p)
         s.shelf.books.drop(p)
     }
     s.find.check = true
     s.sight.check = true
     s.spot.check = true
     s.around.stale = true
+    s.more.parts = Parts {}
 }
 
 /// A row can be chosen when it leads to a place: a line, or a note that was found without one.

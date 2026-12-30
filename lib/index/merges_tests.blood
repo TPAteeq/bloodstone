@@ -14,3 +14,37 @@ test "links to the note that goes away lead to the other one, and its own links 
     assert moved == "[[a/Near]] [n](../a/Near.md) [[To]] [p](pic.png) [[none]]"
     assert Merge.new(paths, "x.md", "x.md") is .None && Merge.new(paths, "x.md", "gone.md") is .None
 }
+
+test "links to other files are kept when notes are merged" {
+    let .Some(m) = Merge.new(["a/From.md", "To.md"], "a/From.md", "To.md", ["a/plan.pdf"]) else {
+        assert false
+        return
+    }
+    assert apply("[p](./plan.pdf) [[plan.pdf]]", m.edits("[p](./plan.pdf) [[plan.pdf]]", "a/From.md", "To.md")) == "[p](a/plan.pdf) [[plan.pdf]]"
+}
+
+priv fn moved_out(src: str, part: str, here: str) -> str {
+    let from = src.find(part) ?? 0
+    apply(part, led_along(["Sub/n.md", "Sub/a.md", "Sub/b/c.md", "x.md", "b.png"], ["Sub/plan.pdf"], src, from, from + part.len(), "Sub/n.md", here))
+}
+
+test "a part of a note that moves elsewhere keeps its links" {
+    assert moved_out("Read [this](./a.md) now", "[this](./a.md)", "Moved.md") == "[this](Sub/a.md)"
+    assert moved_out("Read [this](./a.md) now", "[this](./a.md)", "Sub/Moved.md") == "[this](./a.md)"
+    let part = "[[a]] ![p](../b.png) [f](./plan.pdf) [w](https://e.org) [[none]] [c](./b/c.md#Part)\n\n[d]: ./a.md"
+    assert moved_out("x $part\n", part, "Deep/er/Moved.md") == "[[a]] ![p](../../b.png) [f](../../Sub/plan.pdf) [w](https://e.org) [[none]] [c](../../Sub/b/c.md#Part)\n\n[d]: ../../Sub/a.md"
+    // Code stays as it is, even when only a part of it is taken.
+    assert moved_out("```\n[x](./a.md)\n```", "[x](./a.md)", "Moved.md") == "[x](./a.md)"
+    // The new note takes the short name.
+    assert moved_out("see [[a]]", "[[a]]", "a.md") == "[[Sub/a]]"
+}
+
+test "a part of a link moves as it is" {
+    let src = "[this](./a.md) ![[b/c]] [e][d]\n\n[d]: ./a.md \"T\"\n"
+    for part in ["./a.md", "(./a.md)", "this](./a.md)", "[this](./a.md"] { assert moved_out(src, part, "Moved.md") == part }
+    let own = "see [[./a]] x\n\n[d]: ./a.md \"T\"\n"
+    for part in ["./a", "[./a]]", "[[./a]", "d]: ./a.md \"T\"", "[d]: ./a.md", "[d]: ./a.md \"T"] { assert moved_out(own, part, "Moved.md") == part }
+    assert moved_out(own, "[[./a]]", "Moved.md") == "[[a]]" && moved_out(own, "[d]: ./a.md \"T\"", "Moved.md") == "[d]: Sub/a.md \"T\""
+    assert moved_out("[![p](./a.md)](./b/c.md)", "[![p](./a.md)](./b/c.md)", "Moved.md") == "[![p](Sub/a.md)](Sub/b/c.md)"
+    assert moved_out("[![p](./a.md)](./b/c.md)", "![p](./a.md)](./b/c.md)", "Moved.md") == "![p](Sub/a.md)](./b/c.md)"
+}

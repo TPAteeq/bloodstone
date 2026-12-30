@@ -7,7 +7,7 @@ pub service Browser {
     fn open_vault(app: str, folder: str)
     /// Opens `note` of the vault in `folder` in a new window of the Mac app.
     fn open_note(app: str, folder: str, note: str)
-    /// Opens a picture or PDF in the program that the Mac has for it. `real` comes from `vault.for_outside`.
+    /// Opens a picture, PDF, sound or video in the program that the Mac has for it. `real` comes from `vault.for_outside`.
     fn open_file(real: str)
 }
 

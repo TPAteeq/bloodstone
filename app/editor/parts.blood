@@ -1,0 +1,74 @@
+/// The headings and named blocks of a note, offered after `#` in a link that is being typed.
+namespace bloodsidian
+
+/// What a note has to offer that is read from the disk. Only the last one is kept.
+pub struct Parts { path: str = "", all: Vec<note.Part> = [], ready: bool = false
+    /// The note is to be read for the cursor at this place.
+    asked: Option<u64> = .None
+}
+
+/// How many parts a list has at most.
+const PARTS_MAX: u64 = 100
+
+/// In a link up to the cursor: where its name begins, and where the `#` stands.
+fn Draft.part_start(d: Draft) -> Option<(u64, u64)> {
+    if d.has_selection() || d.in_code() { return .None }
+    let src = d.text()
+    let at = d.sel.caret
+    let (line, _) = note.line_around(src, at)
+    let i = at
+    let sign: Option<u64> = .None
+    while i > line + 1 && at - i <= 3 * NAME_MAX {
+        let c = src.byte(i - 1)
+        if c == ']' || c == '|' { return .None }
+        if c == '#' { sign = .Some(i - 1) }
+        if c == '[' { return if src.byte(i - 2) == '[' && sign is .Some(s) { .Some((i, s)) } else { .None } }
+        i -= 1
+    }
+    .None
+}
+
+/// Offers the parts of the note that the link at the cursor names. False when the cursor is not behind the `#` of a link.
+fn State.offer_parts(mut s: State, i: u64) -> bool {
+    let (from, sign) = s.drafts[i].part_start() ?? return false
+    s.names.on = false
+    let at = s.drafts[i].sel.caret
+    let typed = s.drafts[i].text()[sign + 1..at].clone()
+    if typed.contains("#") { return true }
+    let own = s.drafts[i].path.clone()
+    let .Some(path) = s.lib.path_for(s.drafts[i].text()[from..sign].trim(), own) else { return true }
+    if !(sheet_of(path) is .Note) { return true }
+    let all: Vec<note.Part> = []
+    if s.drafts.find_index({ d => d.path == path && s.is_newest(d) }) is .Some(d) {
+        // What was typed and is not saved yet counts. A heading does not link to itself.
+        all = [p.clone() for p in s.drafts[d].note.parts() if d != i || at < p.start || at > p.end]
+    } else if s.more.parts.path == path && s.more.parts.ready { all = s.more.parts.all.clone() } else {
+        s.more.parts = Parts { path, asked: .Some(at) }
+        return true
+    }
+    let blocks = typed.starts_with("^")
+    let want = if blocks { typed[1..].clone() } else { typed.clone() }
+    let some = [p.clone() for p in all if (p.level == 0) == blocks]
+    let order: Vec<u64> = [n for n in 0..std.num.min(some.len(), PARTS_MAX)]
+    if !want.trim_view().is_empty() {
+        let m = fuzzy.Matcher.new(.Smart)
+        let lines = [index.bare(if blocks { "${p.name[1..]} ${p.shown}" } else { p.shown.clone() }) for p in some]
+        order = [hit.index for hit in m.rank_lines(index.bare(want), lines, PARTS_MAX, .Fuzzy)]
+    }
+    s.names.list.chosen = 0
+    s.offer(i, .Part, sign + 1, [some[n].name.clone() for n in order])
+    s.names.list.labels = [if some[n].level > 0 { (some[n].shown.clone(), "#".repeat(some[n].level)) } else if some[n].shown.trim_view().is_empty() { (some[n].name.clone(), "") } else { (some[n].shown.clone(), some[n].name.clone()) } for n in order]
+    true
+}
+
+/// Reads the note whose parts are wanted. True when they are there now.
+fn State.run_parts(mut s: State) -> bool needs { vault.Files } {
+    let at = s.more.parts.asked ?? return false
+    s.more.parts.asked = .None
+    let .Ok(text) = vault.read_note(s.lib.root, s.more.parts.path) else { return false }
+    s.more.parts.all = note.read(text).parts()
+    s.more.parts.ready = true
+    let i = s.open_draft() ?? return false
+    if s.pane.editing && s.drafts[i].sel.caret == at { let _ = s.offer_parts(i) }
+    true
+}

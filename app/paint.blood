@@ -109,6 +109,7 @@ fn draw_marker(b: note.Block, right: f32, y: f32, look: theme.Theme, mut v: ui.V
                     fill: if done { rgb(look.color.blue) } else { ui.Color.clear() }
                     border_color: rgb(if done { look.color.blue } else { look.color.strong_rule })
             })
+            if !b.state.is_empty() { let _ = v.paint_text(b.state, ui.PaintText { at: box, color: rgb(look.color.text), font: ui.Font.aligned(side * 0.8, slot(.Bold), .Center) }) }
             if done {
                 let _ = v.paint_text("✓", ui.PaintText { at: box, color: rgb(look.color.on_blue), font: ui.Font.aligned(side * 0.85, slot(.Bold), .Center) })
             }
@@ -189,19 +190,21 @@ priv fn put_links(p: rich.Placed, text: note.Text, at: Pen, row: u64, cell: u64,
         let style = v.style(ui.Style { radius: look.space.row_corner, hover_bg: .Some(ui.Color.from_rgb(look.color.link, 0.12)), transition: .Curve(gentle(look)), animate: true })
         v.stack("l$cell-$i", around(box)) { mut v =>
             v.stack("on", within(box, style)) { mut _v => }
-            // This belongs to the box that was just closed.
-            v.on_input() { move e =>
-                match e.kind {
-                    .Down { button: .Left, .. } => .Take
-                    .Up { button: .Left } => if is_inside(e.x, e.y, e.rect) {
-                        .Send(.Follow { row, cell, mark: m.to_u64(), tab: e.mods.cmd })
-                    } else { .Take }
-                    .Move => if over { .Pass } else { .Send(.Peek { act: .Rest { row, cell, mark: m.to_u64(), at: Spot { x: e.rect.x, y: e.rect.y, w: e.rect.w, h: e.rect.h }, held: e.mods.cmd } }) }
-                    .Leave => .Send(.Peek { act: .Off })
-                    .Wheel { dy, .. } => .Send(.ScrollNote { dy })
-                    _ => .Pass
-                }
-            }
+            heed_link(row, cell, m.to_u64(), over, mut v)
+        }
+    }
+}
+
+/// Makes the box that was just closed a link.
+priv fn heed_link(row: u64, cell: u64, mark: u64, over: bool, mut v: ui.View<Msg>) {
+    v.on_input() { move e =>
+        match e.kind {
+            .Down { button: .Left, .. } => .Take
+            .Up { button: .Left } => if is_inside(e.x, e.y, e.rect) { .Send(.Follow { row, cell, mark, tab: e.mods.cmd }) } else { .Take }
+            .Move => if over { .Pass } else { .Send(.Peek { act: .Rest { row, cell, mark, at: Spot { x: e.rect.x, y: e.rect.y, w: e.rect.w, h: e.rect.h }, held: e.mods.cmd } }) }
+            .Leave => .Send(.Peek { act: .Off })
+            .Wheel { dy, .. } => .Send(.ScrollNote { dy })
+            _ => .Pass
         }
     }
 }
@@ -309,6 +312,7 @@ priv fn draw_block(r: Reader, at: u64, row: Row, b: note.Block, s: State, p: Pan
                         v.image("i", ui.Size { w: dw, h: dh }, picture)
                         draw_copy_words(b.target, dw, dh, s, mut v)
                     }
+                    if b.linked { heed_link(at, 0, 0, s.over, mut v) }
                 }
             }
             _ => { if row.placed.len() == 1 { paint_runs(row.placed[0], note.Text { plain: picture_note(b, s.pics) }, Pen { ink: c.muted, ..here }, set, kind, look, mut v) } }

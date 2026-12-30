@@ -1,0 +1,97 @@
+/// The other names of all notes, for quick open and for links that are being typed. They are read when they are first needed, and
+/// stay: unlike the text of the notes they take little room.
+namespace bloodsidian
+
+@derive(Eq, Show)
+pub struct Alias { path: str, name: str }
+
+pub struct Aliases {
+    /// What each note that was read calls itself.
+    known: std.Map<str, Vec<str>> = std.Map.new()
+    /// All of them, in the order of the notes.
+    all: Vec<Alias> = []
+    unread: Vec<str> = []
+    /// Notes may have come, gone or changed.
+    check: bool = true
+    wanted: bool = false
+    /// The place of a link that found no name yet, and the cursor in it.
+    asked: Option<(u64, u64)> = .None
+}
+
+/// How many notes are read between two frames.
+const NOTES_AT_ONCE: u64 = 50
+
+/// These notes changed on disk. An empty path stands for all of them.
+fn Aliases.heard(mut a: Aliases, path: str) {
+    a.check = true
+    if path.is_empty() {
+        a.known = std.Map.new()
+        return
+    }
+    for p in a.known.keys() { if p == path || p.starts_with("$path/") { let _ = a.known.remove(p) } }
+}
+
+/// Whether a draft says what the note says now. One that is neither on show nor unsaved may be older than the file.
+fn State.is_newest(s: State, d: Draft) -> bool { d.card is .None && (d.is_dirty() || d.sending is .Some(_) || d.path == s.path() || d.path == s.other_path()) }
+
+/// Every other name, with those that were typed and are not saved yet.
+fn State.aliases_now(s: State) -> Vec<Alias> {
+    let out: Vec<Alias> = []
+    let typed: Vec<str> = []
+    for d in s.drafts {
+        if !(sheet_of(d.path) is .Note) || !s.is_newest(d) { continue }
+        typed.push(d.path.clone())
+        for name in note.aliases_of(d.doc.to_str(), d.note.front) { out.push(Alias { path: d.path.clone(), name: name.clone() }) }
+    }
+    for a in s.aliases.all { if !typed.contains(a.path) { out.push(a.clone()) } }
+    out
+}
+
+/// Reads a part of the notes. True when another frame is needed.
+fn State.run_aliases(mut s: State) -> bool needs { vault.Files } {
+    // A list that is open follows what changes.
+    if s.aliases.check && ((s.quick.on && !s.quick.commands) || (s.names.on && s.names.kind is .Note)) { s.aliases.wanted = true }
+    if !s.aliases.wanted { return false }
+    if s.aliases.check {
+        s.aliases.check = false
+        let known: std.Map<str, Vec<str>> = std.Map.new()
+        s.aliases.unread = []
+        for p in s.notes() { if s.aliases.known.get_cloned(p) is .Some(names) { known.insert(p.clone(), names) } else { s.aliases.unread.push(p.clone()) } }
+        s.aliases.known = move known
+    } else if s.aliases.unread.is_empty() {
+        s.aliases.wanted = false
+        return false
+    }
+    let (size, n) = (0u64, 0u64)
+    while size < READ_AT_ONCE && n < NOTES_AT_ONCE && !s.aliases.unread.is_empty() {
+        let path = s.aliases.unread[s.aliases.unread.len() - 1].clone()
+        s.aliases.unread.truncate(s.aliases.unread.len() - 1)
+        let text = match vault.read_note(s.lib.root, path) { .Ok(t) => t, .Err(_) => "" }
+        size += text.len()
+        n += 1
+        s.aliases.known.insert(path, note.aliases_of(text, note.front_end(text)))
+    }
+    if !s.aliases.unread.is_empty() { return true }
+    s.aliases.wanted = false
+    s.aliases.all = []
+    for p in s.notes() { if s.aliases.known.get_cloned(p) is .Some(names) { for name in names { s.aliases.all.push(Alias { path: p.clone(), name: name.clone() }) } } }
+    s.offer_again()
+    true
+}
+
+/// Puts new names into a list that is open. What was chosen stays chosen.
+priv fn State.offer_again(mut s: State) {
+    if s.quick.on && !s.quick.commands {
+        let (text, chosen) = (s.quick.text.clone(), s.quick.hits.get_cloned(s.quick.chosen))
+        s.search(text)
+        s.quick.choose(chosen)
+    }
+    let i = s.open_draft() ?? return
+    let from = s.drafts[i].link_start() ?? return
+    if !s.pane.editing || s.names.quiet == .Some(from) { return }
+    if s.names.on && s.names.kind is .Note {
+        let chosen = s.names.list.hits.get_cloned(s.names.list.chosen)
+        s.offer_names(i)
+        s.names.list.choose(chosen)
+    } else if !s.names.on && s.aliases.asked == .Some((from, s.drafts[i].sel.caret)) { s.offer_names(i) }
+}

@@ -1,0 +1,32 @@
+namespace note
+
+priv fn parts_named(src: str) -> Vec<str> { [p.name.clone() for p in read(src).parts()] }
+
+test "headings and named blocks are listed as links name them" {
+    let src = "# One **two**: three\n\nText ^here\n\n## [[a|b]] #c\n\n- item ^Item-1\n- other\n\n```\n# code\n```\n\n### !\n\nWord[^1]\n\n[^1]: Foot\n"
+    let n = read(src)
+    let all = n.parts()
+    assert [p.name.clone() for p in all if p.level == 0] == ["^here", "^Item-1"]
+    let heads = [p.name.clone() for p in all if p.level > 0]
+    assert heads.len() == 2 && heads[0] == "One two three" && !heads[1].contains("#")
+    for p in all {
+        let at = n.find_part(p.name)
+        assert at is .Some((i, _)) && n.blocks[i].start == p.start
+    }
+}
+
+test "of two headings with one name each link leads to its own" {
+    let src = "# Beds\n\n## South\n\n# Paths\n\n## South\n\n## South\n\n# Beds"
+    assert parts_named(src) == ["Beds", "South", "Paths", "Paths#South"]
+}
+
+test "aliases are read from both properties, as a list or as words" {
+    let of = ["---\naliases: [Plan B, \"C, D\"]\n---\nx", "---\nalias: One, two\naliases:\n  - Two\n  - One\n---\n", "---\naliases:\n---\n", "aliases: no", "---\nt: alias\n---\n"]
+    assert [aliases_of(src, front_end(src)) for src in of] == [["Plan B", "C, D"], ["One", "two", "Two"], [], [], []]
+}
+
+test "a block that a link would not lead to is not listed" {
+    let n = read("First ^Foo\n\nSecond ^foo\n\nThird ^bar\n\nWord[^a]\n\n[^a]: Foot\n")
+    let all = n.parts()
+    assert [p.name.clone() for p in all] == ["^Foo", "^bar"]
+}

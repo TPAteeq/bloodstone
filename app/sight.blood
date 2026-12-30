@@ -264,6 +264,9 @@ fn draw_copy_words(path: str, w: f32, h: f32, s: State, mut v: ui.View<Msg>) {
     }
 }
 
+/// Opens the file that a link names in its own app, if no tab can show it.
+fn State.want_outside(mut s: State, name: str, from: str) { if s.lib.outside_for(name, from) is .Some(path) { s.sight.opens = path } }
+
 /// Hands a found file to the program that the Mac has for it. True when there was one.
 fn State.open_outside(mut s: State) -> bool needs { vault.Files, Browser } {
     if s.sight.opens.is_empty() { return false }

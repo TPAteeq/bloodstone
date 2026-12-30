@@ -114,6 +114,26 @@ test "words are found from the place on show, and replaced as one step" {
     }
 }
 
+test "the bar finds words with and without accents, but replaces only the very word" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = desk("Față, FAT\u{326}A\u{306} and fata")
+            round(mut s, .Here { act: .Open { replace: false } })
+            round(mut s, .Here { act: .Type { text: "fata" } })
+            assert s.here.hits == [(0, 6), (8, 16), (21, 25)] && s.pane.found == .Some((0, 6))
+            // Without the field for new words nothing is replaced.
+            round(mut s, .Here { act: .All })
+            assert s.ops.is_empty() && draft_text(s).ends_with("and fata")
+            round(mut s, .Here { act: .Open { replace: true } })
+            assert s.here.hits == [(21, 25)]
+            round(mut s, .Here { act: .Type { text: "față" } })
+            round(mut s, .Here { act: .With { text: "x" } })
+            round(mut s, .Here { act: .All })
+            assert draft_text(s) == "x, x and fata"
+        }
+    }
+}
+
 test "the bar takes chosen words, and gives the cursor back" {
     provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
         provide { save.Notes.Disk("/e", "/b") } {

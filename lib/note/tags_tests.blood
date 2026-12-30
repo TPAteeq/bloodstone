@@ -40,6 +40,24 @@ test "code, formulas, links and addresses keep their signs" {
     assert tagged("$$$$ x $$$$\n#work", "work", "job") == "$$$$ x $$$$\n#job"
 }
 
+priv fn tags_said(src: str) -> str { std.text.join(tags_of(src, 0), ",") }
+
+test "a tag ends at dashes, quotes, dots and spaces outside ASCII, and may hold an emoji" {
+    assert tags_said("#plan— done") == "plan" && tags_said("“ #plan” x") == "plan" && tags_said("#plan… x") == "plan" && tags_said("#plan\u{a0}x") == "plan"
+    assert tags_said("#plan’s #a\u{3000}#b\u{a0}#c #d⸺e") == "plan,a,b,c,d"
+    assert tags_said("#👩\u{200d}🌾/größe #日本語") == "👩\u{200d}🌾/größe,日本語"
+    assert tagged("#plan— “ #plan” #plan… #planer #plan\u{a0}x", "plan", "job") == "#job— “ #job” #job… #planer #job\u{a0}x"
+    assert tag_from("plan—x") is .Err(_) && tag_from("a\u{a0}b") is .Err(_) && tag_from("größe") == .Ok("größe")
+    // In the properties the whole value is the tag.
+    assert tagged("---\ntags: [plan—x, plan]\n---\n", "plan", "job") == "---\ntags: [plan—x, job]\n---\n"
+}
+
+test "tags are found below what only looks like a fence, and none in code of any kind" {
+    assert tagged("```ls``` x\n\n#old", "old", "new") == "```ls``` x\n\n#new"
+    let same: Vec<str> = ["~~~\n#nope\n~~~", "> ```\n> #nope\n> ```", "1. ```\n   #nope\n\n   #nope\n   ```", "x\n\n    #nope\n", "```\n```js\n #nope\n```", "[b]: #nope"]
+    for s in same { assert tags_of(s, 0).is_empty() && tagged(s, "nope", "x") == s }
+}
+
 test "tags in the properties change in place, however they are written" {
     assert tagged("---\ntags: [work, \"Work/a\", x]\nstatus: work\n---\n#work", "work", "job") == "---\ntags: [job, \"job/a\", x]\nstatus: work\n---\n#job"
     assert tagged("---\r\ntags:\r\n  - x\r\n  - '#work'\r\n---\r\n", "work", "job") == "---\r\ntags:\r\n  - x\r\n  - '#job'\r\n---\r\n"

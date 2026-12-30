@@ -2,7 +2,8 @@
 namespace bloodsidian
 
 /// `from` is the byte after `[[`, or after the sign that opened another list. `quiet` is where Escape closed one.
-pub struct Names { on: bool = false, from: u64 = 0, list: Quick = Quick {}, kind: Offer = .Note, quiet: Option<u64> = .None }
+/// `path`, `text` and `at` are the note, what it said and where its cursor was when the list was made: only then is `from` right.
+pub struct Names { on: bool = false, from: u64 = 0, list: Quick = Quick {}, kind: Offer = .Note, quiet: Option<u64> = .None, path: str = "", text: str = "", at: u64 = 0 }
 
 /// How many entries of a list are on show at once.
 const OFFERED: u64 = 9
@@ -26,8 +27,26 @@ pub fn Draft.link_start(d: Draft) -> Option<u64> {
     .None
 }
 
+/// Remembers the text that an open list belongs to.
+fn State.hold_names(mut s: State, i: u64) {
+    s.names.path = if s.names.on { s.drafts[i].path.clone() } else { "" }
+    s.names.text = if s.names.on { s.drafts[i].doc.to_str() } else { "" }
+    s.names.at = s.drafts[i].sel.caret
+}
+
+/// Whether a list is open and the note is still as it was when the list was made.
+fn State.names_fit(s: State) -> bool {
+    if !s.names.on { return false }
+    let i = s.draft_at(s.names.path) ?? return false
+    s.drafts[i].sel.caret == s.names.at && !s.drafts[i].has_selection() && s.drafts[i].text() == s.names.text
+}
+
+/// Closes a list whose text was changed by anything but typing.
+fn State.check_names(mut s: State) { if s.names.on && !s.names_fit() { s.names.on = false } }
+
 /// Offers names after something was typed.
 fn State.offer_names(mut s: State, i: u64) {
+    if s.offer_parts(i) { return }
     let .Some(from) = s.drafts[i].link_start() else {
         s.offer_more(i)
         return
@@ -37,15 +56,18 @@ fn State.offer_names(mut s: State, i: u64) {
     let here = s.path()
     let notes = [p.clone() for p in s.notes() if p != here]
     s.names.from = from
-    s.names.list.search(text, notes, s.recent)
+    s.aliases.wanted = true
+    s.names.list.search(text, notes, s.recent, s.aliases_now(), true)
     s.names.on = !s.names.list.hits.is_empty()
+    s.aliases.asked = .Some((from, s.drafts[i].sel.caret))
+    s.hold_names(i)
 }
 
 /// Puts the chosen name in the text and closes the link.
 fn State.put_name(mut s: State, i: u64, hit: u64) {
-    if !s.names.on { return }
+    if !s.names_fit() || s.names.path != s.drafts[i].path { return }
     s.names.on = false
-    if !(s.names.kind is .Note) {
+    if !(s.names.kind is .Note | .Part) {
         s.put_offer(i, hit)
         return
     }
@@ -55,11 +77,20 @@ fn State.put_name(mut s: State, i: u64, hit: u64) {
     if from > at { return }
     let title = link_name(std.path.file_name(path) ?? path)
     // The short name, unless it leads to another note.
-    let name = if s.lib.path_for(title, s.drafts[i].path) is .Some(p) && p == path { title } else { link_name(path) }
+    let name = if s.names.kind is .Part { path } else if s.lib.path_for(title, s.drafts[i].path) is .Some(p) && p == path { title } else { link_name(path) }
+    if s.names.kind is .Note && s.names.list.label(hit) is .Some((said, _)) { name = "$name${s.drafts[i].said_as(from, said)}" }
     let closed = s.drafts[i].text()[at..].starts_with("]]")
     s.drafts[i].go(from, false)
     s.drafts[i].go(if closed { at + 2 } else { at }, true)
     s.drafts[i].paste("$name]]")
+}
+
+/// What stands behind a name in a link to show other words, or nothing when a link cannot show them.
+priv fn Draft.said_as(d: Draft, at: u64, words: str) -> str {
+    for sign in ["[", "]", "|", "\\"] { if words.contains(sign) { return "" } }
+    // In a row of a table the line alone would end the cell.
+    let (from, to) = note.line_around(d.text(), at)
+    if d.text()[from..to].trim_view().starts_with("|") { "\\|$words" } else { "|$words" }
 }
 
 /// The names, under the cursor or above it.
@@ -86,9 +117,9 @@ pub fn draw_names(s: State, n: Names, mut v: ui.View<Msg>) {
                 let row = v.style(ui.Style { radius: look.space.row_corner, bg: if i == n.list.chosen { .Some(rgb(c.chosen)) } else { .None }, hover_bg: .Some(rgb(c.chosen)) })
                 v.stack("n$i", ui.Box { h: .Fixed(line), style: row }) { mut v =>
                     let room = w - 2.0 * look.space.quick_pad
-                    let _ = v.paint_text(if n.kind is .Note | .Template { file_title(n.list.hits[i]) } else { n.list.hits[i].clone() }, mark_at(8.0, room * 0.6, look.text.section, rgb(c.text), .Body))
+                    let _ = v.paint_text(if n.list.label(i) is .Some(l) { l.0 } else if n.kind is .Note | .Template { file_title(n.list.hits[i]) } else { n.list.hits[i].clone() }, mark_at(8.0, room * 0.6, look.text.section, rgb(c.text), .Body))
                     let size = theme.TextSize { size: look.text.small.size, line }
-                    let _ = v.paint_text(if n.kind is .Slash { if signs.find({ e => e.name == n.list.hits[i] }) is .Some(e) { e.sign.clone() } else { "" } } else if n.kind is .Tag { "" } else { std.path.parent(n.list.hits[i]) ?? "" }, mark_to(room * 0.62, room * 0.38 - 8.0, size, rgb(c.muted), .Body, .Right))
+                    let _ = v.paint_text(if n.list.label(i) is .Some(l) { l.1 } else if n.kind is .Slash { if signs.find({ e => e.name == n.list.hits[i] }) is .Some(e) { e.sign.clone() } else { "" } } else if n.kind is .Tag { "" } else { std.path.parent(n.list.hits[i]) ?? "" }, mark_to(room * 0.62, room * 0.38 - 8.0, size, rgb(c.muted), .Body, .Right))
                     v.on_click(.Edit { op: .PutName { hit: i } })
                 }
             }

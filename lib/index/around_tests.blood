@@ -41,14 +41,18 @@ test "the ways out of a note are told once, also those that lead nowhere" {
     let (l, x) = crossing()
     let out = l.ways_from(x, 4, "Garden plan.md")
     assert out == [Way { name: "Kiln notes", path: .Some("Kiln notes.md"), count: 2 }, Way { name: "Nowhere", path: .None, count: 1 }]
+    let own = Books {}
+    own.put("a.md", "[p](plan.pdf) [[none.pdf]]", [])
+    assert [w.name.clone() for w in own.ways_from(Index.new(["a.md"]), 1, "a.md", Index.new(["in/plan.pdf"]))] == ["none.pdf"]
 }
 
 priv fn parts(text: str) -> Vec<str> { [text[p.0..p.1].clone() for p in closed_parts(text)] }
 
 test "closed parts end where they should" {
     assert parts("a [b] [c](d) [[e]] <br> `f` g") == ["[c](d)", "[[e]]", "<br>", "`f`"]
-    assert parts("---\nx: 1\n---\ny\n```\nz\n```\nw") == ["---\nx: 1\n---", "```\nz\n```\n"]
+    assert parts("---\nx: 1\n---\ny\n```\nz\n```\nw") == ["---\nx: 1\n---", "```\nz\n```"]
     assert parts("[open and `lone") == ["`"] && parts("# Head\n#tag 3 < 4") == ["#tag"]
+    assert parts("```x``` plan\n\n    plan\n\n[b]: plan.md\n") == ["```x```", "    plan", "\n\n[b]: plan.md\n"]
 }
 
 test "tags are a tree, and a parent counts the notes of those below it once" {

@@ -1,0 +1,124 @@
+namespace note
+
+/// What random notes are made of. `@` becomes a word that stands there only once.
+const PIECES: [str; 38] = [
+    "@", "@", "@", "@", "@ @", " ", "\n", "\n", "\n", "\n\n", "`", "`", "``", "```", "```\n", "```js\n", "````\n", "~~~\n", "~~~~\n", "```@```"
+    "    ", "\t", "  ", "- ", "- ", "1. ", "> ", "> ", "# ", "\\", "\\\n", "| @ | `@ |\n|---|---|\n| @` | `@` |\n", "[@]: @\n", "- [ ] @\n", "<div>\n", "<!-- @\n", "---\n", "\r\n"
+]
+
+/// Signs of formulas between other signs. Single backticks never touch here: the reader takes the first of more for the end.
+const FORMULAS: [str; 12] = ["@", "@", " @", " ", "\n", "\n\n", "` ", "`@", "$$", "$@$", "$$$$", "- "]
+
+priv fn random_code(mut d: Dice, max: u64, formulas: bool) -> str {
+    let s: str = ""
+    let n: u64 = 0
+    for _ in 0..d.below(max + 1) {
+        let parts = (if formulas { FORMULAS[d.below(12)] } else { PIECES[d.below(38)] }).split("@")
+        for i in 0..parts.len() {
+            if i > 0 {
+                s.push("q${n}q")
+                n += 1
+            }
+            s.push(parts[i])
+        }
+    }
+    s
+}
+
+/// The words that the reader shows as code or as a formula.
+priv fn shown_as_code(src: str) -> str {
+    let out = " "
+    for b in read(src).blocks {
+        if b.kind is .Code { out.push("${b.info}\n${b.text.plain}\n") }
+        for t in b.cells { for m in t.marks { if m.style.code || m.style.math { out.push("${t.plain[m.start..m.end]}\n") } } }
+        for m in b.text.marks { if m.style.code || m.style.math { out.push("${b.text.plain[m.start..m.end]}\n") } }
+    }
+    out
+}
+
+/// The same from the scanner that links, tags and tasks use.
+priv fn scanned_as_code(src: str) -> str {
+    let out = " "
+    let at = front_end(src)
+    for g in stretches(src, at) {
+        assert g.from == at && g.to > at
+        at = g.to
+        if g.kind is .Code { out.push("${src[g.from..g.to]}\n") }
+        if !(g.kind is .Words) { continue }
+        let i = g.from
+        let ahead = Ahead { from: g.from, stop: g.to }
+        while i < g.to {
+            let c = src.byte(i)
+            if c == '\\' { i += 2; continue }
+            if c != '`' && c != '$' { i += 1; continue }
+            if ahead.past_closed(src, i) is .Some(end) {
+                out.push("${src[i..end]}\n")
+                i = end
+            } else { i += how_many(src, i, c) }
+        }
+    }
+    assert at == src.len()
+    out
+}
+
+priv fn differs(src: str) -> str {
+    let (a, b) = (shown_as_code(src), scanned_as_code(src))
+    let n: u64 = 0
+    while src.contains("q${n}q") {
+        let word = "q${n}q"
+        if a.contains(word) != b.contains(word) { return "$word is ${if a.contains(word) { "code" } else { "no code" }} for the reader in:\n$src" }
+        n += 1
+    }
+    ""
+}
+
+test "what is shown as code is code for links, tags and tasks, and nothing else is" (seed: u64) {
+    let d = Dice { state: seed }
+    for _ in 0..2000 { assert differs(random_code(mut d, 40, false)) == "" }
+    for _ in 0..2000 { assert differs(random_code(mut d, 20, true)) == "" }
+}
+
+priv fn said_in(src: str) -> Vec<str> { [src[c.0..c.1].clone() for c in comments(src, stretches(src, 0))] }
+
+test "comments are blocks between two signs, and one without an end hides nothing" {
+    assert said_in("a\n%%\nb\n\nc\n%%\nd") == ["%%\nb\n\nc\n%%"]
+    assert said_in("%% a\nb %% c") == ["%% a\nb %%"]
+    assert said_in("a %%b%% c\n\n%%\nd").is_empty() && said_in("a %% b\n\nc %% d").is_empty()
+    assert said_in("```\n%%\n```\na\n```\n%%\n```").is_empty()
+}
+
+/// About `size` bytes of one sign, or of several in turns.
+fn crowd(sign: str, size: u64) -> str {
+    let s = "x "
+    while s.len() < size { s.push(sign) }
+    "$s #tag\n"
+}
+
+/// Runs of backticks, each longer than the one before, so that none closes another.
+fn stairs(size: u64) -> str {
+    let s = "x"
+    let run = "`"
+    while s.len() < size {
+        s.push(" $run")
+        run.push("`")
+    }
+    "$s #tag\n"
+}
+
+/// What makes a scanner look far ahead in vain.
+const CROWDS: [str; 34] = [
+    "<", "< ", "[", "[a", "[[", "[[a ", "[ ] [", "](", "](( ", "a](b ", "(", "(a", "`", "` ``", "\\`", "$$", "$$a ", "$$$$", "\\$$", "%%", "%% a", "<!--", "<!-- ", "~~~", "~~~ ", "#", " #a", "[a]: <", "[^a]: ", "http://"
+    "<[[](`$$", "[[ ](( < ", "\n[a]: b", "\n[^a]: `"
+]
+
+test "a long line full of signs is read at once by tags and tasks" {
+    for sign in CROWDS {
+        let s = crowd(sign, 200000)
+        let _ = tags_of(s, 0)
+        let _ = tasks_of("- [ ] $s")
+        let _ = hold_definitions(s)
+        let all = stretches(s, 0)
+        let _ = comments(s, all)
+    }
+    assert tags_of(crowd("<", 200000), 0) == ["tag"] && tags_of(stairs(200000), 0) == ["tag"]
+}

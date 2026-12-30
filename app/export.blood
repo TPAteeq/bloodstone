@@ -22,10 +22,13 @@ priv fn kind_of_picture(path: str) -> str {
 }
 
 /// The open note as a web page that needs no other file.
-fn State.web_page(s: State) -> str needs { vault.Files } {
+fn State.web_page(s: State) -> str needs { vault.Files } { s.page_for_others().0 }
+
+/// The page, and whether something was left out of it because a private remark has no clear end.
+priv fn State.page_for_others(s: State) -> (str, bool) needs { vault.Files } {
     let path = s.pane.reader.page.path
     let src = s.source_of(path) ?? (match vault.read_note(s.lib.root, path) { .Ok(t) => t, .Err(_) => "" })
-    let shown = read_page(src, path, s.lib)
+    let shown = read_page(src, path, s.lib, true)
     let look = s.page_look()
     let kit = draw.Kit { look: look.clone(), ..s.kind.kit.clone() }
     let art = export.Art {}
@@ -43,12 +46,13 @@ fn State.web_page(s: State) -> str needs { vault.Files } {
                 let wide = points_in(b.info.split("x")[0])
                 ready = "<img src=\"data:$kind;base64,${export.base64(bytes.view_of())}\" alt=\"${export.escaped(file_title(b.target))}\"${if wide > 0.0 { " width=\"${wide.to_u64()}\"" } else { "" }}>"
             } else { ready = "<p>${export.escaped(b.target)}</p>" }
+            if b.linked && b.text.marks[0].link is .Web { url } { ready = "<a href=\"${export.escaped(url)}\">$ready</a>" }
         }
         art.blocks.push(ready)
         add_formulas(b.text, look.text.body.size, kit, mut art)
         for c in b.cells { add_formulas(c, look.text.table.size, kit, mut art) }
     }
-    export.page(shown.note, file_title(path), art, look)
+    (export.page(shown.note, file_title(path), art, look), shown.note.cut is .Some(_))
 }
 
 priv fn add_formulas(t: note.Text, size: f32, kit: draw.Kit, mut art: export.Art) {
@@ -66,8 +70,10 @@ pub fn State.run_export(mut s: State) -> bool needs { vault.Files, export.Outbox
     s.more.exports = false
     let path = s.pane.reader.page.path.clone()
     if path.is_empty() { return true }
-    s.notice = match export.Outbox.put(file_title(path), s.web_page()) {
-        .Ok(at) => "Saved as ${std.path.file_name(at) ?? at} in ${std.path.file_name(std.path.parent(at) ?? "") ?? "the folder for downloads"}. A browser opens it, and prints it or makes a PDF."
+    let (page, cut) = s.page_for_others()
+    let less = if cut { " A private remark (%% or <!--) is not closed, so what follows it was left out." } else { "" }
+    s.notice = match export.Outbox.put(file_title(path), page) {
+        .Ok(at) => "Saved as ${std.path.file_name(at) ?? at} in ${std.path.file_name(std.path.parent(at) ?? "") ?? "the folder for downloads"}. A browser opens it, and prints it or makes a PDF.$less"
         .Err(why) => "Cannot export this note: $why."
     }
     true

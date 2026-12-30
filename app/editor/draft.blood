@@ -597,15 +597,18 @@ priv fn ends_in(src: view str, at: u64, sign: str) -> bool {
 
 priv fn surrounded(src: view str, at: u64, sign: str) -> bool { ends_in(src, at, sign) && src[at..].starts_with(sign) }
 
-/// Ticks a task or takes the tick away. Exactly one letter changes, and the cursor stays.
+/// Ticks a task or takes the tick away. Another state than done goes too, as in Obsidian. Exactly one letter changes, and the
+/// cursor stays.
 pub fn Draft.tick(mut d: Draft, block: u64) {
     let b = d.note.blocks.get_view(block) ?? return
     let at = b.task_mark(d.doc.text()) ?? return
     let was = d.sel
     let on = d.doc.text().byte(at) != ' '
+    let end = at + 1
+    while !d.doc.text().is_char_boundary(end) { end += 1 }
     d.begin(.Nothing)
-    d.put(at, at + 1, if on { " " } else { "x" })
-    d.sel = was
+    d.put(at, end, if on { " " } else { "x" })
+    d.sel = ui.doc.Selection { anchor: place_after(was.anchor, at, end, 1), caret: place_after(was.caret, at, end, 1) }
 }
 
 /// Gives property `at`, which must be called `name`, a new value. Only the bytes of the value change, and the cursor

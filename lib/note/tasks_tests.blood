@@ -48,6 +48,19 @@ test "tasks are found in lists and quotes, and not in code" {
     assert all[3].time(today).0 is .Today && all[3].time(today + 1).0 is .Overdue && all[3].time(today - 1).0 is .Next && all[0].time(today).0 is .Someday
 }
 
+priv fn listed(src: str) -> str { std.text.join([t.signs.text.clone() for t in tasks_of(src)], ",") }
+
+test "tasks are lost to no fence that is none, and code and comments hold none" {
+    assert listed("```ls``` lists files.\n\n- [ ] water the beans") == "water the beans"
+    assert listed("1. ```\n   - [ ] no\n\n   - [ ] no\n   ```\n- [ ] yes") == "yes"
+    assert listed("```\n```js\n- [ ] no\n```\n- [ ] yes") == "yes"
+    assert listed("a\\\n```\n- [ ] no\n\n- [ ] no\n```\n- [ ] yes") == "yes"
+    assert listed("> ~~~\n> - [ ] no\n> ~~~\n\n    - [ ] no\n\n- [ ] a\n    - [ ] b\n\t- [ ] c") == "a,b,c"
+    assert listed("  <!--\n- [ ] no\n-->\n%%\n- [ ] no\n\n- [ ] no\n%%\n- [ ] do %%this%% now\n<!--\n- [ ] no\n-->\n- [ ] too") == "do %%this%% now,too"
+    // A comment without an end hides nothing.
+    assert listed("%%\n- [ ] yes") == "yes"
+}
+
 test "ticking changes one letter, and adds the day only beside other signs" {
     let all = tasks_of(LIST)
     let today = read_day("2026-01-05") ?? 0

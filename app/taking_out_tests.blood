@@ -37,6 +37,24 @@ test "the chosen text moves to a new note, in one step" {
     }
 }
 
+test "links in text that moves to another folder lead where they led" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            put("/e/sub/k.md", "Read [this](./a.md) and [that](../n.md) now")
+            put("/e/sub/a.md", "A")
+            let s = linked_desk()
+            s.open("sub/k.md", "", false)
+            round(mut s, .Begin)
+            round(mut s, .Edit { op: .Select { from: 5, to: 40 } })
+            assert s.chosen_text() == .Some("[this](./a.md) and [that](../n.md) ")
+            round(mut s, .Ask { question: .Extract { embed: false } })
+            round(mut s, .AskType { text: "Moved" })
+            round(mut s, .AskEnter)
+            assert said("/e/Moved.md") == "[this](sub/a.md) and [that](n.md)\n" && s.notice.contains("2 links")
+        }
+    }
+}
+
 test "the open note is exported with what is typed, and never over a file" {
     provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
         provide { save.Notes.Disk("/e", "/b"), export.Outbox.Disk("/out") } {

@@ -5,17 +5,17 @@ namespace index
 pub struct Merge { move_: Move, from_at: u64, to_at: u64 }
 
 /// Nothing when one of the notes is not there.
-pub fn Merge.new(paths: Vec<str>, from: str, to: str) -> Option<Merge> {
+pub fn Merge.new(paths: Vec<str>, from: str, to: str, rest: Vec<str> = []) -> Option<Merge> {
     let a = paths.find_index() { p => p == from } ?? return .None
     let b = paths.find_index() { p => p == to } ?? return .None
     if a == b { return .None }
-    .Some(Merge { move_: Move.new(paths, from, "\n"), from_at: a, to_at: b })
+    .Some(Merge { move_: Move.new(paths, from, "\n", rest), from_at: a, to_at: b })
 }
 
 priv fn Merge.lost(m: Merge, name: str, home: str, here: str) -> Option<u64> {
-    let was = m.move_.old.find(name, home) ?? return .None
+    let was = find_in(m.move_.old, m.move_.old_rest, name, home) ?? return .None
     let want = if was == m.from_at { m.to_at } else { was }
-    if m.move_.new.find(name, here) is .Some(now) && now == want { .None } else { .Some(want) }
+    if find_in(m.move_.new, m.move_.new_rest, name, here) is .Some(now) && now == want { .None } else { .Some(want) }
 }
 
 /// How many of these links of the note at `home` must change.
@@ -34,6 +34,29 @@ pub fn Merge.edits(m: Merge, text: str, home: str, here: str) -> Vec<Edit> {
         if l.how is .Address { name = encode(name) }
         if in_single_quotes(text, l.from) { name = name.replace("'", "''") }
         out.push(Edit { from: l.from, to: l.to, text: name })
+    }
+    out
+}
+
+/// The changes for the part `from..to` of the note at `home`, which will stand in a new note at `here`. They fit that part alone.
+/// Links are read in the whole note, so that a part of its code, or of a link, stays as it is.
+pub fn led_along(paths: Vec<str>, rest: Vec<str>, text: str, from: u64, to: u64, home: str, here: str) -> Vec<Edit> {
+    let m = Move.new(paths, "", "", rest)
+    // The new note may have a name that a link meant for another one.
+    let more = paths.clone()
+    more.push(here.clone())
+    m.new = Index.new(more)
+    let out: Vec<Edit> = []
+    for l in links_at(text) {
+        if l.start < from || l.end > to { continue }
+        let was = find_in(m.old, m.old_rest, l.name, home) ?? continue
+        // The rest is counted on behind the others, and there is one more of these.
+        if was >= paths.len() { was += 1 }
+        if find_in(m.new, m.new_rest, l.name, here) is .Some(now) && now == was { continue }
+        let name = m.name_for(was, here, l)
+        if l.how is .Address { name = encode(name) }
+        if in_single_quotes(text, l.from) { name = name.replace("'", "''") }
+        out.push(Edit { from: l.from - from, to: l.to - from, text: name })
     }
     out
 }

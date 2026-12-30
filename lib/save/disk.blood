@@ -1,0 +1,126 @@
+/// What a disk can do, and how a note gets its place on one that can do less.
+namespace save
+
+/// What to ask a disk that Blood has no call for.
+pub shareable service Disk {
+    /// Whether the disk with this folder can swap two files.
+    fn has_swap(dir: str) -> bool
+    /// Looks and renames in one step: fails when there is a file `new`. False when the disk has no such step.
+    fn name_at_once(old: str, new: str) -> bool fails { std.sys.IoError }
+    /// Copies what belongs to a file besides its text: Finder's tags and the day it was made. What cannot be kept is left out.
+    fn keep_extras(from: str, to: str)
+}
+
+/// Knows nothing about the disk, so everything is tried.
+pub layer Disk.Unknown: Disk {
+    fn has_swap(_dir: str) -> bool { true }
+    fn name_at_once(_old: str, _new: str) -> bool { false }
+    fn keep_extras(_from: str, _to: str) {}
+}
+
+/// `native/disk_mac.c` and `native/disk_linux.c`.
+pub shareable extern service DiskCalls {
+    fn swaps(dir: i32) -> i32 = "bloodstone_disk_swaps";
+    fn name(from_dir: i32, from: [u8], to_dir: i32, to: [u8]) -> i32 = "bloodstone_disk_name";
+    fn extras(from: i32, to: i32) -> i32 = "bloodstone_disk_extras";
+}
+
+/// Asks the system. Only for files that are really on a disk.
+pub layer Disk.Real: Disk needs { std.sys.Fs, DiskCalls } {
+    fn has_swap(dir: str) -> bool {
+        try {
+            let fd = std.sys.Fs.open(dir, .Read)?
+            defer std.sys.Fs.close_quiet(move fd)
+            DiskCalls.swaps(fd.borrow().raw_fd()) == 1
+        } catch { std.sys.IoError { .. } => false }
+    }
+    fn name_at_once(old: str, new: str) -> bool fails { std.sys.IoError } {
+        let a = std.sys.Fs.open(folder_of(old), .Read)?
+        defer std.sys.Fs.close_quiet(move a)
+        let b = std.sys.Fs.open(folder_of(new), .Read)?
+        defer std.sys.Fs.close_quiet(move b)
+        let (from, to) = (std.path.file_name(old) ?? "", std.path.file_name(new) ?? "")
+        let code = DiskCalls.name(a.borrow().raw_fd(), std.bytes.of_str(from).view_of(), b.borrow().raw_fd(), std.bytes.of_str(to).view_of())
+        if code == 0 { return true }
+        let why = std.sys.io_of(code, new)
+        if is_missing(why.kind) { false } else { fail why }
+    }
+    fn keep_extras(from: str, to: str) {
+        try {
+            let a = std.sys.Fs.open(from, .Read)?
+            defer std.sys.Fs.close_quiet(move a)
+            let b = std.sys.Fs.open(to, .Read)?
+            defer std.sys.Fs.close_quiet(move b)
+            let _ = DiskCalls.extras(a.borrow().raw_fd(), b.borrow().raw_fd())
+        } catch { std.sys.IoError { .. } => () }
+    }
+}
+
+/// Whether an operation failed because this disk does not have it.
+fn is_missing(kind: std.sys.IoKind) -> bool {
+    match kind {
+        .Invalid | .NotPermitted => true
+        .Other { code } => code == std.os.ENOTSUP || code == std.os.ENOSYS || code == 102 || code == 95
+        _ => false
+    }
+}
+
+/// Gives the file `old` the name `new`, and fails when there is one.
+fn take_name(old: str, new: str) needs { Disk, std.sys.Fs } fails { std.sys.IoError } {
+    if Disk.name_at_once(old, new)? { return }
+    // A link fails when the name is taken; a rename would replace what is there.
+    let linked = try {
+        std.sys.Fs.link_os(std.path.OsPath.from_str(old), std.path.OsPath.from_str(new))?
+        true
+    } catch { std.sys.IoError { kind, .. } => if is_missing(kind) { false } else { fail std.sys.io(kind, new) } }
+    if linked {
+        try { std.sys.Fs.remove(old)? } catch {
+            std.sys.IoError { kind, .. } => {
+                // It would have two names. The new one goes again.
+                let _ = drop_file(new)
+                fail std.sys.io(kind, old)
+            }
+        }
+        return
+    }
+    // ExFAT has neither. Only between these two lines, a few thousandths of a second, could another program's new file be replaced.
+    if std.sys.Fs.exists(new)? { fail std.sys.io(.Exists, new) }
+    std.sys.Fs.rename(old, new)?
+}
+
+/// How it went to put a new version in the place of the one that was known.
+enum Taken {
+    Done
+    /// The note said something else already, so nothing was replaced.
+    No
+    /// Another program wrote into the note at the last moment. This is what it wrote, and it is no longer in the vault.
+    Over { theirs: Vec<u8> }
+}
+
+/// Replaces the note by the finished file `spare`, when it still says `known`. For disks that cannot swap. There is a note at every
+/// moment, the old one or the new one. What is written into the old file until the end is seen, as it stays open here. Only a program
+/// that puts another file in its place between the last look and the rename is not noticed.
+fn take_place(spare: str, at: str, known: [u8]) -> Taken needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(at, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let seen = std.sys.Fs.stat_fd(fd)?
+    if all_of(fd)?.view_of() != known { return .No }
+    let now = std.sys.Fs.stat(at)?
+    if now.inode != seen.inode || now.dev != seen.dev || now.len != seen.len || now.modified != seen.modified { return .No }
+    std.sys.Fs.rename(spare, at)?
+    let last = all_of(fd)?
+    if last.view_of() == known { return .Done }
+    // It may be in the middle of writing.
+    for _ in 0..40 {
+        std.sys.Clock.sleep(std.time.millis(25))
+        let next = all_of(fd)?
+        if next == last { break }
+        last = next
+    }
+    .Over { theirs: last }
+}
+
+priv fn all_of(fd: std.os.Fd) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.new()
+    loop { if std.sys.Fs.read_at(fd, out.len(), 1024 * 1024, mut out)? == 0 { return out.view_of().to_vec() } }
+}

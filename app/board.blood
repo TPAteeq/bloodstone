@@ -373,7 +373,7 @@ priv fn State.go_to_link(mut s: State, link: note.Link) {
         .Web { url } => { s.errands.url = url.clone() }
         .Note { target } => {
             let t = index.split_target(target)
-            let .Some(path) = s.lib.path_for(t.name, s.pane.board.path) else { return }
+            let .Some(path) = s.lib.path_for(t.name, s.pane.board.path) else { return s.want_outside(t.name, s.pane.board.path) }
             if !vault.is_picture(path) { s.open(path, t.part, false) }
         }
         _ => ()

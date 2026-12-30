@@ -38,54 +38,152 @@ const DAYS: [str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", 
 
 priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
 
-/// The signs that stand for a part of a date, longer ones first.
-const SIGNS: [str; 25] = ["YYYY", "gggg", "GGGG", "MMMM", "dddd", "MMM", "ddd", "YY", "MM", "DD", "HH", "hh", "mm", "ss", "ww", "WW", "M", "D", "H", "h", "m", "s", "w", "W", "A"]
+/// `1st`, `2nd`, `3rd`, `4th`.
+priv fn with_end(n: i64) -> str { "$n${if n % 100 >= 11 && n % 100 <= 13 { "th" } else if n % 10 == 1 { "st" } else if n % 10 == 2 { "nd" } else if n % 10 == 3 { "rd" } else { "th" }}" }
 
-priv fn part_of_date(sign: str, seconds: i64) -> str {
+/// The signs that stand for a part of a date, as Moment reads them: the first one that fits counts.
+const SIGNS: [str; 80] = [
+    "Hmmss", "Hmm", "hmmss", "hmm", "Mo", "MMMM", "MMM", "MM", "M", "Do", "DDDo", "DDDD", "DDD", "DD", "D", "dddd", "ddd", "dd", "do", "d"
+    "wo", "ww", "w|", "w", "Wo", "WW", "W|", "W", "Qo", "Q", "NNNNN", "NNNN", "NNN", "NN", "N", "YYYYYY", "YYYYY", "YYYY", "YY", "Y"
+    "yyyy", "yyy", "yy", "yo", "y", "ggggg", "gggg", "gg", "GGGGG", "GGGG", "GG", "e", "E", "a", "A", "hh", "h", "HH", "H", "kk", "k", "mm", "m", "ss", "s"
+    "SSSSSSSSS", "SSSSSSSS", "SSSSSSS", "SSSSSS", "SSSSS", "SSSS", "SSS", "SS", "S", "x", "X", "zz", "z", "ZZ", "Z"
+]
+
+/// The signs that stand for several others, and those. Moment puts them in before it reads the rest.
+const LONG: [(str, str); 10] = [
+    ("LTS", "h:mm:ss A"), ("LT", "h:mm A"), ("LLLL", "dddd, MMMM D, YYYY h:mm A"), ("LLL", "MMMM D, YYYY h:mm A"), ("LL", "MMMM D, YYYY"), ("L", "MM/DD/YYYY")
+    ("llll", "ddd, MMM D, YYYY h:mm A"), ("lll", "MMM D, YYYY h:mm A"), ("ll", "MMM D, YYYY"), ("l", "M/D/YYYY")
+]
+
+/// Nothing for the signs that need more than a time in whole seconds: parts of a second, the time zone, and seconds since 1970.
+priv fn part_of_date(sign: str, seconds: i64) -> Option<str> {
     let days = seconds / 86400
     let rest = seconds % 86400
     let (year, month, day) = date_of(days)
     let (hour, minute, second) = (rest / 3600, rest / 60 % 60, rest % 60)
     let short = (hour + 11) % 12 + 1
-    match sign {
-        "YYYY" => "$year"
+    let in_year = days - new_year(year) + 1
+    .Some(match sign {
+        "YYYY" | "Y" | "yyyy" | "yyy" | "yy" | "y" => "$year"
         "YY" => two(year % 100)
+        "YYYYY" => "0$year"
+        "YYYYYY" => "+00$year"
+        "yo" => with_end(year)
+        "Q" => "${(month + 2) / 3}"
+        "Qo" => with_end((month + 2) / 3)
         "MMMM" => MONTHS[(month - 1).to_u64()].clone()
         "MMM" => MONTHS[(month - 1).to_u64()][0..3].clone()
         "MM" => two(month)
         "M" => "$month"
+        "Mo" => with_end(month)
         "DD" => two(day)
         "D" => "$day"
+        "Do" => with_end(day)
+        "DDDD" => if in_year < 100 { "0${two(in_year)}" } else { "$in_year" }
+        "DDD" => "$in_year"
+        "DDDo" => with_end(in_year)
         "dddd" => DAYS[weekday(days).to_u64()].clone()
         "ddd" => DAYS[weekday(days).to_u64()][0..3].clone()
+        "dd" => DAYS[weekday(days).to_u64()][0..2].clone()
+        "d" | "e" => "${weekday(days)}"
+        "do" => with_end(weekday(days))
+        "E" => "${(weekday(days) + 6) % 7 + 1}"
+        "Hmm" => "$hour${two(minute)}"
+        "Hmmss" => "$hour${two(minute)}${two(second)}"
+        "hmm" => "$short${two(minute)}"
+        "hmmss" => "$short${two(minute)}${two(second)}"
         "HH" => two(hour)
         "H" => "$hour"
         "hh" => two(short)
         "h" => "$short"
+        "kk" => two((hour + 23) % 24 + 1)
+        "k" => "${(hour + 23) % 24 + 1}"
         "mm" => two(minute)
         "m" => "$minute"
         "ss" => two(second)
         "s" => "$second"
         "A" => if hour < 12 { "AM" } else { "PM" }
+        "a" => if hour < 12 { "am" } else { "pm" }
         "gggg" => "${week_of(days, false).0}"
+        "ggggg" => "0${week_of(days, false).0}"
+        "gg" => two(week_of(days, false).0 % 100)
         "ww" => two(week_of(days, false).1)
         "w" => "${week_of(days, false).1}"
+        "wo" => with_end(week_of(days, false).1)
         "GGGG" => "${week_of(days, true).0}"
+        "GGGGG" => "0${week_of(days, true).0}"
+        "GG" => two(week_of(days, true).0 % 100)
         "WW" => two(week_of(days, true).1)
-        _ => "${week_of(days, true).1}"
-    }
+        "W" => "${week_of(days, true).1}"
+        "Wo" => with_end(week_of(days, true).1)
+        "NNNN" => "Anno Domini"
+        "N" | "NN" | "NNN" | "NNNNN" => "AD"
+        // Moment gives a time of the room no name.
+        "z" | "zz" => ""
+        _ => return .None
+    })
 }
 
-/// A time as `format` wants it, with the signs that Obsidian uses. `seconds` counts from 1970 in local time, and must not lie
-/// before it. Text in `[ ]` stays as it is.
-pub fn date_text(seconds: i64, format: str) -> str {
+/// The end of the text in brackets that starts at `at`: the last `]` before another one opens.
+priv fn bracket_end(format: str, at: u64) -> Option<u64> {
+    let end: Option<u64> = .None
+    for i in at + 1..format.len() {
+        if format.byte(i) == '[' { break }
+        if format.byte(i) == ']' { end = .Some(i) }
+    }
+    end
+}
+
+/// The format with the signs of `LONG` written out.
+priv fn spell_out(format: str) -> str {
+    if !format.contains("L") && !format.contains("l") { return format.clone() }
     let out = ""
     let i: u64 = 0
     while i < format.len() {
-        if format.byte(i) == '[' && format.find_byte_from(i, |c: u8| c == ']') is .Some(end) {
+        let end = i + 1
+        if format.byte(i) == '[' && bracket_end(format, i) is .Some(close) { end = close + 1 } else {
+            let quoted = format.byte(i) == '\\'
+            let found = false
+            for (sign, all) in LONG {
+                if !format[if quoted { end } else { i }..].starts_with(sign) { continue }
+                end = i + sign.len() + if quoted { 1 } else { 0 }
+                if !quoted { out.push(all.clone()) }
+                found = !quoted
+                break
+            }
+            if found {
+                i = end
+                continue
+            }
+        }
+        while !format.is_char_boundary(end) { end += 1 }
+        out.push(format[i..end].clone())
+        i = end
+    }
+    out
+}
+
+/// The date, and the first sign in the format that is not known here.
+priv fn write_date(seconds: i64, wanted: str) -> (str, Option<str>) {
+    let format = spell_out(wanted)
+    let out = ""
+    let odd: Option<str> = .None
+    let i: u64 = 0
+    while i < format.len() {
+        if format.byte(i) == '[' && bracket_end(format, i) is .Some(end) {
             out.push(format[i + 1..end].clone())
             i = end + 1
             continue
+        }
+        // After a backslash a sign is only itself. No backslash is ever written.
+        let quoted = format.byte(i) == '\\'
+        if quoted {
+            i += 1
+            if i == format.len() { break }
+            if format.byte(i) == '\\' {
+                i += 1
+                continue
+            }
         }
         let found = ""
         for s in SIGNS { if format[i..].starts_with(s) { found = s.clone(); break } }
@@ -94,13 +192,22 @@ pub fn date_text(seconds: i64, format: str) -> str {
             while next < format.len() && !format.is_char_boundary(next) { next += 1 }
             out.push(format[i..next].clone())
             i = next
-        } else {
-            out.push(part_of_date(found, seconds))
-            i += found.len()
+            continue
         }
+        let part: Option<str> = if quoted { .Some(found.clone()) } else { part_of_date(found, seconds) }
+        if part is .None && odd is .None { odd = .Some(found.clone()) }
+        out.push(part ?? found.clone())
+        i += found.len()
     }
-    out
+    (out, odd)
 }
+
+/// A time as `format` wants it, with the signs that Obsidian uses. `seconds` counts from 1970 in local time, and must not lie
+/// before it. Text in `[ ]` stays as it is, and so does a sign that is not known.
+pub fn date_text(seconds: i64, format: str) -> str { write_date(seconds, format).0 }
+
+/// The first sign in a format that Obsidian would fill in and `date_text` does not.
+pub fn unknown_sign(format: str) -> Option<str> { write_date(0, format).1 }
 
 /// What goes into the places of a template.
 @derive(Eq, Show)
@@ -120,8 +227,11 @@ pub fn fill_template(src: str, f: Filling) -> str {
         let own = if cut < inner.len() { inner[cut + 1..].trim() } else { "" }
         let put: Option<str> = match name {
             "title" => .Some(f.title.clone())
-            "date" => .Some(date_text(f.seconds, if own.is_empty() { f.date } else { own }))
-            "time" => .Some(date_text(f.seconds, if own.is_empty() { f.time } else { own }))
+            // With a sign that is not known the place stays as it is, where it can be seen.
+            "date" | "time" => {
+                let (text, odd) = write_date(f.seconds, if !own.is_empty() { own } else if name == "date" { f.date.clone() } else { f.time.clone() })
+                if odd is .None { .Some(text) } else { .None }
+            }
             _ => .None
         }
         out.push(src[at..from].clone())

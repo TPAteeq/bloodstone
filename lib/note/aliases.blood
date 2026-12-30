@@ -1,0 +1,23 @@
+/// The other names that a note gives itself.
+namespace note
+
+/// Each of them once. Words with commas between them are several names, as in Obsidian.
+pub fn aliases_in(props: Vec<Prop>) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in props {
+        if p.name != "aliases" && p.name != "alias" { continue }
+        let all: Vec<str> = match p.value {
+            .List { items } => items.clone()
+            .Text { text } | .Date { text } => text.split(",")
+            _ => []
+        }
+        for a in all {
+            let name = a.trim()
+            if !name.is_empty() && !out.contains(name) { out.push(name) }
+        }
+    }
+    out
+}
+
+/// The same for a note whose properties end at byte `front`.
+pub fn aliases_of(src: str, front: u64) -> Vec<str> { if front > 0 && src[0..front].contains("alias") { aliases_in(read_props(src, front)) } else { [] } }

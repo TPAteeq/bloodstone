@@ -1,0 +1,203 @@
+/// Other names, headings and blocks in the lists of quick open and of links.
+namespace bloodsidian
+
+/// Types at the end of the note, and reads what the lists wait for.
+priv fn typed(mut s: State, text: str) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    if !s.pane.editing {
+        tell(mut s, .Begin)
+        let end = s.drafts[0].text().len()
+        tell(mut s, .Edit { op: .Select { from: end, to: end } })
+    }
+    for c in text.chars() { type_in(mut s, std.text.from_scalar(c)) }
+    while s.run_offers() {}
+}
+
+priv fn offered(s: State) -> Vec<str> { if s.names.on { s.names.list.hits.clone() } else { [] } }
+
+test "quick open finds a note by its other names and shows both" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            put("/e/sub/Plan.md", "---\naliases: [Grădină mică, Garden]\n---\nx")
+            put("/e/Garden.md", "x")
+            let s = desk("One")
+            turn(mut s)
+            tell(mut s, .QuickOpen)
+            tell(mut s, .QuickType { text: "gradina" })
+            while s.run_offers() {}
+            assert s.quick.hits == ["sub/Plan.md"] && s.quick.label(0) == .Some(("Grădină mică", "Plan · sub"))
+            // The note that is called so comes first, and each note is there once.
+            tell(mut s, .QuickType { text: "gard" })
+            assert s.quick.hits == ["Garden.md", "sub/Plan.md"] && s.quick.label(0) is .None && s.quick.label(1) == .Some(("Garden", "Plan · sub"))
+            tell(mut s, .QuickType { text: "plan" })
+            assert s.quick.hits == ["sub/Plan.md"] && s.quick.label(0) is .None
+            // Another program gives it another name.
+            put("/e/sub/Plan.md", "---\nalias: Orchard\n---\nx")
+            s.heard(["sub/Plan.md"])
+            tell(mut s, .QuickType { text: "orch" })
+            while s.run_offers() {}
+            assert s.quick.hits == ["sub/Plan.md"]
+            tell(mut s, .QuickEnter)
+            assert s.path() == "sub/Plan.md"
+            // The palette shows no names of notes.
+            tell(mut s, .QuickOpen)
+            tell(mut s, .QuickType { text: "orch" })
+            tell(mut s, .Commands)
+            assert s.quick.labels.is_empty()
+        }
+    }
+}
+
+test "a link to another name shows that name" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            put("/e/Plan.md", "---\naliases: [Orchard, \"a|b\"]\n---\nx")
+            put("/e/sub/other.md", "---\nalias: Far away\n---\nx")
+            let s = desk("see ")
+            turn(mut s)
+            typed(mut s, "[[orch")
+            assert offered(s) == ["Plan.md"] && s.names.list.label(0) == .Some(("Orchard", "Plan"))
+            tell(mut s, .Edit { op: .PutName { hit: 0 } })
+            assert draft_text(s) == "see [[Plan|Orchard]]"
+            typed(mut s, " [[far")
+            tell(mut s, .Edit { op: .PutName { hit: 0 } })
+            assert draft_text(s).ends_with(" [[sub/other|Far away]]")
+            // The own name stays without it, and a name that a link cannot show is left out.
+            typed(mut s, " [[plan")
+            tell(mut s, .Edit { op: .PutName { hit: 0 } })
+            assert draft_text(s).ends_with(" [[Plan]]")
+            typed(mut s, " [[a|")
+            assert offered(s).is_empty()
+            type_in(mut s, "]]\n\n| x |\n|---|\n| ")
+            typed(mut s, "[[orch")
+            tell(mut s, .Edit { op: .PutName { hit: 0 } })
+            assert draft_text(s).ends_with("| [[Plan\\|Orchard]]")
+        }
+    }
+}
+
+test "names typed in an open note are offered before they are saved" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = desk("---\nalias: Old\n---\n# Top\n")
+            turn(mut s)
+            tell(mut s, .Begin)
+            s.drafts[0].swap(11, 14, "Fresh")
+            assert s.drafts[0].is_dirty()
+            tell(mut s, .QuickOpen)
+            tell(mut s, .QuickType { text: "fresh" })
+            while s.run_offers() {}
+            assert s.quick.hits == ["n.md"]
+            tell(mut s, .QuickType { text: "old" })
+            assert s.quick.hits.is_empty()
+        }
+    }
+}
+
+test "after a number sign a link offers headings, and after a caret blocks" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            put("/e/Plan.md", "# Beds\n\nText ^first\n\n## În față: sus\n\n- item ^second\n")
+            let s = desk("# Mine\n\nWords ^own\n\nsee ")
+            turn(mut s)
+            typed(mut s, "[[Plan#")
+            assert offered(s) == ["Beds", "În față sus"] && s.names.list.label(1) == .Some(("În față: sus", "##"))
+            typed(mut s, "fata")
+            assert offered(s) == ["În față sus"]
+            assert key_op(s, .Enter, ui.Mods {}) is .Some(op) && op == Op.PutName { hit: 0 }
+            tell(mut s, .Edit { op: .PutName { hit: 0 } })
+            assert draft_text(s).ends_with("see [[Plan#În față sus]]")
+            typed(mut s, " [[Plan#^")
+            assert offered(s) == ["^first", "^second"] && s.names.list.label(1) == .Some(("item", "^second"))
+            typed(mut s, "sec")
+            tell(mut s, .Edit { op: .PutName { hit: 0 } })
+            assert draft_text(s).ends_with(" [[Plan#^second]]")
+            // The open note, and what was just typed in it.
+            typed(mut s, " [[#")
+            assert offered(s) == ["Mine"]
+            typed(mut s, "^")
+            assert offered(s) == ["^own"]
+            tell(mut s, .Edit { op: .PutName { hit: 0 } })
+            assert draft_text(s).ends_with(" [[#^own]]")
+            for text in [" [[Plan#zzzz", " [[none#", " [[Plan#Beds#", " [[Plan|#", " [x#"] {
+                typed(mut s, text)
+                assert offered(s).is_empty()
+            }
+            // Escape keeps the list closed.
+            typed(mut s, "\n[[Plan#")
+            assert offered(s).len() == 2
+            tell(mut s, .Edit { op: .NoNames })
+            typed(mut s, "B")
+            assert offered(s).is_empty()
+            // Another program changes the note.
+            put("/e/Plan.md", "# Paths\n")
+            s.heard(["Plan.md"])
+            typed(mut s, "\n![[Plan#")
+            assert offered(s) == ["Paths"]
+        }
+    }
+}
+
+test "headings, blocks and other names of a note out of sight come from the disk, unless it is unsaved" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            put("/e/Plan.md", "# Old\n")
+            let s = desk("see ")
+            turn(mut s)
+            s.open("Plan.md", "", false)
+            tell(mut s, .Noted)
+            tell(mut s, .Begin)
+            assert s.draft_at("Plan.md") is .Some(_)
+            s.open("n.md", "", false)
+            tell(mut s, .Noted)
+            put("/e/Plan.md", "---\nalias: Orchard\n---\n# New\n")
+            s.heard(["Plan.md"])
+            tell(mut s, .Begin)
+            let i = s.open_draft() ?? 9
+            assert s.drafts[i].path == "n.md"
+            let end = s.drafts[i].text().len()
+            tell(mut s, .Edit { op: .Select { from: end, to: end } })
+            typed(mut s, "[[Plan#")
+            assert offered(s) == ["New"]
+            typed(mut s, "]] [[orch")
+            assert offered(s) == ["Plan.md"]
+            // What is not saved yet counts more than the disk.
+            let d = s.draft_at("Plan.md") ?? 9
+            let all = s.drafts[d].text().len()
+            s.drafts[d].swap(0, all, "# Typed\n")
+            typed(mut s, "]] [[Plan#")
+            assert offered(s) == ["Typed"]
+        }
+    }
+}
+
+test "a note with many other names leaves room for the rest" {
+    let others = [Alias { path: "A.md", name: "needle${10 + i}" } for i in 0u64..60]
+    others.push(Alias { path: "B.md", name: "needle target" })
+    let q = Quick {}
+    q.search("needle", ["A.md", "B.md"], [], others)
+    assert q.hits == ["A.md", "B.md"]
+    q.search("needle", ["A.md", "B.md"], [], others, true)
+    assert q.hits.len() == HITS && q.hits.contains("B.md")
+}
+
+test "an open quick search follows other names that change" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            put("/e/A.md", "---\nalias: Orchard\n---\nx")
+            let s = desk("One")
+            turn(mut s)
+            tell(mut s, .QuickOpen)
+            tell(mut s, .QuickType { text: "orch" })
+            while s.run_offers() {}
+            assert s.quick.hits == ["A.md"]
+            put("/e/A.md", "---\nalias: Forest\n---\nx")
+            s.heard(["A.md"])
+            while s.run_offers() {}
+            assert s.quick.hits.is_empty()
+            put("/e/A.md", "---\nalias: Orchid\n---\nx")
+            s.heard(["A.md"])
+            while s.run_offers() {}
+            assert s.quick.hits == ["A.md"]
+        }
+    }
+}

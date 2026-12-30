@@ -1,0 +1,363 @@
+/// Which letters count as the same. `é` can be one letter or `e` with an accent behind it, and both look alike.
+namespace index
+
+/// What two texts may differ in and still count as the same. The two ways of writing one letter always do.
+@derive(Copy, Eq, Show)
+pub struct Loose { case: bool = false, accents: bool = false }
+
+/// For the search: `Ș` is `s`.
+const ANY: Loose = Loose { case: true, accents: true }
+/// For whatever changes text or names a note: `Ș` is `ș`, but not `s`.
+const CASE: Loose = Loose { case: true }
+
+/// A text made plain for comparing. Its places differ from those of the text itself wherever a letter became longer or shorter.
+struct Plain {
+    low: str = ""
+    /// Which letters from A to Z were large: the distance from each one to the next, where 255 means 255 further and none there.
+    caps: Vec<u8> = []
+    /// Every other letter that was changed: the distance from the end of the last one, counted like that, and then the number of the
+    /// letter. The number 0 brings a new one: its length in `low`, its length in the text, and its bytes. They are numbered from 1 on.
+    odd: Vec<u8> = []
+}
+
+/// How many letters get a number.
+const NUMBERED: u64 = 255
+/// No letter with all its accents is taken for longer than this.
+const LETTER_MAX: u64 = 60
+
+/// The stroke through `≠` is none: it turns the sign into another one.
+priv fn is_accent(c: u32) -> bool {
+    if c < 0x300 || c == 0x338 { return false }
+    c <= 0x36f || (c >= 0x483 && c <= 0x487)
+        || (c >= 0x591 && c <= 0x5c7 && c != 0x5be && c != 0x5c0 && c != 0x5c3 && c != 0x5c6)
+        || (c >= 0x610 && c <= 0x61a) || (c >= 0x64b && c <= 0x65f) || c == 0x670
+        || (c >= 0x6d6 && c <= 0x6ed && c != 0x6dd && c != 0x6de && c != 0x6e5 && c != 0x6e6 && c != 0x6e9)
+        || (c >= 0x1ab0 && c <= 0x1aff) || (c >= 0x1dc0 && c <= 0x1dff) || (c >= 0xfe20 && c <= 0xfe2f)
+}
+
+/// Accents at different sides of a letter may stand in any order. Those with a smaller number go first.
+priv fn side_of(c: u32) -> u32 {
+    if c > 0x36f { return c }
+    if c >= 0x334 && c <= 0x337 { return 1 }
+    if c == 0x321 || c == 0x322 || c == 0x327 || c == 0x328 { return 202 }
+    if c == 0x31b { return 216 }
+    if (c >= 0x316 && c <= 0x333 && c != 0x31a) || (c >= 0x339 && c <= 0x33c) || (c >= 0x347 && c <= 0x349) || c == 0x34d || c == 0x34e || (c >= 0x353 && c <= 0x356) || c == 0x359 || c == 0x35a { return 220 }
+    if c == 0x345 { 240 } else { 230 }
+}
+
+/// The place in `all` of the first number that is not below `want`.
+priv fn place_in(all: [u64], want: u64) -> u64 {
+    let (a, b) = (0u64, all.len())
+    while a < b {
+        let m = (a + b) / 2
+        if all[m] < want { a = m + 1 } else { b = m }
+    }
+    a
+}
+
+/// The first part of a letter, and its accent or 0.
+priv fn parts_of(c: u32) -> Option<(u32, u32)> {
+    // Beyond these there are no such letters.
+    if c < 0xc0 || (c >= 0x2300 && c < 0xfb00 && c != 0x2329 && c != 0x232a) || c > 0xfb4e { return .None }
+    let i = place_in(PARTS, c.to_u64() << 42)
+    if i == PARTS.len() || PARTS[i] >> 42 != c.to_u64() { return .None }
+    .Some(((PARTS[i] >> 21 & 0x1fffff).to_u32(), (PARTS[i] & 0x1fffff).to_u32()))
+}
+
+/// The one letter that `a` and the sign `b` behind it make, when `b` is no accent.
+priv fn joined(a: u32, b: u32) -> Option<u32> {
+    if b >= 0x1161 && b <= 0x1175 && a >= 0x1100 && a <= 0x1112 { return .Some(0xac00 + ((a - 0x1100) * 21 + b - 0x1161) * 28) }
+    if b > 0x11a7 && b <= 0x11c2 && a >= 0xac00 && a <= 0xd7a3 && (a - 0xac00) % 28 == 0 { return .Some(a + b - 0x11a7) }
+    if (b < 0x93c && b != 0x338) || (b > 0x1b35 && b != 0x3099 && b != 0x309a && b < 0x11000) { return .None }
+    let key = a.to_u64() << 21 | b.to_u64()
+    let i = place_in(JOINED, key << 21)
+    if i == JOINED.len() || JOINED[i] >> 21 != key { return .None }
+    .Some((JOINED[i] & 0x1fffff).to_u32())
+}
+
+/// Letters that people without them on the keyboard write in another way.
+priv fn spelled_as(c: u32) -> str {
+    match c {
+        'ß' => "ss", 'ẞ' => "SS", 'æ' => "ae", 'Æ' => "AE", 'œ' => "oe", 'Œ' => "OE", 'ø' => "o", 'Ø' => "O", 'ł' => "l", 'Ł' => "L"
+        'đ' => "d", 'Đ' => "D", 'ħ' => "h", 'Ħ' => "H", 'ŧ' => "t", 'Ŧ' => "T", 'ı' => "i"
+        _ => ""
+    }
+}
+
+priv fn put_char(mut out: std.bytes.Bytes, c: u32) { let _ = out.push_scalar(c) }
+
+/// The letter being read: where it begins in the text and in `low`, and what it is so far.
+priv struct Letter { own: u64 = 0, low: u64 = 0, base: u32 = 0, accents: Vec<u32> = [], open: bool = false, odd: bool = false }
+
+priv struct Maker { out: std.bytes.Bytes, odd: Vec<u8> = [], ends: u64 = 0, known: std.Map<u64, u8> = std.Map.new(), count: u64 = 0 }
+
+/// Ends a letter that goes up to byte `end` of the text, and writes down what it was if it was changed.
+priv fn Maker.close(mut m: Maker, mut l: Letter, text: str, end: u64) {
+    if !l.accents.is_empty() {
+        for i in 1..l.accents.len() {
+            let j = i
+            while j > 0 && side_of(l.accents[j - 1]) > side_of(l.accents[j]) {
+                let a = l.accents[j]
+                l.accents[j] = l.accents[j - 1]
+                l.accents[j - 1] = a
+                j -= 1
+            }
+        }
+        for a in l.accents { put_char(mut m.out, a) }
+        l.accents.clear()
+    }
+    if !l.odd { return }
+    l.odd = false
+    l.open = false
+    let gap = l.low - m.ends
+    while gap >= 255 {
+        m.odd.push(255)
+        gap -= 255
+    }
+    m.odd.push(gap.to_u8())
+    m.ends = m.out.len()
+    let long = end - l.own
+    // Up to seven bytes and their number fit into one number, by which the letter is known again.
+    let key = long
+    if long < 8 { for i in l.own..end { key = key << 8 | text.byte(i).to_u64() } }
+    if long < 8 && m.known.get_cloned(key) is .Some(n) {
+        m.odd.push(n)
+        return
+    }
+    m.odd.push(0)
+    m.odd.push((m.out.len() - l.low).to_u8())
+    m.odd.push(long.to_u8())
+    m.odd.push_str_range(text, l.own, long)
+    if m.count == NUMBERED { return }
+    m.count += 1
+    if long < 8 { m.known.insert(key, m.count.to_u8()) }
+}
+
+fn plain_of(text: str, how: Loose) -> Plain {
+    if std.text.is_ascii(text) { return if how.case { Plain { low: std.text.ascii_lower_str(text), caps: caps_of(text) } } else { Plain { low: text.clone() } } }
+    let m = Maker { out: std.bytes.Bytes.with_capacity(text.len()) }
+    let caps: Vec<u8> = []
+    let cap: u64 = 0
+    let l = Letter {}
+    let i: u64 = 0
+    while i < text.len() {
+        if text.byte(i) < 128 {
+            m.close(mut l, text, i)
+            let from = i
+            while i < text.len() && text.byte(i) < 128 { i += 1 }
+            let at = m.out.len()
+            m.out.push_str_range(text, from, i - from)
+            if how.case {
+                for j in at..m.out.len() {
+                    let c = m.out.byte(j)
+                    if c < 'A' || c > 'Z' { continue }
+                    m.out.set(j, c + 32)
+                    let gap = j - cap
+                    while gap >= 255 {
+                        caps.push(255)
+                        gap -= 255
+                    }
+                    caps.push(gap.to_u8())
+                    cap = j
+                }
+            }
+            // An accent may follow the last one.
+            l.own = i - 1
+            l.low = m.out.len() - 1
+            l.base = m.out.byte(l.low).to_u32()
+            l.open = l.base >= 32
+            continue
+        }
+        let d = std.text.decode_char(text, i)
+        let c: u32 = d.c
+        if is_accent(c) {
+            if !l.open || i - l.own > LETTER_MAX {
+                m.close(mut l, text, i)
+                l.own = i
+                l.low = m.out.len()
+                l.base = 0
+                l.open = true
+            }
+            l.odd = true
+            if !how.accents { add_accent(mut l.accents, c) }
+        } else if l.open && l.accents.is_empty() && joined(l.base, c) is .Some(whole) {
+            m.out.truncate(l.low)
+            put_char(mut m.out, whole)
+            l.base = whole
+            l.odd = true
+        } else {
+            m.close(mut l, text, i)
+            l.own = i
+            l.low = m.out.len()
+            l.open = true
+            let base = c
+            while parts_of(base) is .Some((first, accent)) {
+                base = first
+                // The outer accents come first here, and must go last.
+                if accent != 0 && !how.accents { l.accents.push(accent) }
+            }
+            if !l.accents.is_empty() { l.accents.reverse() }
+            if how.case {
+                let same: u32 = std.text.fold_char(std.text.Char(base))
+                base = same
+            }
+            let other: str = if how.accents { spelled_as(base) } else { "" }
+            l.base = base
+            l.odd = base != c || !l.accents.is_empty() || !other.is_empty()
+            if !other.is_empty() { m.out.push_str(other) } else if l.odd { put_char(mut m.out, base) } else { m.out.push_str_range(text, i, d.len) }
+        }
+        i += d.len
+    }
+    m.close(mut l, text, i)
+    let Maker { out, odd, .. } = move m
+    Plain { low: out.into_str_lossy(), caps, odd }
+}
+
+/// Some accents have two numbers as well, or stand for two.
+priv fn add_accent(mut all: Vec<u32>, c: u32) {
+    match parts_of(c) {
+        .Some((first, more)) => {
+            all.push(first)
+            if more != 0 { all.push(more) }
+        }
+        .None => all.push(c)
+    }
+}
+
+/// The text as the search compares it: small letters without accents.
+pub fn plain(text: str) -> str { plain_of(text, ANY).low }
+
+/// The text in small letters, each of them written in the same way.
+pub fn in_small(text: str) -> str { plain_of(text, CASE).low }
+
+/// Without accents, but with its large letters.
+pub fn bare(text: str) -> str { if std.text.is_ascii(text) { text.clone() } else { plain_of(text, Loose { accents: true }).low } }
+
+/// A changed letter: where it stands in `low`, and where its bytes are in `odd`.
+@derive(Copy)
+struct Step { low: u64, long: u64, at: u64, own: u64, next: u64, fresh: bool }
+
+/// Goes along a plain text and knows the place in the text itself. It only goes forward.
+struct Walk { odd: u64 = 0, low: u64 = 0, own: u64 = 0, known: Vec<(u64, u64, u64)> = [], step: Option<Step> = .None, cap: u64 = 0, cap_at: u64 = 0 }
+
+fn walk_along(odd: Vec<u8>) -> Walk {
+    let w = Walk {}
+    w.look(odd)
+    w
+}
+
+/// Reads the next changed letter.
+priv fn Walk.look(mut w: Walk, odd: Vec<u8>) {
+    w.step = .None
+    let i = w.odd
+    if i >= odd.len() { return }
+    let low = w.low
+    while odd[i] == 255 {
+        low += 255
+        i += 1
+    }
+    low += odd[i].to_u64()
+    let n = odd[i + 1].to_u64()
+    if n == 0 {
+        let (long, own) = (odd[i + 2].to_u64(), odd[i + 3].to_u64())
+        w.step = .Some(Step { low, long, at: i + 4, own, next: i + 4 + own, fresh: true })
+    } else {
+        let (at, own, long) = w.known[n - 1]
+        w.step = .Some(Step { low, long, at, own, next: i + 2, fresh: false })
+    }
+}
+
+/// Goes behind the next changed letter.
+priv fn Walk.pass(mut w: Walk, odd: Vec<u8>, s: Step) {
+    w.own += s.low - w.low + s.own
+    w.low = s.low + s.long
+    w.odd = s.next
+    if s.fresh && w.known.len() < NUMBERED { w.known.push((s.at, s.own, s.long)) }
+    w.look(odd)
+}
+
+/// The place in the text of byte `at` of `low`, and whether it lies inside a changed letter. Then the start of the letter counts,
+/// or with `end` its end.
+fn Walk.spot(mut w: Walk, odd: Vec<u8>, at: u64, end: bool) -> (u64, bool) {
+    while w.step is .Some(s) {
+        if s.low + s.long > at {
+            if s.low >= at { break }
+            let own = w.own + s.low - w.low
+            return (if end { own + s.own } else { own }, true)
+        }
+        w.pass(odd, s)
+    }
+    (w.own + at - w.low, false)
+}
+
+/// The text between two places of `low`, as it was written.
+fn Walk.part(mut w: Walk, low: str, caps: Vec<u8>, odd: Vec<u8>, from: u64, to: u64) -> str {
+    let out: Vec<u8> = Vec.with_capacity<u8>(to - from)
+    let at = from
+    loop {
+        let step = w.step
+        let stop = if step is .Some(s) && s.low <= to { std.num.max(s.low, at) } else { to }
+        if stop > at {
+            let start = out.len()
+            out.push_str_range(low, at, stop - at)
+            // Only the large letters are put back; everything else is the same in both.
+            while w.cap < caps.len() {
+                let gap = caps[w.cap].to_u64()
+                if w.cap_at + gap >= stop { break }
+                w.cap_at += gap
+                w.cap += 1
+                if gap != 255 && w.cap_at >= at { out[start + w.cap_at - at] = out[start + w.cap_at - at] - 32 }
+            }
+        }
+        let .Some(s) = step else { break }
+        if s.low > to || (s.low == to && s.long > 0) { break }
+        if s.low + s.long > from || s.long == 0 { for i in s.at..s.at + s.own { out.push(odd[i]) } }
+        at = std.num.max(at, s.low + s.long)
+        w.pass(odd, s)
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// Goes along a text from letter to letter. It never goes back, so that a long run of flags or accents is read only once.
+priv struct Letters { next: u64 = 0 }
+
+/// Whether nothing at `at` belongs to the letter in front of it. `at` must not be smaller than the last time.
+priv fn Letters.is_between(mut l: Letters, text: str, at: u64) -> bool {
+    if at == 0 || at >= text.len() || text.byte(at) < 128 { return true }
+    // Behind a line's end and between two signs of ASCII a letter always begins.
+    let from = at
+    while from > l.next && !(text.byte(from - 1) == '\n' || (text.byte(from - 1) < 128 && text.byte(from) < 128 && text.byte(from - 1) != '\r')) { from -= 1 }
+    if from > l.next { l.next = from }
+    while l.next < at { l.next = std.text.next_grapheme(text, l.next) }
+    l.next == at
+}
+
+/// Every place of `words` in `text`, in order, up to `most` of them. Unless accents may differ, a letter is never cut from its accents.
+/// `ok` may refuse a place, and then the next one may begin inside it. Places that say just `but` are passed and left out.
+pub fn places_of(text: str, words: str, how: Loose, most: u64, ok: |u64, u64| -> bool, but: str = "") -> Vec<(u64, u64)> {
+    let want = plain_of(words, how).low
+    if want.is_empty() { return [] }
+    plain_of(text, how).places(text, want, how, most, ok, but)
+}
+
+fn Plain.places(p: Plain, text: str, want: str, how: Loose, most: u64, ok: |u64, u64| -> bool, but: str = "") -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let (starts, ends) = (walk_along(p.odd), walk_along(p.odd))
+    let (heads, tails) = (Letters {}, Letters {})
+    let (at, last) = (0u64, 0u64)
+    while out.len() < most && next_match(p.low, want, at) is .Some(m) {
+        let (from, cut) = starts.spot(p.odd, m, false)
+        let (to, torn) = ends.spot(p.odd, m + want.len(), true)
+        // Of `ß`, which is `ss`, the second half is no place of its own.
+        let whole = from >= last && (how.accents || (!cut && !torn && heads.is_between(text, from) && tails.is_between(text, to)))
+        if whole && ok(from, to) {
+            if text[from..to] != but { out.push((from, to)) }
+            at = m + want.len()
+            last = to
+            continue
+        }
+        at = m + 1
+        while at < p.low.len() && !p.low.is_char_boundary(at) { at += 1 }
+    }
+    out
+}

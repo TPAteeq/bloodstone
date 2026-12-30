@@ -2,5 +2,11 @@
 Package {
     name: "save"
     version: "0.1.0"
+    ffi: .Some { value: Ffi {
+        symbols: ["bloodstone_disk_*"]
+        macos: Link { c_sources: ["native/disk_mac.c"] }
+        linux: Link { c_sources: ["native/disk_linux.c"] }
+    } }
     caps: [.Fs, .Clock]
+    test_caps: [.Env, .Process]
 }

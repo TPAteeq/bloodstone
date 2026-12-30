@@ -1,0 +1,132 @@
+namespace index
+
+/// What is marked when `words` are looked for in a note with this text.
+priv fn marked(text: str, words: str) -> Vec<str> {
+    let l = Books {}
+    l.put("a.md", text, [])
+    let out: Vec<str> = []
+    for h in l.search(read_query(words)) {
+        for line in h.lines {
+            for m in line.marks { out.push(line.text[m.0..m.1].clone()) }
+            // The first match stands in the file where the line says.
+            if !text[line.at..].starts_with(line.text[line.marks[0].0..line.marks[0].1]) { out.push("wrong place") }
+        }
+    }
+    out
+}
+
+test "the search takes large, small and accented letters for the same" {
+    for text in ["șantier", "ȘANTIER", "santier", "şantier", "s\u{326}antier", "S\u{327}ANTIER"] {
+        for words in ["șantier", "SANTIER", "şantier", "s\u{326}antier"] { assert marked("Un $text în față", words) == [text.clone()] }
+    }
+    assert marked("în grădina japoneză", "\"gradina japoneza\"") == ["grădina japoneză"]
+    assert marked("Straße, STRASSE und Strasse", "strasse") == ["Straße", "STRASSE", "Strasse"]
+    assert marked("łódź Łódź", "lodz") == ["łódź", "Łódź"]
+    assert marked("tiếng Việt", "tieng viet") == ["tiếng", "Việt"] && marked("tie\u{302}\u{301}ng", "tiếng") == ["tie\u{302}\u{301}ng"]
+    assert marked("Ёлка, елка", "ёлка") == ["Ёлка", "елка"] && marked("Ὀδυσσεύς", "οδυσσευσ") == ["Ὀδυσσεύς"]
+    assert marked("한국어", "\u{1112}\u{1161}\u{11ab}국") == ["한국"] && marked("\u{1112}\u{1161}\u{11ab}국어", "한국") == ["\u{1112}\u{1161}\u{11ab}국"]
+    // Another letter, not an accent.
+    assert marked("がく", "か").is_empty() && marked("か\u{3099}く", "が") == ["か\u{3099}"]
+    assert marked("a ≠ b", "=").is_empty() && marked("a =\u{338} b", "≠") == ["=\u{338}"]
+    // Half of a letter is not marked.
+    assert marked("cœur", "coe") == ["cœ"] && marked("cœur", "co") == ["cœ"]
+}
+
+test "path and tag ignore accents too" {
+    let l = Books {}
+    l.put("Față/a.md", "x", ["grădină/straturi"])
+    assert l.search(read_query("x path:fata tag:gradina")).len() == 1 && l.search(read_query("x path:FAȚĂ tag:GRĂDINĂ")).len() == 1
+}
+
+test "marks and places are right behind many changed letters" {
+    let l = Books {}
+    let text = "${"Țară É\u{301} ẞ ".repeat(200)}\n${"ă".repeat(300)} Ac\u{327}ul ${"ß".repeat(200)}\nș ac\u{327}ul"
+    l.put("a.md", text, [])
+    let hit = l.search(read_query("acul"))[0].clone()
+    assert hit.total == 2 && hit.lines.len() == 2 && hit.lines[0].line == 2 && hit.lines[1].line == 3
+    for h in hit.lines {
+        assert text[h.at..].starts_with(if h.line == 2 { "Ac\u{327}ul" } else { "ac\u{327}ul" })
+        assert h.marks.len() == 1 && h.text[h.marks[0].0..h.marks[0].1] == text[h.at..h.at + 6]
+    }
+    assert hit.lines[0].text.starts_with("…ă") && hit.lines[0].text.ends_with("ß…")
+}
+
+test "any text comes back as it was, and each plain place has its own" {
+    let pieces = ["a", "S", "Ș", "s", "\u{326}", "\u{301}", "\n", " ", "ß", "ế", "É", "か", "\u{3099}", "\u{1100}", "\u{1161}", "\u{11ab}", "각", "Д", "й", "😀", "\u{200d}", "e\u{301}\u{323}", "\u{344}", "x".repeat(260), "\u{301}".repeat(40), "Å", "=", "\u{338}", "क\u{93c}", "œ", "\r\n", "\u{feff}"]
+    let seed: u64 = 7
+    for _ in 0..400 {
+        let text = ""
+        for _ in 0..40 {
+            seed = (seed * 1103515245 + 12345) % 2147483648
+            text.push(pieces[seed / 65536 % pieces.len()])
+        }
+        for how in [ANY, CASE, Loose {}, Loose { accents: true }] {
+            let p = plain_of(text, how)
+            let w = walk_along(p.odd)
+            assert w.part(p.low, p.caps, p.odd, 0, p.low.len()) == text
+            let (go, last) = (walk_along(p.odd), 0u64)
+            for at in 0..p.low.len() {
+                if !p.low.is_char_boundary(at) { continue }
+                let (own, _) = go.spot(p.odd, at, false)
+                assert own >= last && text.is_char_boundary(own)
+                last = own
+            }
+            // Made plain once more, nothing changes. Heaps of accents are cut somewhere.
+            assert text.contains("\u{301}".repeat(20)) || plain_of(p.low, how).low == p.low
+        }
+        let l = Books {}
+        l.put("a.md", text, [])
+        assert l.docs[0].text() == text && l.has("a.md", text) == .Some(true)
+    }
+}
+
+priv fn leads_to(x: Index, name: str) -> str { if x.find(name, "z.md") is .Some(i) { x.paths[i].clone() } else { "none" } }
+
+test "only the two ways of writing one letter make the same link" {
+    let x = Index.new(["Fata.md", "Față.md", "S\u{326}antier.md", "Dir/Ệ.md"])
+    assert leads_to(x, "Fata") == "Fata.md" && leads_to(x, "față") == "Față.md" && leads_to(x, "Fat\u{326}a\u{306}") == "Față.md" && leads_to(x, "Faţă") == "none"
+    assert leads_to(x, "Șantier") == "S\u{326}antier.md" && leads_to(x, "Santier") == "none"
+    for name in ["ệ", "e\u{323}\u{302}", "e\u{302}\u{323}", "ê\u{323}", "Dir/ẹ\u{302}"] { assert leads_to(x, name) == "Dir/Ệ.md" }
+}
+
+priv fn done(text: str, words: str, case: bool, whole: bool) -> str { apply(text, [Edit { from: p.from, to: p.to, text: "X" } for p in read_swap(words, "X", case, whole).places(text, 0)]) }
+
+test "replacing ignores case in every language, but never accents" {
+    assert done("șantier ȘANTIER S\u{326}ANTIER santier şantier", "șantier", false, false) == "X X X santier şantier"
+    assert done("șantier ȘANTIER s\u{326}antier", "șantier", true, false) == "X ȘANTIER X"
+    // The letter under an accent stays with it.
+    assert done("s\u{326}a sa", "s", false, false) == "s\u{326}a Xa" && done("e\u{301} é e", "e", false, false) == "e\u{301} é X"
+    assert done("ê\u{323} ệ ê", "ê", false, false) == "ê\u{323} ệ X" && done("Straße STRASSE", "strasse", false, false) == "Straße X"
+    assert done("ЁЛКА елка", "ёлка", false, true) == "X елка" && done("👨\u{200d}👩 👩", "👩", false, false) == "👨\u{200d}👩 X"
+    assert done("\u{1112}\u{1161}\u{11ab} 하", "하", false, false) == "\u{1112}\u{1161}\u{11ab} X"
+    let l = Books {}
+    l.add("Față/a.md", "ȘANTIER", ["zi"])
+    l.add("Fata/a.md", "șantier", ["zi"])
+    assert [d.may_hold(read_swap("șantier path:FAȚĂ", "", false, false)) for d in l.docs] == [true, false]
+    assert l.docs[0].may_hold(read_swap("ș", "", false, false)) && !l.docs[0].may_hold(read_swap("x", "", false, false))
+}
+
+test "a name is found in any case, and only with its accents" {
+    let l = Books {}
+    l.add("a.md", "ß Élan, E\u{301}LAN und elan, élans", [])
+    let hits = l.mentions("élan.md", [])
+    assert hits.len() == 1 && hits[0].total == 2
+    let h = hits[0].lines[0].clone()
+    assert [h.text[m.0..m.1].clone() for m in h.marks] == ["Élan", "E\u{301}LAN"] && h.at == 3
+}
+
+test "a long run of flags, accents or joiners takes no longer for each place" {
+    for (piece, words) in [("🇺🇸", "🇸🇺"), ("\u{301}", "\u{301}"), ("\u{200d}", "\u{200d}"), ("👨\u{200d}", "👨")] {
+        let text = "a${piece.repeat(150000)}"
+        assert read_swap(words, "x", false, false).places(text, 0).len() <= 1
+    }
+    assert done("🇺🇸🇺🇸 a🇺🇸", "🇺🇸", false, false) == "XX aX" && done("🇺🇸🇺🇸", "🇸🇺", false, false) == "🇺🇸🇺🇸"
+}
+
+test "places that already say the new words do not use up the limit" {
+    let text = "${"x ".repeat(PLACES_MAX)}X"
+    let found = read_swap("x", "x", false, false).places(text, 0)
+    assert found.len() == 1 && found[0].from == text.len() - 1
+    // They are still passed as a whole.
+    assert read_swap("xx", "xx", false, false).places("xxX", 0).is_empty()
+}

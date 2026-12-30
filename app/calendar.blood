@@ -22,7 +22,9 @@ pub enum CalendarAct { Toggle, Month { by: i64 }, Today, Day { day: i64 }, Week 
 /// How far around today notes are looked for, to see whether the vault has daily notes at all.
 const LOOKED: i64 = 366
 
+/// Where the note of a day or week is, or nothing when its name cannot be made.
 fn diary_path(d: vault.Diary, day: i64) -> str {
+    if note.unknown_sign(d.format) is .Some(_) { return "" }
     let name = "${note.date_text(day * 86400, d.format)}.md"
     if d.folder.is_empty() { name } else { "${d.folder}/$name" }
 }

@@ -1,0 +1,77 @@
+/// Private remarks: hidden when a note is read, on show where someone writes, and never in a page for others.
+namespace bloodsidian
+
+/// The page made of a note, and what the app says about it.
+priv fn exported(text: str, other: str) -> (str, str) needs { std.sys.Fs, std.sys.Clock, vault.Files, Ruler, Board, export.Outbox } fails { std.sys.IoError, std.Malformed } {
+    let s = desk(text)
+    put("/e/other.md", other)
+    std.sys.Fs.make_dir_all("/out")?
+    turn(mut s)
+    s.more.exports = true
+    assert s.run_export() && s.notice.starts_with("Saved")
+    let page = std.sys.Fs.read_text("/out/n.html")?
+    (page[(page.find("<main>") ?? 0)..].clone(), s.notice.clone())
+}
+
+test "no private remark reaches an exported page" {
+    let all = [
+        "Seen %%SECRET%% text", "%%\nSECRET\n%%\n\nSeen", "%%\nSECRET\n\n- SECRET\n\n# SECRET", "Seen\n\n<!--\nSECRET\n-->", "Seen <!-- SECRET --> text", "Seen <!-- SECRET\n\nSECRET"
+        "- Seen\n  - %%SECRET%%\n  - %%\n    SECRET\n    %%\n", "> Seen\n> %%\n> SECRET\n> %%", "> [!note] Seen %%SECRET%%\n> <!-- SECRET -->", "| Seen %%SECRET%% | b |\n|---|---|\n| %%SECRET \\| SECRET%% | <!-- SECRET --> |"
+        "# Seen %%SECRET%%", "[Seen %%SECRET%%](https://a.org/%%SECRET%%)", "![Seen %%SECRET%%](a.png)", "![[other|%%SECRET%%]]", "[[other|Seen %%SECRET%%]]", "[[Seen%%SECRET%%]]", "Seen[^1]\n\n[^1]: Seen %%SECRET%%", "Seen^[in %%SECRET%%]"
+        "Seen `x` %%SECRET `x` SECRET%%", "Seen ` %%SECRET%%\n- `", "Seen **%%SECRET%%**", "Seen 100%% and %%SECRET%%", "Seen %%SECRET\nSECRET%%", "Seen <div>%%SECRET%%</div>", "<div>\n%%SECRET%%\n<!-- SECRET -->\n</div>\n\nSeen"
+        "```\nSeen\n```\n%%\n```\nSECRET\n```\n%%", "$$x %%SECRET%%$$ Seen", "$$$$\nx %%SECRET%%\n$$$$\n\nSeen", "Seen %%SECRET%% ^name", "[a]: https://a.org \"%%SECRET%%\"\n\nSeen [a]", "- [ ] Seen %%SECRET%%", "---\na: SECRET\n---\nSeen"
+        "Seen\n\n![[other]]", "Seen\n\n![[other#Part]]", "Seen \\\\%%SECRET%%", "Seen\n    %%\nSECRET\n    %%", "Seen\r\n\r\n%%\r\nSECRET\r\n%%\r\n"
+    ]
+    let bad: Vec<str> = []
+    for text in all {
+        provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+            provide { export.Outbox.Disk("/out") } {
+                let (page, _) = exported(text, "Seen %%SECRET%%\n\n%%\nSECRET\n%%\n\n# Part\n\nSeen <!-- SECRET -->\n\n%% SECRET")?
+                let empty = text.starts_with("%%\nSECRET\n\n-") || text.contains("![")
+                if page.contains("SECRET") || page.contains("\u{2}") || !(empty || page.contains("Seen")) { bad.push("$text => $page") }
+            }
+        }
+    }
+    assert bad == []
+}
+
+test "an exported page says when it left out more than was sure" {
+    for (text, other, cut) in [("Seen\n\n%%\nSECRET", "", true), ("Seen %%a%%", "", false), ("Seen\n\n![[other]]", "a <!-- b", true), ("`%%` Seen", "", false)] {
+        provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+            provide { export.Outbox.Disk("/out") } {
+                let (page, said) = exported(text, other)?
+                assert page.contains("Seen") && said.contains("is not closed") == cut
+            }
+        }
+    }
+}
+
+test "the cursor comes to a remark that is not on show, and it goes again" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let text = "one\n\n%%\nprivate\n%%\n\ntwo %%x%%"
+        let s = desk(text)
+        turn(mut s)
+        assert s.pane.reader.rows.len() == 2
+        act(mut s, .Begin)
+        act(mut s, .Go { way: .Top, extend: false, word: false })
+        act(mut s, .Go { way: .Down, extend: false, word: false })
+        assert caret(s) == 5 && s.pane.reader.rows.len() == 3 && s.pane.reader.page.note.blocks[1].text.plain == "%%\nprivate\n%%"
+        for _ in 0..3 { act(mut s, .Go { way: .Down, extend: false, word: false }) }
+        assert caret(s) == 20 && s.pane.reader.rows.len() == 2
+        for _ in 0..2 { act(mut s, .Go { way: .Up, extend: false, word: false }) }
+        assert s.pane.reader.rows.len() == 3
+        act(mut s, .Leave)
+        assert s.pane.reader.rows.len() == 2 && draft_text(s) == text
+    }
+}
+
+test "a sign that was just typed hides nothing of what follows" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = desk("one\n\ntwo")
+        turn(mut s)
+        act(mut s, .Begin)
+        act(mut s, .Go { way: .Top, extend: false, word: false })
+        act(mut s, .Type { text: "%%" })
+        assert s.pane.reader.rows.len() == 2 && s.pane.reader.page.note.blocks[0].text.plain == "%%one"
+    }
+}

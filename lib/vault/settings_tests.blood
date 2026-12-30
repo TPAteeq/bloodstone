@@ -13,6 +13,10 @@ test "without settings, or with damaged ones, there are safe defaults" {
         set("templates.json", "[]")?
         set("periodic-notes.json", "{\"weekly\": {\"folder\": \".hidden\"}}")?
         assert read_settings("/v") == Settings {}
+        for (text, joins) in [("{\"strictLineBreaks\": true}", true), ("{\"strictLineBreaks\": false}", false), ("{\"strictLineBreaks\": \"yes\"}", false)] {
+            set("app.json", text)?
+            assert read_settings("/v").joins == joins
+        }
     }
 }
 

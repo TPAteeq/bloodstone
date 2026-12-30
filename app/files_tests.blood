@@ -56,6 +56,39 @@ test "a new note is made, written and saved" {
     }
 }
 
+test "a property that another program changed while its box is open is not written over" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = desk("---\nstatus: open\nother: x\n---\ntext\n")
+            turn(mut s)
+            // Changed, moved to another line, and gone.
+            for theirs in ["---\nstatus: closed\nother: x\n---\ntext\n", "---\nother: x\nstatus: open\n---\ntext\n", "text\n"] { for late in [false, true] {
+                put("/e/n.md", "---\nstatus: open\nother: x\n---\ntext\n")
+                s.refresh(vault.list_all("/e"))
+                turn(mut s)
+                tell(mut s, .Ask { question: .Property { at: 0, name: "status" } })
+                assert s.ask.text == "open"
+                tell(mut s, .AskType { text: "mine" })
+                // Before Enter, or between Enter and the change.
+                if late { let _ = update(mut s, .AskEnter, ui.Cmds.new<Msg>()) }
+                put("/e/n.md", theirs)
+                s.refresh(vault.list_all("/e"))
+                if late { turn(mut s) } else { tell(mut s, .AskEnter) }
+                assert s.ask.on is .None && s.notice.contains("mine") && s.draft_at("n.md") is .Some(i) && s.drafts[i].doc.to_str() == theirs
+                s.notice = ""
+            } }
+            // Without a change it is written.
+            put("/e/n.md", "---\nstatus: open\n---\n")
+            s.refresh(vault.list_all("/e"))
+            turn(mut s)
+            tell(mut s, .Ask { question: .Property { at: 0, name: "status" } })
+            tell(mut s, .AskType { text: "mine" })
+            tell(mut s, .AskEnter)
+            assert s.notice.is_empty() && s.draft_at("n.md") is .Some(i) && s.drafts[i].doc.to_str() == "---\nstatus: mine\n---\n"
+        }
+    }
+}
+
 test "renaming saves first, and keeps the text, the undo and the tabs" {
     provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
         provide { save.Notes.Disk("/e", "/b") } {
@@ -220,4 +253,101 @@ test "after a change from outside the cursor stands between letters" {
     assert d.text().is_char_boundary(d.sel.caret)
     d.type_text("x")
     assert d.text().contains("x")
+}
+
+/// How the text can change under an open list without the user writing it.
+@derive(Copy, Eq, Show)
+priv enum Outside { Disk, Agent, Undo, OtherSide }
+
+/// Opens a list by typing `typed` behind `before`, lets the text become `after` in one of these ways, and chooses the first entry.
+priv fn chosen_late(before: str, typed: str, how: Outside, after: str) -> str needs { std.sys.Fs, std.sys.Clock, vault.Files, Ruler, Board, save.Notes } {
+    put("/e/t.md", "#garden")
+    put("/e/tpl/Day.md", "From a template")
+    let s = desk(before)
+    s.vault.templates = "tpl"
+    turn(mut s)
+    if how is .OtherSide { s.split() }
+    turn(mut s)
+    tell(mut s, .Begin)
+    tell(mut s, .Edit { op: .Select { from: before.len(), to: before.len() } })
+    if typed == "templates" { tell(mut s, .Edit { op: .Templates }) } else { type_in(mut s, typed) }
+    while s.run_offers() {}
+    if !s.names.on { return "nothing offered" }
+    s.save_soon()
+    tell(mut s, .Edit { op: .Release })
+    if !s.names.on { return "the list went by itself" }
+    let i = s.open_draft() ?? return "no draft"
+    match how {
+        .Disk => {
+            put("/e/n.md", after)
+            s.refresh(vault.list_all("/e"))
+        }
+        .Agent => {
+            let end = s.drafts[i].doc.len()
+            s.drafts[i].agent_swap(0, end, after)
+        }
+        .OtherSide => {
+            s.ops.push(Wish { right: !s.right, path: "n.md", op: .All })
+            s.ops.push(Wish { right: !s.right, path: "n.md", op: .Put { text: after.clone() } })
+            turn(mut s)
+        }
+        .Undo => s.drafts[i].undo()
+    }
+    s.prepare()
+    let open = if s.names.on { " (and the list stays)" } else { "" }
+    // Enter that was pressed on the old list arrives late.
+    s.names.on = true
+    tell(mut s, .Edit { op: .PutName { hit: 0 } })
+    s.save_soon()
+    tell(mut s, .Edit { op: .Release })
+    "${on_disk("/e/n.md") ?? ""}$open"
+}
+
+test "a list closes when the text under it changes, and an old choice writes nothing" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let after = "[[Budget approved]] today"
+            for typed in ["[[oth", "/head", "#gar", "templates"] {
+                for how in [Outside.Disk, .Agent, .OtherSide] { assert "$typed $how: ${chosen_late("", typed, how, after)}" == "$typed $how: $after" }
+            }
+            assert chosen_late("See ", "[[oth", .Undo, "") == "See "
+        }
+    }
+}
+
+test "a list of templates opened before anything was typed closes on a reload too" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        // The text of a note that was read anew counts its changes from the start again.
+        provide { save.Notes.Disk("/e", "/b") } { assert chosen_late("One two", "templates", .Disk, "Other words") == "Other words" }
+    }
+}
+
+test "only the capitals of a name change, on a real disk, and links still lead there" {
+    provide { std.sys.Host, vault.Files.Disk, HalfWide, NoBoard } {
+        let at = "${std.sys.Fs.resolve(std.sys.Env.var("BLOODSTONE_TEST_DISK") ?? "/tmp")?}/bloodstone-app-${std.perf.now_ns()}"
+        let v = "$at/v"
+        let links = "[[budget]], [[logs/budget|it]], [x](logs/budget.md) and [[logs/day]]"
+        for (name, text) in [("logs/budget.md", "Money"), ("logs/day.md", "[[budget]]"), ("home.md", links.clone())] { put("$v/$name", text) }
+        provide { save.Notes.Disk(v, "$at/b") } {
+            let kind = Type { kit: draw.Kit { adv: rich.Advances.fixed(0.5), look: theme.Theme.plain() }, rise: [0.3 for _ in 0..rich.FACES] }
+            let s = State.new(v, vault.list_all(v), move kind, 1200.0, 800.0)
+            s.may_edit = true
+            s.open("logs/budget.md", "", false)
+            turn(mut s)
+            for (from, typed) in [("logs/budget.md", "logs/Budget"), ("logs", "Logs")] {
+                tell(mut s, if s.is_folder(from) { Msg.Ask { question: .Folder { ask: .Rename { path: from.clone() } } } } else { Msg.Ask { question: .Rename { path: from.clone() } } })
+                tell(mut s, .AskType { text: typed.clone() })
+                tell(mut s, .AskEnter)
+                assert "${s.ask.trouble}${s.notice}".contains("Renamed to")
+            }
+            assert s.path() == "Logs/Budget.md" && draft_text(s) == "Money"
+            assert s.lib.index.paths == ["Logs/Budget.md", "Logs/day.md", "home.md"]
+            for (name, from) in [("budget", "home.md"), ("logs/budget", "home.md"), ("logs/budget.md", "home.md"), ("budget", "Logs/day.md")] { assert s.lib.path_for(name, from) == .Some("Logs/Budget.md") }
+            assert on_disk("$v/home.md") == .Some(links)
+            // And back.
+            tell(mut s, .Edit { op: .Undo })
+            assert s.path() == "logs/Budget.md" && s.is_folder("logs") && !s.is_folder("Logs")
+        }
+        for _ in 0..20 { try { std.sys.Fs.remove_tree(at)? } catch { std.sys.IoError { .. } => () } }
+    }
 }

@@ -43,6 +43,8 @@ fn Question.is_still(q: Question) -> bool { q is .Delete { .. } || q is .Folder 
 pub struct Ask {
     on: Option<Question> = .None
     text: str = ""
+    /// The text when the box opened.
+    was: str = ""
     trouble: str = ""
     /// The templates for a new note; the first one is empty and stands for none. `kind` is the chosen one.
     kinds: Vec<str> = []
@@ -112,6 +114,7 @@ fn State.ask(mut s: State, q: Question) {
         }
         on: .Some(q.clone())
     }
+    s.ask.was = s.ask.text.clone()
 }
 
 /// The notes in the vault's folder for templates, after an empty one for no template. Nothing when there are none.
@@ -174,12 +177,12 @@ fn State.answer(mut s: State) -> bool {
     if q is .Property { at, name } {
         let i = s.open_draft() ?? return true
         let src = s.drafts[i].doc.to_str()
-        let p = note.read_props(src, s.drafts[i].note.front).get_cloned(at) ?? return true
-        if p.write(src, s.ask.text) is .Err(why) {
+        // One that another program changed in the meantime is found out when the change is made.
+        if note.read_props(src, s.drafts[i].note.front).get_view(at) is .Some(p) && p.name == name && p.write(src, s.ask.text) is .Err(why) {
             s.ask.trouble = why.clone()
             return false
         }
-        s.add_op(.SetProp { at, name: name.clone(), text: s.ask.text.clone() })
+        s.add_op(.SetProp { at, name: name.clone(), text: s.ask.text.clone(), was: .Some(s.ask.was.clone()) })
         return true
     }
     if q is .NewProperty {
@@ -261,9 +264,16 @@ fn State.text_from(mut s: State, template: str, path: str, day: Option<i64> = .N
     }
 }
 
+/// Why no note can be named with this format. Another name than Obsidian's would make a second note for the same day.
+fn name_trouble(format: str) -> Option<str> {
+    let sign = note.unknown_sign(format) ?? return .None
+    .Some("The date format “$format” in Obsidian's settings has “$sign”, which is not known here, so no note was opened or made.")
+}
+
 /// The path of the note of this day or week, which is made when there is none. True when it was made.
 fn State.make_diary(mut s: State, week: bool, day: Option<i64> = .None) -> Result<(str, bool), str> needs { save.Notes, vault.Files, std.sys.Clock } {
     let d = if week { s.vault.week.clone() } else { s.vault.day.clone() }
+    if name_trouble(d.format) is .Some(why) { return .Err(why) }
     let name = "${note.date_text(seconds_of(day), d.format)}.md"
     let path = if d.folder.is_empty() { name } else { "${d.folder}/$name" }
     if s.tree.find(path) is .Some(_) {

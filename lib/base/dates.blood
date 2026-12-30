@@ -152,7 +152,7 @@ const MOMENT: [str; 58] = [
     "mm", "m", "SSS", "SS", "S", "ss", "s", "ZZ", "Z"
 ]
 
-/// The signs that `note.date_text` knows.
+/// The signs that are taken from `note.date_text` as they are.
 const PLAIN: [str; 25] = ["YYYY", "gggg", "GGGG", "MMMM", "dddd", "MMM", "ddd", "YY", "MM", "DD", "HH", "hh", "mm", "ss", "ww", "WW", "M", "D", "H", "h", "m", "s", "w", "W", "A"]
 
 priv fn with_end(n: i64) -> str {

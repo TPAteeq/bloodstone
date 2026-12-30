@@ -9,6 +9,8 @@ pub struct Style {
     sup: bool = false, back: bool = false
     /// It stands for a piece of code: the answer to a query between words.
     given: bool = false
+    /// A line break that was asked for, with two spaces or `<br>`. Others may be read as a space.
+    hard: bool = false
 }
 
 /// What a stretch of code is, for its colour.
@@ -62,9 +64,11 @@ pub struct Block {
     /// What an embed shows: a link target or an address.
     target: str = ""
     /// The word after a code fence, such as `go`, or the width given for an image. A formula between `$$` is code of
-    /// the kind `math`.
+    /// the kind `math`, and a remark that begins the next step of the note is of the kind `step`.
     info: str = ""
     marker: Marker = .None
+    /// The letter in the box of a task that is neither open nor done, such as `/`.
+    state: str = ""
     /// How many lists and quotes the block is in.
     depth: u64 = 0
     quote: u64 = 0
@@ -72,10 +76,16 @@ pub struct Block {
     tight: bool = false
     /// The name in `^name`, which links can point to.
     id: str = ""
+    /// The name for the whole list, quote or callout that this block begins.
+    whole: str = ""
+    /// An embed that leads somewhere when it is clicked: `[![label](picture)](address)`. The address is in `text`.
+    linked: bool = false
     /// The innermost quote, callout or embedded note the block is in.
     group: Option<u64> = .None
     /// The piece of the note the block belongs to.
     piece: u64 = 0
+    /// Where private remarks stand in it, counted from `start`. They are never in the text.
+    veils: Vec<(u64, u64)> = []
 }
 
 @derive(Eq, Show)
@@ -101,6 +111,7 @@ pub struct Group { kind: GroupKind, parent: Option<u64> = .None, depth: u64 = 0 
 @derive(Copy, Eq, Show)
 pub struct Piece { start: u64, end: u64, block: u64, group: u64 }
 
-/// `front` is the end of the frontmatter in bytes, or 0 without one.
+/// `front` is the end of the frontmatter in bytes, or 0 without one. `cut` is where a strict reading stopped, because a private
+/// remark has no clear end there.
 @derive(Eq, Show)
-pub struct Note { blocks: Vec<Block> = [], groups: Vec<Group> = [], pieces: Vec<Piece> = [], front: u64 = 0, feet: Vec<Foot> = [] }
+pub struct Note { blocks: Vec<Block> = [], groups: Vec<Group> = [], pieces: Vec<Piece> = [], front: u64 = 0, feet: Vec<Foot> = [], cut: Option<u64> = .None }

@@ -178,6 +178,7 @@ pub struct State {
     /// Another vault can be chosen, by clicking the vault's name.
     may_switch: bool = false
     quick: Quick = Quick {}
+    aliases: Aliases = Aliases {}
     find: Find = Find {}
     sweep: Sweep = Sweep {}
     inbox: Inbox = Inbox {}
@@ -451,7 +452,7 @@ priv fn State.follow_link(mut s: State, row: u64, cell: u64, mark: u64, tab: boo
         .Web { url } => { s.errands.url = url }
         .Note { target } => {
             let t = index.split_target(target)
-            let .Some(path) = s.lib.path_for(t.name, from) else { return }
+            let .Some(path) = s.lib.path_for(t.name, from) else { return s.want_outside(t.name, from) }
             if !vault.is_picture(path) { s.open(path, t.part, tab) }
         }
         .Missing => s.want_missing(row, cell, mark)
@@ -540,10 +541,12 @@ pub fn State.refresh(mut s: State, move all: vault.Listing) needs { vault.Files 
     s.calendar.stale = true
     s.around.stale = true
     s.bases.check = true
+    s.aliases.check = true
     s.pics.asked = std.Map.new()
     s.here.stale = true
     s.inbox.seen = 0
     s.vault = vault.read_settings(s.lib.root)
+    s.lib.joins = s.vault.joins
     s.lib.look = dataview.read_look(vault.read_plugin(s.lib.root, "dataview"))
     s.tree = Tree.new(vault.in_order(s.lib.root, move all.entries, s.tools.order))
     s.tree.set_open(folders)
@@ -582,6 +585,7 @@ priv fn State.refresh_side(mut s: State, hint: str) needs { vault.Files } {
 }
 
 pub fn State.prepare(mut s: State) needs { Ruler } {
+    s.check_names()
     s.prepare_canvas()
     let bare = s.wear_card()
     let width = s.note_width()
@@ -678,7 +682,8 @@ fn State.search(mut s: State, text: str) {
     let here = s.path()
     let recent = [p.clone() for p in s.recent if p != here]
     s.quick.on = true
-    s.quick.search(text, notes, recent)
+    s.aliases.wanted = true
+    s.quick.search(text, notes, recent, s.aliases_now())
 }
 
 /// Shows the open note's properties, or hides them.

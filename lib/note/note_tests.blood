@@ -101,9 +101,9 @@ test "embeds and pictures become blocks of their own, in order" {
 test "a name after a block can be linked to, and is not shown" {
     let n = read("# T\n\nword ^one\n\n- a\n- b\n\n^two\n\n2 ^ 3")
     assert n.blocks[1].text.plain == "word" && n.blocks[1].id == "one"
-    assert n.blocks[3].id == "two" && n.blocks.len() == 5
+    assert n.blocks[2].whole == "two" && n.blocks.len() == 5
     assert n.blocks[4].text.plain == "2 ^ 3"
-    assert n.find_part("^ONE") == .Some((1, 2)) && n.find_part("^none") == .None
+    assert n.find_part("^ONE") == .Some((1, 2)) && n.find_part("^none") == .None && n.find_part("^two") == .Some((2, 4))
 }
 
 test "a heading's part ends at the next heading of its level" {

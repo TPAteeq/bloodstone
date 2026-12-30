@@ -159,6 +159,14 @@ fn Reader.byte_beside(mut r: Reader, from: Point, x: f32, up: bool, src: view st
             return .Some(r.byte_in_row(from.row, x, from.y + if up { -0.5 * from.h } else { 1.5 * from.h }, src, pics, kind, look))
         }
     }
+    // Private remarks have no row until the cursor is in them, but it does not pass them by.
+    let own = r.rows[from.row].block
+    let last = r.page.note.blocks.len()
+    let beside = if up { own - std.num.min(own, 1) } else { own + 1 }
+    if beside != own && beside < last && r.page.note.blocks[beside].is_veiled() && !r.page.note.is_embedded(r.page.note.blocks[beside]) {
+        let b = r.page.note.blocks.get_view(beside) ?? return .None
+        return .Some(if up { b.start + b.veils[b.veils.len() - 1].1 } else { b.start + b.veils[0].0 })
+    }
     if up && from.row == 0 { return .None }
     let to = if up { from.row - 1 } else { from.row + 1 }
     if to >= r.rows.len() { return .None }

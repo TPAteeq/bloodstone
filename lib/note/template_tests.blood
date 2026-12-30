@@ -8,7 +8,7 @@ test "dates are written in the usual ways" {
     assert date_text(t, "YYYY-MM-DD") == "2026-12-25"
     assert date_text(t, "dddd, D MMMM YY [at] HH:mm:ss, h A") == "Friday, 25 December 26 at 14:03:09, 2 PM"
     assert date_text(t, "gggg-[W]ww") == "2026-W52" && date_text(t, "GGGG-[W]WW") == "2026-W52"
-    assert date_text(t, "ü·YYYY[open") == "ü·2026[open"
+    assert date_text(t, "ü·YYYY[on") == "ü·2026[on"
     assert date_text(0, "YYYY-MM-DD HH:mm ddd") == "1970-01-01 00:00 Thu"
     assert date_text(day(2028, 59), "YYYY-MM-DD") == "2028-02-29"
 }
@@ -19,6 +19,32 @@ test "weeks at the turn of a year" {
     assert date_text(day(2027, 2), "ddd gggg-ww GGGG-WW") == "Sun 2027-02 2026-53"
     assert date_text(day(2027, 3), "ddd gggg-ww GGGG-WW") == "Mon 2027-02 2027-01"
     assert date_text(day(2025, 363), "gggg-ww GGGG-WW") == "2026-01 2026-01"
+}
+
+test "Moment's signs that Obsidian's users have in their names" {
+    // 2026-12-30 was a Wednesday.
+    let t = day(2026, 363)
+    for (format, want) in [
+        ("MMMM Do, YYYY", "December 30th, 2026"), ("YYYY-DDDD", "2026-364"), ("YYYY-[Q]Q", "2026-Q4"), ("dd", "We"), ("h:mm a", "12:00 am"), ("DDD DDDo", "364 364th")
+        ("do d e E", "3rd 3 3 3"), ("ww Wo wo", "01 53rd 1st"), ("Mo Qo kk k", "12th 4th 24 24"), ("gg GG YY y yyyy", "27 26 26 2026 2026"), ("YYYYY", "02026")
+        ("dddd [the] Do [of] MMMM", "Wednesday the 30th of December"), ("L", "12/30/2026"), ("l", "12/30/2026"), ("LL", "December 30, 2026"), ("ll LT", "Dec 30, 2026 12:00 AM")
+        ("LLLL", "Wednesday, December 30, 2026 12:00 AM"), ("YYYY\\MM\\Do", "2026MMDo"), ("[a] b]YY", "a] b26"), ("f·ß", "f·ß"), ("a\\\\YY\\", "am26"), ("Hmm hmm Hmmss hmmss", "000 1200 00000 120000")
+        ("N NN NNN NNNN NNNNN", "AD AD AD Anno Domini AD"), ("YYYY-MM-DD NNN", "2026-12-30 AD"), ("yy yyy yo", "2026 2026 2026th"), ("ML \\LT [LL]", "Dec/30/2026 LT LL")
+    ] {
+        let shown = date_text(t, format)
+        assert shown == want
+        assert unknown_sign(format) is .None
+    }
+    let ends = [date_text(day(2026, d), "Do") for d in [0i64, 1, 2, 3, 10, 11, 12, 20, 21, 22, 30]]
+    assert ends == ["1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "22nd", "23rd", "31st"]
+    assert date_text(day(2026, 3), "DDDD dd") == "004 Su" && date_text(day(2026, 3) + 13 * 3600, "h a k") == "1 pm 13"
+}
+
+test "a sign that is not known is named" {
+    for (format, sign) in [("YYYY-MM-DD SSS", "SSS"), ("X", "X"), ("HH:mm ZZ", "ZZ"), ("x[x]", "x")] { assert unknown_sign(format) == .Some(sign.clone()) }
+    assert unknown_sign("[SSS] \\Z") is .None
+    let f = Filling { title: "a", seconds: 0 }
+    assert fill_template("{{date:SSS}} {{date:YYYY}}", f) == "{{date:SSS}} 1970"
 }
 
 test "only known places of a template are filled" {

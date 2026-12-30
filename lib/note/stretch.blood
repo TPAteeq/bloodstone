@@ -1,0 +1,179 @@
+/// Which parts of a note are code and which are words. Links, tags and tasks all ask here, so that they agree with what is shown:
+/// the parts come from the same parser that `read` uses.
+namespace note
+
+/// `Words` are one paragraph, heading or row of a table: code in a line cannot reach out of it. `Between` is what lies between
+/// the blocks: signs of lists and quotes, empty lines, and the addresses that links have below, `[name]: address`.
+@derive(Copy, Eq, Show)
+pub enum StretchKind { Words, Code, Html, Between }
+
+@derive(Copy, Eq, Show)
+pub struct Stretch { from: u64, to: u64, kind: StretchKind }
+
+/// The parts of a note from byte `front` on, in order and without gaps.
+pub fn stretches(src: str, front: u64) -> Vec<Stretch> {
+    let out: Vec<Stretch> = []
+    let body = src[front..]
+    let held = if body.contains("[^") && body.contains("]:") { hold_definitions(body) } else { "" }
+    let text: view str = if held.is_empty() { body } else { held }
+    let at: u64 = 0
+    md.parse_events(text, .Gfm) { b, mut _ =>
+        for i in 0..b.events.len {
+            let kind: StretchKind = match b.events[i] {
+                .Para { .. } | .Heading { .. } | .Table { .. } => .Words
+                .Code { .. } => .Code
+                .Raw { .. } => .Html
+                _ => continue
+            }
+            let from = std.num.max(b.sources[i].start, at)
+            let to = std.num.min(std.num.max(b.sources[i].end, from), text.len())
+            if from > at { out.push(Stretch { from: at + front, to: from + front, kind: .Between }) }
+            at = to
+            if b.events[i] is .Table { .. } {
+                // Each row stands alone.
+                while from < to {
+                    let end = from
+                    while end < to && text.byte(end) != '\n' { end += 1 }
+                    if end < to { end += 1 }
+                    out.push(Stretch { from: from + front, to: end + front, kind: .Words })
+                    from = end
+                }
+            } else if to > from { out.push(Stretch { from: from + front, to: to + front, kind: if kind is .Html && is_kept_as_written(text[from..to]) { .Code } else { kind } }) }
+        }
+    }
+    if at < text.len() { out.push(Stretch { from: at + front, to: src.len(), kind: .Between }) }
+    out
+}
+
+/// HTML whose text a browser shows as it is written, or not at all.
+priv fn is_kept_as_written(html: view str) -> bool {
+    let start = past_spaces(html, 0)
+    for tag in ["<pre", "<script", "<style", "<textarea"] {
+        let i: u64 = 0
+        while i < tag.len() && start + i < html.len() && std.text.ascii_lower(html.byte(start + i)) == tag.byte(i) { i += 1 }
+        if i == tag.len() { return true }
+    }
+    false
+}
+
+/// Finds where signs in one part, `from..stop`, are closed. It remembers what it saw, so that a line full of signs that nothing
+/// closes is read once and not once for each of them.
+pub struct Ahead { from: u64, stop: u64
+    /// Where the last run of so many backticks starts.
+    runs: Option<std.Map<u64, u64>> = .None
+    /// For each byte the place of the bracket that closes it, counted from `from`, or 0.
+    round: Vec<u64> = []
+    square: Vec<u64> = []
+    /// The last search for `>` and for `]]`: where it began and where it stopped.
+    angle: Option<(u64, u64)> = .None
+    double: Option<(u64, u64)> = .None
+}
+
+/// Where the code or formula that starts at the sign at `at` ends. Nothing when it has no end: then it is only a sign.
+pub fn Ahead.past_closed(mut a: Ahead, s: str, at: u64) -> Option<u64> {
+    if s.byte(at) == '$' {
+        // `US$5` begins no formula.
+        if at > 0 && (std.text.is_ascii_alnum(s.byte(at - 1)) || s.byte(at - 1) == '$') { return .None }
+        return .Some(at + (formula_at(s[at..a.stop], 0)?).2)
+    }
+    if a.runs is .None {
+        let runs: std.Map<u64, u64> = std.Map.new()
+        let i = at
+        while i < a.stop {
+            if s.byte(i) != '`' { i += 1; continue }
+            let m = how_many(s, i, '`')
+            runs.insert(m, i)
+            i += m
+        }
+        a.runs = .Some(move runs)
+    }
+    let n = how_many(s, at, '`')
+    let last: u64 = if a.runs is .Some(runs) { runs.get_cloned(n) ?? 0 } else { 0 }
+    if last <= at { return .None }
+    let i = at + n
+    while i < a.stop {
+        if s.byte(i) != '`' { i += 1; continue }
+        let m = how_many(s, i, '`')
+        if m == n { return .Some(i + m) }
+        i += m
+    }
+    .None
+}
+
+/// Where the `(` or `[` at `at` is closed on its line. Brackets inside it are counted.
+pub fn Ahead.partner(mut a: Ahead, s: str, at: u64) -> Option<u64> {
+    let round = s.byte(at) == '('
+    if (if round { a.round.is_empty() } else { a.square.is_empty() }) {
+        let found = pairs(s, a.from, a.stop, s.byte(at), if round { ')' } else { ']' })
+        if round { a.round = move found } else { a.square = move found }
+    }
+    let to = if round { a.round[at - a.from] } else { a.square[at - a.from] }
+    if to == 0 { .None } else { .Some(a.from + to) }
+}
+
+priv fn pairs(s: str, from: u64, stop: u64, open: u8, close: u8) -> Vec<u64> {
+    let out: Vec<u64> = [0 for _ in from..stop]
+    let waiting: Vec<u64> = []
+    for i in from..stop {
+        let c = s.byte(i)
+        if c == '\n' { waiting.clear() }
+        else if c == open { waiting.push(i - from) }
+        else if c == close && !waiting.is_empty() {
+            out[waiting[waiting.len() - 1]] = i - from
+            waiting.truncate(waiting.len() - 1)
+        }
+    }
+    out
+}
+
+/// Where the next `>` stands on the line, from `at` on.
+pub fn Ahead.angle_from(mut a: Ahead, s: str, at: u64) -> Option<u64> {
+    if a.angle is .Some((from, to)) && from <= at && at <= to { return if to < a.stop && s.byte(to) == '>' { .Some(to) } else { .None } }
+    let i = at
+    while i < a.stop && s.byte(i) != '>' && s.byte(i) != '\n' { i += 1 }
+    a.angle = .Some((at, i))
+    if i < a.stop && s.byte(i) == '>' { .Some(i) } else { .None }
+}
+
+/// Where the next `]]` stands on the line, from `at` on.
+pub fn Ahead.double_from(mut a: Ahead, s: str, at: u64) -> Option<u64> {
+    if a.double is .Some((from, to)) && from <= at && at <= to { return if to < a.stop && s.byte(to) == ']' { .Some(to) } else { .None } }
+    let i = at
+    while i < a.stop && s.byte(i) != '\n' && !(s.byte(i) == ']' && i + 1 < a.stop && s.byte(i + 1) == ']') { i += 1 }
+    a.double = .Some((at, i))
+    if i < a.stop && s.byte(i) == ']' { .Some(i) } else { .None }
+}
+
+/// The blocks of comments, from a line that begins with `%%` to the next `%%`. One without an end hides nothing.
+pub fn comments(src: str, all: Vec<Stretch>) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    if !src.contains("%%") || all.is_empty() { return out }
+    let open: Option<u64> = .None
+    // A comment that begins behind words ends with its paragraph at the latest.
+    let behind = false
+    let g: u64 = 0
+    let at = all[0].from
+    while at < src.len() {
+        let (from, to) = line_around(src, at)
+        let first = std.num.max(from, at)
+        while first < to && (src.byte(first) == ' ' || src.byte(first) == '\t' || src.byte(first) == '>') { first += 1 }
+        if first == to { behind = false }
+        let i = first
+        while i + 1 < to {
+            if src.byte(i) != '%' || src.byte(i + 1) != '%' { i += 1; continue }
+            if open is .Some(o) {
+                out.push((o, i + 2))
+                open = .None
+            } else {
+                while g < all.len() && all[g].to <= i { g += 1 }
+                if g < all.len() && all[g].kind is .Code { i += 2; continue }
+                if behind { behind = false } else if i == first { open = .Some(i) } else { behind = true }
+            }
+            i += 2
+        }
+        let next = next_line(src, at)
+        if next == at { break }
+        at = next
+    }
+    out
+}

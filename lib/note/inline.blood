@@ -10,7 +10,17 @@ struct Builder {
     strike: u64 = 0
     link: Link = .None
     mark: bool = false
+    /// Where addresses stand that were written without brackets. A `==` in one is part of it.
+    urls: Vec<(u64, u64)> = []
+    /// How many pictures are open inside a link.
+    pics: u64 = 0
+    /// Where the open link starts, and whether it holds a picture.
+    linked: u64 = 0
+    pictured: bool = false
 }
+
+/// What was collected, as a text.
+fn Builder.text(mut b: Builder) -> Text { Text { plain: std.text.from_utf8_lossy(b.out.view_of()), marks: std.mem.take(mut b.marks) } }
 
 priv fn Builder.add(mut b: Builder, text: [u8], code: bool) {
     if text.len == 0 { return }
@@ -37,28 +47,69 @@ fn Builder.add_as(mut b: Builder, text: [u8], given: Style, move link: Link) {
     b.marks.push(Inline { start, end, style, link: move link })
 }
 
-priv fn Builder.take(mut b: Builder, x: md.Inline) {
+priv fn Builder.take(mut b: Builder, x: md.Inline, src: [u8], held: Vec<Held>) {
     match x {
         .Text { text } => b.add(text, false)
-        .Code { text } => b.add(text, true)
+        .Code { text } => b.add(as_written(text, held), true)
         .Html { text } => {
-            let tag = std.text.from_utf8_lossy(text)
-            if std.text.lower(tag).starts_with("<br") { b.out.push_byte('\n') } else { b.add(text, false) }
+            let tag = as_written(text, held)
+            if std.text.lower(tag).starts_with("<br") { b.add_as("\n", Style { hard: true }, .None) } else { b.add(tag, false) }
         }
         .Autolink { text, kind, .. } => {
-            let shown = std.text.from_utf8_lossy(text)
-            let url = match kind { .Email => "mailto:$shown", .Www => "http://$shown", _ => shown }
+            let shown = as_written(text, held)
+            let all = shown.len()
+            if !std.text.from_utf8_lossy(src).contains("<$shown>") { all = b.end_of_url(shown) }
+            let url = shown[0..all].clone()
+            url = match kind { .Email => "mailto:$url", .Www => "http://$url", _ => url }
             let style = Style { bold: b.bold > 0, italic: b.italic > 0, strike: b.strike > 0 }
-            b.add_as(text, style, .Web { url })
+            b.urls.push((b.out.len(), b.out.len() + all))
+            b.add_as(shown[0..all], style, .Web { url })
+            b.add(shown[all..shown.len()], false)
         }
         .Open { tag } => match tag { .Strong => { b.bold += 1 }, .Em => { b.italic += 1 }, .Del => { b.strike += 1 } }
         .Close { tag } => match tag { .Strong => { b.bold -= 1 }, .Em => { b.italic -= 1 }, .Del => { b.strike -= 1 } }
-        .Link { dest, .. } | .Image { dest, .. } => { b.link = .Web { url: std.text.from_utf8_lossy(dest) } }
-        .EndLink | .EndImage => { b.link = .None }
-        // As in Obsidian, a new line in the file is a new line on the page.
-        .Break { .. } => b.out.push_byte('\n')
+        .Link { dest, .. } => {
+            b.link = .Web { url: as_written(dest, held) }
+            b.linked = b.out.len()
+            b.pictured = false
+        }
+        // A picture in a link leads where the link does.
+        .Image { dest, .. } => { if b.pics > 0 || !(b.link is .None) {
+            b.pics += 1
+            b.pictured = true
+        } else { b.link = .Web { url: as_written(dest, held) } } }
+        .EndImage => { if b.pics > 0 { b.pics -= 1 } else { b.link = .None } }
+        .EndLink => {
+            // A picture without a label.
+            if b.pictured && b.out.len() == b.linked && b.link is .Web { url } { b.add(url.clone(), false) }
+            b.link = .None
+        }
+        // As in Obsidian, a new line in the file is a new line on the page, unless the vault's settings say otherwise.
+        .Break { kind } => if kind is .Hard { b.add_as("\n", Style { hard: true }, .None) } else { b.out.push_byte('\n') }
     }
 }
+
+/// Where an address ends that was written without brackets: signs of the sentence, and those that close a highlight, are no part of it.
+priv fn Builder.end_of_url(b: Builder, url: str) -> u64 {
+    let n = url.len()
+    if url.ends_with("==") {
+        let before = std.text.from_utf8_lossy(b.out.view_of())
+        let signs: u64 = 0
+        let at: u64 = 0
+        while next_of(before, "==", at) is .Some(e) {
+            at = e + 2
+            if !b.is_closed_at(e) { signs += 1 }
+        }
+        if signs % 2 == 1 { n -= 2 }
+    }
+    while n > 0 && url.byte(n - 1) == ';' {
+        n -= 1
+        while n > 0 && (url.byte(n - 1) == '.' || url.byte(n - 1) == ',' || url.byte(n - 1) == ':' || url.byte(n - 1) == '!' || url.byte(n - 1) == '?') { n -= 1 }
+    }
+    n
+}
+
+priv fn Builder.is_closed_at(b: Builder, at: u64) -> bool { b.urls.any({ u => u.0 <= at && at < u.1 }) || b.marks.any({ m => m.style.code && m.start <= at && at < m.end }) }
 
 /// Where the formula that starts at the `$` at `at` ends, as the ranges of its source and of all of it.
 /// Prices are not formulas: the first `$` must touch what follows it, the last one what is before it, and neither may
@@ -86,91 +137,62 @@ fn formula_at(s: view str, at: u64) -> Option<(u64, u64, u64)> {
 
 priv fn is_space(c: u8) -> bool { c == ' ' || c == '\t' || c == '\n' || c == '\r' }
 
-/// The first letter that stands in for a formula while the text around it is read. Nobody types these.
-const STAND_IN: u32 = 0xe000
-const MOST_FORMULAS: u64 = 4000
-
-/// Takes the formulas out of the source, because their signs mean something else in Markdown.
-priv fn hide_formulas(src: str) -> (str, Vec<str>) {
-    let found: Vec<str> = []
-    let out = std.bytes.Bytes.new()
-    let (at, i) = (0u64, 0u64)
-    while i < src.len() && found.len() < MOST_FORMULAS {
-        let c = src.byte(i)
-        if c == '\\' { i += 2; continue }
-        if c == '`' {
-            let n: u64 = 1
-            while i + n < src.len() && src.byte(i + n) == '`' { n += 1 }
-            i = match find_from(src, src[i..i + n].clone(), i + n) { .Some(e) => e + n, .None => i + n }
-            continue
-        }
-        if c == '$' && formula_at(src, i) is .Some((from, to, end)) {
-            out.push_str(src[at..i].clone())
-            out.push_str(std.text.from_scalar(STAND_IN + found.len().to_u32()))
-            found.push(src[from..to].clone())
-            at = end
-            i = end
-            continue
-        }
-        i += 1
-    }
-    out.push_str(src[at..src.len()].clone())
-    (std.text.from_utf8_lossy(out.view_of()), found)
-}
-
-/// Puts the formulas back, each with a mark of its own.
-priv fn show_formulas(t: Text, found: Vec<str>) -> Text {
-    let b = Builder {}
-    let (at, i) = (0u64, 0u64)
-    while i < t.plain.len() {
-        let d = std.text.decode_char(t.plain, i)
-        if d.len == 0 { break }
-        if d.c >= STAND_IN && (d.c - STAND_IN).to_u64() < found.len() {
-            copy_part(mut b, t, at, i)
-            let style = style_at(t, i)
-            b.add_as(found[(d.c - STAND_IN).to_u64()], Style { math: true, strike: style.strike }, .None)
-            at = i + d.len
-        }
-        i += d.len
-    }
-    copy_part(mut b, t, at, t.plain.len())
-    Text { plain: std.text.from_utf8_lossy(b.out.view_of()), marks: move b.marks }
-}
-
 /// Reads one paragraph, heading or table cell.
 fn read_inline(mut inl: md.Inlines, src: [u8], cell: bool) -> Text {
-    if std.bytes.find_byte(src, 0, src.len, '$') < src.len {
-        let whole = std.text.from_utf8_lossy(src)
-        // Text that already holds such letters is left alone.
-        if !whole.contains("\u{e000}") {
-            let (rest, found) = hide_formulas(whole)
-            if !found.is_empty() { return show_formulas(read_words(mut inl, rest, cell), found) }
-        }
-    }
-    read_words(mut inl, src, cell)
+    let whole = std.text.from_utf8_lossy(src)
+    if !may_hold(whole) { return read_words(mut inl, src, cell, []) }
+    let (rest, held) = hold(whole)
+    if rest.contains("*") { rest = mend_stars(move rest) }
+    let t = read_words(mut inl, rest, cell, held)
+    if held.is_empty() && !t.plain.contains("\u{2005}") { t } else { put_back(t, held) }
 }
 
-priv fn read_words(mut inl: md.Inlines, src: [u8], cell: bool) -> Text {
+priv fn read_words(mut inl: md.Inlines, src: [u8], cell: bool, held: Vec<Held>) -> Text {
     let b = Builder {}
-    if cell { inl.parse_cell(src) { x => b.take(x) } } else { inl.parse(src) { x => b.take(x) } }
-    let text = Text { plain: std.text.from_utf8_lossy(b.out.view_of()), marks: move b.marks }
-    if text.plain.contains("[[") { text = find_note_links(text) }
-    if text.plain.contains("==") { find_highlights(text) } else { text }
+    if cell { inl.parse_cell(src) { x => b.take(x, src, held) } } else { inl.parse(src) { x => b.take(x, src, held) } }
+    let urls = std.mem.take(mut b.urls)
+    let text = b.text()
+    if text.plain.contains("==") { find_highlights(text, urls) } else { text }
+}
+
+/// Makes a space of each line break that was not asked for, when `join` says so. What is still being written after the last word stays.
+pub fn Text.settle(mut t: Text, join: bool) {
+    if join && t.plain.contains("\n") {
+        let last = t.plain.trim_end_view().len()
+        let bytes: Vec<u8> = Vec.with_capacity<u8>(t.plain.len())
+        bytes.push_str_range(t.plain, 0, t.plain.len())
+        for i in 0..last { if bytes[i] == '\n' && !t.marks.any({ m => m.style.hard && m.start <= i && i < m.end }) { bytes[i] = ' ' } }
+        t.plain = std.text.from_utf8_lossy(bytes)
+    }
+    t.marks.retain() { m => !m.style.hard }
 }
 
 priv fn find_from(s: str, what: str, from: u64) -> Option<u64> { try { .Some(s.find_from(what, from)?) } catch { std.NotFound { .. } => .None } }
 
-/// True when `at` lies in inline code, where brackets mean nothing.
-priv fn in_code(t: Text, at: u64) -> bool {
+/// True when `at` lies in inline code or an address, where signs mean nothing.
+priv fn is_closed(t: Text, urls: Vec<(u64, u64)>, at: u64) -> bool {
+    for u in urls { if u.0 <= at && at < u.1 { return true } }
     for m in t.marks { if m.style.code && m.start <= at && at < m.end { return true } }
     false
+}
+
+/// The first mark that ends behind `at`. A long paragraph has many, so they are not all looked at.
+fn Text.mark_from(t: Text, at: u64) -> u64 {
+    let (lo, hi) = (0u64, t.marks.len())
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if t.marks[mid].end <= at { lo = mid + 1 } else { hi = mid }
+    }
+    lo
 }
 
 /// Copies `t.plain[from..to]` with its marks.
 fn copy_part(mut b: Builder, t: Text, from: u64, to: u64) {
     let at = from
-    for m in t.marks {
-        if m.end <= at || m.start >= to { continue }
+    for k in t.mark_from(from)..t.marks.len() {
+        let m = t.marks.get_view(k) ?? break
+        if m.start >= to { break }
+        if m.end <= at { continue }
         let start = std.num.max(m.start, at)
         let end = std.num.min(m.end, to)
         b.add_as(t.plain[at..std.num.max(start, at)], Style {}, .None)
@@ -180,43 +202,8 @@ fn copy_part(mut b: Builder, t: Text, from: u64, to: u64) {
     if at < to { b.add_as(t.plain[at..to], Style {}, .None) }
 }
 
-/// Turns `[[note]]` and `[[note|label]]` into links. `![[note]]` becomes one too where
-/// it cannot be shown in place, such as in a table.
-priv fn find_note_links(t: Text) -> Text {
-    let b = Builder {}
-    let at: u64 = 0
-    let look: u64 = 0
-    loop {
-        let .Some(open) = find_from(t.plain, "[[", look) else { break }
-        let .Some(close) = find_from(t.plain, "]]", open + 2) else { break }
-        let inside = t.plain[open + 2..close].clone()
-        if in_code(t, open) || inside.trim().is_empty() || inside.contains("\n") || inside.contains("[[") {
-            look = open + 1
-            continue
-        }
-        let bar = find_from(inside, "|", 0)
-        let target = match bar { .Some(i) => inside[0..i].clone(), .None => inside.clone() }
-        let label = match bar { .Some(i) => inside[i + 1..inside.len()].clone(), .None => inside.clone() }
-        // In a table the bar is written `\|`.
-        if target.ends_with("\\") { target = target[0..target.len() - 1].clone() }
-        let from = if open > at && t.plain.byte(open - 1) == '!' { open - 1 } else { open }
-        copy_part(mut b, t, at, from)
-        let style = style_at(t, open)
-        b.add_as(if label.is_empty() { target } else { label }, style, .Note { target: target.trim() })
-        at = close + 2
-        look = at
-    }
-    copy_part(mut b, t, at, t.plain.len())
-    Text { plain: std.text.from_utf8_lossy(b.out.view_of()), marks: move b.marks }
-}
-
-priv fn style_at(t: Text, at: u64) -> Style {
-    for m in t.marks { if m.start <= at && at < m.end { return m.style } }
-    Style {}
-}
-
 /// Turns `==text==` into highlighted text. As in Obsidian, the marks must touch the text.
-priv fn find_highlights(t: Text) -> Text {
+priv fn find_highlights(t: Text, urls: Vec<(u64, u64)>) -> Text {
     let b = Builder {}
     let at: u64 = 0
     let look: u64 = 0
@@ -225,13 +212,13 @@ priv fn find_highlights(t: Text) -> Text {
         let from = open + 2
         if from >= t.plain.len() { break }
         let first = t.plain.byte(from)
-        if in_code(t, open) || first == ' ' || first == '=' || first == '\n' {
+        if is_closed(t, urls, open) || first == ' ' || first == '=' || first == '\n' {
             look = from
             while look < t.plain.len() && t.plain.byte(look) == '=' { look += 1 }
             continue
         }
         let end = find_from(t.plain, "==", from + 1)
-        while end is .Some(e) && (in_code(t, e) || t.plain.byte(e - 1) == ' ') { end = find_from(t.plain, "==", e + 1) }
+        while end is .Some(e) && (is_closed(t, urls, e) || t.plain.byte(e - 1) == ' ') { end = find_from(t.plain, "==", e + 1) }
         let .Some(close) = end else { break }
         copy_part(mut b, t, at, open)
         b.mark = true

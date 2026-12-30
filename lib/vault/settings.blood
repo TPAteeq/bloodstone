@@ -23,6 +23,8 @@ pub struct Settings {
     marks: Vec<Bookmark> = []
     /// Obsidian's "Auto-reveal current file": the tree opens the folders of every note that is opened.
     reveals: bool = false
+    /// Obsidian's "Strict line breaks": a single line break is read as a space.
+    joins: bool = false
 }
 
 /// Notes that belong to a day or a week. `template` is a path, with or without `.md`.
@@ -84,7 +86,15 @@ pub fn read_settings(root: str) -> Settings needs { Files } {
     s.unique = diary(words(root, "zk-prefixer.json", "", ["folder", "format", "template"]), s.unique.format)
     s.marks = read_bookmarks(root)
     s.reveals = tree_reveals(root)
+    s.joins = joins_lines(root)
     s
+}
+
+priv fn joins_lines(root: str) -> bool needs { Files } {
+    try {
+        let bytes = Files.read_small("$root/.obsidian/app.json", SETTINGS_BYTES)?
+        std.json.Cursor.new(bytes.view_of()).opt_bool("strictLineBreaks")? ?? false
+    } catch { std.sys.IoError { .. } | std.json.Bad { .. } => false }
 }
 
 /// The tree's button for it is kept with the panes of Obsidian's window, somewhere in their splits and tabs.

@@ -37,6 +37,7 @@ pub fn Note.block_near(n: Note, src: view str, at: u64) -> Option<u64> {
 fn Block.stops(b: Block, src: view str) -> Option<Vec<u64>> {
     if b.is_foot() || !(b.kind is .Para | .Heading { .. } | .Title | .Code) || b.end > src.len() { return .None }
     if b.kind is .Code { return b.code_stops(src) }
+    if b.is_all_veiled() { return .Some(b.remark(src).places) }
     let t = b.trace(src, 0)
     let n = b.text.plain.len()
     if t.len() != n + 1 { return .None }
@@ -57,6 +58,23 @@ fn Block.stops(b: Block, src: view str) -> Option<Vec<u64>> {
         return .None
     }
     .Some(t)
+}
+
+/// Whether the block, which may be a list item, has nothing but private remarks to show.
+priv fn Block.is_all_veiled(b: Block) -> bool { b.kind is .Para | .Heading { .. } && b.text.plain.is_empty() && !b.veils.is_empty() }
+
+/// The remarks of such a block as they are written.
+priv fn Block.remark(b: Block, src: view str) -> Writer {
+    let w = Writer {}
+    let s = b.start + b.veils[0].0
+    let to = b.start + b.veils[b.veils.len() - 1].1
+    while s < to {
+        w.add(src, s, Style {}, .Comment)
+        s += 1
+        if src.byte(s - 1) == '\n' { s = past_lead(src, s, to) }
+    }
+    w.places.push(to)
+    w
 }
 
 /// Only fenced code that is closed and stands on its own: other code has signs of its own on every line.
@@ -132,12 +150,13 @@ priv fn open_part(b: Block, src: view str, t: Vec<u64>, at: u64) -> Option<(u64,
         }
     }
     // What is styled is opened with the signs on both of its sides. Styles that touch belong together.
+    let marks = [m.clone() for m in b.text.marks if !m.style.hard]
     let k: u64 = 0
-    while k < b.text.marks.len() {
-        let (s, e) = (b.text.marks[k].start, b.text.marks[k].end)
+    while k < marks.len() {
+        let (s, e) = (marks[k].start, marks[k].end)
         k += 1
-        while k < b.text.marks.len() && (b.text.marks[k].start == e || (b.text.marks[k].start == e + 1 && b.text.plain.byte(e) == '\n' && b.text.marks[k].style == b.text.marks[k - 1].style)) {
-            e = b.text.marks[k].end
+        while k < marks.len() && (marks[k].start == e || (marks[k].start == e + 1 && b.text.plain.byte(e) == '\n' && marks[k].style == marks[k - 1].style)) {
+            e = marks[k].end
             k += 1
         }
         if e > n { break }
@@ -172,7 +191,7 @@ priv fn Writer.add(mut w: Writer, src: view str, at: u64, style: Style, tone: To
         w.out.push(src[at..to])
         for i in at..to { w.places.push(i) }
     }
-    if c == '\n' || (style == (Style {}) && tone is .Plain) { return }
+    if (c == '\n' && !style.hard) || (style == (Style {}) && tone is .Plain) { return }
     if !w.marks.is_empty() {
         let last = w.marks.len() - 1
         if w.marks[last].end == start && w.marks[last].style == style && w.marks[last].tone == tone && w.marks[last].link is .None {
@@ -239,6 +258,11 @@ priv fn Note.drawn_at(n: Note, src: view str, at: u64) -> Option<Live> {
     }
     if b.new_item(src, i, at) is .Some(l) { return .Some(l) }
     b = b.as_drawn()
+    if b.is_all_veiled() && b.end <= src.len() {
+        let w = b.remark(src)
+        let open: Option<(u64, u64)> = .Some((w.places[0], w.places[w.places.len() - 1]))
+        return .Some(Live { block: i, kind: b.kind, marker: b.marker, open, on: has_place(w.places, at), text: Text { plain: w.out.clone(), marks: w.marks.clone() }, places: w.places.clone() })
+    }
     let t = match b.stops(src) {
         .Some(t) => t
         .None => {

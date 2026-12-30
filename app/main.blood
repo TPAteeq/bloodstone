@@ -9,6 +9,7 @@ fn start(args: Args, saved: state.Saved, mut sh: ui.Window) -> State needs { ui.
     s.may_edit = args.edit
     s.pics.fonts = font_folder()
     s.vault = vault.read_settings(args.root)
+    s.lib.joins = s.vault.joins
     s.lib.look = dataview.read_look(vault.read_plugin(args.root, "dataview"))
     s.folders = coderef.folders(args.root)
     s.restore(saved)
@@ -811,11 +812,11 @@ pub fn main() -> u8 {
                         let backup = "$folder/backup/${state.name_for(args.root)}"
                         match look_folder(args) {
                             .Some(looks) => provide { state.LookFile.Disk(looks) } {
-                                if args.edit { provide { save.Notes.Disk(args.root, backup) } { run_window(args) } }
+                                if args.edit { provide { save.DiskCalls, save.Disk.Real, save.Notes.On(args.root, backup) } { run_window(args) } }
                                 else { provide { save.Notes.ReadOnly } { run_window(args) } }
                             }
                             .None => provide { state.LookFile.None } {
-                                if args.edit { provide { save.Notes.Disk(args.root, backup) } { run_window(args) } }
+                                if args.edit { provide { save.DiskCalls, save.Disk.Real, save.Notes.On(args.root, backup) } { run_window(args) } }
                                 else { provide { save.Notes.ReadOnly } { run_window(args) } }
                             }
                         }

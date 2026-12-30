@@ -40,8 +40,8 @@ fn hold_definitions(src: view str) -> str {
         let n: u64 = 0
         while i + n < next && (src.byte(i) == '`' || src.byte(i) == '~') && src.byte(i + n) == src.byte(i) { n += 1 }
         if fence > 0 {
-            if n >= fence && src.byte(i) == mark { fence = 0 }
-        } else if n >= 3 {
+            if n >= fence && src.byte(i) == mark && src[i + n..next].trim_view().is_empty() { fence = 0 }
+        } else if n >= 3 && !(src.byte(i) == '`' && src[i + n..next].contains("`")) {
             fence = n
             mark = src.byte(i)
             inside = false

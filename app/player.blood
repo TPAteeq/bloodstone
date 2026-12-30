@@ -146,12 +146,8 @@ fn State.risen(s: State) -> f32 { 0.1 + 0.9 * settled(s.rose, s.now, s.look, s.p
 
 // Notes in steps.
 
-/// A line that Obsidian does not show. What follows it is the next step.
-fn is_step_mark(b: note.Block) -> bool {
-    if !(b.kind is .Para) || b.text.plain.len() > 40 { return false }
-    let t = b.text.plain.trim()
-    t.starts_with("%%") && t.ends_with("%%") && t.len() > 4 && std.text.lower(t[2..t.len() - 2].trim()) == "step"
-}
+/// A private remark that says `step`. What follows it is the next step.
+fn is_step_mark(b: note.Block) -> bool { b.kind is .Para && b.info == "step" }
 
 fn State.act_on_reveal(mut s: State, act: RevealAct) {
     let most = s.pane.reader.steps

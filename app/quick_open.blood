@@ -6,6 +6,8 @@ pub struct Quick {
     text: str = ""
     /// The paths that match, best first.
     hits: Vec<str> = []
+    /// What is shown for each of them instead of its name and its folder. Empty words stand for these two.
+    labels: Vec<(str, str)> = []
     chosen: u64 = 0
     /// The note goes into a new tab.
     tab: bool = false
@@ -18,24 +20,64 @@ pub struct Quick {
 /// How many results are shown.
 const HITS: u64 = 8
 
-/// Finds notes. `recent` holds the notes that were open before, newest first; they are shown until something is typed.
-pub fn Quick.search(mut q: Quick, text: str, notes: Vec<str>, recent: Vec<str>) {
+/// Finds notes, also by their `others`: the names they give themselves. `recent` holds the notes that were open before, newest first;
+/// they are shown until something is typed. With `each`, a note is there once for each of its names that fits.
+pub fn Quick.search(mut q: Quick, text: str, notes: Vec<str>, recent: Vec<str>, others: Vec<Alias> = [], each: bool = false) {
     q.text = text.clone()
     q.chosen = 0
     q.hits = []
+    q.labels = []
     if text.trim_view().is_empty() {
         for p in recent { if q.hits.len() < HITS && notes.contains(p) { q.hits.push(p.clone()) } }
         for p in notes { if q.hits.len() < HITS && !q.hits.contains(p) { q.hits.push(p.clone()) } }
         return
     }
-    // Names count more than folders, so they are searched first.
-    let names = [file_title(p) for p in notes]
+    // Names count more than folders, so they are searched first. Of a name and another one that fit as well, the name comes first.
+    let words = index.bare(text)
+    let names = [index.bare(file_title(p)) for p in notes]
+    let there: std.Map<str, bool> = std.Map.new()
+    if !others.is_empty() { for p in notes { there.insert(p.clone(), true) } }
+    let own = [a.clone() for a in others if there.contains(a.path)]
+    for a in own { names.push(index.bare(a.name)) }
     let m = fuzzy.Matcher.new(.Smart)
-    for hit in m.rank_lines(text, names, HITS, .Fuzzy) { q.hits.push(notes[hit.index].clone()) }
-    if q.hits.len() == HITS { return }
-    for hit in m.rank_lines(text, notes, 2 * HITS, .Fuzzy) {
+    // One note may have many names that fit. Each note counts once before there is room for more of them.
+    let room = 4 * HITS
+    let (ranked, spare) = (m.rank_lines(words, names, room, .Fuzzy), 0u64)
+    loop {
+        let firsts: Vec<str> = []
+        for hit in ranked {
+            let path = if hit.index < notes.len() { notes[hit.index].clone() } else { own[hit.index - notes.len()].path.clone() }
+            if firsts.len() < HITS && !firsts.contains(path) { firsts.push(path) }
+        }
+        spare = if each { HITS - firsts.len() } else { 0 }
+        if firsts.len() == HITS || ranked.len() < room { break }
+        room *= 4
+        ranked = m.rank_lines(words, names, room, .Fuzzy)
+    }
+    for hit in ranked {
+        if q.hits.len() == HITS { return }
+        let (path, label) = if hit.index < notes.len() { (notes[hit.index].clone(), ("", "")) } else {
+            let a = own[hit.index - notes.len()]
+            (a.path.clone(), (a.name.clone(), std.text.join([t.clone() for t in [file_title(a.path), quick_side(a.path)] if !t.is_empty()], " · ")))
+        }
+        if q.hits.contains(path) {
+            if spare == 0 { continue }
+            spare -= 1
+        }
+        q.hits.push(path)
+        q.labels.push(label)
+    }
+    for hit in m.rank_lines(words, [index.bare(p) for p in notes], 2 * HITS, .Fuzzy) {
         if q.hits.len() < HITS && !q.hits.contains(notes[hit.index]) { q.hits.push(notes[hit.index].clone()) }
     }
+}
+
+/// What is shown for a hit, when that is not its own name.
+fn Quick.label(q: Quick, i: u64) -> Option<(str, str)> { if q.labels.get_cloned(i) is .Some(l) && !l.0.is_empty() { .Some(l) } else { .None } }
+
+/// Chooses this hit, if it is there.
+fn Quick.choose(mut q: Quick, hit: Option<str>) {
+    if hit is .Some(want) && q.hits.find_index({ h => h == want }) is .Some(i) { q.chosen = i }
 }
 
 pub fn Quick.step(mut q: Quick, down: bool) {
@@ -77,7 +119,7 @@ pub fn draw_quick(s: State, q: Quick, mut v: ui.View<Msg>) {
             }
             let list = if q.commands { s.commands() } else { [] }
             for i in 0..q.hits.len() {
-                let (name, side) = if q.commands { (q.hits[i].clone(), if list.find({ c => c.name == q.hits[i] }) is .Some(c) { c.key.clone() } else { "" }) } else { (file_title(q.hits[i]), quick_side(q.hits[i])) }
+                let (name, side) = if q.commands { (q.hits[i].clone(), if list.find({ c => c.name == q.hits[i] }) is .Some(c) { c.key.clone() } else { "" }) } else { q.label(i) ?? (file_title(q.hits[i]), quick_side(q.hits[i])) }
                 draw_hit(name, side, i, i == q.chosen, w - 2.0 * sp.quick_pad, look, mut v)
             }
             if q.hits.is_empty() {

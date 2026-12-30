@@ -140,8 +140,14 @@ priv fn guess_height(b: note.Block, look: theme.Theme) -> f32 {
     }
 }
 
+/// What to say of a page with nothing to show.
+fn Page.words_when_bare(p: Page) -> Option<str> {
+    if p.note.blocks.is_empty() { return .Some("This note is empty.") }
+    if p.note.blocks.any({ b => !b.is_veiled() }) { .None } else { .Some("This note has only private remarks.") }
+}
+
 pub fn Reader.open(move page: Page, view: f32, look: theme.Theme) -> Reader {
-    if page.note.blocks.is_empty() { return Reader.say("This note is empty.") }
+    if page.words_when_bare() is .Some(why) { return Reader.say(why) }
     let folded = [starts_folded(g) for g in page.note.groups]
     let prints = [print_of_block(b) for b in page.note.blocks]
     let r = Reader { page: move page, list: empty_list(), folded, prints }
@@ -155,8 +161,8 @@ priv fn print_of_block(b: note.Block) -> u32 { state.print_of(if b.cells.is_empt
 
 /// Whether two blocks are drawn alike. Where they stand in the file does not matter.
 priv fn is_alike(a: note.Block, b: note.Block) -> bool {
-    a.kind == b.kind && a.marker == b.marker && a.depth == b.depth && a.quote == b.quote && a.tight == b.tight && a.target == b.target && a.info == b.info
-        && a.text == b.text && a.cells == b.cells && a.aligns == b.aligns
+    a.kind == b.kind && a.marker == b.marker && a.state == b.state && a.linked == b.linked && a.depth == b.depth && a.quote == b.quote && a.tight == b.tight && a.target == b.target && a.info == b.info
+        && a.is_veiled() == b.is_veiled() && a.text == b.text && a.cells == b.cells && a.aligns == b.aligns
 }
 
 /// Shows a changed page. Blocks that stayed the same keep their layout, and the view stays where it is.
@@ -265,7 +271,7 @@ priv fn Reader.build_rows(mut r: Reader, look: theme.Theme) {
     for i in 0..r.page.note.blocks.len() {
         let b = r.page.note.blocks.get_view(i) ?? break
         if is_step_mark(b) { step += 1 }
-        if r.hidden(b) || r.is_tucked(i) { continue }
+        if r.hidden(b) || r.is_tucked(i) || b.is_veiled() { continue }
         let above = space_above(b, match before { .Some(p) => r.page.note.blocks.get_cloned(p), .None => .None }, look) + if before is .None { r.head } else { 0.0 }
         before = .Some(i)
         let lines = if b.kind is .Table { cols } { b.cells.len() / std.num.max(cols, 1) } else { 1 }

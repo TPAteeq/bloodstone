@@ -33,6 +33,7 @@ pub struct More {
     folds: std.Map<str, Vec<u32>> = std.Map.new()
     /// Since when a list waits for the vault's tags, or 0.
     wants_tags: u64 = 0
+    parts: Parts = Parts {}
     /// Notes with a star, in the order they got it.
     stars: Vec<str> = []
     count: Count = Count {}

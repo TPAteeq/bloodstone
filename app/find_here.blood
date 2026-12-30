@@ -27,18 +27,10 @@ pub enum HereAct { Open { replace: bool }, Type { text: str }, With { text: str 
 /// No more places than this are looked for.
 const HERE_MAX: u64 = 10000
 
-/// Every place of `words` in `src` from byte `from` on. Large and small letters count as the same.
-pub fn places_of(src: str, words: str, from: u64) -> Vec<(u64, u64)> {
-    let out: Vec<(u64, u64)> = []
-    if words.is_empty() { return out }
-    let (low, want) = (std.text.ascii_lower_str(src), std.text.ascii_lower_str(words))
-    let at = from
-    while out.len() < HERE_MAX {
-        let i = try { low.find_from(want, at)? } catch { std.NotFound { .. } => break }
-        at = i + want.len()
-        out.push((i, at))
-    }
-    out
+/// Every place of `words` in `src` from byte `from` on. Large and small letters count as the same, and with `accents` those with an
+/// accent and without one.
+pub fn places_of(src: str, words: str, from: u64, accents: bool = false) -> Vec<(u64, u64)> {
+    [(from + p.0, from + p.1) for p in index.places_of(src[from..].clone(), words, index.Loose { case: true, accents }, HERE_MAX, { _, _ => true })]
 }
 
 /// Where the keyboard goes when the bar appears.
@@ -89,7 +81,7 @@ fn State.act_on_here(mut s: State, act: HereAct) -> bool {
             s.here.show = true
         }
         .One => {
-            if !s.may_edit || s.here.at >= s.here.hits.len() { return false }
+            if !s.may_replace_here() || s.here.at >= s.here.hits.len() { return false }
             let (from, to) = s.here.hits[s.here.at]
             s.replace_here([index.Edit { from, to, text: s.here.with.clone() }])
             // What was put in is not looked at again.
@@ -97,7 +89,7 @@ fn State.act_on_here(mut s: State, act: HereAct) -> bool {
             s.here.show = true
         }
         .All => {
-            if !s.may_edit || s.here.hits.is_empty() { return false }
+            if !s.may_replace_here() || s.here.hits.is_empty() { return false }
             let n = s.here.hits.len()
             s.replace_here([index.Edit { from: h.0, to: h.1, text: s.here.with.clone() } for h in s.here.hits])
             s.here.said = keys("Replaced ${count_of(n, "match").replace("matchs", "matches")}. Ctrl+Z takes it back.")
@@ -114,6 +106,9 @@ fn State.act_on_here(mut s: State, act: HereAct) -> bool {
     }
     false
 }
+
+/// Without the field for the new words the places are those of a search, which ignores accents.
+priv fn State.may_replace_here(s: State) -> bool { s.may_edit && s.here.replace && !s.here.stale }
 
 /// The change is done before the next frame, and only if the text is still the one that was searched.
 priv fn State.replace_here(mut s: State, edits: Vec<index.Edit>) {
@@ -139,7 +134,8 @@ pub fn State.run_here(mut s: State) -> bool needs { vault.Files } {
         s.here.path = path.clone()
         s.here.rev = rev
         // Properties are left alone: they are changed in their own rows.
-        s.here.hits = places_of(src, s.here.text, note.front_end(src))
+        // What is about to be replaced must be the very word.
+        s.here.hits = places_of(src, s.here.text, note.front_end(src), !s.here.replace)
         s.here.at = 0
         for i in 0..s.here.hits.len() { if s.here.hits[i].0 >= s.here.from { s.here.at = i; break } }
         if s.here.hits.is_empty() { s.pane.found = .None }

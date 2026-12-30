@@ -199,7 +199,8 @@ test "a line becomes a task, and a task is checked and unchecked" {
     assert after_check("1. [ ] a|") == "1. [x] a|"
     assert after_check("- [ ] [x] a|") == "- [x] [x] a|"
     assert after_check("---\nx: 1\n---|") == "---\nx: 1\n---|"
-    assert after_check("- [1] a|") == "- [1] a|"
+    // A name that leads somewhere is no state.
+    assert after_check("- [1] a|\n\n[1]: https://a.org") == "- [1] a|\n\n[1]: https://a.org" && after_check("- [/] a|") == "- [ ] a|"
     assert after_check("-\t[x] a|") == "-\t[ ] a|"
     assert after_check("-\ta|") == "-\t[ ] a|"
     assert after_check("- [X]\ta|") == "- [ ]\ta|"
