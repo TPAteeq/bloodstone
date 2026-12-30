@@ -21,6 +21,8 @@ pub enum MoreAct {
     OpenAny
     /// Writes the open note as a web page.
     Export
+    /// Turns the key for a line from other apps on, or off.
+    QuickCapture
     /// The versions of the open note, and notes that are gone.
     Past { act: PastAct }
 }
@@ -60,6 +62,7 @@ fn State.act_on_more(mut s: State, act: MoreAct, mut cmds: ui.Cmds<Msg>) {
         .OpenStar { at, tab } => s.open_star(at, tab)
         .OpenAny => s.open_any()
         .Export => { s.more.exports = true }
+        .QuickCapture => s.turn_capture()
         .Past { act } => {
             let was = s.more.past.on
             s.act_on_past(act)
@@ -109,6 +112,7 @@ fn State.more_commands(s: State, mut out: Vec<Command>) {
         out.push(command("Bring back a deleted note", "", .More { act: .Past { act: .Deleted } }))
     }
     s.mac_commands(mut out)
+    s.capture_commands(mut out)
     if s.path().is_empty() { return }
     out.push(command(if s.more.stars.contains(s.path()) { "Take the star from this note" } else { "Give this note a star" }, "Ctrl+Shift+S", .More { act: .Star }))
     if !s.pane.reader.message.is_empty() || !(s.pane.sheet() is .Note) { return }

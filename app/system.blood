@@ -26,7 +26,7 @@ test "keys have their Mac names" {
 }
 
 /// The bytes a native call left in `buf`, as text.
-priv fn text_of_native(buf: Vec<u8>, n: i64) -> Option<str> {
+fn text_of_native(buf: Vec<u8>, n: i64) -> Option<str> {
     if n <= 0 { return .None }
     let b = buf.view_of()
     try { .Some(std.text.from_utf8_slice(b[0..n.to_u64()])?) } catch { std.Malformed { .. } => .None }

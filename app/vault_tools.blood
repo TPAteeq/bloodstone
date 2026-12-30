@@ -147,9 +147,11 @@ priv fn State.capture(mut s: State, text: str, kind: u64) -> bool needs { save.N
         }
         .Err(why) => {
             // The words must not be lost, so the box comes back with them.
+            let before = if s.ask.on is .Some(.Capture) { s.ask.text.trim() } else { "" }
             s.ask(.Capture)
-            s.ask.text = text.clone()
+            s.ask.text = if before.is_empty() { text.clone() } else { "$before $text" }
             s.ask.kind = kind
+            s.capture_key.lost = true
             s.ask.trouble = "Today's note cannot be changed: $why."
             false
         }

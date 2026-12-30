@@ -45,6 +45,8 @@ pub struct Saved {
     uncounted: bool = false
     /// The user said that the vault's git repository is their own.
     git_mine: bool = false
+    /// The key for a line from other apps is on in this vault.
+    capture: bool = false
 }
 
 /// The only code in the app that writes. It takes a name, not a path, so it cannot reach another folder.

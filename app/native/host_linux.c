@@ -28,3 +28,7 @@ int64_t bloodstone_spotlight_lock(const uint8_t *folder, size_t n) { (void)folde
 int64_t bloodstone_spotlight_unlock(int64_t f) { (void)f; return -1; }
 void bloodstone_spotlight_listen(void) {}
 int64_t bloodstone_spotlight_clicked(uint8_t *into, size_t cap) { (void)into; (void)cap; return 0; }
+// Only a Mac has the key for quick capture.
+int64_t bloodstone_capture_listen(const uint8_t *vault, size_t n) { (void)vault; (void)n; return -1; }
+int64_t bloodstone_capture_take(uint8_t *into, size_t cap) { (void)into; (void)cap; return 0; }
+void bloodstone_capture_failed(void) {}

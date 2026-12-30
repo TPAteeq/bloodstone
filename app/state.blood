@@ -181,6 +181,7 @@ pub struct State {
     find: Find = Find {}
     sweep: Sweep = Sweep {}
     inbox: Inbox = Inbox {}
+    capture_key: Capture = Capture {}
     tools: Tools = Tools {}
     /// The picture that fills the window.
     large: Option<draw.Drawing> = .None
@@ -613,6 +614,7 @@ pub fn State.to_save(mut s: State) -> state.Saved {
         tabs: [t.path.clone() for t in s.pane.tabs], active: s.pane.active, second, second_active, right: s.right, share: s.share, folders: s.tree.open_folders()
         recent: [p.clone() for p in s.recent if exists.contains(p)], readings
     }
+    saved.capture = s.capture_key.on
     s.more.to_save(exists, mut saved)
     saved
 }
@@ -640,6 +642,7 @@ pub fn State.restore(mut s: State, saved: state.Saved) {
     s.side = if saved.side > 0.0 { .Some(s.side_within(saved.side)) } else { .None }
     s.recent = saved.recent.clone()
     for r in saved.readings { s.readings.insert(r.path.clone(), r.spot) }
+    s.capture_key.on = saved.capture
     s.more.restore(saved)
     s.pane.restore(saved.tabs, saved.active, s.tree)
     if !s.pane.tabs.is_empty() { s.want_active() }

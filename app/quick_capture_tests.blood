@@ -1,0 +1,59 @@
+/// Quick capture behind its key: what a line does, and what is remembered. The key itself needs a real screen.
+namespace bloodsidian
+
+priv fn today_says() -> str needs { std.sys.Fs, std.sys.Clock } { on_disk("/e/${note.date_text(local_seconds(), "YYYY-MM-DD")}.md") ?? "" }
+
+/// Its row in the palette.
+priv fn named(s: State) -> str { std.text.join([c.name.clone() for c in s.commands() if c.name.contains("quick capture")], "") }
+
+test "a line from another app goes into today's note, and what is open stays as it is" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } { provide { save.Notes.Disk("/e", "/b") } {
+        let s = desk("One")
+        tell(mut s, .Begin)
+        tell(mut s, .Edit { op: .Type { text: "Mine " } })
+        // The box in the app was used for a task last. That does not make this line one.
+        s.tools.capture = 1
+        s.hear_captured("buy  milk\nand bread")
+        s.hear_captured(" \n")
+        s.hear_captured("[ ] call Ana")
+        tell(mut s, .QuickOpen)
+        assert today_says() == "- buy  milk and bread\n- [ ] call Ana\n"
+        assert s.path() == "n.md" && s.pane.editing && draft_text(s) == "Mine One" && s.quick.on && s.ask.on is .None && !s.tell_capture_failed()
+    } }
+}
+
+test "lines that cannot be written wait together in the app's own box" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } { provide { save.Notes.ReadOnly } {
+        let s = desk("One")
+        s.capture_key.may = true
+        s.capture_key.on = true
+        s.hear_captured("first")
+        s.hear_captured("second")
+        tell(mut s, .Noted)
+        assert s.ask.on is .Some(.Capture) && s.ask.text == "first second" && s.tell_capture_failed() && !s.tell_capture_failed()
+    } }
+}
+
+test "quick capture is off, turned on in the palette, and remembered" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = desk("One")
+        assert named(s) == ""
+        s.capture_key.may = true
+        assert named(s).starts_with("Turn on") && !s.to_save().capture
+        let _ = update(mut s, .More { act: .QuickCapture }, ui.Cmds.new<Msg>())
+        s.hear_capture_key(true)
+        assert named(s).starts_with("Turn off") && s.notice.contains(CAPTURE_KEY) && s.to_save().capture
+        let t = desk("One")
+        t.restore(s.to_save())
+        assert t.capture_key.on
+        // At a start another window may have the key. It is asked for again the next time.
+        t.capture_key.may = true
+        t.hear_capture_key(false)
+        assert t.capture_key.on && t.notice.contains("another app")
+        // When it never worked it is off again.
+        t.turn_capture()
+        t.turn_capture()
+        t.hear_capture_key(false)
+        assert !t.capture_key.on && !t.to_save().capture
+    }
+}

@@ -1,0 +1,83 @@
+/// Quick capture: one key that works in every app of the Mac opens a small box, and Enter adds what was typed to today's note.
+/// It is off until the user turns it on for a vault. The key and the box are in `native/capture_mac.m`, because Blood has one
+/// window and hears keys only in it; everything after Enter is here.
+namespace bloodsidian
+
+/// The same calls for every system. They belong to the main thread.
+pub extern service CaptureKey {
+    /// Listens for the key, and names the vault in the box. An empty name stops it. 0 when it worked.
+    fn listen(vault: [u8]) -> i64 = "bloodstone_capture_listen";
+    /// The oldest line that was typed. Without room it only tells the length.
+    fn take(mut into: [u8]) -> i64 = "bloodstone_capture_take";
+    fn failed() -> () = "bloodstone_capture_failed";
+}
+
+/// What `CAPTURE_KEY` stands for is written in `native/capture_mac.m` as well.
+const CAPTURE_KEY: str = "⌃⌥⌘N"
+
+pub struct Capture {
+    /// This is a Mac with a window, and notes may be changed.
+    may: bool = false
+    /// The user wants it in this vault. This is remembered.
+    on: bool = false
+    /// Whether the key was asked for, and whether the user did that just now.
+    asked: bool = false
+    fresh: bool = false
+    /// A line could not be written, and waits in the box of the app's own window.
+    lost: bool = false
+}
+
+fn State.turn_capture(mut s: State) {
+    if !s.capture_key.may { return }
+    s.capture_key.on = !s.capture_key.on
+    s.capture_key.fresh = s.capture_key.on
+    s.touched = true
+    if !s.capture_key.on { s.notice = "Quick capture is off." }
+}
+
+fn State.capture_commands(s: State, mut out: Vec<Command>) {
+    if !s.capture_key.may { return }
+    out.push(Command { name: if s.capture_key.on { "Turn off quick capture from other apps" } else { "Turn on quick capture from other apps" }, key: CAPTURE_KEY.clone(), msg: .More { act: .QuickCapture } })
+}
+
+/// The key was asked for, or given up.
+fn State.hear_capture_key(mut s: State, worked: bool) {
+    let fresh = s.capture_key.fresh
+    s.capture_key.fresh = false
+    if !s.capture_key.on { return }
+    if worked {
+        if fresh { s.notice = "$CAPTURE_KEY in any app now adds a line to today's note, as long as Bloodstone is open." }
+        return
+    }
+    s.notice = "$CAPTURE_KEY belongs to another app or another Bloodstone window now, so quick capture does not work here."
+    // It is not remembered as on when it never worked.
+    if fresh { s.capture_key.on = false }
+}
+
+/// A line from the box. It goes the way of every line for today's note.
+fn State.hear_captured(mut s: State, text: str) {
+    if text.trim_view().is_empty() { return }
+    s.jobs.push(.Vault { job: .Capture { text: text.clone(), kind: 0 } })
+}
+
+/// Whether a line just failed while the user may be in another app.
+fn State.tell_capture_failed(mut s: State) -> bool { std.mem.replace(mut s.capture_key.lost, false) && s.capture_key.on }
+
+/// Before a frame: asks for the key or gives it up, and takes what was typed. True when something is new.
+fn State.tend_capture(mut s: State) -> bool needs { CaptureKey } {
+    if !s.capture_key.may { return false }
+    let new = false
+    if s.capture_key.on != s.capture_key.asked {
+        s.capture_key.asked = s.capture_key.on
+        s.hear_capture_key(CaptureKey.listen(std.bytes.of_str(if s.capture_key.on { s.title.clone() } else { "" }).view_of()) == 0)
+        new = true
+    }
+    loop {
+        let none: Vec<u8> = []
+        let size = CaptureKey.take(mut none)
+        if size <= 0 { return new }
+        let buf = std.Vec.zeroed_u8(size.to_u64())
+        if text_of_native(buf, CaptureKey.take(mut buf)) is .Some(text) { s.hear_captured(text) }
+        new = true
+    }
+}
