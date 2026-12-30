@@ -130,3 +130,11 @@ test "places that already say the new words do not use up the limit" {
     // They are still passed as a whole.
     assert read_swap("xx", "xx", false, false).places("xxX", 0).is_empty()
 }
+
+test "a tag is found as it is written" {
+    let l = Books {}
+    l.add("a.md", "#Școală", ["Școală"])
+    l.add("b.md", "#școală/Clasă", ["școală/Clasă"])
+    for words in ["tag:Școală", "tag:școală", "tag:#ȘCOALĂ", "tag:scoala", "tag:\"S\u{326}coala\u{306}\""] { assert l.search(read_query(words)).len() == 2 }
+    assert l.search(read_query("tag:Școală/clasă")).len() == 1
+}

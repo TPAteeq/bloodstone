@@ -37,7 +37,7 @@ test "a remark without an end is text in the app, and hides the rest for others"
         ("x\n%%\nsecret\n\n# H", "x"), ("a %%b\n\nc", "a"), ("100%% sure, %%secret%%", "100"), ("100%% sure\nand %%secret%%", "100")
         ("a <!-- b\n\nc", "a"), ("> %%\n> c\n\nafter %%x%%", ""), ("- a ` b %%\n- c ` d\n\ne", "a ` b")
         ("text\n      ```\n%%\nx", "text\n```"), ("- ```\n  %%\ny %%\nz", "%%/y")
-        ("%%", ""), ("a %%", "a")
+        ("%%", ""), ("a %%", "a"), ("%%\n~~~\nb\n%%\nsecret\n%%", ""), ("%%\nb\n%%secret%%", "")
     ]
     let bad: Vec<str> = []
     for (src, want) in all { if shown(src, true) != want || read(src, true).cut is .None { bad.push("$src => ${shown(src, true)}") } }
@@ -54,7 +54,7 @@ test "whatever the text, a strict reading never shows a sign that could be a rem
     let d = Dice { state: seed + 9000 }
     for _ in 0..1500 {
         let src = ""
-        for _ in 0..d.below(16) { src.push(REMARKS[d.below(30)]) }
+        for _ in 0..d.below(16) { src.push("${REMARKS[d.below(30)]}${wide(mut d)}") }
         let n = read(src, true)
         for b in n.blocks {
             if b.kind is .Code { continue }
@@ -97,4 +97,15 @@ test "a remark can be written in, and the rest keeps its places" {
     let item = "- %%b%%\n- c"
     let i = read(item).live_at(item, 4) ?? in_it
     assert i.on && i.text.plain == "%%b%%" && i.marker is .Bullet
+}
+
+test "backticks in an address or a name hide no remark, and remarks that cross end nowhere" {
+    let bad: Vec<str> = []
+    for src in ["[Seen](https://a.org/`%%SECRET%%`)", "Seen[^`%%SECRET%%`]\n\n[^`%%SECRET%%`]: Visible", "<https://a.org/`%%SECRET%%`>", "%%\n<!-- %%\nSECRET\n-->\n%%", "<!--\n%%\n-->\nSECRET\n%%", "%% a <!-- %% SECRET --> b"] {
+        let n = read(src, true)
+        for b in n.blocks { if "$b".contains("SECRET") { bad.push("$src => $b") } }
+    }
+    assert bad == []
+    assert shown("%% <!-- a --> %% b", true) == "b" && read("%% <!-- a --> %% b", true).cut is .None
+    assert without_remarks("%%\n%% d") == "\u{2}\u{2}\n\u{2}\u{2} d" && without_veil(without_remarks("- [ ] a %%b%%c")) == "- [ ] a c"
 }

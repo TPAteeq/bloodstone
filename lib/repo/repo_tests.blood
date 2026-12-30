@@ -98,3 +98,17 @@ test "the past of one file, also under its earlier name" {
         assert past("/", "x.md", 5) is .Err(_)
     }
 }
+
+test "what git says may hold any letters" (seed: u64) {
+    let n = seed + 1
+    let pieces = ["é", "🔥", "\u{200d}", "\u{fffd}", "a", " ", "\n", "\u{0}", "\u{0}", "\u{1}", "??", " M ", "A  ", "notes/", "0123456789", "/", "\t"]
+    for _ in 0..5000 {
+        let s = ""
+        for _ in 0..12 {
+            n = n.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+            s.push(pieces[(n / 8589934592) % pieces.len()])
+        }
+        let _ = (items_in(s, "notes/"), items_in(s, "é"), commits_in(s), pasts_in(s))
+        let _ = items_in("??${s}\u{0} D $s", "")
+    }
+}

@@ -98,8 +98,7 @@ fn State.click_in_card(mut s: State, n: u64) -> bool {
 /// A tick as a click in a note makes it: only the letter changes, but a task that comes again gets its next one.
 priv fn ticked(t: note.Task, today: i64, eol: str) -> Vec<index.Edit> {
     if !t.signs.repeats.is_empty() && today > 0 { return [index.Edit { from: p.from, to: p.to, text: p.text.clone() } for p in t.turn(today, eol)] }
-    let on = t.raw.byte(t.mark - t.start) != ' '
-    [index.Edit { from: t.mark, to: t.mark + 1, text: if on { " " } else { "x" } }]
+    [index.Edit { from: t.mark, to: t.mark + t.letter.len(), text: if t.letter != " " { " " } else { "x" } }]
 }
 
 /// Ticks what was clicked in cards with words of their own, before anything else that was asked. It goes to the canvas and the card

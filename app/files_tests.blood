@@ -59,12 +59,9 @@ test "a new note is made, written and saved" {
 test "a property that another program changed while its box is open is not written over" {
     provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
         provide { save.Notes.Disk("/e", "/b") } {
-            let s = desk("---\nstatus: open\nother: x\n---\ntext\n")
-            turn(mut s)
-            // Changed, moved to another line, and gone.
-            for theirs in ["---\nstatus: closed\nother: x\n---\ntext\n", "---\nother: x\nstatus: open\n---\ntext\n", "text\n"] { for late in [false, true] {
-                put("/e/n.md", "---\nstatus: open\nother: x\n---\ntext\n")
-                s.refresh(vault.list_all("/e"))
+            // Changed, also on another line, and gone.
+            for (theirs, says) in [("---\nstatus: closed\nother: x\n---\ntext\n", "closed"), ("---\nother: x\nstatus: closed\n---\ntext\n", "closed"), ("text\n", "")] { for late in [false, true] {
+                let s = desk("---\nstatus: open\nother: x\n---\ntext\n")
                 turn(mut s)
                 tell(mut s, .Ask { question: .Property { at: 0, name: "status" } })
                 assert s.ask.text == "open"
@@ -74,18 +71,86 @@ test "a property that another program changed while its box is open is not writt
                 put("/e/n.md", theirs)
                 s.refresh(vault.list_all("/e"))
                 if late { turn(mut s) } else { tell(mut s, .AskEnter) }
-                assert s.ask.on is .None && s.notice.contains("mine") && s.draft_at("n.md") is .Some(i) && s.drafts[i].doc.to_str() == theirs
-                s.notice = ""
+                assert draft_text(s) == theirs
+                // What was typed stays in the box, which says what the note says now.
+                assert s.ask.on is .Some(.Property { .. }) && s.ask.text == "mine" && s.ask.trouble.contains(if says.is_empty() { "no longer" } else { says })
+                // Presses that came before the warning was on the screen do nothing, also with a letter between them.
+                tell(mut s, .AskEnter)
+                tell(mut s, .AskType { text: "mine" })
+                tell(mut s, .AskEnter)
+                assert draft_text(s) == theirs && s.ask.on is .Some(_) && !s.ask.trouble.is_empty()
+                s.was_shown()
+                tell(mut s, .AskEnter)
+                // The user has seen the new value, so it may be replaced now.
+                if says.is_empty() { assert draft_text(s) == theirs && s.ask.text == "mine" } else { assert s.ask.on is .None && draft_text(s) == theirs.replace(says, "mine") }
+                tell(mut s, .AskClose)
             } }
             // Without a change it is written.
-            put("/e/n.md", "---\nstatus: open\n---\n")
-            s.refresh(vault.list_all("/e"))
+            let s = desk("---\nstatus: open\n---\n")
             turn(mut s)
             tell(mut s, .Ask { question: .Property { at: 0, name: "status" } })
             tell(mut s, .AskType { text: "mine" })
             tell(mut s, .AskEnter)
             assert s.notice.is_empty() && s.draft_at("n.md") is .Some(i) && s.drafts[i].doc.to_str() == "---\nstatus: mine\n---\n"
         }
+    }
+}
+
+test "after trouble a save is tried again, also when the file says the same by now" {
+    let d = Draft.new("n.md", "base")
+    d.swap(0, 4, "mine")
+    d.touch(1)
+    let .Some(job) = d.take_save(1, true) else { assert false }
+    d.saved(job, .Failed { why: "full" }, 10)
+    let _ = d.hear(.Some("mine"))
+    assert !d.is_dirty() && d.needs_care() && d.take_save(11, false) is .None
+    let .Some(again) = d.take_save(10 + RETRY_NS, false) else { assert false }
+    d.saved(again, .Done, 20 + RETRY_NS)
+    assert !d.needs_care()
+}
+
+/// Finds a place for a late change at the second try.
+priv layer Tardy: save.Notes needs { std.sys.Fs } {
+    fn write(_path: str, _base: str, _text: str, _keep: bool) -> save.Outcome { .Done }
+    fn create(_path: str, _text: str) -> save.Outcome { .Done }
+    fn picture(_path: str, _bytes: [u8]) -> save.Outcome { .Done }
+    fn folder(_path: str) -> save.Outcome { .Done }
+    fn rename(_from: str, _to: str) -> save.Outcome { .Done }
+    fn move_folder(_from: str, _to: str) -> save.Outcome { .Done }
+    fn trash(_path: str) -> save.Outcome { .Done }
+    fn trash_folder(_path: str) -> save.Outcome { .Done }
+    fn keep(_path: str, _text: str) -> save.Outcome { .Done }
+    fn retry() -> Vec<save.Late> {
+        let again = on_disk("/tried") is .Some(_)
+        put("/tried", "x")
+        [save.Late { path: "a/n.md", at: if again { .Beside { path: "a/n (from another program).md" } } else { .Nowhere } }]
+    }
+}
+
+test "a late change that waits is tried again by itself, and once more at the end whatever state the notes are in" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks, vault.Files.Disk, HalfWide, NoBoard, Tardy } {
+        let s = desk("base")
+        turn(mut s)
+        let jobs = std.sync.Channel.unbounded<SaveJob>()
+        let done = std.sync.Channel.unbounded<SaveAnswer>()
+        scope {
+            let t = fork { write_notes(jobs, done, 1_000_000) }
+            for want in ["cannot be stored", "n (from another program)"] {
+                let a = try { done.recv()? } catch { std.sync.ChannelClosed { .. } => break }
+                s.hear_save(a)
+                assert s.notice.contains(want)
+            }
+            jobs.close()
+            t.join_ok()
+        }
+        jobs.release()
+        done.release()
+        std.sys.Fs.remove("/tried")?
+        assert s.rescue().any({ l => l.contains("cannot be stored, and is lost") && !l.contains("leave the app open") })
+        // A note with a conflict takes no saves, but that holds nothing up.
+        let i = s.open_draft() ?? 0
+        s.drafts[i].clash = .Some(Clash { theirs: .Some("newer") })
+        assert s.take_saves(true).is_empty() && s.rescue().any({ l => l.contains("n (from another program)") })
     }
 }
 
@@ -349,5 +414,27 @@ test "only the capitals of a name change, on a real disk, and links still lead t
             assert s.path() == "logs/Budget.md" && s.is_folder("logs") && !s.is_folder("Logs")
         }
         for _ in 0..20 { try { std.sys.Fs.remove_tree(at)? } catch { std.sys.IoError { .. } => () } }
+    }
+}
+
+test "a property with a line break is shown in one line, edited and written with its sign" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = desk("---\naddress: \"Caf\\u00e9 1\\nSpringfield\"\nlow: 5\n---\nx")
+            turn(mut s)
+            assert s.pane.reader.props[0].value.said() == "Café 1 Springfield"
+            tell(mut s, .Ask { question: .Property { at: 0, name: "address" } })
+            assert s.ask.text == "Café 1\\nSpringfield"
+            tell(mut s, .AskEnter)
+            assert draft_text(s).contains("\"Caf\\u00e9 1\\nSpringfield\"")
+            tell(mut s, .Ask { question: .Property { at: 0, name: "address" } })
+            tell(mut s, .AskType { text: "Café 2\\nSpringfield" })
+            tell(mut s, .AskEnter)
+            assert draft_text(s).contains("address: \"Café 2\\nSpringfield\"\nlow: 5\n")
+            tell(mut s, .Ask { question: .Property { at: 1, name: "low" } })
+            tell(mut s, .AskType { text: "-5" })
+            tell(mut s, .AskEnter)
+            assert draft_text(s).contains("\nlow: -5\n")
+        }
     }
 }

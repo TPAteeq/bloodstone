@@ -43,26 +43,35 @@ priv fn line_of(text: str) -> str { if text.ends_with("\n") { text[0..text.len()
 pub fn status(root: str) -> Result<Vec<Item>, str> needs { std.sys.Process } {
     let text = match git(root, ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--", "."]) { .Ok(t) => t, .Err(why) => return .Err(why) }
     let lead = match git(root, ["rev-parse", "--show-prefix"]) { .Ok(t) => line_of(t), .Err(why) => return .Err(why) }
+    .Ok(items_in(text, lead))
+}
+
+priv fn items_in(text: str, lead: str) -> Vec<Item> {
     let out: Vec<Item> = []
     for one in text.split("\u{0}") {
-        if one.len() < 4 { continue }
+        // Two signs and a blank stand before the name.
+        if one.len() < 4 || one.byte(2) != ' ' { continue }
         let sign = one[0..2].clone()
         let path = one[3..].clone()
         let kind: Kind = if sign == "??" || sign.starts_with("A") { .New } else if sign.contains("D") { .Gone } else { .Changed }
         out.push(Item { path: if path.starts_with(lead) { path[lead.len()..].clone() } else { path }, kind })
     }
-    .Ok(out)
+    out
 }
 
 /// The newest commits, the newest first.
 pub fn log(root: str, most: u64) -> Result<Vec<Commit>, str> needs { std.sys.Process } {
     let text = match git(root, ["log", "-n", "$most", "--no-merges", "--format=%h%x00%cs%x00%s"]) { .Ok(t) => t, .Err(why) => return .Err(why) }
+    .Ok(commits_in(text))
+}
+
+priv fn commits_in(text: str) -> Vec<Commit> {
     let out: Vec<Commit> = []
     for l in text.lines() {
         let p = l.split("\u{0}")
         if p.len() == 3 { out.push(Commit { id: p[0].clone(), date: p[1].clone(), title: p[2].clone() }) }
     }
-    .Ok(out)
+    out
 }
 
 priv fn is_id(id: str) -> bool {
@@ -78,6 +87,10 @@ pub struct Past { id: str, seconds: i64, title: str, file: str }
 /// The commits that changed the file at `path` in `root`, the newest first, also under its earlier names.
 pub fn past(root: str, path: str, most: u64) -> Result<Vec<Past>, str> needs { std.sys.Process } {
     let text = match git(root, ["log", "-n", "$most", "--follow", "--no-merges", "--no-ext-diff", "--no-textconv", "--name-only", "-z", "--format=%x01%H%x00%ct%x00%s", "--", path.clone()]) { .Ok(t) => t, .Err(why) => return .Err(why) }
+    .Ok(pasts_in(text))
+}
+
+priv fn pasts_in(text: str) -> Vec<Past> {
     let out: Vec<Past> = []
     let p = text.split("\u{0}")
     let i: u64 = 0
@@ -98,7 +111,7 @@ pub fn past(root: str, path: str, most: u64) -> Result<Vec<Past>, str> needs { s
         // A name that is not valid text could be taken for another file's.
         if !file.contains("\u{fffd}") { out.push(Past { id, seconds, title, file }) }
     }
-    .Ok(out)
+    out
 }
 
 /// What a file said in a commit. `file` starts at the top of the repository.

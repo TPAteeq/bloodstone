@@ -56,7 +56,7 @@ priv fn World.passes(w: World, all: Formulas, f: Filter, row: u64, this: u64) ->
 /// Works out a view. `this` is the file that shows the base.
 pub fn World.table(w: World, b: Base, v: View, this: u64) -> Table {
     let t = Table {}
-    let keyed: Vec<(Row, Value, Vec<Value>)> = []
+    let keyed: Vec<(Row, Sorted, Vec<Sorted>, str)> = []
     for i in 0..w.files.len() {
         let ok = w.lets(mut t, b, b.filter, i, this) && w.lets(mut t, b, v.filter, i, this)
         if !ok { continue }
@@ -68,17 +68,17 @@ pub fn World.table(w: World, b: Base, v: View, this: u64) -> Table {
             let place = w.place(wanted, value) ?? continue
             row.part = place
         }
-        keyed.push((row, value, [w.cell(b, c, i, this) for (c, _) in v.sort]))
+        keyed.push((row, w.for_sorting(value), [w.for_sorting(w.cell(b, c, i, this)) for (c, _) in v.sort], index.name_key(bare_name(w.files[i].path))))
     }
     keyed.sort_by() { x, y =>
         if x.0.part != y.0.part { return if x.0.part < y.0.part { .Less } else { .Greater } }
-        let first = w.sorted(x.1, y.1, v.group_down)
+        let first = w.placed(x.1, y.1, v.group_down)
         if first != .Equal { return first }
         for i in 0..v.sort.len() {
-            let o = w.sorted(x.2[i], y.2[i], v.sort[i].1)
+            let o = w.placed(x.2[i], y.2[i], v.sort[i].1)
             if o != .Equal { return o }
         }
-        let o = by_name(bare_name(w.files[x.0.file].path), bare_name(w.files[y.0.file].path))
+        let o = std.text.cmp(x.3, y.3)
         if o != .Equal { o } else { std.text.cmp(w.files[x.0.file].path, w.files[y.0.file].path) }
     }
     t.found = keyed.len()
@@ -86,12 +86,12 @@ pub fn World.table(w: World, b: Base, v: View, this: u64) -> Table {
     if v.groups is .Some(wanted) && v.group is .Some(_) { t.parts = wanted.clone() }
     let known = !t.parts.is_empty()
     for i in 0..most {
-        let (_, value, _) = keyed[i]
+        let value = keyed[i].1.value.clone()
         if !known && (t.parts.is_empty() || !w.same(t.parts[t.parts.len() - 1], value)) { t.parts.push(value.clone()) }
         if !known { keyed[i].0.part = t.parts.len() - 1 }
     }
     let at: u64 = 0
-    for (row, _, _) in move keyed {
+    for (row, _, _, _) in move keyed {
         if at >= most { break }
         t.rows.push(row)
         at += 1
@@ -128,10 +128,11 @@ pub fn World.shown(w: World, b: Base, v: View, t: Table, sort: Option<(u64, bool
     let out = Shown {}
     for i in 0..t.rows.len() { if words.is_empty() || w.row_holds(v, t.rows[i], words) { out.order.push(i) } }
     if sort is .Some((c, down)) && c < v.order.len() {
+        let keys = [w.for_sorting(r.cells[c]) for r in t.rows]
         out.order.sort_by() { x, y =>
             let (p, q) = (t.rows[x].part, t.rows[y].part)
             if p != q { return if p < q { .Less } else { .Greater } }
-            let o = w.sorted(t.rows[x].cells[c], t.rows[y].cells[c], down)
+            let o = w.placed(keys[x], keys[y], down)
             if o != .Equal { o } else if x < y { .Less } else { .Greater }
         }
     }

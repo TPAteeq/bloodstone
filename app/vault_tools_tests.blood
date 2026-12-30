@@ -149,7 +149,7 @@ test "two notes become one, with all links, and one step makes them two again" {
             assert s.ask.on is .Some(_) && on_disk("/e/n.md") is .Some(_)
             ask_and_wait(mut s, .AskEnter)
             assert on_disk("/e/n.md") is .None && on_disk("/e/.trash/n.md") is .Some(_)
-            assert on_disk("/e/deep/to.md") is .Some(t) && t == "First\r\n\r\n# Part\r\nSee [o](other.md)\r\n"
+            assert on_disk("/e/deep/to.md") is .Some(t) && t == "---\r\ntags: x\r\n---\r\nFirst\r\n\r\n# Part\r\nSee [o](other.md)\r\n"
             assert on_disk("/e/links.md") is .Some(t) && t == "[[to]] [[to#Part|p]] `[[n]]`"
             assert on_disk("/e/b.canvas") is .Some(t) && t.contains("\"file\":\"deep/to.md\"") && t.contains("see [[to]]")
             assert s.path() == "deep/to.md" && s.tree.find("n.md") is .None
@@ -175,7 +175,53 @@ test "a merged note is whole although a link in its properties got shorter" {
             settle_all(mut s)
             s.jobs.push(.Vault { job: .Merge { from: "LongName.md", to: "B.md" } })
             settle_all(mut s)
-            assert on_disk("/e/B.md") == .Some("B\n\nFIRST LINE \u{e4}\n") && on_disk("/e/LongName.md") is .None
+            assert on_disk("/e/B.md") == .Some("---\nref: \"[[B]]\"\n---\nB\n\nFIRST LINE \u{e4}\n") && on_disk("/e/LongName.md") is .None
+        }
+    }
+}
+
+/// Merges the note `a` into `b`. Returns what the question said, what `b` says then, and the notice. Undo must bring both back.
+priv fn merged(a: str, b: str) -> (str, str, str) needs { std.sys.Fs, std.sys.Clock, vault.Files, Ruler, Board, save.Notes } {
+    put("/e/A.md", a)
+    put("/e/B.md", b)
+    let s = desk("One")
+    s.refresh(vault.list_all("/e"))
+    settle_all(mut s)
+    s.tools.merge = "A.md"
+    s.pick_merge("B.md")
+    settle_all(mut s)
+    assert s.run_ask() && !s.run_ask()
+    let asked = s.ask.counted.clone()
+    ask_and_wait(mut s, .AskEnter)
+    let (text, said) = (on_disk("/e/B.md") ?? "", s.notice.clone())
+    assert on_disk("/e/A.md") is .None
+    ask_and_wait(mut s, .Unrename)
+    assert on_disk("/e/A.md") == .Some(a.clone()) && on_disk("/e/B.md") == .Some(b.clone())
+    (asked, text, said)
+}
+
+test "a merged note brings its properties and its own footnotes along" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let (asked, text, said) = merged("---\ntags: [plan]\naliases: [Alpha]\nstatus: done\n---\nA says[^1]\n\n[^1]: note of A", "B says[^1]\n\n[^1]: note of B")
+            assert text == "---\ntags: [plan]\naliases: [Alpha]\nstatus: done\n---\nB says[^1]\n\n[^1]: note of B\n\nA says[^2]\n\n[^2]: note of A\n"
+            assert asked.contains("properties") && !said.contains("left in the old note")
+            let (asked, text, said) = merged("---\ntags: [a, b]\nstatus: done\nup: \"[[B]]\"\n---\nA[^x]", "---\r\nstatus: seed\r\ntags: [b]\r\nof: \"[[A]]\"\r\n---\r\nB\r\n\r\n[^x]: X\r\n")
+            assert text == "---\r\nstatus: seed\r\ntags: [b, a]\r\nof: \"[[B]]\"\r\nup: \"[[B]]\"\r\n---\r\nB\r\n\r\n[^x]: X\r\n\r\nA[^x]\r\n"
+            assert asked.contains("status") && said.contains("left in the old note: status.") && said.contains("[^x]")
+            let (asked, text, said) = merged("---\nwhat\nk: 1\n---\nA", "")
+            assert text == "A\n" && asked.contains("cannot be read for sure") && said.contains("cannot be read for sure")
+            let (_, text, _) = merged("---\nk: 1\n---\n", "")
+            assert text == "---\nk: 1\n---\n"
+            let (asked, text, _) = merged("A", "---\nk: 1\n---\n")
+            assert text == "---\nk: 1\n---\nA\n" && !asked.contains("properties")
+            // The sign that some programs put at the very start of a file stays there, and only there.
+            let (_, text, _) = merged("\u{feff}---\nk: 1\n---\nA", "\u{feff}# B [[A]]\n")
+            assert text == "\u{feff}---\nk: 1\n---\n# B [[B]]\n\nA\n"
+            let (_, text, _) = merged("\u{feff}A", "\u{feff}B\r\n")
+            assert text == "\u{feff}B\r\n\r\nA\r\n"
+            let (_, text, _) = merged("\u{feff}A", "B")
+            assert text == "B\n\nA\n"
         }
     }
 }

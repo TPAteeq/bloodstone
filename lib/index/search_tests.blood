@@ -65,3 +65,9 @@ test "a note is kept once, and still known as it was written" {
     l.close()
     assert l.docs.is_empty() && l.rev > rev
 }
+
+test "the page of a place in the middle of a letter is that of the letter" {
+    let l = Books {}
+    l.put("a.pdf", "one\u{c}🔥 two", [])
+    assert [l.page_at("a.pdf", at) for at in 3u64..8] == [1, 2, 2, 2, 2]
+}

@@ -8,7 +8,7 @@ pub struct Art { blocks: Vec<str> = [], formulas: std.Map<str, str> = std.Map.ne
 @derive(Copy, Eq)
 priv enum Open { List { numbered: bool, foot: bool }, Group { id: u64 } }
 
-priv struct Maker { out: str = "", open: Vec<Open> = [], called: std.Map<str, bool> = std.Map.new(), slugs: std.Map<str, u64> = std.Map.new(), state: str = "" }
+priv struct Maker { out: str = "", open: Vec<Open> = [], called: std.Map<str, bool> = std.Map.new(), state: str = "", ids: Vec<str> = [], headings: note.Headings = note.Headings {}, inside: Option<u64> = .None }
 
 priv fn Maker.put(mut m: Maker, text: str) { m.out.push(text) }
 
@@ -24,6 +24,35 @@ priv fn slug(text: str) -> str {
             out.push(std.text.lower(text[from..i].clone()))
         }
         from = i + 1
+    }
+    out
+}
+
+/// The names of all headings, each one only once in the page. Other blocks, and headings without letters, have none.
+priv fn heading_ids(n: note.Note) -> Vec<str> {
+    let used: std.Map<str, bool> = std.Map.new()
+    for b in n.blocks {
+        if !b.is_foot() { continue }
+        let id = slug_of("#^${b.id}")
+        used.insert(id.replace("fn-", "ref-"), true)
+        used.insert(id, true)
+    }
+    let counts: std.Map<str, u64> = std.Map.new()
+    let out: Vec<str> = []
+    for b in n.blocks {
+        let base = if b.kind is .Heading { .. } && !b.is_veiled() { slug(b.text.plain) } else { "" }
+        let id = base.clone()
+        if !base.is_empty() {
+            let k = counts.get_cloned(base) ?? 0
+            if k > 0 { id = "$base-$k" }
+            while used.contains(id) {
+                k += 1
+                id = "$base-$k"
+            }
+            counts.insert(base, k + 1)
+            used.insert(id.clone(), true)
+        }
+        out.push(id)
     }
     out
 }
@@ -154,8 +183,10 @@ priv fn Maker.words(mut m: Maker, t: note.Text, art: Art, lines: bool) -> str {
                     let first = s.sup && !m.called.contains(own)
                     if first { m.called.insert(own.clone(), true) }
                     text = if s.sup { "<sup${if first { " id=\"$own\"" } else { "" }}><a href=\"#$to\">${text.trim()}</a></sup>" } else { "<a class=\"back\" href=\"#$to\">$text</a>" }
-                } else if target.starts_with("#") && !target.starts_with("#^") { text = "<a href=\"#${slug(target[1..].clone())}\">$text</a>" }
-                else { text = "<span class=\"note\">$text</span>" }
+                } else {
+                    let to = if target.starts_with("#") && !target.starts_with("#^") { match m.headings.find(target[1..].clone(), m.inside) { .Some(i) => m.ids[i].clone(), .None => "" } } else { "" }
+                    text = if to.is_empty() { "<span class=\"note\">$text</span>" } else { "<a href=\"#$to\">$text</a>" }
+                }
             }
             _ => ()
         }
@@ -182,9 +213,12 @@ priv fn slug_of(target: str) -> str {
 pub fn page(n: note.Note, title: str, art: Art, look: theme.Theme) -> str {
     let m = Maker {}
     m.put("<!doctype html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta name=\"generator\" content=\"Bloodstone\">\n<title>${escaped(title)}</title>\n<style>\n${style(look)}</style>\n</head>\n<body>\n<main>\n")
+    m.ids = heading_ids(n)
+    m.headings = n.headings()
     for i in 0..n.blocks.len() {
         let b = n.blocks[i].clone()
         if b.is_veiled() { continue }
+        m.inside = n.embed_of(b)
         let id = if b.is_foot() && !(b.marker is .None) { slug_of("#^${b.id}") } else { "" }
         m.go_into(n, b, id)
         let ready = art.blocks.get_cloned(i) ?? ""
@@ -195,11 +229,8 @@ pub fn page(n: note.Note, title: str, art: Art, look: theme.Theme) -> str {
         match b.kind {
             .Heading { level } => {
                 let l = std.num.clamp(level, 1, 6)
-                let base = slug(b.text.plain)
-                let seen = m.slugs.get_cloned(base) ?? 0
-                m.slugs.insert(base.clone(), seen + 1)
                 let words = m.words(b.text, art, true)
-                m.put("<h$l id=\"${if seen == 0 { base } else { "$base-$seen" }}\">$words</h$l>\n")
+                m.put("<h$l${if m.ids[i].is_empty() { "" } else { " id=\"${m.ids[i]}\"" }}>$words</h$l>\n")
             }
             .Code => {
                 let words = m.words(b.text, art, false)
@@ -279,6 +310,23 @@ test "blocks become the tags they are" {
 test "headings in any script can be led to" {
     assert body_of("# Über größe, 私は!\n\n[[#Über größe, 私は!]]").contains("<h1 id=\"über-größe-私は\">")
     assert body_of("## Same\n\n## Same\n\n# !").contains("<h2 id=\"same-1\">")
+}
+
+test "a link leads to the heading that is meant, and no two headings have the same name" {
+    let s = body_of("# Beds\n## South\n# Paths\n## South\n\n[[#Beds#South|a]] [[#Paths#South|b]] [[#paths|c]] [[#No#South|d]]")
+    assert s.contains("<h2 id=\"south\">") && s.contains("<h2 id=\"south-1\">")
+    assert s.contains("<a href=\"#south\">a</a> <a href=\"#south-1\">b</a> <a href=\"#paths\">c</a> <span class=\"note\">d</span>")
+    let same = body_of("# Same\n# Same\n# Same 1\n# !\n# ?\n# fn 1\n\n[[#Same 1]] x[^1]\n\n[^1]: Text")
+    assert same.contains("<h1 id=\"same\">Same</h1><h1 id=\"same-1\">Same</h1><h1 id=\"same-1-1\">Same 1</h1><h1>!</h1><h1>?</h1><h1 id=\"fn-1-1\">")
+    assert same.contains("href=\"#same-1-1\"") && count(same, " id=\"fn-1\"") == 1
+}
+
+test "a link in a note that is shown inside leads to a heading of that note" {
+    let n = note.read("# A\n\n[[#A|own]]\n\n# A\n\n[[#A|inner]] [[#B|gone]]")
+    n.groups.push(note.Group { kind: .Embed, parent: .None, depth: 0 })
+    for i in 2..4 { n.blocks[i].group = .Some(0) }
+    let s = page(n, "T", Art {}, theme.Theme.plain())
+    assert s.contains("<a href=\"#a\">own</a>") && s.contains("<a href=\"#a-1\">inner</a> <span class=\"note\">gone</span>")
 }
 
 test "lists and boxes open and close in order" {

@@ -84,3 +84,90 @@ test "a length of time that is too long is a message" {
     for t in ["number(duration(\"1 month\") * 10000000000)", "duration(\"1 week\") * 100000000000000", "duration(\"9999999 weeks\") * 9999999999", "duration(\"1d\") / 0.0000000000000000001"] { assert run(t, 0).contains("too long") }
     assert run("number(duration(\"1 day\") * 2)", 0) == "number 172800000"
 }
+
+test "accents count only between names that are the same without them" {
+    let all = ["Zebra", "Șantier", "Sand", "Écran", "ecran", "Écran 10", "ecran 9", "s\u{326}antier 2", "Note 010", "Note 9"]
+    all.sort_by() { a, b => by_name(a, b) }
+    assert all == ["ecran", "Écran", "ecran 9", "Écran 10", "Note 9", "Note 010", "Sand", "Șantier", "s\u{326}antier 2", "Zebra"]
+    assert by_name("É", "é") == .Equal && by_name("e\u{301}", "é") == .Equal && by_name("e", "é") == .Less
+}
+
+test "a list over several lines is a list in a base too" {
+    let f = read_note("a.md", "---\nAliases: [One, # why\n  Two,\n]\nlow: -5\n---\n", 0)
+    assert f.props[0].1 is .List { all } && all.len() == 2 && f.props[1].1 == Value.Num { n: -5.0 }
+}
+
+priv fn value_of(value: str) -> Value {
+    let src = "---\nvalues:$value\nlast: 1\n---\n"
+    read_prop(note.read_props(src, note.front_end(src))[0], src, 0)
+}
+
+test "what a list holds keeps its kind, however the list is written" {
+    let want = Value.List { all: [.Text { text: "7" }, .Num { n: 7.0 }, .Yes { on: true }, .Nothing, .Text { text: "x" }] }
+    for l in [" [\"7\", 7, true, null, x]", "\n  - \"7\"\n  - 7\n  - true\n  - null\n  - x", " [\"7\", 7, true, null, x,]", " [\"7\", # why\n  7,\n  true, ~,\n  x\n]", "\n- '7' # why\n- 7\n\n- true\n-\n- x", " [\"\\x37\", 7, True, Null, \"\\u0078\"]"] {
+        assert value_of(l) == want
+    }
+    assert value_of(" [\"x\\n\", \"7\", true, null]") == .List { all: [.Text { text: "x\n" }, .Text { text: "7" }, .Yes { on: true }, .Nothing] }
+    assert value_of("\n  - a, b # why\n  - \"7\"\n  - '[x]'") == .List { all: [.Text { text: "a, b" }, .Text { text: "7" }, .Text { text: "[x]" }] }
+}
+
+test "tabs between the items of a list are gaps, and a long list is read once" {
+    let src = "---\nvalues: [a,\t\"b,c\"]\n---\n"
+    assert read_prop(note.read_props(src, note.front_end(src))[0], src, 0) == .List([.Text("a"), .Text("b,c")])
+    // With a copy of the rest for each item this would copy 10 GB.
+    let long = "[${std.text.join(["\"x\"" for _ in 0..60000], ", ")}]"
+    let .Ok(node) = read_yaml(long) else { return assert false }
+    let .Items { all } = node.shape else { return assert false }
+    assert all.len() == 60000
+}
+
+test "both readers of lists say the same" {
+    let pieces = [", ", ",", "\n  - ", "\n  - ", "\n  - ", "\n- ", "\"7\"", "'7'", "7", "-5", "true", "null", "~", "x", "é y", "\"\\u00e9\"", "\"a, b\"", "[", "]", "]", " ", " # why, not", "\t", "\n", "\n  ", "a, b", "1.5", "2026-12-30", "\"[[x]]\"", "\"\"", "'it''s'"]
+    let seed: u64 = 5
+    let (both, only) = (0u64, 0u64)
+    for round in 0..20000 {
+        let value: str = if round % 2 == 0 { " [" } else { "\n  - " }
+        for _ in 0..2 + round % 7 {
+            seed = (seed * 1103515245 + 12345) % 2147483648
+            value.push(pieces[seed / 65536 % pieces.len()])
+        }
+        if round % 2 == 0 && round % 3 > 0 { value.push("]") }
+        let src = "---\nvalues:$value\nlast: 1\n---\n"
+        let p = note.read_props(src, note.front_end(src))[0].clone()
+        let line = p.in_one_line(src) ?? continue
+        let .Ok(short) = read_yaml(line) else {
+            assert "$src$line" == ""
+            continue
+        }
+        let .Ok(whole) = read_yaml(src[p.start..p.end]) else {
+            only += 1
+            continue
+        }
+        both += 1
+        if of_node(short, 0) != of_node(whole, 0) || read_prop(p, src, 0) != of_node(whole, 0) { assert "$src$line" == "" }
+        // The simple reader has the same words.
+        if p.value is .List { items } && !line.contains("null") && whole.shape is .Items { all } { assert [n.word() ?? "" for n in all] == items }
+    }
+    assert both > 2000 && only > 200
+}
+
+test "a tag with its new name is text for a query too" {
+    // A date in quotes stays a date for a query, as in Dataview.
+    for name in ["-", "--", "-5", "7", "1é", "1e3", "0x1F", "1_000", "null", "NULL", "true", "False", "yes"] {
+        for l in [" [work, x]", " [x, # why\n  work,\n]", "\n  - x\n  - work", "\n- work # keep\n-\n- x", " [\"work\", x]", " [work, job, x]", " work"] {
+            let src = "---\ntags:$l\nz: 1\n---\n"
+            let now = ""
+            let at: u64 = 0
+            for one in note.rename_tag(src, "work", name).0 {
+                now.push(src[at..one.from])
+                now.push(one.text)
+                at = one.to
+            }
+            now.push(src[at..])
+            let v = read_prop(note.read_props(now, note.front_end(now))[0], now, 0)
+            let want = Value.Text { text: name.clone() }
+            let held = match v { .List { all } => all.contains(want), _ => v == want }
+            if now == src || !held { assert "$name:$now" == "" }
+        }
+    }
+}

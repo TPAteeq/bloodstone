@@ -1,0 +1,75 @@
+/// Letters of every length beside every sign. A text may only be cut between letters, and a cut anywhere else ends the app.
+namespace note
+
+/// Letters of 1 to 4 bytes, letters joined from several, and pieces that stand alone where something was broken: a joiner, an accent,
+/// a skin tone, the sign for coloured pictures, half a flag, and what stands for bytes that are no text.
+pub const LETTERS: [str; 14] = ["a", "é", "ß", "✓", "語", "🔥", "👩‍🌾", "👍🏽", "🇫", "\u{200d}", "\u{301}", "\u{fe0f}", "\u{fffd}", "\u{feff}"]
+
+pub const BESIDE: [str; 72] = [
+    "%%", "%", "%%%", "<!--", "-->", "`", "``", "```", "~~~", "$$", "$$$$", "[", "]", "[[", "]]", "![[", "![", "](", "(", ")", "<", ">", "#", " #", "# ", "\\", "\"", " \"", "'", "|", "^", " ^", "[^", "[!", "- ", "- [ ] ", "- [", "- [x", "] ", "* [/] ", "1. ", "> ", "> [!", "[a]: ", "]: ", "*", "**", "~", "~~", "=", "==", "_", ":", "::", "[due:: ", "📅 ", "📅", "🔁 ", "@{", "http://", "www.", "@", "\n", "\n\n", "\r\n", "\t", "    ", " ", "---\n", "| a |\n|---|\n| ", "---\nkanban-plugin: board\n---\n## ", "---\ntags: "
+]
+
+/// Asks all that reads a note.
+priv fn ask_all(src: str) {
+    let front = front_end(src)
+    let all = stretches(src, front)
+    let n = read(src)
+    let _ = read(src, true)
+    let _ = tags_of(src, front)
+    let _ = aliases_of(src, front)
+    let _ = (date_text(0, src), unknown_sign(src), mark_raw(src, false).len(), coloured(src, "js").marks.len(), key_from(src), tag_from(src))
+    let _ = rename_tag(src, "a", "b")
+    for t in tasks_of(src) {
+        assert src[t.mark..t.mark + t.letter.len()] == t.letter
+        let _ = t.turn(20000)
+        let _ = t.set_due(.Some(20000))
+        let _ = t.set_rank(1)
+    }
+    for p in read_props(src, front) { for l in LETTERS { for text in [l.clone(), "1$l", "-.$l, b"] { let _ = p.write(src, text) } } }
+    let b = read_board(src)
+    if b.lanes.len() > 1 && !b.lanes[0].cards.is_empty() { let _ = b.shift(src, 0, 0, 1, 0, 20000) }
+    // Every part can be cut out.
+    for g in all.all { let _ = src[g.from..g.to].len() }
+    for (from, to) in all.remarks { let _ = src[from..to].len() }
+    for k in n.blocks { let _ = src[k.start..k.end].len() }
+    for at in 0..src.len() { if src.is_char_boundary(at) { let _ = n.live_at(src, at) } }
+}
+
+test "a letter of any length may stand beside every sign" {
+    for a in BESIDE { for l in LETTERS { for b in ["", "] c", "%% c", "\n", "` c", ")", "]] c", "$$ c", " c"] {
+        ask_all("$a$l$b")
+        ask_all("x $l$a$b$l")
+        ask_all("- [ ] $a$l$b")
+        ask_all("---\ntags: [$l, 1$l]\nx: $a$l$b\n---\n")
+    } } }
+}
+
+test "letters of any length anywhere between signs are never cut" (seed: u64) {
+    let d = Dice { state: seed + 77 }
+    for _ in 0..3000 {
+        let s = ""
+        for _ in 0..d.below(12) { s.push(if d.below(2) == 0 { LETTERS[d.below(14)] } else { BESIDE[d.below(72)] }) }
+        ask_all(s)
+    }
+}
+
+const LETTERED: [str; 20] = ["- [a] one\n", "- [A] two\n", "- [b] three\n", "- [é] four\n", "- [🔥] five\n", "[a]: u\n", "[B]: u\n", "> [b]: u\n", "- [a]: u\n", "[c]: u \"[a]: u\"\n", "```\n", "~~~\n", "    [a]: u\n", "words\n", "\n", "\n", "\n# Head\n", "\n%%\n", "<!-- [a]: u -->\n", "`[a]: u`\n"]
+
+test "tasks with a letter are those that the reader shows" (seed: u64) {
+    let d = Dice { state: seed + 5 }
+    for _ in 0..3000 {
+        let s = ""
+        for _ in 0..d.below(10) { s.push(LETTERED[d.below(20)]) }
+        let shown = [b.state.clone() for b in read(s).blocks if b.marker is .Task { .. }]
+        let found = [t.letter.clone() for t in tasks_of(s)]
+        if shown != found { std.test.fail_msg("$shown for the reader, $found found in:\n$s") }
+    }
+}
+
+test "a list whose lines are moved in by less, and a task looked for inside a letter, are refused" {
+    for l in LETTERS { for room in ["", " ", "  ", "\u{a0}", "\u{3000}"] {
+        let src = "---\nx:\n$room$room- a\n$room${l}xy\n---\n"
+        let _ = read_props(src, front_end(src))
+    } }
+    assert task_at("🔥 a", 1) is .None && task_at("- [ ] é", 99) is .None
+}

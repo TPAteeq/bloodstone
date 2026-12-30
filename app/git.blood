@@ -238,7 +238,7 @@ pub fn State.hear_git(mut s: State, move said: GitSaid) {
             }
             s.add_op(.AddBlock { text: patch_block(id, file, text) })
         }
-        .Trouble { why } => { s.git.trouble = "${std.text.upper(why[0..1].clone())}${why[1..]}." }
+        .Trouble { why } => { s.git.trouble = "${note.with_capital(why)}." }
     }
 }
 

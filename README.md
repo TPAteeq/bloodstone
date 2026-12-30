@@ -60,6 +60,7 @@ On one Apple silicon laptop, with the 39 demo notes:
 - Screen readers cannot read the notes in the Mac app yet.
 - No Obsidian plugins, themes or sync. Tasks, boards, a calendar, bases and canvases are built in instead.
 - Tables, embeds, formulas, diagrams, queries and code open as plain text when you click in them.
+- On USB sticks and other disks formatted as ExFAT or FAT, do not let two programs change the same note at the same moment: one of the two changes can be lost.
 - Deleting a folder cannot be undone with `Cmd+Z`. It goes to `.trash` in the vault, and can be moved back from there.
 - Repeating tasks know the common rules (`every 2 weeks`, `every month on the 15th`, `every weekday`, `when done`). With any other rule the task is ticked and the app says that no next one was made.
 - Bases have no map view and no `html()` or `icon()`. Their filters and formulas are changed in the file. The graph sees notes only, not canvases or bases.
@@ -76,7 +77,6 @@ On one Apple silicon laptop, with the 39 demo notes:
 - In the light look, letters on a half-transparent dark box in a Mermaid diagram can be hard to read.
 - The browser version uses the keys of the Linux app, also on a Mac.
 - While writing, tables, embeds, formulas, diagrams, queries and the lines around code open as plain Markdown, and the page can shift there.
-  A line break in a note is always shown as one; Obsidian's setting for strict line breaks is not read.
 - Built and tested on Apple silicon only. The Linux code is still here, but this port has not been tested there.
 
 ## Features
@@ -95,6 +95,7 @@ On one Apple silicon laptop, with the 39 demo notes:
   block quotes; code blocks with syntax highlighting.
 - Frontmatter properties at the top of notes. Click a property to edit it — only its value changes, so comments, order
   and quoting stay. "Add a property" adds a row.
+  A line break in a value is typed as `\n`. Tags and aliases are also read from lists with comments or over several lines, which are not edited here.
 - **Tasks** (`Cmd+Shift+X`): every `- [ ]` of the vault, as overdue, today, next and without a date. It reads the signs of the
   Tasks plugin (📅 ⏳ 🛫 ✅ 🔁 ⏫) and `[due:: 2026-12-31]`. Ticking changes one line, and `Cmd+Z` takes it back.
   A task with 🔁 leaves its next one above it, with its dates moved on, wherever it was ticked. `Cmd+N` in the list adds a task to today's note,
@@ -185,7 +186,7 @@ These are in the command palette (`Cmd+P`).
 - **New unique note** makes a note named after this minute, such as `202612291045`.
 - **Sort notes** puts the newest or oldest change on top, or goes by name either way.
 - **Unused attachments and notes without links** lists them and moves the ticked ones to `.trash`.
-- **Merge this note into another** adds its text there and points all links there. `Cmd+Z` makes them two again.
+- **Merge this note into another** adds its text and properties there and points all links there. Where both have a property with another value, the other note keeps its own. `Cmd+Z` makes them two again.
 
 ![Searching the vault for lease](docs/images/search.png)
 

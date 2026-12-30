@@ -7,13 +7,22 @@ const PIECES: [str; 38] = [
 ]
 
 /// Signs of formulas between other signs. Single backticks never touch here: the reader takes the first of more for the end.
+/// The same with private remarks, closed and open. Blanks stand around them here.
+const REMARKED: [str; 40] = [
+    "@", "@", "@ @", " ", "\n", "\n", "\n\n", "`", "`", "``", "```\n", "\n```\n", "~~~\n", "    ", "- ", "- ", "1. ", "> ", "> ", "# ", "\\"
+    "\n%%\n", "\n%%\n", "%%\n", " %% ", " %% ", " %%@%% ", " %%`@%% ", "\n%%\n```\n@\n%%\n", "\n%%\n\n@\n~~~\n%%\n", "%% @", "\n<!--\n", "\n-->\n", " <!-- @ --> ", " <!-- ", " --> ", "\n<!-- ``` @\n\n-->\n", "- [ ] @\n", "[[@]]", "\r\n"
+]
+
 const FORMULAS: [str; 12] = ["@", "@", " @", " ", "\n", "\n\n", "` ", "`@", "$$", "$@$", "$$$$", "- "]
 
-priv fn random_code(mut d: Dice, max: u64, formulas: bool) -> str {
+/// Remarks that touch backticks, in one line.
+const TOUCHED: [str; 14] = ["\\", "\\\\", "@", " @ ", " ", "`", "`", "``", "%%@%%", "%%``%%", "%%`%%", "`%%@%%`", "``%%`%%", "[["]
+
+priv fn random_code(mut d: Dice, max: u64, kind: u64) -> str {
     let s: str = ""
     let n: u64 = 0
     for _ in 0..d.below(max + 1) {
-        let parts = (if formulas { FORMULAS[d.below(12)] } else { PIECES[d.below(38)] }).split("@")
+        let parts = (if kind == 3 { TOUCHED[d.below(14)] } else if kind == 2 { REMARKED[d.below(40)] } else if kind == 1 { FORMULAS[d.below(12)] } else { PIECES[d.below(38)] }).split("@")
         for i in 0..parts.len() {
             if i > 0 {
                 s.push("q${n}q")
@@ -40,7 +49,9 @@ priv fn shown_as_code(src: str) -> str {
 priv fn scanned_as_code(src: str) -> str {
     let out = " "
     let at = front_end(src)
-    for g in stretches(src, at) {
+    let parts = stretches(src, at)
+    let src = if parts.veiled.is_empty() { src.clone() } else { parts.veiled.clone() }
+    for g in parts.all {
         assert g.from == at && g.to > at
         at = g.to
         if g.kind is .Code { out.push("${src[g.from..g.to]}\n") }
@@ -74,17 +85,15 @@ priv fn differs(src: str) -> str {
 
 test "what is shown as code is code for links, tags and tasks, and nothing else is" (seed: u64) {
     let d = Dice { state: seed }
-    for _ in 0..2000 { assert differs(random_code(mut d, 40, false)) == "" }
-    for _ in 0..2000 { assert differs(random_code(mut d, 20, true)) == "" }
+    for _ in 0..2000 { assert differs(random_code(mut d, 40, 0)) == "" }
+    for _ in 0..2000 { assert differs(random_code(mut d, 20, 1)) == "" }
+    for _ in 0..2000 { assert differs(random_code(mut d, 16, 2)) == "" }
+    for _ in 0..2000 { assert differs("x ${random_code(mut d, 16, 3)}") == "" }
 }
 
-priv fn said_in(src: str) -> Vec<str> { [src[c.0..c.1].clone() for c in comments(src, stretches(src, 0))] }
-
-test "comments are blocks between two signs, and one without an end hides nothing" {
-    assert said_in("a\n%%\nb\n\nc\n%%\nd") == ["%%\nb\n\nc\n%%"]
-    assert said_in("%% a\nb %% c") == ["%% a\nb %%"]
-    assert said_in("a %%b%% c\n\n%%\nd").is_empty() && said_in("a %% b\n\nc %% d").is_empty()
-    assert said_in("```\n%%\n```\na\n```\n%%\n```").is_empty()
+test "remarks hide their words from the scanners as from the reader, and a fence in one opens nothing" {
+    let words = "%%\n```\nq0q\n%%\n\nq1q `q2q` %%`%% q3q\n\n<!--\n~~~\n\nq4q\n-->\nq5q"
+    assert shown_as_code(words).contains("q2q") && scanned_as_code(words) == " `q2q`\n" && differs(words) == ""
 }
 
 /// About `size` bytes of one sign, or of several in turns.
@@ -106,7 +115,8 @@ fn stairs(size: u64) -> str {
 }
 
 /// What makes a scanner look far ahead in vain.
-const CROWDS: [str; 34] = [
+const CROWDS: [str; 40] = [
+    "%% [[a]] ", "a [[ <!-- ", "](a \"", "](a '\" ", "> %%\n", "> <!--\n",
     "<", "< ", "[", "[a", "[[", "[[a ", "[ ] [", "](", "](( ", "a](b ", "(", "(a", "`", "` ``", "\\`", "$$", "$$a ", "$$$$", "\\$$", "%%", "%% a", "<!--", "<!-- ", "~~~", "~~~ ", "#", " #a", "[a]: <", "[^a]: ", "http://"
     "<[[](`$$", "[[ ](( < ", "\n[a]: b", "\n[^a]: `"
 ]
@@ -117,8 +127,11 @@ test "a long line full of signs is read at once by tags and tasks" {
         let _ = tags_of(s, 0)
         let _ = tasks_of("- [ ] $s")
         let _ = hold_definitions(s)
-        let all = stretches(s, 0)
-        let _ = comments(s, all)
+        let _ = stretches(s, 0)
     }
     assert tags_of(crowd("<", 200000), 0) == ["tag"] && tags_of(stairs(200000), 0) == ["tag"]
+}
+
+test "backticks on both sides of a remark are one sign, as for the reader" {
+    for s in ["text `q0q`%%``%%` q1q `` q2q", "`%%q0q%%` q1q `` q2q ` q3q", "`q0q `%%a%%` q1q ` q2q", "``q0q`%%a%%` q1q", "`%%a%%`%%b%%` q0q ``` q1q", "\\`%%a%%` q0q ` q1q", "``%%a%% q0q `` q1q", "x \\\\`%%a%%`` q0q ``", "x \\\\\\`%%a%%`` q0q ``", "\\\\`%%a%%` q0q `` q1q"] { assert differs(s) == "" }
 }

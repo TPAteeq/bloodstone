@@ -1,0 +1,80 @@
+/// The same note with other letters in its private remarks. A page that is made of both says something private where the two differ.
+namespace note
+
+/// `n` must be a strict reading of `src`. Everything between the signs of a remark counts as private, whether the reading saw one there
+/// or not, but for code on show and signs that are escaped.
+pub fn Note.disguised(n: Note, src: str) -> str {
+    if !may_veil(src) { return src.clone() }
+    let bytes: Vec<u8> = Vec.with_capacity<u8>(src.len())
+    bytes.push_str_range(src, 0, src.len())
+    for v in find_veils(src, n.front, true).all { if !v.step { disguise(mut bytes, src, v.from, v.to) } }
+    if n.cut is .Some(at) { disguise(mut bytes, src, at, src.len()) }
+    let code = n.code_with_signs(src)
+    let (i, k) = (n.front, 0u64)
+    // The kind of the open remark, and where what it says begins.
+    let open: Option<(bool, u64)> = .None
+    while i < src.len() {
+        while k < code.len() && code[k].1 <= i { k += 1 }
+        if k < code.len() && code[k].0 <= i { i = code[k].1; continue }
+        if open is .Some((lines, from)) {
+            if !has(src, i, if lines { "-->" } else { "%%" }) { i += 1; continue }
+            if !(std.text.lower(src[from..i].trim()) == "step") { disguise(mut bytes, src, from, i) }
+            i += if lines { 3 } else { run_here(src, i) }
+            open = .None
+        } else if src.byte(i) == '\\' { i += 2 } else if has(src, i, "%%") {
+            i += run_here(src, i)
+            open = .Some((false, i))
+        } else if has(src, i, "<!--") {
+            i += 4
+            open = .Some((true, i))
+        } else { i += 1 }
+    }
+    std.text.from_utf8_lossy(bytes)
+}
+
+/// Where code is on show that has the signs of remarks in it.
+priv fn Note.code_with_signs(n: Note, src: str) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for b in n.blocks {
+        if b.kind is .Code && b.info != "math" {
+            if may_veil(b.text.plain) { out.push((b.start, b.end)) }
+            continue
+        }
+        for c in 0..std.num.max(b.cells.len(), 1) {
+            let t: view Text = if b.cells.is_empty() { b.text } else { b.cells[c] }
+            if !may_veil(t.plain) { continue }
+            let at = b.trace(src, c)
+            for m in t.marks { if m.style.code && m.end > m.start && m.end < at.len() && may_veil(t.plain[m.start..m.end]) { out.push((at[m.start], at[m.end - 1] + 1)) } }
+        }
+    }
+    out.sort()
+    out
+}
+
+/// Every letter and digit in `from..to` becomes another one of the same length. All other signs stay, so that the note is read alike.
+priv fn disguise(mut bytes: Vec<u8>, src: str, from: u64, to: u64) {
+    let i = from
+    while i < std.num.min(to, src.len()) {
+        let c = src.byte(i)
+        if c < 128 {
+            if std.text.is_ascii_alnum(c) { bytes[i] = if c == '9' { '0' } else if c == 'z' { 'a' } else if c == 'Z' { 'A' } else { c + 1 } }
+            i += 1
+            continue
+        }
+        let n = std.num.max(std.text.decode_char(src, i).len, 1)
+        let other = if n == 2 { "\u{e9}" } else if n == 3 { "\u{8a9e}" } else if n == 4 { "\u{1f600}" } else { "" }
+        if has(src, i, other) { other = if n == 2 { "\u{fc}" } else if n == 3 { "\u{6587}" } else { "\u{1f680}" } }
+        if other.len() == n { for k in 0..n { bytes[i + k] = other.byte(k) } }
+        i += n
+    }
+}
+
+test "only what is private gets other letters" {
+    let all = [
+        ("a %%b9 z%% c", "a %%c0 a%% c"), ("`%%a%%` %%b%%", "`%%a%%` %%c%%"), ("```\n%%a%%\n```\n<!-- é -->", "```\n%%a%%\n```\n<!-- ü -->"), ("\\%\\%a%% b", "\\%\\%a%% c")
+        ("%%step%%", "%%step%%"), ("---\na: \"%%b%%\"\n---\nc %%d", "---\na: \"%%b%%\"\n---\nc %%e"), ("[a](b`%%c%%`)", "[a](b`%%d%%`)")
+    ]
+    let bad: Vec<str> = []
+    for (src, want) in all { if read(src, true).disguised(src) != want { bad.push("$src => ${read(src, true).disguised(src)}") } }
+    assert bad == []
+}

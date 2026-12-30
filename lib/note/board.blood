@@ -5,7 +5,7 @@ namespace note
 /// A card is a list item with everything indented below it. `start..end` holds its lines, without the last line's end;
 /// `from..to` are its words in the first line, and `more` are the other lines.
 @derive(Eq, Show)
-pub struct Card { start: u64, end: u64, mark: Option<u64> = .None, done: bool = false, from: u64, to: u64, text: str, more: Vec<str> = [] }
+pub struct Card { start: u64, end: u64, mark: Option<u64> = .None, letter: str = "", done: bool = false, from: u64, to: u64, text: str, more: Vec<str> = [] }
 
 /// `room` is where the lane's head ends. A lane that is `complete` ticks what is put in it. `most` is how many cards it should have.
 @derive(Eq, Show)
@@ -81,8 +81,8 @@ pub fn read_board(src: str) -> Board {
         }
         if n == 0 { continue }
         let to = std.num.max(words_end(line), words)
-        let done = if mark is .Some(m) { is_done(line.byte(m)) } else { false }
-        b.lanes[n - 1].cards.push(Card { start: from, end, mark: if mark is .Some(m) { .Some(from + m) } else { .None }, done, from: from + words, to: from + to, text: line[words..to].clone() })
+        let (place, letter): (Option<u64>, str) = match mark { .Some((m, l)) => (.Some(from + m), l.clone()), .None => (.None, "") }
+        b.lanes[n - 1].cards.push(Card { start: from, end, mark: place, done: is_done(letter), letter, from: from + words, to: from + to, text: line[words..to].clone() })
         open = true
     }
     b
@@ -122,7 +122,7 @@ pub fn Board.shift(b: Board, src: str, lane: u64, card: u64, to: u64, at: u64, t
         lines = with_all(lines, [Patch { from: p.from - c.start, to: p.to - c.start, text: p.text.clone() } for p in t.turn(today)[1..]])
     } else if b.lanes[to].complete != b.lanes[lane].complete && c.mark is .Some(m) && c.done != b.lanes[to].complete {
         let k = m - c.start
-        lines = "${lines[0..k]}${if b.lanes[to].complete { "x" } else { " " }}${lines[k + 1..]}"
+        lines = "${lines[0..k]}${if b.lanes[to].complete { "x" } else { " " }}${lines[k + c.letter.len()..]}"
     }
     let put = b.lanes[to].insert(src, goal, lines)
     // The line's end goes with it, or at the note's end the one before.

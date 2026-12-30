@@ -311,7 +311,7 @@ fn Draft.rewrite(mut d: Draft, start: u64, was: str, text: str) -> bool {
     let from = note.next_line(src, b.start)
     let end = d.line_break()
     let old = was.replace("\n", end)
-    if from + old.len() > b.end || src[from..from + old.len()] != old { return false }
+    if from + old.len() > b.end || src.get_view(from, from + old.len()) != .Some(old) { return false }
     // The empty line that closes the block's text stays.
     d.swap(from, from + old.len(), text.replace("\n", end))
     true

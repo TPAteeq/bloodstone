@@ -113,7 +113,7 @@ priv fn add_folder(root: str, dir: str, depth: u64, mut all: Listing) needs { Fi
             .Other => continue
         }
         let name = if kind is .Folder { e.name.clone() } else { stem(e.name) }
-        found.push(Found { key: std.text.lower(name), entry: Entry { path, name, kind, depth } })
+        found.push(Found { key: index.name_key(name), entry: Entry { path, name, kind, depth } })
     }
     found.sort_by { a, b => before(a, b) }
     for f in move found {

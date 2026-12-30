@@ -46,6 +46,8 @@ pub struct Ask {
     /// The text when the box opened.
     was: str = ""
     trouble: str = ""
+    /// Whether `trouble` warns of something that Enter would do, and was not on the screen yet.
+    unseen: bool = false
     /// The templates for a new note; the first one is empty and stands for none. `kind` is the chosen one.
     kinds: Vec<str> = []
     kind: u64 = 0
@@ -142,6 +144,28 @@ pub fn path_from(text: str, end: str = ".md") -> Result<str, str> {
     if save.is_plain(path) { .Ok(path) } else { .Err("This name cannot be used.") }
 }
 
+/// Where the property of the open box is now. Nothing when another program changed it since the box opened: then the box says what
+/// the note says now, and what was typed stays in it.
+fn State.prop_place(mut s: State, i: u64, at: u64, name: str) -> Option<u64> {
+    let props = note.read_props(s.drafts[i].doc.to_str(), s.drafts[i].note.front)
+    let place = if at < props.len() && props[at].name == name { at } else {
+        props.find_index() { p => p.name == name } ?? {
+            s.ask.trouble = "This note no longer has $name. Copy what you typed if you need it."
+            return .None
+        }
+    }
+    let now = props[place].value.shown()
+    if now == s.ask.was { return .Some(place) }
+    s.ask.trouble = "Another program changed it to “$now”. Enter writes yours over it."
+    s.ask.on = .Some(.Property { at: place, name: name.clone() })
+    s.ask.was = now
+    s.ask.unseen = true
+    .None
+}
+
+/// The window shows all that was drawn.
+pub fn State.was_shown(mut s: State) { s.ask.unseen = false }
+
 /// The answer was given. True when the box may close.
 fn State.answer(mut s: State) -> bool {
     let .Some(q) = s.ask.on.clone() else { return true }
@@ -177,8 +201,10 @@ fn State.answer(mut s: State) -> bool {
     if q is .Property { at, name } {
         let i = s.open_draft() ?? return true
         let src = s.drafts[i].doc.to_str()
-        // One that another program changed in the meantime is found out when the change is made.
-        if note.read_props(src, s.drafts[i].note.front).get_view(at) is .Some(p) && p.name == name && p.write(src, s.ask.text) is .Err(why) {
+        // Pressed before the warning could be read.
+        if s.ask.unseen { return false }
+        let at = s.prop_place(i, at, name) ?? return false
+        if note.read_props(src, s.drafts[i].note.front).get_view(at) is .Some(p) && p.write(src, s.ask.text) is .Err(why) {
             s.ask.trouble = why.clone()
             return false
         }
@@ -608,7 +634,7 @@ pub fn draw_ask(s: State, q: Question, mut v: ui.View<Msg>) {
         .Delete { path } => ("Delete ${file_title(path)}?", "Enter moves it to the folder .trash in the vault. Escape keeps it.")
         .Property { at, name } => ("Change $name", s.prop_hint(at))
         .Capture => ("Add to today's note", "Enter adds it at the end. The arrow keys choose what it is.")
-        .MergeInto { from, to } => ("Merge ${file_title(from)} into ${file_title(to)}?", "Enter adds its text at the end and points the links there.")
+        .MergeInto { from, to } => ("Merge ${file_title(from)} into ${file_title(to)}?", if s.ask.counted.is_empty() { MERGE_HINT } else { s.ask.counted.clone() })
         .Throw { paths } => ("Move ${count_of(paths.len(), "file")} to the trash?", "Enter does it. The folder .trash in the vault keeps what goes there.")
         .Spotlight => ("Show the notes of this vault in Spotlight?", "Enter copies their names and text into this Mac's own search. They stay on this Mac.")
         .Lane { lane, was, cards, .. } => lane_words(lane, was, cards)

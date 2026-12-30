@@ -64,3 +64,9 @@ test "a change is taken back around what was typed since" {
     let (none, all) = carry(after, "", undo)
     assert none.is_empty() && all == 3
 }
+
+test "a word right behind the end of a quoted path is taken whole" {
+    let w = read_swap("path:\"a\"🔥b", "", false, false)
+    assert w.words == "🔥b" && w.paths == ["a"]
+    assert read_swap("path:\"a\" 🔥b", "", false, false).words == "🔥b"
+}

@@ -177,3 +177,21 @@ test "without the right to write there is no way to change notes" {
         assert !s.commands().any({ c => c.msg is .Sweep { .. } })
     }
 }
+
+test "a tag is renamed in lists the app cannot edit, and notes it cannot read are named" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            put("/e/a.md", "---\nTags: [Școală, # why\n  x,\n]\n---\n")
+            put("/e/b.md", "---\ntags: [școală, {a: b}]\n---\nx")
+            put("/e/c.md", "---\ntags: [x]\nplace: școală\n---\nx")
+            let s = desk("zip")
+            settle_all(mut s)
+            sweep(mut s, .Tag, "școală", "liceu")
+            assert [n.path.clone() for n in s.sweep.notes] == ["a.md"] && s.sweep.odd == ["b.md"]
+            assert s.sweep_says().0.contains("left alone: b")
+            ask_and_wait(mut s, .Sweep { act: .Go })
+            assert on_disk("/e/a.md") is .Some(t) && t == "---\nTags: [liceu, # why\n  x,\n]\n---\n"
+            assert on_disk("/e/b.md") is .Some(t) && t.contains("[școală, {a: b}]")
+        }
+    }
+}

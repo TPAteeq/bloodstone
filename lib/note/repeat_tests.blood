@@ -50,6 +50,7 @@ test "the next task moves all days together and leaves what belongs to the old o
     assert next("  > 3. [/] Ä 🔼 🔁 every 2 days ⏳ 2026-01-04 #tag", "2026-01-09") == "  > 3. [ ] Ä 🔼 🔁 every 2 days ⏳ 2026-01-06 #tag"
     assert next("- [ ] a 🆔 ab_1 ⛔ x1,y2 ➕ 2025-01-01 🔁 every day 📅\u{fe0f}2026-01-05  ^name  ", "2026-01-09") == "- [ ] a ➕ 2026-01-09 🔁 every day 📅\u{fe0f}2026-01-06"
     assert next("- [ ] a [repeat:: every month on the 15th] [due:: 2026-01-05] (scheduled:: 2026-01-04)", "2026-01-09") == "- [ ] a [repeat:: every month on the 15th] [due:: 2026-01-15] (scheduled:: 2026-01-14)"
+    assert next("- [ ] a 🔁 every day 📅 2026-01-05 [completion:: 2026-01-03 call Alice] [completion:: 2026-01-04]", "2026-01-09") == "- [ ] a 🔁 every day 📅 2026-01-06 [completion:: 2026-01-03 call Alice]"
     // Without a day there is nothing to move.
     assert next("- [ ] a 🔁 every day", "2026-01-09") == "- [ ] a 🔁 every day"
     assert next("- [ ] a @{2026-01-05} 🔁 every day", "2026-01-09") == "- [ ] a @{2026-01-06} 🔁 every day"

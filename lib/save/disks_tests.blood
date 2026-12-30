@@ -109,10 +109,15 @@ priv fn strike(log: str, goal: str, at: u64, whole: bool, fresh: bool, step: str
         put("$log/new", "rival")?
         std.sys.Fs.rename("$log/new", goal)?
     } else {
-        let fd = std.sys.Fs.open(goal, .Truncate)?
-        defer std.sys.Fs.close_quiet(move fd)
-        std.sys.Fs.write_all(fd, std.bytes.of_str("rival").view_of())?
+        write_into(goal, "rival")?
     }
+}
+
+/// Writes into the file that is there, and not into a new one.
+priv fn write_into(at: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(at, .Truncate)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, std.bytes.of_str(text).view_of())?
 }
 
 /// The steps at which what the other program wrote is nowhere any more, while the app saves, makes, renames or deletes a note.
@@ -157,6 +162,126 @@ test "what another program writes at any step of a save is still there afterward
     }
 }
 
+/// Another program writes into the note just before the rename, and then the disk of the backups is full, or with `both` every disk.
+/// They have room again when `/full` is gone, but while there is `/shut` the older versions of `n.md` take nothing.
+priv layer Filling(both: bool): std.sys.Fs needs { std.sys.Fs } {
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } {
+        if how is .CreateNew && (both || path.starts_with("/b/")) && std.sys.Fs.exists("/full")? { fail std.sys.io_of(std.os.ENOSPC, path) }
+        if how is .CreateNew && path.starts_with("/b/n.md/") && std.sys.Fs.exists("/shut")? { fail std.sys.io_of(std.os.EACCES, path) }
+        std.sys.Fs.open(path, how)?
+    }
+    fn rename(from: str, to: str) fails { std.sys.IoError } {
+        let first = to == "/v/n.md" && !std.sys.Fs.exists("/once")?
+        if first { write_into(to, "rival")? }
+        std.sys.Fs.rename(from, to)?
+        if first { for f in ["/once", "/full"] { std.sys.Fs.write(f, std.bytes.of_str("x"))? } }
+    }
+    ..
+}
+
+test "a late change goes back into its note also when the disk of the backups is full" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        put("/v/n.md", "base")?
+        provide { Plain } { provide { Filling(false) } { provide { Notes.Disk("/v", "/b") } {
+            assert Notes.write("n.md", "base", "mine", false) == .Changed { theirs: .Some("rival") }
+        } } }
+        assert says_now("/v/n.md") == "rival" && listed("/v")? == ["n.md"]
+    }
+}
+
+test "a late change that found no place waits, holds up no other save, and never goes into a note" {
+    for shut in [false, true] {
+        provide { std.sys.MemFs, std.sys.Clock.Test, Disk.Unknown } {
+            put("/v/n.md", "base")?
+            put("/v/m.md", "m")?
+            provide { Plain } { provide { Filling(true) } { provide { Notes.On("/v", "/b") } {
+                assert Notes.write("n.md", "base", "mine", false) is .Failed { why } && why.contains("no place")
+                assert Notes.retry() == [Late { path: "n.md", at: .Nowhere }]
+                if shut { put("/shut", "x")? }
+                std.sys.Fs.remove("/full")?
+                // Another note, and the same one.
+                assert Notes.write("m.md", "m", "m2", false) == .Done && says_now("/v/m.md") == "m2"
+                assert Notes.write("n.md", "base", "mine", false) == .Done && says_now("/v/n.md") == "mine"
+                if shut { put("/v/n (from another program).md", "older")? }
+                let place: LatePlace = if shut { .Beside { path: "n (from another program 2).md" } } else { .Versions }
+                assert Notes.retry() == [Late { path: "n.md", at: place }] && Notes.retry() == []
+                assert says_now("/v/n.md") == "mine"
+                if shut { assert says_now("/v/n (from another program 2).md") == "rival" && says_now("/v/n (from another program).md") == "older" }
+                else { assert [says_now("/b/n.md/${v.name}") for v in versions("/b", "n.md")].contains("rival") && listed("/v")?.len() == 2 }
+            } } }
+        }
+    }
+}
+
+test "a late change that waits goes along when its note or its folder gets a new name" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Disk.Unknown } {
+        put("/v/n.md", "base")?
+        std.sys.Fs.make_dir_all("/v/a")?
+        provide { Plain } { provide { Filling(true) } { provide { Notes.On("/v", "/b") } {
+            assert Notes.write("n.md", "base", "mine", false) is .Failed { .. }
+            std.sys.Fs.remove("/full")?
+            assert Notes.rename("n.md", "a/k.md").is_done() && Notes.move_folder("a", "c").is_done()
+            assert Notes.retry() == [Late { path: "c/k.md", at: .Versions }]
+        } } }
+    }
+}
+
+test "older versions that move never replace one that is there" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Disk.Unknown } {
+        let at = stamp_of(1_700_000_000)
+        for (path, text) in [("a.md/${at}Z-1.md", "one"), ("a.md/${at}Z-2.md", "two"), ("a.md/newest.md", "three"), ("b.md/${at}Z-1.md", "rival"), ("b.md/newest.md", "last")] {
+            std.sys.Fs.make_dir_all(folder_of("/b/$path"))?
+            put("/b/$path", text)?
+        }
+        move_versions("/b", "a.md", "b.md")?
+        let texts = [says_now("/b/b.md/$name") for name in listed("/b/b.md")?]
+        assert texts.len() == 5
+        for t in ["one", "two", "three", "rival", "last"] { assert texts.contains(t) }
+        assert says_now("/b/b.md/${at}Z-1.md") == "rival" && says_now("/b/b.md/${at}Z-2.md") == "one" && says_now("/b/b.md/${at}Z-3.md") == "two"
+    }
+}
+
+test "the note for a late change has a name that every disk takes" {
+    for letter in ["a", "ü", "語"] {
+        provide { std.sys.MemFs, std.sys.Clock.Test, Disk.Unknown } {
+            std.sys.Fs.make_dir_all("/v/d")?
+            put("/full", "x")?
+            let stem = ""
+            while stem.len() + letter.len() <= 247 { stem = "$stem$letter" }
+            provide { Filling(false) } {
+                for _ in 0..2 {
+                    let .Beside { path } = store_late("/v", "/b", Held { path: "d/$stem.md", theirs: std.bytes.of_str("rival").view_of().to_vec() }) else { assert false }
+                    assert path.len() <= 2 + 255 && path.starts_with("d/$letter$letter") && path.ends_with(").md") && says_now("/v/$path") == "rival"
+                }
+            }
+            assert listed("/v/d")?.len() == 2
+        }
+    }
+}
+
+/// While there is `/unsure`, no folder can be synced.
+priv layer Unsynced: std.sys.Fs needs { std.sys.Fs } {
+    fn sync_dir_os(path: std.path.OsPath) fails { std.sys.IoError } {
+        if std.sys.Fs.exists("/unsure")? { fail std.sys.io_of(std.os.EIO, "/v") }
+        std.sys.Fs.sync_dir_os(path)?
+    }
+    ..
+}
+
+test "a late change is stored once, also when the disk does not confirm the new note" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Disk.Unknown } {
+        put("/v/n.md", "base")?
+        provide { Plain } { provide { Filling(true) } { provide { Unsynced } { provide { Notes.On("/v", "/b") } {
+            assert Notes.write("n.md", "base", "mine", false) is .Failed { .. }
+            for f in ["/shut", "/unsure"] { put(f, "x")? }
+            std.sys.Fs.remove("/full")?
+            assert Notes.retry() == [Late { path: "n.md", at: .Beside { path: "n (from another program).md" } }]
+            std.sys.Fs.remove("/unsure")?
+            assert Notes.retry() == [] && listed("/v")?.len() == 2
+        } } } }
+    }
+}
+
 test "a new name never replaces what another program puts there at the same time" {
     provide { std.sys.MemFs, std.sys.Clock.Test } {
         for (act, goal) in [("create", "/v/n.md"), ("rename", "/v/m.md"), ("trash", "/v/.trash/n.md")] {
@@ -177,7 +302,7 @@ priv layer PlainCut: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Clock } 
         put_text("/v/n.md", "the old version", .CreateNew)?
         for d in ["/v", "/b/n.md", "/b", "/"] { sync_folder(d)? }
     }
-    fn run() fails { std.sys.IoError } { provide { Plain, Disk.Unknown } { let _ = write_note("/v", "/b", Swap { path: "n.md", base: "the old version", text: "a new version", keep: true })? } }
+    fn run() fails { std.sys.IoError } { provide { Plain, Disk.Unknown } { let _ = write_note("/v", "/b", Swap { path: "n.md", base: "the old version", text: "a new version", keep: true }, mut none_held())? } }
     fn verify() -> bool fails { std.sys.IoError } {
         let now = says_now("/v/n.md")
         now == "the old version" || now == "a new version"
@@ -273,6 +398,42 @@ test "only the capitals of a name change, on a disk to which they are the same a
                 true
             } catch { std.sys.IoError { .. } => false }
             if linked { assert Notes.rename("x.md", "y.md") is .Failed { .. } && says_now("$v/x.md") == "x" && says_now("$v/y.md") == "x" }
+        }
+        clear(at)
+    }
+}
+
+test "a link and what it leads to are never the same name with other capitals" {
+    provide { std.sys.Host, DiskCalls, Disk.Real } {
+        let at = real_place()?
+        let (v, b) = ("$at/v", "$at/b")
+        put("$v/target.md", "words")?
+        put("$v/notes/in.md", "in")?
+        let linked = try {
+            std.sys.Fs.symlink("target.md", "$v/alias.md")?
+            std.sys.Fs.symlink("notes", "$v/other")?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        // Where both names can be there, nothing is in the way.
+        if linked && std.sys.Fs.exists("$v/TARGET.md")? {
+            provide { Notes.On(v, b) } {
+                assert Notes.rename("alias.md", "Target.md") is .Failed { .. } && Notes.rename("target.md", "Alias.md") is .Failed { .. }
+                assert Notes.move_folder("other", "Notes") is .Failed { .. } && Notes.move_folder("notes", "Other") is .Failed { .. }
+                assert says_now("$v/target.md") == "words" && says_now("$v/alias.md") == "words" && says_now("$v/other/in.md") == "in"
+                assert std.sys.Fs.lstat("$v/alias.md")?.kind is .Symlink && std.sys.Fs.lstat("$v/other")?.kind is .Symlink && std.sys.Fs.lstat("$v/target.md")?.kind is .File
+                // The link itself may get other capitals.
+                assert Notes.rename("alias.md", "ALIAS.md") == .Done && listed(v)?.contains("ALIAS.md") && std.sys.Fs.lstat("$v/ALIAS.md")?.kind is .Symlink
+                // In the trash each keeps a name of its own.
+                assert Notes.trash("ALIAS.md") is .Done && Notes.rename("target.md", "alias.md") == .Done && Notes.trash("alias.md") is .Done
+                assert says_now("$v/.trash/alias 2.md") == "words" && std.sys.Fs.lstat("$v/.trash/ALIAS.md")?.kind is .Symlink
+                // Two names of one file, where the disk has that.
+                put("$v/x.md", "x")?
+                let two = try {
+                    std.sys.Fs.link_os(std.path.OsPath.from_str("$v/x.md"), std.path.OsPath.from_str("$v/y.md"))?
+                    true
+                } catch { std.sys.IoError { .. } => false }
+                if two { assert Notes.rename("x.md", "Y.md") is .Failed { .. } && listed(v)?.contains("x.md") && listed(v)?.contains("y.md") }
+            }
         }
         clear(at)
     }

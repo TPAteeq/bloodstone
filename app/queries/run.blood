@@ -5,6 +5,8 @@ pub struct Queries {
     known: dataview.Known = dataview.Known {}
     /// Where the leaf of each note is.
     slots: std.Map<str, u64> = std.Map.new()
+    /// Whether each of them may have private remarks.
+    veiled: std.Map<str, bool> = std.Map.new()
     /// Whether leaves are read at all. The first query turns it on.
     on: bool = false
     /// The state of the notes that each answer was made from.
@@ -20,7 +22,7 @@ pub struct Queries {
 }
 
 /// A query on its way.
-priv struct QueryJob { ask: Asked, rev: u64, run: Option<dataview.Run> = .None, chores: Option<dataview.ChoreRun> = .None }
+struct QueryJob { ask: Asked, rev: u64, run: Option<dataview.Run> = .None, chores: Option<dataview.ChoreRun> = .None }
 
 /// How much is worked out between two frames, and how long nothing must be typed before answers are made again.
 const QUERY_STEPS: u64 = 40000
@@ -32,6 +34,7 @@ const ANSWERS_KEPT: u64 = 40
 /// Keeps what the note at `path` says beyond its properties. True when that is something new.
 fn Queries.hear(mut q: Queries, path: str, text: str, at: u64, zone: i64) -> bool {
     if !q.on { return false }
+    q.veiled.insert(path.clone(), note.may_veil(text))
     let leaf = dataview.read_leaf(text, at, zone)
     if q.slots.get_cloned(path) is .Some(i) {
         if q.known.leaves[i] == leaf { return false }
@@ -44,7 +47,7 @@ fn Queries.hear(mut q: Queries, path: str, text: str, at: u64, zone: i64) -> boo
 }
 
 /// Puts the leaves in the order of the files, and follows the links.
-priv fn State.tie_queries(mut s: State) needs { vault.Files } {
+fn State.tie_queries(mut s: State) needs { vault.Files } {
     if s.queries.tied == s.bases.rev { return }
     s.queries.tied = s.bases.rev
     s.queries.known.place = [s.queries.slots.get_cloned(f.path) ?? dataview.NONE for f in s.bases.world.files]
@@ -129,38 +132,48 @@ pub fn State.run_queries(mut s: State) -> bool needs { vault.Files, Ruler, Board
     let job: Option<QueryJob> = .None
     std.mem.swap(mut job, mut s.queries.job)
     let .Some(j) = move job else { return true }
+    match s.work_on(mut j) {
+        .Some(out) => s.answered(j.ask, out, asks)
+        .None => {
+            s.queries.job = .Some(move j)
+            true
+        }
+    }
+}
+
+/// Goes on with a query for a while. Returns the answer when it is done.
+fn State.work_on(mut s: State, mut j: QueryJob) -> Option<dataview.Answer> needs { vault.Files } {
     let this = s.bases.at.get_cloned(j.ask.path) ?? 0
     let more = false
     let out = dataview.Answer {}
     let code = note.Block { kind: .Code, start: 0, end: 0, text: note.Text { plain: j.ask.src.clone() }, info: j.ask.kind.clone() }
     if j.run is .Some(_) {
-        let r = move j.run ?? return true
+        let run: Option<dataview.Run> = .None
+        std.mem.swap(mut run, mut j.run)
+        let r = move run ?? return .None
         more = s.queries.known.work(s.bases.world, mut r, QUERY_STEPS)
         if r.done is .Some(done) { out = match done { .Ok(f) => s.queries.known.show(s.bases.world, f, this), .Err(why) => dataview.refused("This query cannot be shown: $why.", code) } }
         j.run = .Some(move r)
     } else if j.chores is .Some(_) {
-        let r = move j.chores ?? return true
+        let run: Option<dataview.ChoreRun> = .None
+        std.mem.swap(mut run, mut j.chores)
+        let r = move run ?? return .None
         more = s.queries.known.chore_work(s.bases.world, mut r, QUERY_STEPS / 4)
         if r.done is .Some(done) { out = match done { .Ok(f) => s.queries.known.show_chores(s.bases.world, r.chores, f, this), .Err(why) => dataview.refused("This query cannot be shown: $why.", code) } }
         j.chores = .Some(move r)
     }
-    if more {
-        s.queries.job = .Some(move j)
-        return true
-    }
-    s.answered(j.ask, out, asks)
+    if more { .None } else { .Some(move out) }
 }
 
 /// Reads a query. Returns an answer when that needs no further work.
-priv fn State.begin_query(mut s: State, a: Asked, rev: u64) -> Option<dataview.Answer> needs { vault.Files } {
+fn State.begin_query(mut s: State, a: Asked, rev: u64) -> Option<dataview.Answer> needs { vault.Files } {
     let this = s.bases.at.get_cloned(a.path) ?? return .Some(dataview.Answer { blocks: [dataview.say("This note is not in the vault yet.")] })
     let code = note.Block { kind: .Code, start: 0, end: 0, text: note.Text { plain: a.src.clone() }, info: a.kind.clone() }
     if a.kind == "=" { return .Some(s.queries.known.show_inline(s.bases.world, a.src, this)) }
     if a.kind == "query" {
-        if dataview.strange_search(a.src) is .Some(part) { return .Some(dataview.refused("This search cannot be shown: $part is not supported here.", code)) }
         s.find.used = s.now
         s.sync_books()
-        return .Some(show_hits(s.books.search(index.read_query(a.src))))
+        return .Some(searched(a, s.books))
     }
     try {
         let job = QueryJob { ask: a.clone(), rev }
@@ -173,6 +186,12 @@ priv fn State.begin_query(mut s: State, a: Asked, rev: u64) -> Option<dataview.A
         s.queries.job = .Some(move job)
         .None
     } catch { dataview.Unclear { why } => .Some(dataview.refused("This query cannot be shown: $why.", code)) }
+}
+
+/// The answer to a search in these books.
+fn searched(a: Asked, books: index.Books) -> dataview.Answer {
+    if dataview.strange_search(a.src) is .Some(part) { return dataview.refused("This search cannot be shown: $part is not supported here.", note.Block { kind: .Code, start: 0, end: 0, text: note.Text { plain: a.src.clone() }, info: a.kind.clone() }) }
+    show_hits(books.search(index.read_query(a.src)))
 }
 
 /// The notes that a search found, with their lines.
@@ -198,15 +217,21 @@ priv fn show_hits(hits: Vec<index.Hit>) -> dataview.Answer {
     out
 }
 
+/// The answer with links that lead somewhere.
+fn checked(answer: dataview.Answer, path: str, lib: Library) -> dataview.Answer {
+    let out = answer.clone()
+    for b in mut out.blocks {
+        check_links(mut b.text, path, lib)
+        for c in mut b.cells { check_links(mut c, path, lib) }
+    }
+    out
+}
+
 /// Keeps an answer, and draws it when it is another one than before.
 priv fn State.answered(mut s: State, a: Asked, answer: dataview.Answer, asks: Vec<Asked>) -> bool needs { vault.Files, Ruler, Board } {
     let key = a.key()
     s.queries.made.insert(key.clone(), s.bases.rev)
-    let out = answer.clone()
-    for b in mut out.blocks {
-        check_links(mut b.text, a.path, s.lib)
-        for c in mut b.cells { check_links(mut c, a.path, s.lib) }
-    }
+    let out = checked(answer, a.path, s.lib)
     if s.lib.answers.get_cloned(key) == .Some(out.clone()) { return true }
     if s.lib.answers.len() > asks.len() + ANSWERS_KEPT {
         let kept: std.Map<str, dataview.Answer> = std.Map.new()

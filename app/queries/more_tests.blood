@@ -127,7 +127,7 @@ test "what is done for the Tasks plugin is opened again by a click, and what is 
     provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
         provide { save.Notes.Disk("/v", "/b") } {
             put("/v/.obsidian/plugins/obsidian-tasks-plugin/data.json", "{\"statusSettings\": {\"customStatuses\": [{\"symbol\": \"d\", \"type\": \"DONE\"}, {\"symbol\": \"n\", \"type\": \"NON_TASK\"}]}}")
-            let src = "- [d] Water 🔁 every day 📅 2026-12-29\n- [n] Words 🔁 every day 📅 2026-12-29\n- [✓] Seen\n"
+            let src = "- [d] Water 🔁 every day 📅 2026-12-29\n- [n] Words 🔁 every day 📅 2026-12-29\n- [^] Seen\n"
             put("/v/a.md", src)
             put("/v/q.md", "```tasks\npath includes a.md\n```\n")
             let s = query_shelf()
@@ -136,8 +136,8 @@ test "what is done for the Tasks plugin is opened again by a click, and what is 
             settle_query(mut s)
             tick_found(mut s, "- [n] Words 🔁 every day 📅 2026-12-29")
             assert file_says("/v/a.md") == src && s.notice.contains("[n] is no task")
-            for t in s.pane.reader.page.ticks { if t.tick.raw == "- [✓] Seen" { let _ = s.act_on_tasks(tick_act(t.tick)) } }
-            assert s.notice.contains("[✓] is not a plain one")
+            for t in s.pane.reader.page.ticks { if t.tick.raw == "- [^] Seen" { let _ = s.act_on_tasks(tick_act(t.tick)) } }
+            assert s.notice.contains("[^] is not a plain one")
             tick_found(mut s, "- [d] Water 🔁 every day 📅 2026-12-29")
             let open = src.replace("[d]", "[ ]")
             assert file_says("/v/a.md") == open
@@ -210,7 +210,9 @@ test "without settings of the Tasks plugin ticks do what they always did" {
                 ("- [ ] a", "- [x] a", "- [x] a", "- [x] a", "- [ ] a", "- [x] a")
                 ("- [x] a", "- [ ] a", "- [ ] a", "- [x] a", "- [ ] a", "- [ ] a")
                 ("- [-] a", "- [ ] a", "- [ ] a", "- [-] a", "- [ ] a", "- [ ] a")
-                ("- [/] a", "- [x] a", "- [ ] a", "- [x] a", "- [/] a", "- [x] a")
+                ("- [/] a", "- [ ] a", "- [ ] a", "- [x] a", "- [/] a", "- [ ] a")
+                ("- [✓] a", "- [ ] a", "- [ ] a", "- [x] a", "- [✓] a", "- [ ] a")
+                ("- [/] a $again", "- [ ] a $again", "- [ ] a $again", "- [x] a $again ✅ 2026-12-16", "- [/] a $again", "- [ ] a $again")
                 ("- [ ] a $again", "$next\n- [x] a $again ✅ 2026-12-16", "$next\n- [x] a $again ✅ 2026-12-16", "- [x] a $again ✅ 2026-12-16", "- [ ] a $again", "$next\n- [x] a $again ✅ 2026-12-16")
                 ("- [x] a $again", "- [ ] a $again", "- [ ] a $again", "- [x] a $again", "- [ ] a $again", "- [ ] a $again")
             ] {

@@ -20,7 +20,7 @@ pub fn Block.is_foot(b: Block) -> bool { b.id.starts_with(FOOT) }
 fn may_have_feet(src: view str) -> bool { src.contains("^[") || src.contains("[^") }
 
 /// Where the name of the definition that starts at `at` ends: the place of its colon.
-priv fn colon_of(s: view str, at: u64) -> Option<u64> {
+fn colon_of(s: view str, at: u64) -> Option<u64> {
     if at + 4 > s.len() || s.byte(at) != '[' || s.byte(at + 1) != '^' { return .None }
     let i = at + 2
     while i < s.len() && s.byte(i) > 32 && s.byte(i) != ']' && s.byte(i) != '[' { i += 1 }
@@ -93,6 +93,13 @@ fn closing(s: view str, from: u64) -> Option<u64> {
     .None
 }
 
+/// Where the `]` behind a footnote's name stands, or 0. A name has no blanks and brackets.
+priv fn name_end(s: view str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() && s.byte(i) > 32 && s.byte(i) != ']' && s.byte(i) != '[' { i += 1 }
+    if i < s.len() && s.byte(i) == ']' { i } else { 0 }
+}
+
 priv struct Numbers { known: std.Map<str, bool>, of: std.Map<str, u64> = std.Map.new(), last: u64 = 0, feet: Vec<Foot> = [] }
 
 priv fn Numbers.of_label(mut all: Numbers, label: str) -> u64 {
@@ -106,13 +113,15 @@ priv fn Numbers.of_label(mut all: Numbers, label: str) -> u64 {
 priv fn Numbers.put_in(mut all: Numbers, mut t: Text, at_block: u64) {
     if !may_have_feet(t.plain) { return }
     let b = Builder {}
+    let ends = partners(t.plain, '[', ']')
     let (at, i, touching) = (0u64, 0u64, false)
     while i + 2 < t.plain.len() {
         let c = t.plain.byte(i)
         let inline = c == '^' && t.plain.byte(i + 1) == '['
         let called = c == '[' && t.plain.byte(i + 1) == '^'
         if !(inline || called) || is_special(t, i) { i += 1; continue }
-        let .Some(end) = closing(t.plain, i + (if inline { 2 } else { 1 })) else { i += 1; continue }
+        let end = if inline { ends[i + 1] } else { name_end(t.plain, i + 2) }
+        if end == 0 { i += 1; continue }
         let label = t.plain[i + 2..end].clone()
         if label.trim_view().is_empty() || (called && !all.known.contains(label)) { i += 1; continue }
         if inline { label = "^${all.last + 1}" }
@@ -137,8 +146,9 @@ priv fn Numbers.put_in(mut all: Numbers, mut t: Text, at_block: u64) {
 
 /// Code, formulas and links keep their own meaning.
 priv fn is_special(t: Text, at: u64) -> bool {
-    for m in t.marks { if m.start <= at && at < m.end { return m.style.code || m.style.math || !(m.link is .None) } }
-    false
+    let k = t.mark_from(at)
+    if k >= t.marks.len() || t.marks[k].start > at { return false }
+    t.marks[k].style.code || t.marks[k].style.math || !(t.marks[k].link is .None)
 }
 
 /// The way back from a footnote to where it was called.

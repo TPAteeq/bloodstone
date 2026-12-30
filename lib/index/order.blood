@@ -1,0 +1,42 @@
+/// The order of names, as people expect it.
+namespace index
+
+/// How long a number may be for one letter to say it.
+const DIGITS_MAX: u64 = 90
+
+/// Small letters with each number behind its length, so that a longer number is a larger one.
+priv fn with_sizes(low: str) -> str {
+    let out = ""
+    let (from, i) = (0u64, 0u64)
+    while i < low.len() {
+        if !std.text.is_ascii_digit(low.byte(i)) {
+            i += 1
+            continue
+        }
+        out.push(low[from..i])
+        while i < low.len() && low.byte(i) == '0' { i += 1 }
+        let start = i
+        while i < low.len() && std.text.is_ascii_digit(low.byte(i)) { i += 1 }
+        out.push("0")
+        let long = i - start
+        while long >= DIGITS_MAX {
+            out.push("~")
+            long -= DIGITS_MAX
+        }
+        out.push(std.text.from_scalar(std.text.Char((33 + long).to_u32())))
+        out.push(low[start..i])
+        from = i
+    }
+    if from == 0 { return low.clone() }
+    out.push(low[from..])
+    out
+}
+
+/// Names are in order when these are: large letters count as small ones, numbers by their size, and accents only between names that are
+/// the same without them. Make it once for each name.
+pub fn name_key(name: str) -> str {
+    let low = plain(name)
+    if std.text.is_ascii(name) { return with_sizes(low) }
+    let small = in_small(name)
+    if small == low { with_sizes(low) } else { "${with_sizes(low)}\0${with_sizes(small)}" }
+}

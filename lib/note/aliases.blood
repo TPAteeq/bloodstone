@@ -5,9 +5,9 @@ namespace note
 pub fn aliases_in(props: Vec<Prop>) -> Vec<str> {
     let out: Vec<str> = []
     for p in props {
-        if p.name != "aliases" && p.name != "alias" { continue }
+        if !is_called(p.name, "alias", "es") { continue }
         let all: Vec<str> = match p.value {
-            .List { items } => items.clone()
+            .List { .. } | .Raw { .. } => p.value.items() ?? []
             .Text { text } | .Date { text } => text.split(",")
             _ => []
         }
@@ -20,4 +20,4 @@ pub fn aliases_in(props: Vec<Prop>) -> Vec<str> {
 }
 
 /// The same for a note whose properties end at byte `front`.
-pub fn aliases_of(src: str, front: u64) -> Vec<str> { if front > 0 && src[0..front].contains("alias") { aliases_in(read_props(src, front)) } else { [] } }
+pub fn aliases_of(src: str, front: u64) -> Vec<str> { if front > 0 && std.text.ascii_lower_str(src[0..front].clone()).contains("alias") { aliases_in(read_props(src, front)) } else { [] } }

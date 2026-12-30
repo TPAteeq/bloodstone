@@ -48,3 +48,9 @@ test "a part of a link moves as it is" {
     assert moved_out("[![p](./a.md)](./b/c.md)", "[![p](./a.md)](./b/c.md)", "Moved.md") == "[![p](Sub/a.md)](Sub/b/c.md)"
     assert moved_out("[![p](./a.md)](./b/c.md)", "![p](./a.md)](./b/c.md)", "Moved.md") == "![p](Sub/a.md)](./b/c.md)"
 }
+
+test "a link with signs in its title moves whole or not at all" {
+    for title in ["\"(\"", "\"a) b\"", "'(('", "(t)"] { assert moved_out("Read [this](./a.md $title) now", "[this](./a.md $title)", "Moved.md") == "[this](Sub/a.md $title)" }
+    let part = "[this](./a.md \"a)"
+    assert moved_out("Read $part b\") now", part, "Moved.md") == part
+}

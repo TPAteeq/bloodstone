@@ -140,18 +140,18 @@ test "a tree of tasks goes by what the plugin was told, also below" {
 
 test "a click ends or opens a task only when both letters are clear" {
     let one = State { sign: "d", name: "", kind: .Done }
-    assert after_click(.Ok([one.clone()]), "d", false) == .Ok(true) && after_click(.Ok([one.clone()]), "/", false) == .Ok(false) && after_click(.Ok([]), "x", false) == .Ok(true) && after_click(.Ok([]), " ", false) == .Ok(false)
+    assert may_become(.Ok([one.clone()]), "d", true, false) is .None && may_become(.Ok([one.clone()]), "/", false, false) is .None && may_become(.Ok([]), "x", true, false) is .None && may_become(.Ok([]), " ", false, false) is .None
     for (letter, kind, sign) in [("n", Kind.Plain, "n"), ("x", .Going, " "), (" ", .Done, "-")] {
         let all: Vec<State> = [State { sign: letter.clone(), name: "", kind: kind.clone() }]
-        assert after_click(.Ok(all.clone()), sign, false) is .Err(_)
+        assert may_become(.Ok(all.clone()), sign, sign != " ", false) is .Some(_)
     }
     // Settings that cannot be read leave only the letters that are the same everywhere.
-    assert after_click(.Err("no"), "d", false) is .Err(_) && after_click(.Err("no"), "x", false) == .Ok(true) && after_click(.Err("no"), " ", false) == .Ok(false)
+    assert may_become(.Err("no"), "d", true, false) is .Some(_) && may_become(.Err("no"), "x", true, false) is .None && may_become(.Err("no"), " ", false, false) is .None
     // A space that is no open task is never written.
     for kind in [Kind.Done, .Dropped, .Plain] {
         let all: Vec<State> = [State { sign: " ", name: "", kind: kind.clone() }]
-        assert no_space(.Ok(all.clone())) is .Some(_) && after_click(.Ok(all.clone()), "x", false) is .Err(_)
-        assert after_click(.Ok(all.clone()), "/", false) == .Ok(false) && after_click(.Ok(all.clone()), "/", true) is .Err(_)
+        assert no_space(.Ok(all.clone())) is .Some(_) && may_become(.Ok(all.clone()), "x", true, false) is .Some(_)
+        assert may_become(.Ok(all.clone()), "/", false, false) is .None && may_become(.Ok(all.clone()), "/", false, true) is .Some(_)
     }
-    assert no_space(.Ok([])) is .None && no_space(.Err("no")) is .None && after_click(.Ok([]), " ", true) == .Ok(false)
+    assert no_space(.Ok([])) is .None && no_space(.Err("no")) is .None && may_become(.Ok([]), " ", false, true) is .None
 }

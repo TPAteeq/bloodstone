@@ -57,9 +57,9 @@ pub fn read_query(text: str) -> Query {
     q
 }
 
-priv fn read_doc(path: str, text: str, tags: Vec<str>) -> Doc {
+priv fn read_doc(path: str, text: str, tags: Vec<str>, links: Vec<str>) -> Doc {
     let p = plain_of(text, ANY)
-    Doc { path: path.clone(), low: p.low, caps: p.caps, odd: p.odd, size: text.len(), low_path: plain(path), tags: [std.text.lower(t) for t in tags], links: links_in(text) }
+    Doc { path: path.clone(), low: p.low, caps: p.caps, odd: p.odd, size: text.len(), low_path: plain(path), tags: [std.text.lower(t) for t in tags], links: links.clone() }
 }
 
 fn caps_of(text: [u8]) -> Vec<u8> {
@@ -79,6 +79,14 @@ fn caps_of(text: [u8]) -> Vec<u8> {
     out
 }
 
+/// Whether the properties may hold this tag in a way that could not be read. Quick, so that most notes need not be put together.
+pub fn Doc.may_hide_tag(d: Doc, tag: str) -> bool {
+    if !(d.low.starts_with("---") || d.low.starts_with("\u{feff}---")) { return false }
+    let end = try { d.low.find_from("\n---", 0)? } catch { std.NotFound { .. } => return false }
+    let front = d.low[0..end]
+    front.contains("tag") && (front.contains("\\") || front.contains(plain(tag)))
+}
+
 /// The whole text, as it is written in the note.
 pub fn Doc.text(d: Doc) -> str {
     let w = walk_along(d.odd)
@@ -88,12 +96,20 @@ pub fn Doc.text(d: Doc) -> str {
 /// Puts a note in that is not there yet.
 pub fn Books.add(mut l: Books, path: str, text: str, tags: Vec<str>) {
     l.rev += 1
-    l.docs.push(read_doc(path, text, tags))
+    l.docs.push(read_doc(path, text, tags, links_in(text)))
+}
+
+/// The same with the note's own tags. The whole vault is read like this at the start, so each note is looked through only once.
+pub fn Books.take(mut l: Books, path: str, text: str) {
+    let front = note.front_end(text)
+    let parts = note.stretches(text, front)
+    l.rev += 1
+    l.docs.push(read_doc(path, text, note.tags_from(text, front, parts), [a.name.clone() for a in links_with(text, front, parts)]))
 }
 
 /// Puts a note in, or replaces it.
 pub fn Books.put(mut l: Books, path: str, text: str, tags: Vec<str>) {
-    let doc = read_doc(path, text, tags)
+    let doc = read_doc(path, text, tags, links_in(text))
     l.rev += 1
     let known = l.docs.find_index() { d => d.path == path }
     if known is .Some(i) { l.docs[i] = move doc } else { l.docs.push(move doc) }
@@ -274,5 +290,6 @@ priv fn Books.best(l: Books, q: Query, names: bool, most: u64) -> Vec<Hit> {
 pub fn Books.page_at(l: Books, path: str, at: u64) -> u64 {
     let i = l.docs.find_index() { d => d.path == path } ?? return 1
     let text = l.docs[i].text()
-    1 + text[0..std.num.min(at, text.len())].count("\u{c}")
+    // The place may be from before the text changed.
+    1 + text[0..text.floor_char_boundary(std.num.min(at, text.len()))].count("\u{c}")
 }

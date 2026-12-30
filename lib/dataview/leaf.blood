@@ -247,9 +247,10 @@ priv fn indent_of(line: str) -> u64 {
     n
 }
 
-/// Reads the note's text. `home` is its place in the vault.
+/// Reads the note's text. `home` is its place in the vault. What private remarks say does not count.
 pub fn read_leaf(text: str, home: u64, zone: i64) -> Leaf {
     let out = Leaf {}
+    let open_text = note.without_remarks(text)
     let at = note.front_end(text)
     let line: u64 = 0
     for i in 0..at { if text.byte(i) == '\n' { line += 1 } }
@@ -274,8 +275,10 @@ pub fn read_leaf(text: str, home: u64, zone: i64) -> Leaf {
             from = i + 1
             if from < stop && text.byte(from) == ' ' { from += 1 }
         }
-        let s = text[from..stop].clone()
+        let s = note.without_veil(open_text[from..stop])
         let bare = s.trim()
+        // A line that is all remark is not there, and so is no empty line.
+        if bare.is_empty() && open_text[from..stop].contains("\u{2}") { continue }
         if fence is .Some((sign, long)) {
             if !bare.is_empty() && bare.byte(0) == sign && index.run_of(bare, 0, sign) >= long && index.run_of(bare, 0, sign) == bare.len() { fence = .None }
             continue

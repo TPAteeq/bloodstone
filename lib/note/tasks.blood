@@ -19,9 +19,9 @@ pub struct Signs {
     signed: bool = false
 }
 
-/// `start` is where its line starts, `mark` the byte between `[` and `]`, and `raw` the line as it is written.
+/// `start` is where its line starts, `mark` where the `letter` between `[` and `]` stands, and `raw` the line as it is written.
 @derive(Eq, Show)
-pub struct Task { start: u64, mark: u64, done: bool, raw: str, signs: Signs }
+pub struct Task { start: u64, mark: u64, letter: str, done: bool, raw: str, signs: Signs }
 
 @derive(Copy, Eq)
 priv enum Sign { Due, Planned, Begins, Finished, Made, Dropped, Rank { n: u64 }, Repeats }
@@ -140,8 +140,8 @@ pub fn read_signs(s: view str) -> Signs {
     g
 }
 
-/// Where the words of a list item start, and where the letter in its box is.
-priv fn item_at(line: view str) -> Option<(u64, Option<u64>)> {
+/// Where the words of a list item start, and the letter in its box with its place.
+priv fn item_at(line: view str) -> Option<(u64, Option<(u64, str)>)> {
     let i: u64 = 0
     while i < line.len() && (line.byte(i) == ' ' || line.byte(i) == '\t' || line.byte(i) == '>') { i += 1 }
     let from = i
@@ -152,12 +152,8 @@ priv fn item_at(line: view str) -> Option<(u64, Option<u64>)> {
     i += 1
     if i < line.len() && line.byte(i) != ' ' && line.byte(i) != '\t' { return .None }
     while i < line.len() && (line.byte(i) == ' ' || line.byte(i) == '\t') { i += 1 }
-    let boxed = i + 3 <= line.len() && line.byte(i) == '[' && line.byte(i + 2) == ']' && line.byte(i + 1) < 128 && (i + 3 == line.len() || line.byte(i + 3) == ' ' || line.byte(i + 3) == '\t')
-    if !boxed { return .Some((i, .None)) }
-    let mark = i + 1
-    i += 3
-    while i < line.len() && (line.byte(i) == ' ' || line.byte(i) == '\t') { i += 1 }
-    .Some((i, .Some(mark)))
+    let .Some((letter, words)) = box_at(line[i..], true) else { return .Some((i, .None)) }
+    .Some((past_spaces(line, i + words), .Some((i + 1, letter))))
 }
 
 /// Where a name such as ` ^plan` starts at the end of a line, or the line's end without trailing spaces.
@@ -169,38 +165,72 @@ priv fn words_end(line: view str) -> u64 {
 }
 
 /// `x` and `-` are done, and every other letter stands for something still to do.
-priv fn is_done(c: u8) -> bool { c == 'x' || c == 'X' || c == '-' }
+priv fn is_done(letter: str) -> bool { letter == "x" || letter == "X" || letter == "-" }
 
 /// The task in the line that starts at `start`.
 pub fn task_at(src: view str, start: u64) -> Option<Task> {
+    // The place may be from before the text changed.
+    if start > src.len() || !src.is_char_boundary(start) { return .None }
     let end = start
     while end < src.len() && src.byte(end) != '\n' { end += 1 }
     if end > start && src.byte(end - 1) == '\r' { end -= 1 }
     let line = src[start..end]
     let (words, mark) = item_at(line) ?? return .None
-    let at = mark ?? return .None
+    let (at, letter) = mark ?? return .None
     let to = std.num.max(words_end(line), words)
-    .Some(Task { start, mark: start + at, done: is_done(line.byte(at)), raw: line.clone(), signs: read_signs(line[words..to]) })
+    .Some(Task { start, mark: start + at, letter: letter.clone(), done: is_done(letter), raw: line.clone(), signs: read_signs(line[words..to]) })
 }
 
-/// All tasks of a note, in order. Code, comments and properties are left out, and so are tasks without words.
+/// Whether a note may have tasks: only then it has to be read.
+priv fn may_have_tasks(src: view str) -> bool {
+    let i: u64 = 0
+    while src.find_byte_from(i, |c: u8| c == '[') is .Some(at) {
+        if at > 0 && src.byte(at - 1) <= 32 && at + 1 < src.len() && box_at(src[at..], true) is .Some(_) { return true }
+        i = at + 1
+    }
+    false
+}
+
+/// The letters that the note says an address for, `[a]: address`, as small letters. Such a box is a link, also for `read`.
+priv fn letters_that_lead(src: str, parts: Vec<Stretch>) -> std.Set<str> {
+    let out: std.Set<str> = std.Set.new()
+    for g in parts {
+        if !(g.kind is .Between) { continue }
+        // An address stands first in its line, behind signs of lists and quotes at most.
+        let i = g.from
+        while i < g.to {
+            while i < g.to && src.byte(i) != '[' && src.byte(i) != '\n' { i += 1 }
+            if i < g.to && src.byte(i) == '[' {
+                let at = past_white(src, i + 1, g.to)
+                if at < g.to && std.text.is_ascii_alnum(src.byte(at)) && has(src, past_white(src, at + 1, g.to), "]:") { out.insert(std.text.lower(src[at..at + 1])) }
+            }
+            while i < g.to && src.byte(i) != '\n' { i += 1 }
+            i += 1
+        }
+    }
+    out
+}
+
+/// All tasks of a note, in order. Code, private remarks and properties are left out, and so are tasks without words.
 pub fn tasks_of(src: str) -> Vec<Task> {
     let out: Vec<Task> = []
-    // Nothing else can be a task, and then the note need not be read.
-    if !src.contains("] ") && !src.contains("]\t") { return out }
+    if !may_have_tasks(src) { return out }
     let i = front_end(src)
-    let all = stretches(src, i)
-    let hidden = [(g.from, g.to) for g in all if g.kind is .Code || (g.kind is .Html && has(src, past_spaces(src, g.from), "<!--"))]
-    let said = comments(src, all)
+    let parts = stretches(src, i)
+    let hidden = [(g.from, g.to) for g in parts.all if g.kind is .Code || (g.kind is .Html && has(src, past_spaces(src, g.from), "<!--"))]
     let (h, c): (u64, u64) = (0, 0)
+    // Looked for only when a task asks.
+    let links: Option<std.Set<str>> = .None
     while i < src.len() {
         let from = i
         while i < src.len() && src.byte(i) != '\n' { i += 1 }
         if i - from >= 5 && task_at(src, from) is .Some(t) && !t.signs.text.is_empty() {
             while h < hidden.len() && hidden[h].1 <= t.mark { h += 1 }
-            while c < said.len() && said[c].1 <= t.mark { c += 1 }
-            let shut = (h < hidden.len() && hidden[h].0 <= t.mark) || (c < said.len() && said[c].0 <= t.mark)
-            if !shut { out.push(move t) }
+            while c < parts.remarks.len() && parts.remarks[c].1 <= t.mark { c += 1 }
+            let shut = (h < hidden.len() && hidden[h].0 <= t.mark) || (c < parts.remarks.len() && parts.remarks[c].0 <= t.mark)
+            if !shut && t.letter != " " && !t.done && links is .None { links = .Some(letters_that_lead(if parts.veiled.is_empty() { src } else { parts.veiled }, parts.all)) }
+            let leads = !t.done && links is .Some(known) && known.contains(std.text.lower(t.letter))
+            if !shut && !leads { out.push(move t) }
         }
         i += 1
     }
@@ -227,19 +257,19 @@ pub fn find_task(src: str, raw: str, start: u64) -> Option<Task> {
 pub fn Task.turn(t: Task, today: i64, eol: str = "\n") -> Vec<Patch> {
     let out: Vec<Patch> = []
     if !t.done && t.next_line(today) is .Some(line) { out.push(Patch { from: t.start, to: t.start, text: "$line$eol" }) }
-    out.push(Patch { from: t.mark, to: t.mark + 1, text: if t.done { " " } else { "x" } })
+    out.push(Patch { from: t.mark, to: t.mark + t.letter.len(), text: if t.done { " " } else { "x" } })
     if !t.signs.signed { return out }
     if !t.done {
         let at = t.start + words_end(t.raw)
-        if t.signs.finished is .None { out.push(Patch { from: at, to: at, text: " ✅ ${day_text(today)}" }) }
+        if !t.last_days().any({ d => d.2 }) { out.push(Patch { from: at, to: at, text: " ✅ ${day_text(today)}" }) }
         return out
     }
-    let at = t.raw.find("✅") ?? return out
-    let end = past_spaces(t.raw, at + "✅".len())
-    if t.raw[at + "✅".len()..].starts_with("\u{fe0f}") { end = past_spaces(t.raw, at + "✅".len() + 3) }
-    if read_day(t.raw[end..]) is .None { return out }
-    while at > 0 && t.raw.byte(at - 1) == ' ' { at -= 1 }
-    out.push(Patch { from: t.start + at, to: t.start + end + 10, text: "" })
+    let words = (item_at(t.raw) ?? return out).0
+    for d in t.last_days() {
+        let at = d.0
+        while at > words && t.raw.byte(at - 1) == ' ' { at -= 1 }
+        out.push(Patch { from: t.start + at, to: t.start + d.1, text: "" })
+    }
     out
 }
 

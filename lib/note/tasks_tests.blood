@@ -57,6 +57,7 @@ test "tasks are lost to no fence that is none, and code and comments hold none" 
     assert listed("a\\\n```\n- [ ] no\n\n- [ ] no\n```\n- [ ] yes") == "yes"
     assert listed("> ~~~\n> - [ ] no\n> ~~~\n\n    - [ ] no\n\n- [ ] a\n    - [ ] b\n\t- [ ] c") == "a,b,c"
     assert listed("  <!--\n- [ ] no\n-->\n%%\n- [ ] no\n\n- [ ] no\n%%\n- [ ] do %%this%% now\n<!--\n- [ ] no\n-->\n- [ ] too") == "do %%this%% now,too"
+    assert listed("%%\n```\n%%\n- [ ] yes\n- a %% - [ ] b %%\n%% c\n- [ ] no %%\n- [ ] too\n\n<!-- ``` -->\n\n- [ ] three") == "yes,too,three"
     // A comment without an end hides nothing.
     assert listed("%%\n- [ ] yes") == "yes"
 }
@@ -134,4 +135,62 @@ test "cards are added and get other words" {
     assert changed_by(BOARD, b.add(BOARD, 2, "New")) == BOARD.replace("- [x] Beds\n", "- [x] Beds\n- [x] New\n") && b.add(BOARD, 0, "  ").is_empty()
     let edits = b.lanes[0].cards[1].reword(BOARD, "Pease")
     assert edits.len() == 1 && changed_by(BOARD, edits) == BOARD.replace("Peas ^p", "Pease ^p")
+}
+
+test "any one letter is a state of a task, as the note shows it" {
+    for (box, letter) in [("[ ]", " "), ("[x]", "x"), ("[/]", "/"), ("[✓]", "✓"), ("[é]", "é"), ("[🔥]", "🔥"), ("[\"]", "\""), ("[1]", "1")] {
+        let src = "- a\n- $box Water 📅 2026-01-05\n"
+        let t = task_at(src, 4) ?? tasks_of(LIST)[0].clone()
+        assert t.letter == letter && src[t.mark..t.mark + letter.len()] == letter && t.signs.text == "Water" && tasks_of(src) == [t.clone()]
+        let b = read(src).blocks[1].clone()
+        assert b.marker == .Task { done: letter == "x" } && b.state == (if letter == " " || letter == "x" { "" } else { letter })
+        let open = Task { done: letter != " ", ..t.clone() }
+        assert changed_by(src, open.turn(0)[0..1].to_vec()) == src.replace(box, if letter == " " { "[x]" } else { "[ ]" })
+        // The day and the priority go behind it.
+        assert changed_by(src, t.set_due(.Some(0))) == src.replace("2026-01-05", "1970-01-01") && changed_by(src, t.set_due(.None)) == "- a\n- $box Water\n"
+        assert (Task { done: false, signs: Signs { repeats: "every day", ..t.signs.clone() }, ..t.clone() }).next_line(20000) == .Some("- [ ] Water 📅 2026-01-06")
+        let board = "---\nkanban-plugin: board\n---\n## A\n- $box a\n## B\n**Complete**\n"
+        let k = read_board(board)
+        assert k.lanes[0].cards[0].letter == letter && k.lanes[0].cards[0].text == "a"
+        if letter != "x" { assert changed_by(board, k.shift(board, 0, 0, 1, 0)) == "---\nkanban-plugin: board\n---\n## A\n## B\n**Complete**\n\n- [x] a" }
+    }
+    for line in ["- [ab] c", "- [^] c", "- [] c", "- [[] c", "- [✓]c", "- [\\] c"] { assert task_at(line, 0) is .None && !(read(line).blocks[0].marker is .Task { .. }) }
+    // One letter that leads somewhere is a link.
+    assert listed("- [1] a\n- [/] b\n\n[1]: https://a.org\n") == "b"
+}
+
+test "a box is a link only when the note says where it leads, and code, remarks and titles do not say it" {
+    for (below, leads) in [
+        ("```\n[a]: https://example.org\n```", false), ("    [a]: b", false), ("text\n[a]: b", false), ("%%\n[a]: b\n%%", false), ("<!--\n[a]: b\n-->", false)
+        ("`[a]: b`", false), ("[c]: d \"[a]: b\"", false), ("x [a]: b", false), ("[a]: b", true), ("[A]: b", true), ("  [a]: b", true), ("> [a]: b", true)
+        ("- [a]: b", true), ("1. [a]: b", true), ("[c]: d\n[a]: b", true), ("[ a ]: b", true)
+    ] {
+        for box in ["- [a] Do this", "- [A] Do this"] {
+            let src = "$box\n\n# Below\n$below\n"
+            assert tasks_of(src).is_empty() == leads
+            assert (read(src).blocks[0].marker is .Task { .. }) != leads
+        }
+    }
+}
+
+test "taking the tick away takes only the days at the end of the line, and no words" {
+    let today = read_day("2026-12-31") ?? 0
+    let all = [
+        ("- [x] Buy ✅ stickers 📅 2026-12-30 ✅ 2026-12-30", "- [ ] Buy ✅ stickers 📅 2026-12-30"), ("- [-] Call 📅 2026-12-30 ❌ 2026-12-30", "- [ ] Call 📅 2026-12-30")
+        ("- [x] a ✅ 2026-01-02 was fun ⏫", "- [ ] a ✅ 2026-01-02 was fun ⏫"), ("- [x] a ❌ 2026-01-02 b ✅ 2026-01-03 #c ^id", "- [ ] a ❌ 2026-01-02 b #c ^id")
+        ("- [x] a ✅\u{fe0f} 2026-01-03 🔁 every day 🆔 ab1 📅 2026-01-01", "- [ ] a 🔁 every day 🆔 ab1 📅 2026-01-01"), ("- [x] a ✅ 2026-01-03 ✅ 2026-01-04", "- [ ] a")
+        ("- [x] \u{e9}✅\u{e9} 📅 2026-01-01 ✅2026-01-03", "- [ ] \u{e9}✅\u{e9} 📅 2026-01-01"), ("- [x] a 📅 2026-01-01 [completion:: 2026-01-03]", "- [ ] a 📅 2026-01-01"), ("- [x] ✅ 2026-01-03", "- [ ] ")
+        // A field that says more than the day stays.
+        ("- [x] a 📅 2026-01-01 [completion:: 2026-01-03 call Alice]", "- [ ] a 📅 2026-01-01 [completion:: 2026-01-03 call Alice]"), ("- [x] a 📅 2026-01-01 (cancelled:: 2026-01-03, \u{e9}) ✅ 2026-01-03", "- [ ] a 📅 2026-01-01 (cancelled:: 2026-01-03, \u{e9})"), ("- [x] a 📅 2026-01-01 [completion::2026-01-03 ]", "- [ ] a 📅 2026-01-01")
+        // Without a tick, a day in the words does not stand for the day it is done.
+        ("- [ ] a ✅ 2026-01-02 was fun 📅 2026-01-01", "- [x] a ✅ 2026-01-02 was fun 📅 2026-01-01 ✅ 2026-12-31"), ("- [ ] a 📅 2026-01-01 ✅ 2026-01-02", "- [x] a 📅 2026-01-01 ✅ 2026-01-02")
+    ]
+    let bad: Vec<str> = []
+    for (line, want) in all {
+        let t = task_at(line, 0) ?? continue
+        let t = Task { signs: Signs { repeats: "", ..t.signs.clone() }, ..t }
+        if changed_by(line, t.turn(today)) != want { bad.push("$line => ${changed_by(line, t.turn(today))}") }
+    }
+    for x in bad { dbg(x.clone()) }
+    assert bad.is_empty()
 }

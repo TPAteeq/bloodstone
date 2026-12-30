@@ -155,3 +155,72 @@ test "a list always reads back as what was typed" {
         }
     } } }
 }
+
+priv fn tags_in_front(front: str) -> str { let src = "---\n$front\n---\n"; std.text.join(tags_of(src, front_end(src)), ",") }
+
+test "tags and aliases are found whatever the case of the name" {
+    for name in ["Tags", "TAGS", "tag", "Tag", "\"tags\"", "'Tags'"] { assert tags_in_front("$name: [work, plan]") == "work,plan" }
+    for name in ["Aliases", "ALIAS", "\"aliases\""] {
+        let src = "---\n$name: [One, Two]\n---\n"
+        assert aliases_of(src, front_end(src)) == ["One", "Two"]
+    }
+    assert added("---\na: 1\n---\n", "Tags", "x, y") == "---\na: 1\nTags: [x, y]\n---\n"
+}
+
+/// Ways to write the list `a`, `b` that the app only reads.
+const LISTS: [str; 16] = [
+    " [a, b,]", " [a,\n  b]", "\n  - a # why\n  - b", "\n  - a\n  -\n  - b", "\n- a\n\n- b", "\n- a\n# why\n- b", " [\n  a,\n  b\n]", " [\n  a, # [one\n  # two, three\n  b,\n] # c", "\n  [\n    a,\n    \"b\",\n  ]", " # why\n  - a\n  - b"
+    " [a, , b]", "\n  - a\n  - null\n  - b\n  -", " [ 'a',\"\\x62\", ]", "\r\n  - a\r\n  -\r\n  - b", "\n  - \"a\" # x\n  - 'b'", "\n  # one\n  - a\n\n  # two\n  - b"
+]
+
+test "tags and aliases are read from lists with comments, gaps and several lines" {
+    for l in LISTS {
+        assert tags_in_front("x: 1\ntags:$l\ny: 2") == "a,b"
+        let src = "---\naliases:$l\ny: 2\n---\n"
+        assert aliases_of(src, front_end(src)) == ["a", "b"] && keys_of(src) == ["aliases", "y"]
+    }
+    // What is no list of words is not guessed.
+    for l in [" [a, [b]]", " [a, {b: c}]", " [a: b, c]", "\n  - a: b", " [a, \"b", " [a, b", "\n  - [a]", " |\n  a", " [a] b", " *x", "\n  - a\n    b"] { assert tags_in_front("tags:$l\ny: 2") == "" }
+    // A bracket that is not closed takes no other property along.
+    let open = "---\ntags: [a,\ny: [b]\n---\n"
+    assert keys_of(open) == ["tags", "y"]
+}
+
+priv fn given(p: Prop, src: str, text: str) -> str { match p.write(src, text) { .Ok(t) => t, .Err(why) => why } }
+
+test "the signs behind a backslash are read, and written again" {
+    for (value, text, said) in [
+        ("\"caf\\u00e9\"", "café", "café"), ("\"a\\nb\"", "a\nb", "a\\nb"), ("\"a\\tb\\\\n\"", "a\tb\\n", "a\\tb\\\\n"), ("\"\\x41\\U0001F600 \\ud83d\\ude00\\/\"", "A😀 😀/", "A😀 😀/")
+        ("\"\\0\\a\\b\\v\\f\\r\\e\"", "\0\u{7}\u{8}\u{b}\u{c}\r\u{1b}", "\\0\\a\\b\\v\\f\\r\\e"), ("\"\\_\\N\\L\\P\\ x\"", "\u{a0}\u{85}\u{2028}\u{2029} x", "\u{a0}\\N\\L\\P x"), ("\"C:\\\\new\"", "C:\\new", "C:\\new")
+    ] {
+        let src = "---\na: $value # c\n---\n"
+        let p = read_props(src, front_end(src))[0].clone()
+        assert p.value == Value.Text { text: text.clone() } && p.value.may_change() && p.value.shown() == said
+        // Nothing typed, nothing changed.
+        assert p.write(src, said) == .Ok(value.clone())
+        let more = given(p, src, "${said}é")
+        let now = "---\na: $more # c\n---\n"
+        assert !more.contains("\n") && read_props(now, front_end(now))[0].value == Value.Text { text: "${text}é" }
+        let list = "---\na: [x, $value]\n---\n"
+        let q = read_props(list, front_end(list))[0].clone()
+        assert q.value == Value.List { items: ["x", text.clone()] }
+        let fresh = given(q, list, "y, ${q.value.shown()[3..]}")
+        assert fresh == "[y, $value]"
+    }
+    for bad in ["\"\\q\"", "\"\\u00\"", "\"\\ud83d\"", "\"\\U00110000\"", "\"\\xé\"", "\"\\"] {
+        let src = "---\na: $bad\n---\n"
+        assert read_props(src, front_end(src))[0].value is .Raw { .. }
+    }
+    assert changed("a: \"x\\ny\"", "x\\qy").starts_with("refused") && changed("a: \"x\\ny\"", "plain") == "a: \"plain\""
+    assert changed("a: \"x\\ny\"", "C:\\\\new") == "a: \"C:\\\\new\""
+    assert changed("a: \" x \"", " x ") == "a: \" x \"" && changed("a: [\"q\\\", r\", s]", "z").starts_with("refused") == false
+}
+
+test "numbers below zero are numbers" {
+    assert changed("a: -5", "-6") == "a: -6" && changed("a: 5", "-5") == "a: -5" && changed("a: -5", "5.5") == "a: 5.5" && changed("a: -.5", "-0.25") == "a: -0.25"
+    assert changed("a: [-1, 2]", "-1, -3") == "a: [-1, -3]" && changed("a:\n  - -1\n  - 2", "-2, 2") == "a:\n  - -2\n  - 2"
+    assert added("---\nb: 1\n---\n", "a", "-5") == "---\nb: 1\na: -5\n---\n" && added("---\nb: 1\n---\n", "tags", "-5, x") == "---\nb: 1\ntags: [-5, x]\n---\n"
+    // Text stays text.
+    assert changed("a: \"-5\"", "-6") == "a: \"-6\"" && changed("a: ['-1', x]", "-2, x") == "a: ['-2', x]" && changed("a: x", "-007") == "a: \"-007\""
+    assert changed("a: x", "- 5") == "a: \"- 5\"" && changed("a: x", "-") == "a: \"-\"" && changed("a: x", "-5 # y") == "a: \"-5 # y\"" && changed("a: -x", "y") == "a: y"
+}

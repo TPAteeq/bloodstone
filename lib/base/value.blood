@@ -253,29 +253,21 @@ pub fn number_of(text: str) -> Option<f64> {
 
 priv fn by_size(a: i64, b: i64) -> std.Ordering { if a < b { .Less } else if a > b { .Greater } else { .Equal } }
 
-/// Compares text as people sort names: without capitals, and numbers in it by their size.
-pub fn by_name(a: str, b: str) -> std.Ordering {
-    let (x, y) = (std.text.lower(a), std.text.lower(b))
-    let i: u64 = 0
-    let k: u64 = 0
-    while i < x.len() && k < y.len() {
-        let (c, d) = (x.byte(i), y.byte(k))
-        if std.text.is_ascii_digit(c) && std.text.is_ascii_digit(d) {
-            while i < x.len() && x.byte(i) == '0' { i += 1 }
-            while k < y.len() && y.byte(k) == '0' { k += 1 }
-            let (from, start) = (i, k)
-            while i < x.len() && std.text.is_ascii_digit(x.byte(i)) { i += 1 }
-            while k < y.len() && std.text.is_ascii_digit(y.byte(k)) { k += 1 }
-            if i - from != k - start { return if i - from < k - start { .Less } else { .Greater } }
-            let order = std.text.cmp(x[from..i], y[start..k])
-            if order != .Equal { return order }
-            continue
-        }
-        if c != d { return if c < d { .Less } else { .Greater } }
-        i += 1
-        k += 1
-    }
-    by_size((x.len() - i).to_i64(), (y.len() - k).to_i64())
+/// Compares text as people sort names. For many names, `index.name_key` is made once for each.
+pub fn by_name(a: str, b: str) -> std.Ordering { std.text.cmp(index.name_key(a), index.name_key(b)) }
+
+/// A value with what its text is sorted by, so that this is made only once.
+struct Sorted { value: Value, key: str }
+
+fn World.for_sorting(w: World, v: Value) -> Sorted {
+    let key: str = if v.rank() == 4 || v.rank() == 5 { index.name_key(w.text(v)) } else { "" }
+    Sorted { value: v.clone(), key }
+}
+
+/// The order of rows, as `World.sorted` has it.
+fn World.placed(w: World, a: Sorted, b: Sorted, down: bool) -> std.Ordering {
+    if a.value.rank() != b.value.rank() || a.key.is_empty() || b.key.is_empty() { return w.sorted(a.value, b.value, down) }
+    if down { std.text.cmp(b.key, a.key) } else { std.text.cmp(a.key, b.key) }
 }
 
 /// Which of two values comes first, when they can be compared at all.
@@ -355,15 +347,22 @@ pub fn read_prop(p: note.Prop, src: str, home: u64) -> Value {
     match p.value {
         .YesNo { on } => .Yes { on }
         .Date { text } => read_word(text, home)
-        .List { items } => .List { all: [read_plain(one, home) for one in items] }
+        .List { items } => if read_whole(p, src, home) is .Some(.List { all }) { .List { all } } else { .List { all: [read_plain(one, home) for one in items] } }
         .Text { text } => {
             if text.is_empty() { return .Nothing }
             // In quotes it is text, whatever it looks like.
             let c = src.byte(std.num.min(p.start, src.len() - 1))
             if c == '"' || c == '\'' { read_word(text, home) } else { read_plain(text, home) }
         }
-        .Raw { text } => match read_yaml(text) { .Ok(node) => of_node(node, home), .Err(_) => .Text { text: text.clone() } }
+        .Raw { text } => read_whole(p, src, home) ?? .Text { text: text.clone() }
     }
+}
+
+/// A list, or what else is no single word, as YAML has it: each word in quotes is text, and one that says nothing keeps its place.
+priv fn read_whole(p: note.Prop, src: str, home: u64) -> Option<Value> {
+    if read_yaml(src[p.start..p.end]) is .Ok(node) { return .Some(of_node(node, home)) }
+    let line = p.in_one_line(src) ?? return .None
+    if read_yaml(line) is .Ok(node) { .Some(of_node(node, home)) } else { .None }
 }
 
 priv fn read_plain(text: str, home: u64) -> Value { match number_of(text) { .Some(n) => .Num { n }, .None => read_word(text, home) } }
@@ -371,7 +370,13 @@ priv fn read_plain(text: str, home: u64) -> Value { match number_of(text) { .Som
 priv fn of_node(n: Node, home: u64) -> Value {
     match n.shape {
         .Nothing => .Nothing
-        .Word { text, quoted } => if quoted { read_word(text, home) } else if text == "true" { .Yes { on: true } } else if text == "false" { .Yes { on: false } } else { read_plain(text, home) }
+        .Word { text, quoted: true } => read_word(text, home)
+        .Word { text, .. } => match text {
+            "true" | "True" | "TRUE" => .Yes { on: true }
+            "false" | "False" | "FALSE" => .Yes { on: false }
+            "Null" | "NULL" => .Nothing
+            _ => read_plain(text, home)
+        }
         .Items { all } => .List { all: [of_node(one, home) for one in all] }
         .Table { keys, all } => .Object { keys: keys.clone(), all: [of_node(one, home) for one in all] }
     }

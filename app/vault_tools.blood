@@ -199,6 +199,8 @@ priv fn State.make_unique(mut s: State) -> bool needs { save.Notes, vault.Files,
     false
 }
 
+const MERGE_HINT: str = "Enter adds its text at the end and points the links there."
+
 /// The note `to` was chosen for the one that goes away.
 fn State.pick_merge(mut s: State, to: str) {
     let from = s.tools.merge.clone()
@@ -206,7 +208,19 @@ fn State.pick_merge(mut s: State, to: str) {
     if from == to { s.notice = "A note cannot be merged into itself." } else { s.ask(.MergeInto { from, to: to.clone() }) }
 }
 
-/// Adds the text of `from` to the end of `to`, points all links there, and moves `from` to the folder .trash, in this order, so
+/// What the question says before two notes are merged: also which properties do not come along.
+fn State.merge_hint(s: State, from: str, to: str) -> str needs { vault.Files } {
+    let rest = "and points the links there."
+    let (.Some(src), .Some(there)) = (s.says(from), s.says(to)) else { return MERGE_HINT }
+    if note.front_end(src) == 0 { return MERGE_HINT }
+    match note.join_props(src, there) {
+        .None => "The properties cannot be read for sure and stay behind. Enter adds only the text, $rest"
+        .Some(j) => if !j.stays.is_empty() { "These properties stay behind: ${std.text.join(j.stays, ", ")}. Enter adds the rest, $rest" }
+            else if j.more { "Enter adds its text at the end and its properties at the top, $rest" } else { MERGE_HINT }
+    }
+}
+
+/// Adds the text and the properties of `from` to the end of `to`, points all links there, and moves `from` to the folder .trash, in this order, so
 /// that the words are in the vault at every moment.
 priv fn State.merge_notes(mut s: State, from: str, to: str) -> bool needs { save.Notes, vault.Files } {
     if !(sheet_of(from) is .Note) || !(sheet_of(to) is .Note) {
@@ -229,14 +243,25 @@ priv fn State.merge_notes(mut s: State, from: str, to: str) -> bool needs { save
         s.notice = "One of the notes cannot be read, so they were not merged."
         return false
     }
-    // Its own links are written for the folder it was in.
-    let led = index.apply(src, m.edits(src, from, to))
+    // Its own links are written for the folder it was in, and its footnotes may have the names of others.
+    let own = m.edits(src, from, to)
+    for p in note.free_feet(src, there) { own.push(index.Edit { from: p.from, to: p.to, text: p.text.clone() }) }
+    own.sort_by { a, b => std.Ord.cmp(a.from, b.from) }
+    let led = index.apply(src, own)
     let body = led[note.front_end(led)..].clone()
-    let first: u64 = 0
+    // The sign that some programs put at the very start of a file has no place further down.
+    let first: u64 = if body.starts_with("\u{feff}") { 3 } else { 0 }
     while first < body.len() && (body.byte(first) == '\n' || body.byte(first) == '\r') { first += 1 }
     body = body[first..].clone()
     while body.ends_with("\n") || body.ends_with("\r") { body = body[0..body.len() - 1].clone() }
     let edits = m.edits(there, to, to)
+    let top = note.join_props(led, index.apply(there, edits))
+    if top is .Some(j) && j.more {
+        let end = std.num.max(note.front_end(there), if there.starts_with("\u{feff}") { 3u64 } else { 0u64 })
+        let below = [e.clone() for e in edits if e.from >= end]
+        edits = [index.Edit { from: 0, to: end, text: j.front.clone() }]
+        edits.append_move(move below)
+    }
     if !body.is_empty() { edits.push(at_end(there, if there[note.front_end(there)..].trim_view().is_empty() || there.ends_with("\n\n") || there.ends_with("\r\n\r\n") { body } else { "\n$body" })) }
     let done: Vec<Followed> = []
     if !edits.is_empty() {
@@ -287,6 +312,7 @@ priv fn State.merge_notes(mut s: State, from: str, to: str) -> bool needs { save
             if n + 1 == TRIES { missed.push(path.clone()) }
         }
     }
+    let lost = ["[^$f]" for f in note.lost_feet(src, there)]
     let outcome = save.Notes.trash(from)
     let gone = outcome.is_done()
     let touched = [f.path.clone() for f in done]
@@ -298,6 +324,9 @@ priv fn State.merge_notes(mut s: State, from: str, to: str) -> bool needs { save
     s.open(to, "", false)
     let told = "${file_title(from)} is now at the end of ${file_title(to)}${if links > 0 { ", and ${count_of(links, "link")} changed" } else { "" }}."
     told.push(unsure(outcome))
+    if top is .Some(j) { if !j.stays.is_empty() { told = "$told These properties were left in the old note: ${std.text.join(j.stays, ", ")}." } }
+    else { told = "$told Its properties were left in the old note, because they cannot be read for sure." }
+    if !lost.is_empty() { told = "$told It had no text for ${std.text.join(lost, ", ")}, which now shows the one of ${file_title(to)}." }
     if !gone { told = "$told The old note could not be moved to the folder .trash." }
     if !missed.is_empty() { told = "$told These notes could not be changed: ${some_names(missed)}." }
     s.notice = keys("$told Ctrl+Z takes it back.")

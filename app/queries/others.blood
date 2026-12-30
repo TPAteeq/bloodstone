@@ -1,0 +1,173 @@
+/// Answers for a page that others will see. In them no note says what its private remarks say, nor what follows one without a clear end.
+namespace bloodsidian
+
+/// What the queries read of a note.
+@derive(Eq)
+priv struct Reading { at: u64, leaf: dataview.Leaf, fact: base.Fact }
+
+/// The answers of a page, those that the same vault gives with other letters in its remarks, whether some note was cut short, and
+/// whether a query was given up because it took too long.
+struct Answers { own: std.Map<str, dataview.Answer> = std.Map.new(), other: std.Map<str, dataview.Answer> = std.Map.new(), cut: bool = false, late: bool = false }
+
+/// How long the answers for one page may take, because the app waits for them. The second time takes about as long as the first.
+const OTHERS_NS: u64 = 10_000_000_000
+
+/// Works out all of `asks` at once. The queries in the app know the vault as before when this is done, and its search is not used.
+/// With `raw` the remarks stay in what the queries read: so a test can see that a page made twice needs no other help.
+fn State.answers_for_others(mut s: State, asks: Vec<Asked>, most: u64 = OTHERS_NS, raw: bool = false) -> Answers needs { vault.Files, std.sys.Clock } {
+    let out = Answers {}
+    if asks.is_empty() { return out }
+    let facts = asks.any({ a => a.kind != "query" })
+    if facts {
+        if !s.queries.on {
+            s.queries.on = true
+            s.bases.heard("")
+        }
+        while s.read_facts() {}
+        s.take_drafts()
+        s.bases.world.now = std.num.max(s.bases.clock, s.bases.world.now)
+        s.tie_queries()
+    }
+    s.queries.job = .None
+    let end = std.sys.Clock.now() + most
+    let books = s.books_for_others(asks, end, raw)
+    let readings = if facts { s.readings(end, raw) } else { Readings {} }
+    // Without all notes no answer would be right.
+    if books.late || readings.late { end = 0 }
+    let known = s.swap_readings(readings.own)
+    let late: std.Map<str, bool> = std.Map.new()
+    out.own = s.work_out_all(asks, books.own, .Some(end), mut late)
+    if books.veiled || !readings.own.is_empty() {
+        let _ = s.swap_readings(readings.other)
+        out.other = s.work_out_all(asks, books.other, .None, mut late)
+    } else { for a in asks { if out.own.get_cloned(a.key()) is .Some(v) { out.other.insert(a.key(), v) } } }
+    let _ = s.swap_readings(known)
+    s.queries.tied = 0
+    out.late = late.len() > 0
+    if books.unsure || readings.unsure {
+        for a in asks { if !late.contains(a.key()) && s.lib.answers.get_cloned(a.key()) is .Some(was) && out.own.get_cloned(a.key()) is .Some(now) && was.blocks != now.blocks { out.cut = true } }
+    }
+    out
+}
+
+/// What a note says now, with what was typed.
+priv fn State.said_by(s: State, path: str) -> str needs { vault.Files } {
+    if s.draft_at(path) is .Some(i) {
+        // One that was only read may be older than the file.
+        let d: view Draft = s.drafts[i]
+        if d.card is .None && (d.is_dirty() || !(d.sending is .None) || path == s.path() || path == s.other_path()) { return d.doc.to_str() }
+    }
+    match vault.read_note(s.lib.root, path) { .Ok(t) => t, .Err(_) => "" }
+}
+
+/// What the notes with remarks say to others, the same with other letters in the remarks, and whether one has no clear end.
+priv struct Readings { own: Vec<Reading> = [], other: Vec<Reading> = [], unsure: bool = false, late: bool = false }
+
+priv fn State.readings(s: State, end: u64, raw: bool) -> Readings needs { vault.Files, std.sys.Clock } {
+    let out = Readings {}
+    for at in 0..std.num.min(s.lib.notes, s.bases.world.files.len()) {
+        let was = s.bases.world.files[at].clone()
+        if s.queries.veiled.get_cloned(was.path) != .Some(true) { continue }
+        if std.sys.Clock.now() >= end {
+            out.late = true
+            break
+        }
+        let text = s.said_by(was.path)
+        let n = note.read(text, true)
+        if n.cut is .Some(_) { out.unsure = true }
+        for (src, mine) in [(text.clone(), true), (n.disguised(text), false)] {
+            let said = if raw { src } else { note.without_remarks(src, true) }
+            let fact = base.Fact { size: was.size, made: was.made, changed: was.changed, ..base.read_note(was.path, said.replace("\u{2}", " "), at) }
+            let one = Reading { at, leaf: dataview.read_leaf(said, at, s.bases.zone), fact: move fact }
+            if mine { out.own.push(move one) } else { out.other.push(move one) }
+        }
+    }
+    out
+}
+
+/// Lets the queries know these readings, and returns what they knew before.
+priv fn State.swap_readings(mut s: State, all: Vec<Reading>) -> Vec<Reading> {
+    let was: Vec<Reading> = []
+    if all.is_empty() { return was }
+    for r in all {
+        let k = s.queries.slots.get_cloned(r.fact.path) ?? continue
+        was.push(Reading { at: r.at, leaf: s.queries.known.leaves[k].clone(), fact: s.bases.world.files[r.at].clone() })
+        s.queries.known.leaves[k] = r.leaf.clone()
+        s.bases.world.files[r.at] = r.fact.clone()
+    }
+    s.queries.known.tie(s.bases.world)
+    was
+}
+
+/// The notes that the searches of a page find, as others may read them, and the same with other letters in the remarks.
+priv struct TwoBooks { own: index.Books = index.Books {}, other: index.Books = index.Books {}, veiled: bool = false, unsure: bool = false, late: bool = false }
+
+/// Every note is read once, and only those that a search finds are kept.
+priv fn State.books_for_others(s: State, asks: Vec<Asked>, end: u64, raw: bool) -> TwoBooks needs { vault.Files, std.sys.Clock } {
+    let out = TwoBooks {}
+    let queries = [index.read_query(a.src) for a in asks if a.kind == "query"]
+    if queries.is_empty() { return out }
+    for path in s.notes() {
+        if std.sys.Clock.now() >= end {
+            out.late = true
+            break
+        }
+        let text = s.said_by(path)
+        if is_drawn_note(path) { text = sketch.wordy(text) }
+        let twin = text.clone()
+        if note.may_veil(text) {
+            out.veiled = true
+            let n = note.read(text, true)
+            if n.cut is .Some(_) { out.unsure = true }
+            twin = n.disguised(text)
+            if !raw {
+                text = note.without_veil(note.without_remarks(text, true))
+                twin = note.without_veil(note.without_remarks(twin, true))
+            }
+        }
+        keep_found(mut out.own, path, text, queries)
+        keep_found(mut out.other, path, twin, queries)
+    }
+    out
+}
+
+priv fn keep_found(mut all: index.Books, path: str, text: str, queries: Vec<index.Query>) {
+    let one = index.Books {}
+    one.take(path, text)
+    if queries.any({ q => !one.search(q).is_empty() }) { for d in move one.docs { all.docs.push(move d) } }
+}
+
+/// The answers to all of `asks`. What is not ready at `end` is given up and put in `late`, and what is there already is not begun.
+priv fn State.work_out_all(mut s: State, asks: Vec<Asked>, books: index.Books, end: Option<u64>, mut late: std.Map<str, bool>) -> std.Map<str, dataview.Answer> needs { vault.Files, std.sys.Clock } {
+    let out: std.Map<str, dataview.Answer> = std.Map.new()
+    for a in asks {
+        let answer: Option<dataview.Answer> = .None
+        let begun = false
+        while answer is .None {
+            if late.contains(a.key()) || (end is .Some(e) && std.sys.Clock.now() >= e) {
+                late.insert(a.key(), true)
+                answer = .Some(too_late(a))
+                break
+            }
+            if !begun {
+                begun = true
+                answer = if a.kind == "query" { .Some(searched(a, books)) } else { s.begin_query(a, s.bases.rev) }
+                continue
+            }
+            let job: Option<QueryJob> = .None
+            std.mem.swap(mut job, mut s.queries.job)
+            let .Some(j) = move job else { break }
+            answer = s.work_on(mut j)
+            if answer is .None { s.queries.job = .Some(move j) }
+        }
+        s.queries.job = .None
+        if answer is .Some(found) { out.insert(a.key(), checked(found, a.path, s.lib)) }
+    }
+    out
+}
+
+/// What the page says in the place of an answer that was given up.
+priv fn too_late(a: Asked) -> dataview.Answer {
+    if a.kind == "=" { return dataview.Answer { blocks: [dataview.say("not answered here, because it took too long")] } }
+    dataview.refused("This query took too long, so it is not answered in this page.", note.Block { kind: .Code, start: 0, end: 0, text: note.Text { plain: a.src.clone() }, info: a.kind.clone() })
+}

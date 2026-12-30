@@ -32,7 +32,9 @@ pub fn read_swap(text: str, with: str, case: bool, whole: bool) -> Swap {
         let from = i
         while i < low.len() && (if quoted { low.byte(i) != '"' } else { low.byte(i) != ' ' }) { i += 1 }
         let part = in_small(text[from..i].clone())
-        i = std.num.min(i + if quoted { 2 } else { 1 }, low.len())
+        // Behind the quote a blank goes too, and nothing else.
+        if quoted && i < low.len() { i += 1 }
+        if i < low.len() && low.byte(i) == ' ' { i += 1 }
         if part.trim_view().is_empty() { continue }
         if skip == 5 { w.paths.push(part) } else { w.tags.push(part.strip_prefix("#") ?? part) }
     }

@@ -2,11 +2,16 @@
 namespace bloodsidian
 
 /// The page made of a note, and what the app says about it.
-priv fn exported(text: str, other: str) -> (str, str) needs { std.sys.Fs, std.sys.Clock, vault.Files, Ruler, Board, export.Outbox } fails { std.sys.IoError, std.Malformed } {
+priv fn exported(text: str, other: str, write: bool = false) -> (str, str) needs { std.sys.Fs, std.sys.Clock, vault.Files, Ruler, Board, export.Outbox } fails { std.sys.IoError, std.Malformed } {
     let s = desk(text)
     put("/e/other.md", other)
     std.sys.Fs.make_dir_all("/out")?
     turn(mut s)
+    if write {
+        act(mut s, .Begin)
+        act(mut s, .Go { way: .Bottom, extend: false, word: false })
+        act(mut s, .Type { text: "." })
+    }
     s.more.exports = true
     assert s.run_export() && s.notice.starts_with("Saved")
     let page = std.sys.Fs.read_text("/out/n.html")?
@@ -21,18 +26,76 @@ test "no private remark reaches an exported page" {
         "Seen `x` %%SECRET `x` SECRET%%", "Seen ` %%SECRET%%\n- `", "Seen **%%SECRET%%**", "Seen 100%% and %%SECRET%%", "Seen %%SECRET\nSECRET%%", "Seen <div>%%SECRET%%</div>", "<div>\n%%SECRET%%\n<!-- SECRET -->\n</div>\n\nSeen"
         "```\nSeen\n```\n%%\n```\nSECRET\n```\n%%", "$$x %%SECRET%%$$ Seen", "$$$$\nx %%SECRET%%\n$$$$\n\nSeen", "Seen %%SECRET%% ^name", "[a]: https://a.org \"%%SECRET%%\"\n\nSeen [a]", "- [ ] Seen %%SECRET%%", "---\na: SECRET\n---\nSeen"
         "Seen\n\n![[other]]", "Seen\n\n![[other#Part]]", "Seen \\\\%%SECRET%%", "Seen\n    %%\nSECRET\n    %%", "Seen\r\n\r\n%%\r\nSECRET\r\n%%\r\n"
+        "Seen\n\n%%\n- [ ] SECRET [private:: SECRET] #SECRET\n\n%%\n\n```dataview\nTASK\n```\n\n```dataview\nTABLE file.tags, file.outlinks, file.tasks, private\n```", "Seen\n\n```query\nSeen\n```", "Seen\n\n```tasks\nnot done\n```\n\n`= [[other]].file.tasks`"
+        "[Seen](https://a.org/`%%SECRET%%`)", "Seen[^`%%SECRET%%`]\n\n[^`%%SECRET%%`]: Visible", "Seen\n\n%%\n<!-- %%\nSECRET\n-->\n%%", "Seen\n\nhttps://a.org/`%%SECRET%%`", "Seen\n\n```%%SECRET%%\nx\n```", "> [!%%SECRET%%] Seen", "Seen\n\n![a|%%SECRET%%](a.png)", "Seen\n\n$$x`%%SECRET%%`$$"
     ]
     let bad: Vec<str> = []
     for text in all {
         provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
             provide { export.Outbox.Disk("/out") } {
-                let (page, _) = exported(text, "Seen %%SECRET%%\n\n%%\nSECRET\n%%\n\n# Part\n\nSeen <!-- SECRET -->\n\n%% SECRET")?
+                let (page, _) = exported(text, "Seen %%SECRET%%\n\n%%\nSECRET\n- [ ] SECRET #SECRET [[SECRET]]\n%%\n\n# Part\n\n- [ ] Seen <!-- SECRET -->\n\n%% SECRET\n\n- [ ] SECRET")?
                 let empty = text.starts_with("%%\nSECRET\n\n-") || text.contains("![")
                 if page.contains("SECRET") || page.contains("\u{2}") || !(empty || page.contains("Seen")) { bad.push("$text => $page") }
             }
         }
     }
-    assert bad == []
+    for x in bad { dbg(x.clone()) }
+    assert bad.is_empty()
+}
+
+test "no private remark reaches a page through a query while the note is being written in" {
+    let queries = "```query\nneedle\n```\n\n```dataview\nTASK\n```\n\n```tasks\nshort\n```\n\nSeen"
+    for typed in [false, true] {
+        provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+            provide { export.Outbox.Disk("/out") } {
+                let s = desk("%%\nneedle SECRET\n- [ ] needle SECRET\n%%\n\n$queries")
+                put("/e/other.md", "<!-- needle SECRET -->\n\nneedle Seen too")
+                std.sys.Fs.make_dir_all("/out")?
+                turn(mut s)
+                act(mut s, .Begin)
+                if typed {
+                    act(mut s, .Go { way: .Bottom, extend: false, word: false })
+                    act(mut s, .Type { text: " needle" })
+                }
+                s.more.exports = true
+                assert s.run_export()
+                let page = std.sys.Fs.read_text("/out/n.html")?
+                assert !page.contains("SECRET") && page.contains("Seen too")
+            }
+        }
+    }
+}
+
+test "a page made twice keeps a remark out also when the queries read all remarks" {
+    for typed in [false, true] {
+        for query in ["```query\nneedle\n```", "```dataview\nTASK\n```", "```tasks\nshort\n```", "```dataview\nLIST word\n```", "`= this.word`"] {
+            provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+                let s = desk("Seen\n\n%%\nneedle SECRET\n- [ ] needle SECRET\nword:: SECRET\n%%\n\n$query")
+                put("/e/other.md", "%%\nneedle SECRET\n- [ ] SECRET\nword:: SECRET\n%%")
+                turn(mut s)
+                act(mut s, .Begin)
+                if typed {
+                    act(mut s, .Go { way: .Bottom, extend: false, word: false })
+                    act(mut s, .Type { text: " needle" })
+                }
+                let (page, bare) = (s.page_for_others(), s.page_for_others(OTHERS_NS, true))
+                assert !page.leaked && !page.html.contains("SECRET")
+                // Only a search reads all that a note says. The others leave remarks out by themselves.
+                assert bare.leaked == query.starts_with("```query") && !bare.html.contains("SECRET") && bare.html.contains("Seen")
+            }
+        }
+    }
+}
+
+test "a query that takes too long is given up, and the page says so" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = desk("Seen `= this.file.name`\n\n```query\nSeen\n```\n\n```dataview\nLIST\n```")
+        put("/e/other.md", "%%a%%")
+        turn(mut s)
+        let page = s.page_for_others(0)
+        assert page.late && !page.leaked && page.html.count("took too long") == 3 && page.html.contains("Seen")
+        assert !s.page_for_others().late
+    }
 }
 
 test "an exported page says when it left out more than was sure" {
@@ -74,4 +137,60 @@ test "a sign that was just typed hides nothing of what follows" {
         act(mut s, .Type { text: "%%" })
         assert s.pane.reader.rows.len() == 2 && s.pane.reader.page.note.blocks[0].text.plain == "%%one"
     }
+}
+
+/// `X` is private in each of them. A sign without its other half is only put last, because in front of `%%X%%` it would let `X` out.
+const PIECES: [str; 32] = ["%%X%%", " %%X%% ", "\n%%\nX\n%%\n", "\n%%\n- [ ] X #X\n\n%%\n", "<!--X-->", "\n<!--\nX\n-->\n", "%%X%%", "`", "``", "\n```\n", "\n~~~\n", "word", " ", "\n", "\n\n", "\n- [ ] ", "\n> ", "\n1. ", "\n    ", "\n| a | b |\n|---|---|\n", "|", "\\\\", "[a](https://b.org/", ")", "[[", "]]", "$$", "<div>\n", "[^", "]: ", "https://c.org/", "\n\n![[other]]\n\n"]
+const LASTS: [str; 4] = ["", "", "\n%% X", " <!-- X"]
+
+/// The page without its code, in which the signs of a remark say only what they are.
+priv fn beyond_code(page: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    loop {
+        let from = try { page.find_from("<code>", at)? } catch { std.NotFound { .. } => break }
+        let to = try { page.find_from("</code>", from)? } catch { std.NotFound { .. } => break }
+        out.push(page[at..from])
+        at = to
+    }
+    out.push(page[at..page.len()])
+    out
+}
+
+test "whatever the note, its page is the same with other private words" (seed: u64) {
+    let x = seed * 7919 + 17
+    let bad: Vec<str> = []
+    for _ in 0..25 {
+        let texts: Vec<str> = []
+        for _ in 0..2 {
+            let t = "Seen\n\n"
+            x = (x * 1103515245 + 12345) % 2147483648
+            for _ in 0..(x / 65536) % 14 {
+                x = (x * 1103515245 + 12345) % 2147483648
+                t.push(PIECES[(x / 65536) % 32])
+                t.push(["", "", "", "\u{e9}", "\u{8a9e}", "\u{1f600}"][(x / 256) % 6])
+            }
+            texts.push("$t${LASTS[x % 4]}")
+        }
+        texts[0] = "```dataview\nTASK\n```\n\n```query\nword\n```\n\n${texts[0]}"
+        let pages: Vec<str> = []
+        for word in ["SECRET", "HIDDEN"] {
+            provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+                provide { export.Outbox.Disk("/out") } { pages.push(beyond_code(exported(texts[0].replace("X", word), texts[1].replace("X", word), seed % 2 == 1)?.0)) }
+            }
+        }
+        if pages[0] != pages[1] || pages[0].contains("SECRET") { bad.push("${texts[0]} AND ${texts[1]} => ${pages[0]}") }
+    }
+    for x in bad { dbg(x.clone()) }
+    assert bad.is_empty()
+}
+
+test "a block that repeats a private remark is left out of the page" {
+    let (a, b) = (note.read("a\n\n> [!tip] b\n\nc SECRET\n\nd"), note.read("a\n\n> [!tip] b\n\nc HIDDEN\n\nd"))
+    let (art, other) = (export.Art { blocks: ["", "", "", "SECRET"] }, export.Art { blocks: ["", "", "", "HIDDEN"] })
+    leave_out(mut a, mut art, mut b, mut other)
+    assert a.blocks == b.blocks && art.blocks == other.blocks && a.blocks.len() == 4 && a.blocks[0].text.plain == "a" && a.blocks[2].is_veiled() && a.blocks[3].is_veiled()
+    let (long, short) = (note.read("a\n\n> [!SECRET] b\n\nc"), note.read("a\n\nb"))
+    leave_out(mut long, mut art, mut short, mut other)
+    assert long.blocks.len() == 1 && short.blocks.len() == 1
 }

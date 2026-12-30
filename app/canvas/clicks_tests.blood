@@ -223,3 +223,19 @@ test "ticks, cells and columns go along when their folder or file moves in the s
         }
     }
 }
+
+test "a click in a card opens a task with any other letter, and ends an open one" {
+    for (box, then) in [("[ ]", "[x]"), ("[x]", "[ ]"), ("[-]", "[ ]"), ("[/]", "[ ]"), ("[✓]", "[ ]")] {
+        for again in [false, true] {
+            provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, save.Notes.Disk("/e", "/b") } {
+                let src = DESK.replace("- [ ] dig", if again { "- $box dig 🔁 every day" } else { "- $box dig" })
+                let s = desk_with(src)
+                let text = match s.pane.canvas.board.nodes[0].what { .Text { text } => text.clone(), _ => "" }
+                let task = note.task_at(text, text.find("- $box dig") ?? 0) ?? note.task_at("- [ ] none", 0) ?? continue
+                s.shelf.own.push(OwnTick { path: "b.canvas", id: "a", raw: task.raw.clone(), start: task.start })
+                turn(mut s)
+                assert board_text(s).contains("- $then dig") && s.notice.is_empty()
+            }
+        }
+    }
+}

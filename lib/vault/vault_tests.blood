@@ -90,3 +90,11 @@ test "nothing outside the vault is read, whatever a file names" {
         for p in ["a.md", "in/b.md", "in.md"] { assert read_note("/v", p) is .Ok(_) }
     }
 }
+
+test "names are in the order people expect: numbers by size, and accents only when nothing else differs" {
+    provide { std.sys.MemFs, Files.Disk } {
+        for p in ["Zebra", "Note 10", "Note 2", "Șantier", "Sand", "Écran", "ecran", "écran 2", "Note 02", "Школа", "10. Archive/x", "2. Drafts/x"] { put("/v/$p.md")? }
+        let names = [e.name.clone() for e in list_all("/v").entries if e.depth == 0]
+        assert names == ["2. Drafts", "10. Archive", "ecran", "Écran", "écran 2", "Note 02", "Note 2", "Note 10", "Sand", "Șantier", "Zebra", "Школа"]
+    }
+}

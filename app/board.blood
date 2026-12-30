@@ -386,7 +386,7 @@ priv fn says(b: note.Board, src: str, lane: u64, card: u64, was: str) -> bool { 
 priv fn State.job_edits(s: State, b: note.Board, src: str, job: BoardJob) -> Option<Vec<note.Patch>> {
     match job {
         .Shift { lane, card, was, to, at } => if says(b, src, lane, card, was) { .Some(b.shift(src, lane, card, to, at, s.days.today)) } else { .None }
-        .Turn { lane, card, was } => if says(b, src, lane, card, was) && note.task_at(src, b.lanes[lane].cards[card].start) is .Some(t) { .Some(note.Task { done: b.lanes[lane].cards[card].done, ..t.clone() }.turn(s.days.today, note.break_of(src))) } else { .None }
+        .Turn { lane, card, was } => if says(b, src, lane, card, was) && note.task_at(src, b.lanes[lane].cards[card].start) is .Some(t) { .Some(note.Task { done: t.letter != " ", ..t.clone() }.turn(s.days.today, note.break_of(src))) } else { .None }
         .Word { lane, card, was, text } => if says(b, src, lane, card, was) { .Some(b.lanes[lane].cards[card].rewrite(src, text)) } else { .None }
         .Add { lane, text } => if lane < b.lanes.len() { .Some(b.add(src, lane, text)) } else { .None }
         _ => lane_edits(b, src, job)
@@ -422,7 +422,7 @@ priv fn State.unclear_card(s: State, b: note.Board, src: str, job: BoardJob) -> 
         let (into, done) = (b.lanes[goal].complete, b.lanes[lane].cards[card].done)
         if done == into || (into == b.lanes[lane].complete && !(into && t.next_line(s.days.today) is .Some(_))) { return .None }
     }
-    match s.meant(t) { .Ok(_) => .None, .Err(why) => .Some(why) }
+    match (if to is .Some(goal) { s.becomes(t, !b.lanes[goal].complete) } else { s.meant(t) }) { .Ok(_) => .None, .Err(why) => .Some(why) }
 }
 
 /// Does one thing to the board in draft `i`. Words that no longer have their card become a new one, so that none are lost.
@@ -456,7 +456,7 @@ fn State.do_board_job(mut s: State, i: u64, job: BoardJob) -> bool needs { vault
     }
     s.drafts[i].change([index.Edit { from: p.from, to: p.to, text: p.text.clone() } for p in edits])
     s.changed_draft(i)
-    if job.ticks(b) is .Some((lane, card)) && note.task_at(src, b.lanes[lane].cards[card].start) is .Some(t) { s.tell_odd_rule(note.Task { done: b.lanes[lane].cards[card].done, ..t.clone() }) }
+    if job.ticks(b) is .Some((lane, card)) && note.task_at(src, b.lanes[lane].cards[card].start) is .Some(t) { s.tell_odd_rule(note.Task { done: t.letter != " ", ..t.clone() }) }
     true
 }
 

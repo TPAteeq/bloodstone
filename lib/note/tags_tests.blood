@@ -71,10 +71,34 @@ test "merging leaves each tag once in the properties" {
     assert tagged("---\ntags:\n  - work\n  - job\nz: 1\n---\n", "work", "job") == "---\ntags:\n  - job\nz: 1\n---\n"
 }
 
-test "properties written in an unusual way are left alone, and it is said" {
-    let src = "---\ntags:\n  - work # why\n---\n"
-    let (all, clean) = rename_tag(src, "work", "job")
-    assert all.is_empty() && !clean
+priv fn job_for(front: str) -> str { tagged("---\n$front\n---\n", "work", "job") }
+
+test "a tag is renamed in lists of any kind, or it is said that it was not" {
+    assert job_for("tags:\n  - work # why work\n  -\n  - x") == "---\ntags:\n  - job # why work\n  -\n  - x\n---\n"
+    assert job_for("Tags: [work,\n  'Work/a', # work\n  \"#work\",\n] # work") == "---\nTags: [job,\n  'job/a', # work\n  \"#job\",\n] # work\n---\n"
+    assert job_for("\"tags\": [work, worker]") == "---\n\"tags\": [job, worker]\n---\n" && job_for("TAGS: work, x") == "---\nTAGS: job, x\n---\n"
+    // Written with signs behind a backslash.
+    let src = "---\ntags: [\"caf\\u00e9/x\", caf]\n---\n"
+    assert done(src, rename_tag(src, "café", "bar").0) == "---\ntags: [\"bar/x\", caf]\n---\n"
+    assert done(src, rename_tag(src, "caf", "bar").0) == "---\ntags: [\"caf\\u00e9/x\", bar]\n---\n"
+    let text = "---\ntags: \"x, caf\\u00e9\"\n---\n"
+    assert done(text, rename_tag(text, "café", "bar").0) == "---\ntags: \"x, bar\"\n---\n"
+    // What would be a number needs quotes.
+    assert tagged("---\ntags: [work, x]\n---\n", "work", "1e5") == "---\ntags: [\"1e5\", x]\n---\n"
+    for front in ["tags: [work, {a: b}]", "tags: [\"w\\u006frk\", [x]]", "tags: |\n  work", "? tags\n: [work]"] {
+        let odd = "---\n$front\n---\n"
+        let (all, clean) = rename_tag(odd, "work", "job")
+        assert all.is_empty() && !clean
+    }
+    assert rename_tag("---\ntags: [x, {a: b}]\nother: |\n  work\n---\n", "work", "job").1
+}
+
+test "a property with quotes around its name is renamed inside them" {
+    let src = "---\n\"due date\": 1\n'b' : 2\n---\n"
+    assert keys_of(src) == ["due date", "b"]
+    assert rename_key(src, "due date", "end") is .Ok(.Some(p)) && done(src, [p]) == "---\n\"end\": 1\n'b' : 2\n---\n"
+    assert rename_key(src, "b", "c") is .Ok(.Some(p)) && done(src, [p]) == "---\n\"due date\": 1\n'c' : 2\n---\n"
+    assert rename_key(src, "b", "Due date") is .Err(_)
 }
 
 test "a property gets another name, and nothing else changes" {
@@ -88,4 +112,90 @@ test "a property gets another name, and nothing else changes" {
     assert keys_of(src) == ["status", "list"]
     assert key_from("a: b") is .Err(_) && key_from(" due date ") == .Ok("due date")
     assert tag_from("#a/b") == .Ok("a/b") && tag_from("a b") is .Err(_) && tag_from("12") is .Err(_) && tag_from("a/") is .Err(_)
+}
+
+test "a private remark has no tags, and a fence in it hides none" {
+    assert tags_of("%%\n#no\n\n```\n%%\n\n#yes %%#no%% <!-- #no --> #two\n\n<!--\n~~~\n#no\n-->\n#three", 0) == ["yes", "two", "three"]
+    // Without an end it hides nothing.
+    assert tags_of("a %% #yes\n\n%%\n#two", 0) == ["yes", "two"]
+    assert tags_of("[a](b.md \"( #no\") #yes [a](b.md \"x) #no\")", 0) == ["yes"]
+}
+
+test "whatever the properties say, a renamed tag reads back as the new one, and nothing traps" {
+    let pieces = ["tags:", "Tags: ", "\"tags\" : ", "aliases:", "a: ", "[", "]", ",", ", ", "\n", "\n  - ", "\n- ", "\n  ", "#", " # ß", "\"", "'", "\\", "\\n", "\\u00e9", "\\ud83d", "work", "work/é", "é", "日本", "😀", "-", "-5", ": ", " ", "{", "~", "\r\n", "\t", "|"]
+    let seed: u64 = 7
+    let (whole, moved) = (0u64, 0u64)
+    let lists = ["work", " work", "\"work\"", "'work/é'", "\"w\\u006frk\"", "\"#work\"", ", ", ",", "\n  - ", "\n  - ", "\n  - ", " # é work", "\n  ", "\n", "[", "]", "é", "-5", " ", "\r\n"]
+    for round in 0..12000 {
+        // Half of them are nearly lists of tags.
+        let some: [str] = if round % 2 == 0 { pieces } else { lists }
+        let front: str = if round % 2 == 0 { "" } else if round % 4 == 1 { "tags:" } else { "Tags: [" }
+        for _ in 0..3 + round % 9 {
+            seed = (seed * 1103515245 + 12345) % 2147483648
+            front.push(some[seed / 65536 % some.len()])
+        }
+        let src = "---\n$front\n---\n"
+        let end = front_end(src)
+        let _ = aliases_of(src, end)
+        for p in read_props(src, end) {
+            assert src.is_char_boundary(p.start) && src.is_char_boundary(p.end) && p.start <= p.end
+            if p.value.may_change() { assert p.write(src, p.value.shown()) == .Ok(src[p.start..p.end].clone()) }
+            let _ = p.write(src, "é, -5\\")
+        }
+        let was = tags_of(src, end)
+        let (all, clean) = rename_tag(src, "work", "job")
+        let now = done(src, all)
+        if !clean { continue }
+        whole += 1
+        let after = tags_of(now, front_end(now))
+        assert !after.any({ t => part_of_tag(t, "work") })
+        for t in was {
+            let want = renamed(t, "work", "job") ?? t.clone()
+            if want != t { moved += 1 }
+            assert after.contains(want)
+        }
+    }
+    assert whole > 500 && moved > 50
+}
+
+/// Every way to write a list or a word with the tag `work` in it.
+const HOLDERS: [str; 14] = [
+    " [work]", " [x, work, y]", "\n  - work", "\n- x\n- work\n- y", " [x, # why\n  work,\n]", "\n  - work # keep\n  -", " work", " work, x", " x work", " \"work\"", " ['work', x]", "\n  - \"w\\u006frk\"", " \"w\\u006frk\"", " [work, job, work]"
+]
+
+/// Whether the values of the tags are text for YAML.
+priv fn are_text(src: str) -> bool {
+    for p in read_props(src, front_end(src)) {
+        let raws: Vec<str> = if p.places(src) is .Some(all) { [src[i.from..i.to].clone() for i in all] } else { [src[p.start..p.end].clone()] }
+        for raw in raws { if !is_quoted(raw) && (!is_bare(raw) || is_loaded(raw)) { return false } }
+        if p.value is .YesNo { .. } | .Date { .. } { return false }
+    }
+    true
+}
+
+test "whatever a tag is called, it is written as text" {
+    let names: Vec<str> = ["1é", "-", "--", "-x", "-5-", "null", "NULL", "true", "False", "yes", "on", "1e3", "0x1F", "1_000_", "2026-12-30", "-/x", "é\u{85}", "job", "1/2"]
+    let parts = ["-", "_", "/", "1", "0", "e", "x", "é", "日", "😀", "null", "true", "no", "-1"]
+    let seed: u64 = 11
+    for _ in 0..1500 {
+        let name = ""
+        for _ in 0..1 + seed / 65536 % 4 {
+            seed = (seed * 1103515245 + 12345) % 2147483648
+            name.push(parts[seed / 65536 % parts.len()])
+        }
+        if name != "x" && tag_from(name) is .Ok(_) { names.push(name) }
+    }
+    assert names.len() > 700
+    for name in names { for l in HOLDERS {
+        let src = "---\ntags:$l\nz: x\n---\n"
+        let (all, clean) = rename_tag(src, "work", name)
+        let now = done(src, all)
+        let want: Vec<str> = []
+        for t in tags_of(src, front_end(src)) { want.push(if t == "work" { name.clone() } else { t.clone() }) }
+        if l.contains("job") {
+            want = [name.clone()]
+            if name != "job" { want.push("job") }
+        }
+        if !clean || tags_of(now, front_end(now)) != want || !are_text(now) || keys_of(now) != ["tags", "z"] { assert "$name:$now" == "" }
+    } }
 }

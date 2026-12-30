@@ -22,23 +22,94 @@ priv fn kind_of_picture(path: str) -> str {
 }
 
 /// The open note as a web page that needs no other file.
-fn State.web_page(s: State) -> str needs { vault.Files } { s.page_for_others().0 }
+fn State.web_page(mut s: State) -> str needs { vault.Files, std.sys.Clock } { s.page_for_others().html }
 
-/// The page, and whether something was left out of it because a private remark has no clear end.
-priv fn State.page_for_others(s: State) -> (str, bool) needs { vault.Files } {
-    let path = s.pane.reader.page.path
+/// A page, whether something was left out because a private remark has no clear end, whether because a remark was still in it, and
+/// whether a query took too long.
+struct ForOthers { html: str, cut: bool, leaked: bool, late: bool }
+
+/// Makes the page twice, the second time with other letters in all private remarks. Where the two differ, a remark came through by some
+/// way that nobody thought of, and that part is left out.
+fn State.page_for_others(mut s: State, most: u64 = OTHERS_NS, raw: bool = false) -> ForOthers needs { vault.Files, std.sys.Clock } {
+    let path = s.pane.reader.page.path.clone()
     let src = s.source_of(path) ?? (match vault.read_note(s.lib.root, path) { .Ok(t) => t, .Err(_) => "" })
-    let shown = read_page(src, path, s.lib, true)
+    let own = note.read(src, true)
+    let inside: std.Map<str, note.Note> = std.Map.new()
+    let page = make_page(own, path, s.lib, .None, mut inside, .None, true)
+    let answers = s.answers_for_others(page.asks, most, raw)
+    if !page.asks.is_empty() { page = s.page_with(own, path, mut answers.own, mut inside) }
+    let other_src = own.disguised(src)
+    let same = other_src == src && page.asks.is_empty()
+    let others: std.Map<str, note.Note> = std.Map.new()
+    for (p, n) in inside.entries() {
+        let text = match vault.read_note(s.lib.root, p) { .Ok(t) => t, .Err(_) => "" }
+        let changed = n.disguised(text)
+        if changed != text { same = false }
+        others.insert(p.clone(), note.read(changed, true))
+    }
+    let art = s.art_for(page.note)
+    let html = export.page(page.note, file_title(path), art, s.page_look())
+    let out = ForOthers { html, cut: page.note.cut is .Some(_) || answers.cut, leaked: false, late: answers.late }
+    if same { return out }
+    let twin = s.page_with(note.read(other_src, true), path, mut answers.other, mut others)
+    let twin_art = s.art_for(twin.note)
+    if export.page(twin.note, file_title(path), twin_art, s.page_look()) == out.html { return out }
+    out.leaked = true
+    leave_out(mut page.note, mut art, mut twin.note, mut twin_art)
+    out.html = export.page(page.note, file_title(path), art, s.page_look())
+    if export.page(twin.note, file_title(path), twin_art, s.page_look()) != out.html { out.html = export.page(note.Note {}, file_title(path), export.Art {}, s.page_look()) }
+    out
+}
+
+/// The page with these answers in the place of those that the app shows.
+priv fn State.page_with(mut s: State, n: note.Note, path: str, mut answers: std.Map<str, dataview.Answer>, mut inside: std.Map<str, note.Note>) -> Page needs { vault.Files } {
+    std.mem.swap(mut s.lib.answers, mut answers)
+    let page = make_page(n, path, s.lib, .None, mut inside, .None, true)
+    std.mem.swap(mut s.lib.answers, mut answers)
+    page
+}
+
+/// Takes the blocks out of both pages in which they differ, or all from there on when one has more blocks than the other.
+fn leave_out(mut a: note.Note, mut art: export.Art, mut b: note.Note, mut other: export.Art) {
+    if a.groups != b.groups {
+        let same: u64 = 0
+        while same < a.groups.len() && same < b.groups.len() && a.groups[same] == b.groups[same] { same += 1 }
+        let to = std.num.min(first_in(a, same), first_in(b, same))
+        a.blocks.truncate(to)
+        b.blocks.truncate(to)
+    }
+    if a.blocks.len() != b.blocks.len() {
+        let same: u64 = 0
+        while same < a.blocks.len() && same < b.blocks.len() && a.blocks[same] == b.blocks[same] { same += 1 }
+        a.blocks.truncate(same)
+        b.blocks.truncate(same)
+    }
+    for i in 0..a.blocks.len() {
+        if a.blocks[i] == b.blocks[i] && art.blocks.get_cloned(i) == other.blocks.get_cloned(i) { continue }
+        // Such a block has nothing on show.
+        let gone = note.Block { kind: .Para, start: 0, end: 0, veils: [(0, 0)] }
+        a.blocks[i] = gone.clone()
+        b.blocks[i] = move gone
+        if i < art.blocks.len() { art.blocks[i] = "" }
+        if i < other.blocks.len() { other.blocks[i] = "" }
+    }
+}
+
+/// The first block that is in group `from` or a later one.
+priv fn first_in(n: note.Note, from: u64) -> u64 { n.blocks.find_index({ b => b.group is .Some(g) && g >= from }) ?? n.blocks.len() }
+
+/// The pictures and formulas of a page, drawn.
+priv fn State.art_for(s: State, shown: note.Note) -> export.Art needs { vault.Files } {
     let look = s.page_look()
     let kit = draw.Kit { look: look.clone(), ..s.kind.kit.clone() }
     let art = export.Art {}
     let size: u64 = 0
-    for i in 0..shown.note.blocks.len() {
-        let b = shown.note.blocks[i].clone()
+    for i in 0..shown.blocks.len() {
+        let b = shown.blocks[i].clone()
         let ready = ""
         if draws_picture(b) {
             // One that cannot be drawn shows its code, as in the app.
-            if picture_of(shown.note, i, PAGE_WIDE, kit) is .Ok(d) { ready = export.svg(d, if b.info == "math" { b.text.plain } else { b.info }, "") }
+            if picture_of(shown, i, PAGE_WIDE, kit) is .Ok(d) { ready = export.svg(d, if b.info == "math" { b.text.plain } else { b.info }, "") }
         } else if b.kind is .Embed && !b.target.is_empty() {
             let kind = kind_of_picture(b.target)
             if !kind.is_empty() && vault.read_picture(s.lib.root, b.target) is .Ok(bytes) && size + bytes.len() <= PAGE_BYTES {
@@ -52,7 +123,7 @@ priv fn State.page_for_others(s: State) -> (str, bool) needs { vault.Files } {
         add_formulas(b.text, look.text.body.size, kit, mut art)
         for c in b.cells { add_formulas(c, look.text.table.size, kit, mut art) }
     }
-    (export.page(shown.note, file_title(path), art, look), shown.note.cut is .Some(_))
+    art
 }
 
 priv fn add_formulas(t: note.Text, size: f32, kit: draw.Kit, mut art: export.Art) {
@@ -65,14 +136,16 @@ priv fn add_formulas(t: note.Text, size: f32, kit: draw.Kit, mut art: export.Art
 }
 
 /// Writes the page that was asked for. True when there was one.
-pub fn State.run_export(mut s: State) -> bool needs { vault.Files, export.Outbox } {
+pub fn State.run_export(mut s: State) -> bool needs { vault.Files, export.Outbox, std.sys.Clock } {
     if !s.more.exports { return false }
     s.more.exports = false
     let path = s.pane.reader.page.path.clone()
     if path.is_empty() { return true }
-    let (page, cut) = s.page_for_others()
-    let less = if cut { " A private remark (%% or <!--) is not closed, so what follows it was left out." } else { "" }
-    s.notice = match export.Outbox.put(file_title(path), page) {
+    let page = s.page_for_others()
+    let less = if page.cut { " A private remark (%% or <!--) is not closed, so what follows it was left out." } else { "" }
+    if page.leaked { less.push(" A part that repeats a private remark was left out.") }
+    if page.late { less.push(" A query took too long, and the page says so in the place of its answer.") }
+    s.notice = match export.Outbox.put(file_title(path), page.html) {
         .Ok(at) => "Saved as ${std.path.file_name(at) ?? at} in ${std.path.file_name(std.path.parent(at) ?? "") ?? "the folder for downloads"}. A browser opens it, and prints it or makes a PDF.$less"
         .Err(why) => "Cannot export this note: $why."
     }

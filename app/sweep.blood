@@ -296,7 +296,7 @@ fn State.plan_sweep(mut s: State) {
                 }
             }
             .Tag => {
-                if !ready || !d.tags.any({ t => t == std.text.lower(text) || t.starts_with("${std.text.lower(text)}/") }) { continue }
+                if !ready || (!d.tags.any({ t => t == std.text.lower(text) || t.starts_with("${std.text.lower(text)}/") }) && !d.may_hide_tag(text)) { continue }
                 src = d.text()
                 let (all, clean) = note.rename_tag(src, text, with)
                 if !clean { s.sweep.odd.push(d.path.clone()) }

@@ -1,0 +1,78 @@
+/// Places that were counted, or found in a text that has changed since. One inside a letter must not end the app.
+namespace bloodsidian
+
+test "code whose place cannot be found byte for byte is not rewritten" {
+    let d = Draft.new("n.md", " ```ref\n lines: 1\n file: 🔥\n ```\n")
+    let b = d.note.blocks[0].clone()
+    assert b.kind is .Code && !d.rewrite(b.start, b.text.plain, "x")
+}
+
+test "an error of git may start with any letter" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide } {
+        let s = sample()
+        for (why, said) in [("échec", "Échec."), ("🔥 a", "🔥 a."), ("no", "No."), ("", ".")] {
+            s.hear_git(.Trouble { why: why.clone() })
+            assert s.git.trouble == said
+        }
+    }
+}
+
+test "words that were found in an older text lead near their place" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide } {
+        let s = sample()
+        put("/v/Den/d.md", "| é |\n| --- |\n| c |\n")
+        s.open("Den/d.md", "", false)
+        let _ = s.load()
+        s.prepare()
+        if s.draft_at("Den/d.md") is .None { s.drafts.push(Draft.new("Den/d.md", "| é |\n| --- |\n| c |\n")) }
+        s.may_edit = true
+        s.show_found(3, 4)
+        s.mark_found()
+        assert s.pane.found == .Some((3, 4))
+    }
+}
+
+test "letters that the keyboard still changes stay whole when another program writes the file" {
+    for (old, new) in [("aé語 b", "aè字 b"), ("a👍🏽 b", "a👍🏻c b")] {
+        let d = Draft.new("n.md", old)
+        d.late = .Some((1, 1 + (if old.contains("é") { 2 } else { 4 })))
+        d.replace_all(new)
+        d.hear_late("x", true)
+    }
+    for l in note.LETTERS { for m in note.LETTERS { for n in note.LETTERS {
+        let d = Draft.new("n.md", "a$l$m b")
+        d.late = .Some((1, 1 + l.len()))
+        d.replace_all("a$n$l b")
+        d.hear_late("x", true)
+    } } }
+}
+
+test "a change that fits no letter of the text is left out" {
+    let d = Draft.new("n.md", "a🔥b")
+    d.change([index.Edit { from: 2, to: 3, text: "x" }])
+    d.change([index.Edit { from: 1, to: 3, text: "x" }])
+    assert d.text() == "a🔥b"
+    d.change([index.Edit { from: 1, to: 5, text: "x" }])
+    assert d.text() == "axb"
+}
+
+test "a change takes away only its own bytes, also beside a sign that joins the letter before it" {
+    let d = Draft.new("n.md", "- a\n  - b\n  \u{fe0f}c")
+    d.go(6, false)
+    d.go(d.text().len(), true)
+    d.indent(true)
+    assert d.text() == "- a\n- b\n\u{fe0f}c" && d.sel.caret == d.text().len()
+    d.undo()
+    assert d.text() == "- a\n  - b\n  \u{fe0f}c"
+    let e = Draft.new("n.md", "a \u{301}b")
+    e.swap(1, 2, "x")
+    assert e.text() == "ax\u{301}b"
+    // An accent that the keyboard has not finished stays one accent when its line is moved out.
+    let f = Draft.new("n.md", "  ")
+    f.go(2, false)
+    f.composing = "\u{301}"
+    f.end_composing()
+    f.indent(true)
+    f.hear_late("\u{301}", true)
+    assert f.text() == "\u{301}"
+}

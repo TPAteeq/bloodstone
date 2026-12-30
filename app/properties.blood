@@ -86,19 +86,20 @@ priv fn draw_prop(s: State, p: note.Prop, i: u64, at: ui.Rect, mut v: ui.View<Ms
                 .List { items } => {
                     let left = x
                     for t in items {
-                        let w = width_of(t, size.size, s) + 16.0
+                        let said = note.Value.Text { text: t.clone() }.said()
+                        let w = width_of(said, size.size, s) + 16.0
                         // What does not fit is cut off with a sign.
                         if left + w > x + room {
                             let _ = v.paint_text("…", mark_at(left, 20.0, size, rgb(c.muted), .Body))
                             break
                         }
                         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: left, y: sp.tight, w, h: size.line - 2.0 * sp.tight }, fill: rgb(c.panel), radius: sp.row_corner })
-                        let _ = v.paint_text(t, mark_at(left + 8.0, w - 8.0, size, rgb(c.text), .Body))
+                        let _ = v.paint_text(said, mark_at(left + 8.0, w - 8.0, size, rgb(c.text), .Body))
                         left += w + 6.0
                     }
                 }
                 .Raw { .. } => { let _ = v.paint_text(p.value.shown(), mark_at(x, room, theme.TextSize { size: size.size * look.text.inline_code, line: size.line }, rgb(c.muted), .Code)) }
-                _ => { let _ = v.paint_text(p.value.shown(), mark_at(x, room, size, rgb(c.text), .Body)) }
+                _ => { let _ = v.paint_text(p.value.said(), mark_at(x, room, size, rgb(c.text), .Body)) }
             }
             if may {
                 if p.value is .YesNo { on } { v.on_click(.Edit { op: .SetProp { at: i, name: p.name.clone(), text: if on { "false" } else { "true" } } }) }

@@ -3,7 +3,7 @@
 namespace note
 
 /// Stands for each byte of a remark while Markdown is read, so that all other bytes keep their places.
-priv const VEIL: u8 = 2
+const VEIL: u8 = 2
 
 /// A remark at `from..to`. `alone` is true when nothing else stands on its lines, and `step` when it says `step`.
 @derive(Copy, Eq, Show)
@@ -12,8 +12,16 @@ struct Veil { from: u64, to: u64, alone: bool = false, step: bool = false }
 /// The remarks of a note in order. `cut` is where a remark starts of which the end is not sure: `strict` hides all that follows it.
 struct Veils { all: Vec<Veil> = [], cut: Option<u64> = .None }
 
-/// Whether the text may hold remarks.
-fn may_veil(src: view str) -> bool { src.contains("%%") || src.contains("<!--") }
+/// Whether the text may hold remarks. Every note is asked at the start, so it looks only at each second byte: one of them is in every sign.
+pub fn may_veil(src: view str) -> bool {
+    let i: u64 = 1
+    while i < src.len() {
+        let c = src.byte(i)
+        if (c == '%' && (src.byte(i - 1) == '%' || has(src, i, "%%"))) || (c == '<' && has(src, i, "<!--")) || (c == '!' && has(src, i - 1, "<!--")) { return true }
+        i += 2
+    }
+    false
+}
 
 /// How many times the byte at `at` stands there in a row.
 fn run_here(s: view str, at: u64) -> u64 {
@@ -37,9 +45,27 @@ fn code_end(s: view str, at: u64, n: u64, to: u64) -> Option<u64> {
 /// Where the `]]` of the note link stands that starts at `[[` at `at`. A link says what it says: there is no code in it.
 fn link_shut(s: view str, at: u64) -> Option<u64> {
     if !has(s, at, "[[") { return .None }
-    let e = next_of(s, "]]", at + 2) ?? return .None
-    let inside = s[at + 2..e]
-    if inside.trim_view().is_empty() || inside.contains("\n") || inside.contains("[[") { .None } else { .Some(e) }
+    // Another `[[` ends the search, so a row of them is read only once.
+    let e = at + 2
+    while e < s.len() && !has(s, e, "]]") {
+        if s.byte(e) == '\n' || has(s, e, "[[") { return .None }
+        e += 1
+    }
+    if e >= s.len() || s[at + 2..e].trim_view().is_empty() { .None } else { .Some(e) }
+}
+
+/// Where the last sign stands of a name or an address that starts at `at`: `[^name]`, `](address)` or `<address>`. Backticks in one
+/// are no code. When there is none, `none` says up to where for each kind, so that a row of such signs is read only once.
+priv fn name_shut(s: view str, at: u64, mut none: Vec<u64>) -> Option<u64> {
+    let (last, kind): (u8, u64) = if has(s, at, "[^") { (']', 0) } else if has(s, at, "](") { (')', 1) } else if s.byte(at) == '<' { ('>', 2) } else { return .None }
+    if at < none[kind] { return .None }
+    let e = at + 1
+    while e < s.len() && s.byte(e) > ' ' && s.byte(e) != last { e += 1 }
+    if e < s.len() && s.byte(e) == last {
+        if last != '>' || s[at..e].contains(":") || s[at..e].contains("@") { return .Some(e) }
+    }
+    none[kind] = e
+    .None
 }
 
 /// A place in a line. `spare` are columns of a tab that were not used yet.
@@ -80,10 +106,10 @@ priv fn Spot.over(p: Spot, src: view str, n: u64) -> Spot {
     q
 }
 
-priv fn ends_line(src: view str, at: u64) -> bool { at >= src.len() || src.byte(at) == '\n' || src.byte(at) == '\r' }
+fn ends_line(src: view str, at: u64) -> bool { at >= src.len() || src.byte(at) == '\n' || src.byte(at) == '\r' }
 
 /// The quotes (0) and list items (how far their text stands in) that are open, and what kind of line came last.
-priv struct Lines { boxes: Vec<u64> = [], words: bool = false, fence: Option<(u8, u64, u64)> = .None }
+priv struct Lines { boxes: Vec<u64> = [], words: bool = false, fence: Option<(u8, u64, u64)> = .None, ends: u64 = 0, ends_for: u64 = 0 }
 
 /// How many of the open boxes the line at `p` goes on with, and where it goes on inside them.
 priv fn Lines.within(l: Lines, src: view str, p: Spot) -> (u64, Spot) {
@@ -212,9 +238,17 @@ priv fn Spot.indent_after(p: Spot, src: view str, n: u64) -> u64 {
     i
 }
 
-/// Where the boxes that are open now end, seen from the line after `at`.
-priv fn Lines.end_of(l: Lines, src: view str, at: u64) -> u64 {
+/// Where the boxes that are open now end, seen from the line after `at`. What was found last holds as long as as many are open.
+priv fn Lines.end_of(mut l: Lines, src: view str, at: u64) -> u64 {
     if l.boxes.is_empty() { return src.len() }
+    if l.ends_for != l.boxes.len() || at >= l.ends {
+        l.ends = l.look_for_end(src, at)
+        l.ends_for = l.boxes.len()
+    }
+    l.ends
+}
+
+priv fn Lines.look_for_end(l: Lines, src: view str, at: u64) -> u64 {
     let i = next_line(src, at)
     while i < src.len() {
         if l.within(src, Spot { at: i }).0 < l.boxes.len() { return i }
@@ -240,15 +274,14 @@ priv fn words_stop(src: view str, at: u64) -> u64 {
 }
 
 /// The end of a remark that `n` signs opened on a line of their own at `at`. Obsidian ends it at the first `n` signs. Signs in code
-/// inside the remark are passed over in a strict reading, when there are others.
+/// inside the remark are passed over in a strict reading, and it is not sure of an end with a sign too many behind it on its line.
 priv fn shut(src: view str, at: u64, n: u64, to: u64, strict: bool) -> Option<u64> {
-    let first: Option<u64> = .None
-    let (fence, ticks) = (false, false)
+    let fence = false
+    let stop: u64 = 0
     let i = at + n
     while i < to {
         let c = src.byte(i)
         if c == '\n' {
-            ticks = false
             let j = i + 1
             while j < to && (is_blank(src.byte(j)) || src.byte(j) == '>') { j += 1 }
             if has(src, j, "```") || has(src, j, "~~~") {
@@ -257,16 +290,37 @@ priv fn shut(src: view str, at: u64, n: u64, to: u64, strict: bool) -> Option<u6
                 continue
             }
         }
-        if c == '`' { ticks = !ticks }
+        if strict && c == '`' {
+            let k = run_here(src, i)
+            if i >= stop { stop = line_around(src, i).1 }
+            i = code_end(src, i, k, stop) ?? i + k
+            continue
+        }
         if c != '%' { i += 1; continue }
         let run = run_here(src, i)
         if run >= n {
-            if !strict || !(fence || ticks) { return .Some(i + n) }
-            if first is .None { first = .Some(i + n) }
+            if !strict { return .Some(i + n) }
+            if !fence { return if odd_signs(src, i + n, line_around(src, i).1) { .None } else { .Some(i + n) } }
         }
         i += run
     }
-    first
+    .None
+}
+
+/// Whether a remark of the other kind starts in this one and does not end in it. Then it is not sure where either ends.
+priv fn is_crossed(s: view str, sign: u8) -> bool {
+    let (i, open) = (if sign == '%' { run_here(s, 0) } else { 4 }, false)
+    while i + 1 < s.len() {
+        if sign == '%' {
+            if !open && has(s, i, "<!--") { open = true } else if open && has(s, i, "-->") { open = false }
+        } else if has(s, i, "%%") {
+            open = !open
+            i += run_here(s, i)
+            continue
+        }
+        i += 1
+    }
+    open
 }
 
 /// Finds all remarks. Where one has no end, `strict` hides the rest of the note, and otherwise its signs are text.
@@ -277,6 +331,8 @@ fn find_veils(src: view str, front: u64, strict: bool) -> Veils {
     let from = front
     // Where the paragraph being read ends.
     let para: u64 = 0
+    // What was looked for in vain is not looked for again: the end of a run of `%`, and the next `-->`.
+    let (run_to, open_to) = (0u64, 0u64)
     if from == 0 && has(src, 0, "\u{feff}") { from = 3 }
     while from < src.len() {
         let line = l.read(src, from)
@@ -287,12 +343,15 @@ fn find_veils(src: view str, front: u64, strict: bool) -> Veils {
         }
         let i = at
         let link: u64 = 0
+        let none: Vec<u64> = [0, 0, 0]
         let stop: u64 = 0
+        // Up to where the pairs of signs were counted.
+        let paired: u64 = 0
         // Until the line ends. Code and remarks may reach over its end.
         while i < src.len() && src.byte(i) != '\n' {
             let c = src.byte(i)
             if c == '\\' && !ends_line(src, i + 1) { i += 2; continue }
-            if c == '[' && i >= link && link_shut(src, i) is .Some(e) { link = e }
+            if (c == '[' || c == ']' || c == '<') && i >= link { link = link_shut(src, i) ?? name_shut(src, i, mut none) ?? link }
             if c == '`' && i >= link {
                 let n = run_here(src, i)
                 if i >= para { para = words_stop(src, i) }
@@ -301,21 +360,29 @@ fn find_veils(src: view str, front: u64, strict: bool) -> Veils {
             }
             let own = i == at
             let end: Option<u64> = .None
-            if c == '%' && run_here(src, i) >= 2 {
-                let n = run_here(src, i)
+            if c == '%' && i >= run_to { run_to = i + run_here(src, i) }
+            if c == '%' && run_to - i >= 2 {
+                let n = run_to - i
                 if i >= stop { stop = line_around(src, i).1 }
                 let more = src.find_byte_from(i + n, |c: u8| c == '%') ?? stop
                 if own && more >= stop { end = shut(src, i, n, l.end_of(src, i), strict) } else {
                     end = match next_of(src[0..stop], "%%", i + 3) { .Some(e) => .Some(e + 2), .None => .None }
                     // With a sign too many it is not sure which ones belong together.
-                    if strict && odd_signs(src, i, stop) { end = .None }
+                    if strict && i >= paired {
+                        if odd_signs(src, i, stop) { end = .None } else { paired = stop }
+                    }
                 }
                 if end is .None && !strict { i += n; continue }
             } else if has(src, i, "<!--") {
-                let to = if own { l.end_of(src, i) } else { words_stop(src, i) }
-                end = match next_of(src[0..to], "-->", i + 2) { .Some(e) => .Some(e + 3), .None => .None }
+                if !own && i >= para { para = words_stop(src, i) }
+                let to = if own { l.end_of(src, i) } else { para }
+                if to > open_to {
+                    end = match next_of(src[0..to], "-->", i + 2) { .Some(e) => .Some(e + 3), .None => .None }
+                    if end is .None { open_to = to }
+                }
                 if end is .None && !strict { i += 4; continue }
             } else { i += 1; continue }
+            if strict && end is .Some(e) && is_crossed(src[i..e], c) { end = .None }
             let .Some(e) = end else {
                 v.cut = .Some(i)
                 v.all.push(Veil { from: i, to: src.len(), alone: own && src.len() >= i + 5 })
@@ -388,10 +455,11 @@ fn unveil(s: view str) -> str {
 /// Whether the source of a paragraph still says something that looks like a remark. Then the note was not understood.
 fn shows_remark(s: view str) -> bool {
     let (i, link) = (0u64, 0u64)
+    let none: Vec<u64> = [0, 0, 0]
     while i < s.len() {
         let c = s.byte(i)
         if c == '\\' { i += 2; continue }
-        if c == '[' && i >= link && link_shut(s, i) is .Some(e) { link = e }
+        if (c == '[' || c == ']' || c == '<') && i >= link { link = link_shut(s, i) ?? name_shut(s, i, mut none) ?? link }
         if c == '`' && i >= link {
             let n = run_here(s, i)
             i = code_end(s, i, n, s.len()) ?? i + n
@@ -439,3 +507,17 @@ pub fn Text.hush(mut t: Text) {
     copy_part(mut b, t, 0, at)
     t = b.text()
 }
+
+/// The note as it is read without its private remarks, for what gathers from many notes. All bytes keep their places: a remark
+/// is a row of byte 2, which `without_veil` takes out, and its line breaks stay.
+pub fn without_remarks(src: str, strict: bool = false) -> str {
+    if !may_veil(src) { return src.clone() }
+    let v = find_veils(src, front_end(src), strict)
+    if v.all.is_empty() { return src.clone() }
+    let bytes: Vec<u8> = Vec.with_capacity<u8>(src.len())
+    bytes.push_str_range(src, 0, src.len())
+    for one in v.all { for i in one.from..one.to { if bytes[i] != '\n' && bytes[i] != '\r' { bytes[i] = VEIL } } }
+    std.text.from_utf8_lossy(bytes)
+}
+
+pub fn without_veil(s: view str) -> str { unveil(s) }

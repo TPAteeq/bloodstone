@@ -91,6 +91,16 @@ test "code keeps its fences hidden, and a callout its box" {
 
 fn splits_break(src: str, at: u64) -> bool { at > 0 && at < src.len() && src.byte(at) == '\n' && src.byte(at - 1) == '\r' }
 
+test "the end of the words is a place of its own while the hidden name behind them is not on show" {
+    for (src, at, end) in [("## Costs ^abc", 4u64, 8u64), ("## Costs ##", 4, 8), ("Costs\n===", 2, 5), ("a words %%b%%", 3, 7), ("a **b**", 0, 7)] {
+        let l = read(src).live_at(src, at) ?? continue
+        assert l.open is .None && l.places[l.places.len() - 1] == end
+    }
+    let src = "## Costs ^abc"
+    let l = read(src).live_at(src, 8) ?? return
+    assert l.text.plain == "Costs ^abc" && l.on && read(src).stop_near(src, 13, true, 13) == 13
+}
+
 test "whatever the text and the cursor, what is on show is what stands in the file" (seed: u64) {
     let d = Dice { state: seed + 4000 }
     for round in 0..400 {

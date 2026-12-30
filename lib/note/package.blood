@@ -4,5 +4,5 @@ Package {
     version: "0.1.0"
     deps: [Dep { name: "md" }, Dep { name: "syntax" }]
     caps: []
-    test_caps: [.Fs]
+    test_caps: [.Clock, .Fs]
 }

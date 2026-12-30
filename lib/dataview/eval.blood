@@ -261,9 +261,9 @@ fn Known.file_field(k: Known, w: base.World, mut s: Spot, at: u64, name: str) ->
         "aliases" => {
             let out: Vec<base.Value> = []
             for (own, v) in f.props {
-                if own != "aliases" && own != "alias" { continue }
+                if !note.is_called(own, "alias", "es") { continue }
                 match v {
-                    .List { all } => { for one in all { out.push(words(k.said(w, mut s, one))) } }
+                    .List { all } => { for one in all { if !(one is .Nothing) { out.push(words(k.said(w, mut s, one))) } } }
                     .Nothing => {}
                     _ => {
                         let some = k.said(w, mut s, v)

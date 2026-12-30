@@ -1,0 +1,42 @@
+/// The same letters and signs as in `note`, for all that looks for links and words.
+namespace index
+
+test "links, private parts and found words never cut a letter" (seed: u64) {
+    let n = seed + 7
+    for _ in 0..3000 {
+        let s = ""
+        for _ in 0..next(mut n, 14) { s.push(if next(mut n, 2) == 0 { note.LETTERS[next(mut n, 14)] } else { note.BESIDE[next(mut n, 72)] }) }
+        ask_all(s, note.LETTERS[next(mut n, 14)])
+    }
+}
+
+priv fn next(mut n: u64, below: u64) -> u64 {
+    n = n.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    (n / 8589934592) % below
+}
+
+priv fn ask_all(src: str, word: str) {
+    for l in links_at(src) { let _ = (src[l.from..l.to].len(), src[l.start..l.end].len()) }
+    for (from, to) in closed_parts(src) { let _ = src[from..to].len() }
+    for how in [Loose { case: true }, Loose { accents: true }, Loose { case: true, accents: true }] {
+        for (from, to) in places_of(src, word, how, 100, { _, _ => true }) {
+            let _ = src[from..to].len()
+            for room in 0u64..6 { let _ = around(src, from, to, room) }
+        }
+    }
+    let q = read_query("$word path:$word tag:\"$word $src")
+    let l = Books {}
+    l.take("a.md", src)
+    l.take("$word.md", "[[a]] $src")
+    let _ = l.search(q)
+    let _ = l.search_words(q, 10)
+    let _ = l.mentions("a.md", [word.clone()])
+    let x = Index.new(["a.md", "$word.md"])
+    let _ = l.links_to(x, "a.md")
+    let _ = l.ways_from(x, 10, "$word.md")
+    let _ = apply(src, Move.new(["a.md", "$word.md"], "$word.md", "b/$word$word.md").edits("a.md", src))
+    let _ = apply("[$src]($word.md) [[$word]]", Move.new(["a.md", "$word.md"], "$word.md", "b/c.md").edits("a.md", "[$src]($word.md) [[$word]]"))
+    let e = between(src, "$word$src")
+    assert apply(src, [e.clone()]) == "$word$src"
+    let _ = read_swap(word, "b", false, true).places(src, 0)
+}

@@ -28,6 +28,14 @@ test "a definition with more paragraphs, and one in code" {
     assert n.blocks[2].depth == 1 && n.blocks[2].marker is .None && n.blocks[3].depth == 0
 }
 
+test "the second line of a footnote may be moved in" {
+    let src = "A[^x]\n\n[^x]: one\n    two[^x]"
+    let b = read(src).blocks[1].clone()
+    let more = "A[^x]\n\n[^x]: one\n\n    [^x]\u{8a9e} b"
+    assert read(more).blocks[2].trace(more, 0)[1] == more.len() - 5
+    assert b.text.plain == "one\ntwo1 \u{21a9}" && b.trace(src, 0)[7] == src.len() - 4
+}
+
 test "the places of letters around a footnote stay right" {
     let src = "Long[^name]5 x^[in *it*] end\n\n[^name]: Tail words"
     let n = read(src)
@@ -35,5 +43,7 @@ test "the places of letters around a footnote stay right" {
     assert n.blocks[0].text.plain == "Long15 x2 end"
     assert places[4] == 4 && places[5] == 11 && places[8] == 14 && places[9] == 24
     assert n.blocks[1].trace(src, 0)[0] == (src.find("Tail") ?? 0)
+    let twice = "a[^b][^b]c\n\n[^b]: x"
+    assert read(twice).blocks[0].trace(twice, 0)[6] == 9
     assert n.pieces.len() == 2
 }

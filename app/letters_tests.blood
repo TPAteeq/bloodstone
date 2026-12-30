@@ -1,0 +1,130 @@
+/// Letters of every length beside the signs of all that the app reads. A text may only be cut between letters.
+namespace bloodsidian
+
+priv struct Rolls { n: u64 }
+
+priv fn Rolls.below(mut r: Rolls, most: u64) -> u64 {
+    r.n = r.n.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    (r.n / 8589934592) % most
+}
+
+/// Up to `most` pieces: of three, about one is an odd letter.
+priv fn Rolls.text(mut r: Rolls, signs: Vec<str>, most: u64) -> str {
+    let s = ""
+    for _ in 0..r.below(most + 1) { s.push(if r.below(3) == 0 { note.LETTERS[r.below(14)] } else { signs[r.below(signs.len())] }) }
+    s
+}
+
+test "bases and YAML never cut a letter" (seed: u64) {
+    let r = Rolls { n: seed + 1 }
+    let signs: Vec<str> = ["views:\n", "  - type: table\n", "    name: ", "    order:\n", "      - ", "    order: [", "    sort:\n", "      - property: ", "        direction: ASC", "    sort: [{property: ", ", direction: DESC}", "]", "\n", "\n", " ", "  ", "'", "\"", "\\", "\\u00", "#", " # ", ": ", ":", ",", "{", "}", "|\n", ">-\n", "- ", "note.", "file.", "formula.", "&", "*", "filters:\n", "\t", "---\n", "\r\n"]
+    let marks: Vec<str> = ["if(", "(", ")", ".", "\"", "'", "\\", "/", "/g", "+", "-", "!", "==", "[", "]", ",", "note.", "file.", "formula.", "date(", "contains(", "\"[[", "]]\"", "1", "0.5", " ", "|", "&&", "#", "\n", "$$1"]
+    let head = "views:\n  - type: table\n    name: a\n    order:\n      - file.name\n      - note.x\n    sort:\n      - property: x\n        direction: ASC\n"
+    for _ in 0..1500 {
+        let src = r.text(signs, 14)
+        for s in [src, "$head$src", "views:\n  - type: table\n    $src\n    order: [$src]\n    sort:\n      - $src\n"] {
+            let _ = (base.read_yaml(s), base.read_base(s))
+            let l = note.LETTERS[r.below(14)]
+            let _ = (base.with_order(s, 0, ["note.$l", "file.name", r.text(signs, 3)]), base.with_sort(s, 0, [("note.$l", true), ("x", false)]))
+        }
+        let e = r.text(marks, 12)
+        let _ = (base.read_expr(e, [], false), base.read_date(e), base.read_span(e), base.number_of(e), base.read_word(e, 0), base.read_word("[[$e]]", 0), base.last_part(e), base.bare_name(e), base.ending(e))
+        let d = r.text(["YYYY", "-", "MM", "[", "]", "D", "dd", "SSS", "1", "2026-", "01", "T", "Z", "days", " ", "+", "."], 8)
+        let _ = (base.date_as(1746874800000, d), base.read_date(d), base.read_span(d), base.read_date("2026-01-01$d"), base.read_span("1 $d"))
+        for all in base.find_all("(.)", "i", e, true) ?? [] { let _ = base.fill("$$1$e", all, e) }
+        let _ = base.find_all(e, "", "x$e", true)
+        let _ = base.read_note("$e.md", e, 0)
+    }
+}
+
+test "queries never cut a letter" (seed: u64) {
+    let r = Rolls { n: seed + 2 }
+    let signs: Vec<str> = ["LIST ", "TABLE ", "TASK ", "FROM ", "WHERE ", "SORT ", "GROUP BY ", "FLATTEN ", " AS ", "\"", "#", "[[", "]]", "![[", "|", "(", ")", "[", "]", ",", "::", ":", ".", "-", "^", " ^", "//", "\\", "{", "}", "1", "date(", "dur(", " ", "\n", "=", "=>", "file."]
+    let chores: Vec<str> = ["not done", "\n", "\n", "path includes ", "description ", "regex matches ", "/", "/i", "due ", "before ", "on ", "in ", "(", ") AND (", ") OR NOT (", ")", "NOT ", "\\", "\\\n", "#", "sort by ", "group by ", "limit ", "hide ", "2026", "2026-", "-W", "-Q1", " ", "{{", "}}", "priority is ", "tag includes "]
+    let words: Vec<str> = ["[", "(", "]", ")", "::", ":", " ", "\"", "[[", "]]", ",", "- [", "] ", "- [ ] ", "- ", "# ", "\n", "\n", "\t", "    ", " ^", "^", "#", "📅", "📅 ", "2026-01-01", "20260101", "%%", "`", "*", "1", "{", "}", "|"]
+    let days: Vec<str> = ["yyyy", "MM", "MMM", "MMMM", "d", "a", "'", "-", ":", "1", "2026", "Jan", "May", "am", "pm", " ", "Z", "T", "S", "x", "cccc"]
+    for _ in 0..1500 {
+        let q = r.text(signs, 12)
+        let _ = try { dataview.read_query(q)?; true } catch { dataview.Unclear { .. } => false }
+        let _ = try { dataview.read_expr(q)?; true } catch { dataview.Unclear { .. } => false }
+        let _ = (dataview.asks_inline(q), dataview.strange_search(q), dataview.tidy(q))
+        let c = r.text(chores, 8)
+        let _ = try { dataview.read_chores(c, "a.md", 20000, dataview.Habits {})?.trim(q); true } catch { dataview.Unclear { .. } => false }
+        let t = r.text(words, 10)
+        for all in ["hide due date\nhide recurrence rule\nhide priority"] { let _ = try { dataview.read_chores(all, "a.md", 20000, dataview.Habits {})?.trim("a 📅$t 🔁$t 📅 2026-01-01$t"); true } catch { dataview.Unclear { .. } => false } }
+        let _ = (dataview.fields_at(t), dataview.read_value(t, 0, 0), dataview.simple_name(t), dataview.link_label(t, ""), dataview.link_label("a", t), dataview.read_days(t, 20000), dataview.read_days("2026-$t", 20000))
+        let _ = (dataview.read_leaf(t, 0, 0), dataview.read_leaf("- [ ] a\n$t", 0, 0))
+        let (a, b) = (r.text(days, 6), r.text(days, 6))
+        let _ = (dataview.time_as(1746874800000, a, 0), dataview.time_from(b, a, 0), dataview.time_from(a, a, 0), dataview.read_time(b, 0), dataview.read_time("2026-01-01$b", 0), dataview.read_dur(b), dataview.dur_as(base.Span { months: 1, ms: 5 }, a))
+        let (k, w) = (dataview.Known {}, base.World {})
+        let _ = k.show_inline(w, q, 0)
+        let _ = (dataview.read_look("{\"inlineQueryPrefix\":\"$t\"}"), dataview.read_states("{\"statusSettings\":{\"customStatuses\":[{\"symbol\":\"$t\",\"name\":\"$q\",\"nextStatusSymbol\":\"x\",\"type\":\"TODO\"}]}}"))
+    }
+}
+
+test "canvases, drawings and settings never cut a letter" (seed: u64) {
+    let r = Rolls { n: seed + 3 }
+    let signs: Vec<str> = ["{", "}", "[", "]", ":", ",", "\"", "\"", "\\", "\\u00", "\\n", "\"nodes\":[", "\"edges\":[", "\"id\":\"a\"", "\"text\":\"", "\"type\":\"text\"", "\"file\":\"", "\"color\":\"", "1", "-", ".", "true", "null", " ", "\n", "# Drawing\n", "```json\n", "```\n", "```compressed-json\n", " ^abcdefgh\n", "## Text Elements\n", "%%\n", "# Excalidraw Data\n", "[[", "]]", "|", "#"]
+    for _ in 0..1500 {
+        let s = r.text(signs, 14)
+        let t = r.text(note.BESIDE.to_vec(), 5)
+        let own = "{\"nodes\":[{\"id\":\"a\",\"type\":\"text\",\"text\":${canvas.quoted(t)},\"x\":0,\"y\":0,\"width\":9,\"height\":9,$s},{\"id\":\"é\",\"type\":\"file\",\"file\":${canvas.quoted("a/$t")},\"x\":0,\"y\":0,\"width\":9,\"height\":9}],\"edges\":[]}"
+        for src in [s.clone(), own.clone(), own.replace(",$s", "")] {
+            let _ = canvas.read_json(src)
+            if canvas.read(src) is .Ok(b) && !b.nodes.is_empty() {
+                assert canvas.read(index.apply(src, b.say(0, "$t$s"))) is .Ok(_)
+                let _ = index.apply(src, b.moved("a", "🔥"))
+                let _ = b.words()
+            }
+            let _ = (theme.read_changes(src), eyes.read_known(src), canvas.color_of(src), theme.color_from("#$t"), theme.color_from(src))
+        }
+        let _ = (sketch.read(s, true), sketch.read("---\nexcalidraw-plugin: parsed\n---\n$s\n# Drawing\n```json\n{\"type\":\"excalidraw\",\"elements\":[]}\n```\n%%", true), sketch.read(own, false), sketch.open(s, true), sketch.wordy(s), sketch.unpack(s), sketch.seen_words(t), sketch.link_in(t), sketch.ink_of(t))
+        let _ = (script.saved_values(s), script.saved_length(t), coderef.read(t), graphify.tidy(s), graphify.inside("/a", t), graphify.read_map(std.bytes.of_str(s).view_of(), "/a", true))
+    }
+}
+
+test "blocks that draw something never cut a letter" (seed: u64) {
+    let r = Rolls { n: seed + 4 }
+    let kit = draw.Kit { adv: rich.Advances.fixed(0.5), look: theme.Theme.plain() }
+    let diff: Vec<str> = ["commit: ", "path: ", "=== ", "=== Step 1: ", "#>", "@@ -1,2 +3 @@", "@@ ", " -", " +", "diff --git ", "--- a/", "+++ b/", "+", "-", " ", "\n", "\n", "\t", "\\", "/dev/null"]
+    let flow: Vec<str> = ["graph TD\n", "sequenceDiagram\n", "pie title ", "xychart-beta\n", "quadrantChart\n", "gantt\n", "x-axis ", "y-axis ", "bar ", "line ", "[", "]", "(", ")", "{", "}", "-->", "---", "|", ":", ":::", "\"", "1", ",", "\n", "\n", " ", "subgraph ", "end\n", "A", "B", "&", "%%", "title ", "->>", ";"]
+    let math: Vec<str> = ["\\frac", "\\sqrt", "\\text", "{", "}", "^", "_", "\\", "&", "\\\\", "\\begin{matrix}", "\\end{matrix}", "\\left(", "\\right)", "x", "1", " ", "$$", "%", "\\alpha"]
+    for _ in 0..1000 {
+        let s = r.text(diff, 14)
+        let c = diff_note.read(s)
+        for step in c.steps { for l in step.lines { for (a, b) in l.words { assert l.text[a..b].len() == b - a } } }
+        let (x, y) = (r.text(note.BESIDE.to_vec(), 6).replace("\n", ""), r.text(note.BESIDE.to_vec(), 6).replace("\n", ""))
+        let (gone, come) = diff_note.changed_words(x, y)
+        for (a, b) in gone { assert x[a..b].len() == b - a }
+        for (a, b) in come { assert y[a..b].len() == b - a }
+        let _ = diff_note.compare(x, y, 1)
+        let f = r.text(flow, 14)
+        let _ = (draw.mermaid_picture(f, 400.0, kit), draw.flowchart("graph TD\n$f", 400.0, kit))
+        for kind in ["xychart-beta\n", "pie\n\"", "quadrantChart\n", "sequenceDiagram\n"] { let _ = draw.mermaid_picture("$kind$f", 400.0, kit) }
+        let m = r.text(math, 10)
+        let _ = (draw.formula(m, 16.0, true, draw.ink(0), kit), draw.math_picture(m, 400.0, kit), kit.cut(x, 10.0, .Body, 20.0))
+    }
+}
+
+test "tasks, boards and places in a draft never cut a letter" (seed: u64) {
+    let r = Rolls { n: seed + 5 }
+    for _ in 0..600 {
+        let s = r.text(note.BESIDE.to_vec(), 10)
+        let b = note.read_board("---\nkanban-plugin: board\n---\n## A\n- [ ] a\n$s\n## B\n- $s\n")
+        assert b.lanes.len() >= 1
+        let d = Draft.new("n.md", "a $s\n- [ ] $s")
+        // The cursor goes to any place, and everything that a key does is done there.
+        for what in 0u64..12 {
+            d.go(r.below(d.text().len() + 2), false)
+            if r.below(3) == 0 { d.go(r.below(d.text().len() + 2), true) }
+            let was = (d.text().to_owned(), d.sel)
+            match what {
+                0 => d.enter(), 1 => d.indent(false), 2 => d.indent(true), 3 => d.wrap("**"), 4 => d.wrap("*"), 5 => d.type_text("é")
+                6 => { let _ = (d.link_start(), d.part_start()) }
+                7 => { let _ = d.writing() }
+                8 => d.undo(), 9 => d.redo(), 10 => d.replace_all("$s\n- $s"), _ => d.add_block(true, s)
+            }
+            if !d.text().is_char_boundary(d.sel.caret) || !d.text().is_char_boundary(d.sel.anchor) { std.test.fail_msg("${d.sel.anchor}-${d.sel.caret} after $what from ${was.1.anchor}-${was.1.caret} in ${std.json.encode(was.0)}, now ${std.json.encode(d.text().to_owned())}") }
+        }
+    }
+}

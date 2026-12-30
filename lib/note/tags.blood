@@ -59,10 +59,18 @@ priv fn how_many(src: str, at: u64, c: u8) -> u64 {
 
 /// Every tag in the text of a note, from byte `front` on. What stands in code, formulas, links and addresses is no tag.
 pub fn tags_at(src: str, front: u64) -> Vec<TagAt> {
+    if src[front..].contains("#") { tags_in(src, front, stretches(src, front)) } else { [] }
+}
+
+/// The same when the parts of the note are known.
+fn tags_in(src: str, front: u64, parts: Stretches) -> Vec<TagAt> {
     let out: Vec<TagAt> = []
-    if !src[front..].contains("#") { return out }
-    for g in stretches(src, front) { if g.kind is .Words | .Html { tags_between(src, front, g.from, g.to, mut out) } }
+    if parts.veiled.is_empty() { tags_through(src, front, parts.all, mut out) } else { tags_through(parts.veiled, front, parts.all, mut out) }
     out
+}
+
+priv fn tags_through(src: str, front: u64, all: Vec<Stretch>, mut out: Vec<TagAt>) {
+    for g in all { if g.kind is .Words | .Html { tags_between(src, front, g.from, g.to, mut out) } }
 }
 
 /// The tags in one part of a note, which no code or link reaches out of.
@@ -78,7 +86,9 @@ priv fn tags_between(src: str, front: u64, start: u64, stop: u64, mut out: Vec<T
         }
         let next: u8 = if i + 1 < stop { src.byte(i + 1) } else { 0 }
         if (c == '[' && next == '[') || (c == ']' && next == '(') || c == '<' {
-            let end = if c == '<' { ahead.angle_from(src, i + 1) } else if c == ']' { ahead.partner(src, i + 1) } else { ahead.double_from(src, i + 1) }
+            let end: Option<u64> = if c == '<' { ahead.angle_from(src, i + 1) } else if c == '[' { ahead.double_from(src, i + 1) } else {
+                match ahead.address(src, i + 1) { .Some((_, close)) => .Some(close), .None => .None }
+            }
             // Without an end it is only a sign.
             i = if end is .Some(e) { if c == '[' { e + 2 } else { e + 1 } } else { i + 1 }
             continue
@@ -107,19 +117,20 @@ priv fn part_of_tag(tag: str, old: str) -> bool {
     std.text.lower(tag[0..old.len()].clone()) == std.text.lower(old)
 }
 
-/// The changes that make the tag `old` and those below it `new`, in order. The second part is false when the properties hold it
-/// in a way that cannot be changed safely.
+/// The changes that make the tag `old` and those below it `new`, in order. The second part is false when the properties may hold it
+/// in a way that cannot be read here.
 pub fn rename_tag(src: str, old: str, new: str) -> (Vec<Patch>, bool) {
     let front = front_end(src)
     let out: Vec<Patch> = []
     let clean = true
     for p in read_props(src, front) {
-        if p.name != "tags" && p.name != "tag" { continue }
-        if p.value is .Raw { text } {
-            if std.text.lower(text).contains(std.text.lower(old)) { clean = false }
+        if p.name.is_empty() && may_say(src[p.start..p.end], old) { clean = false }
+        if !is_tags(p.name) { continue }
+        if p.value is .Raw { .. } && p.value.items() is .None {
+            if may_say(src[p.start..p.end], old) { clean = false }
             continue
         }
-        if p.value is .Text { .. } || p.value is .List { .. } { out.append_move(in_value(src, p, old, new)) }
+        out.append_move(in_value(src, p, old, new))
     }
     for t in tags_at(src, front) {
         if part_of_tag(t.name, old) && src[t.from..t.from + old.len()] != new { out.push(Patch { from: t.from, to: t.from + old.len(), text: new.clone() }) }
@@ -127,29 +138,70 @@ pub fn rename_tag(src: str, old: str, new: str) -> (Vec<Patch>, bool) {
     (out, clean)
 }
 
+/// Whether a text that was not understood may hold the tag. A backslash may hide any letter.
+priv fn may_say(text: str, old: str) -> bool { text.contains("\\") || std.text.lower(text).contains(std.text.lower(old)) }
+
+/// The tag `text` after `old` became `new`, or nothing when it is another one. A `#` in front of it stays.
+priv fn renamed(text: str, old: str, new: str) -> Option<str> {
+    let name = text.strip_prefix("#") ?? text.clone()
+    if !part_of_tag(name, old) { return .None }
+    .Some("${text[0..text.len() - name.len()]}$new${name[old.len()..]}")
+}
+
+priv fn place_of(raw: str, text: str) -> Option<u64> { try { .Some(raw.find(text)?) } catch { std.NotFound { .. } => .None } }
+
+/// Whether `text` in place of the value `raw` is still text: in quotes, or because it looks like nothing else.
+priv fn stays_text(text: str, raw: str) -> bool { if is_quoted(raw) { !has_hidden(text) } else { is_bare(text) && !is_loaded(text) } }
+
 /// The changes in the value of `tags`. Only the names change, unless one would then stand there twice.
 priv fn in_value(src: str, p: Prop, old: str, new: str) -> Vec<Patch> {
     let out: Vec<Patch> = []
+    if p.value is .Text { text } {
+        // The words of one text are the tags. Where it is written with other signs than it says, it is written anew.
+        let raw = src[p.start..p.end]
+        let own = place_of(raw, text)
+        let fresh = ""
+        let i: u64 = 0
+        while i < text.len() {
+            let from = i
+            while i < text.len() && text.byte(i) != ' ' && text.byte(i) != ',' { i += 1 }
+            let word = text[from..i].clone()
+            let now = renamed(word, old, new) ?? word.clone()
+            if now != word && own is .Some(at) { out.push(Patch { from: p.start + at + from, to: p.start + at + i, text: now.clone() }) }
+            fresh.push(now)
+            if i < text.len() { fresh.push(text[i..i + 1]) }
+            i += 1
+        }
+        if fresh == text || (own is .Some(_) && stays_text(fresh, raw)) { return out }
+        return [Patch { from: p.start, to: p.end, text: written(fresh, if is_quoted(raw) { raw } else { "\"" }, false) }]
+    }
+    let all = p.places(src) ?? return out
     let names: Vec<str> = []
     let twice = false
-    let i = p.start
-    while i < p.end {
-        if !is_tag_byte(src.byte(i)) || src.byte(i) == '-' && (i + 1 >= p.end || src.byte(i + 1) == ' ') {
-            i += 1
-            continue
+    for item in all {
+        let now = item.text.clone()
+        if renamed(item.text, old, new) is .Some(name) && name != item.text {
+            now = name
+            let raw = src[item.from..item.to].clone()
+            let inner = place_of(raw, item.text)
+            out.push(if inner is .Some(at) && stays_text(now, raw) { Patch { from: item.from + at, to: item.from + at + item.text.len(), text: now.clone() } }
+                else { Patch { from: item.from, to: item.to, text: written(now, if is_quoted(raw) { raw } else { "\"" }, true) } })
         }
-        let from = i
-        while i < p.end && is_tag_byte(src.byte(i)) { i += 1 }
-        let name = src[from..i].clone()
-        if part_of_tag(name, old) {
-            if name[0..old.len()] != new { out.push(Patch { from, to: from + old.len(), text: new.clone() }) }
-            name = "$new${name[old.len()..]}"
-        }
-        if names.contains(name) { twice = true } else { names.push(name) }
+        let bare = now.strip_prefix("#") ?? now.clone()
+        if names.any({ n => (n.strip_prefix("#") ?? n.clone()) == bare }) { twice = true } else { names.push(now) }
     }
-    if out.is_empty() || !twice { return out }
+    if out.is_empty() || !twice || !p.value.may_change() { return out }
     let .List { .. } = p.value else { return out }
-    if p.write(src, std.text.join(names, ", ")) is .Ok(text) { return [Patch { from: p.start, to: p.end, text }] }
+    // First the names, then those that are there twice go. The rest keep their bytes.
+    let (now, at) = ("", 0u64)
+    for one in out {
+        now.push(src[at..one.from])
+        now.push(one.text)
+        at = one.to
+    }
+    now.push(src[at..])
+    let q = read_props(now, front_end(now)).find({ q => q.start == p.start }) ?? return out
+    if q.write(now, std.text.join(names, ", ")) is .Ok(text) { return [Patch { from: p.start, to: p.end, text }] }
     out
 }
 
@@ -160,10 +212,11 @@ pub fn rename_key(src: str, old: str, new: str) -> Result<Option<Patch>, str> {
     for p in props {
         if p.name.is_empty() { continue }
         if p.name == old {
-            // The value may begin on the line of the name or below it.
-            let from = line_around(src, p.start).0
-            while !src[from..].starts_with(old) && from > 0 { from = line_around(src, from - 1).0 }
-            if found is .None && src[from..].starts_with("$old:") { found = .Some(Patch { from, to: from + old.len(), text: new.clone() }) }
+            // The value begins on the line of the name, or at its end.
+            let (from, to) = line_around(src, p.start)
+            if found is .None && key_in(src[from..to]) is .Some((_, end, _)) {
+                found = .Some(if is_quoted(src[from..to]) { Patch { from: from + 1, to: from + end - 1, text: new.clone() } } else { Patch { from, to: from + end, text: new.clone() } })
+            }
         } else if std.text.lower(p.name) == std.text.lower(new) { return .Err("it has both") }
     }
     if old == new { .Ok(.None) } else { .Ok(found) }

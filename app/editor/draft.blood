@@ -156,9 +156,16 @@ priv fn Draft.follow(mut d: Draft, delta: ui.doc.EditDelta) {
 /// Every change goes through here: `from..to` becomes `text`, and the cursor goes behind it.
 fn Draft.put(mut d: Draft, from: u64, to: u64, text: str) {
     let before = d.sel
-    let delta = d.doc.apply(d.doc.rev(), .Replace { selection: ui.doc.Selection { anchor: from, caret: to }, text: text.clone() }) ?? return
-    d.follow(delta)
-    let at = delta.at + delta.inserted_len
+    let src = d.doc.text()
+    // The document replaces only whole letters with all signs that join them, so what is not meant is written again.
+    let (a, b) = (ui.doc.boundary(src, from, .Before), ui.doc.boundary(src, to, .After))
+    let lead = src.get_view(a, from) ?? return
+    let rest = src.get_view(to, b) ?? return
+    let whole = "$lead$text$rest"
+    let at = from + text.len()
+    let delta = d.doc.apply(d.doc.rev(), .Replace { selection: ui.doc.Selection { anchor: a, caret: b }, text: whole }) ?? return
+    // Places in the note go along with what really changed.
+    d.follow(ui.doc.EditDelta { at: from, deleted_len: to - from, inserted_len: text.len(), rev: delta.rev })
     d.sel = ui.doc.Selection { anchor: at, caret: at }
     d.trail.push(Trail { group: d.group, before, after: d.sel })
     d.undone = []
@@ -649,7 +656,8 @@ pub fn Draft.change(mut d: Draft, edits: Vec<index.Edit>, doing: Doing = .Nothin
     if edits.is_empty() { return }
     let src = d.doc.to_str()
     let (from, to) = (edits[0].from, edits[edits.len() - 1].to)
-    if to > src.len() { return }
+    // Places from another text fit no letter of this one.
+    if to > src.len() || edits.any({ e => !src.is_char_boundary(e.from) || !src.is_char_boundary(e.to) }) { return }
     let was = d.sel
     d.begin(doing)
     d.put(from, to, index.apply(src[0..to].clone(), edits)[from..].clone())
@@ -727,8 +735,10 @@ pub fn Draft.replace_all(mut d: Draft, text: str) {
     let same: u64 = 0
     let least = std.num.min(old.len(), text.len())
     while same < least && old.byte(same) == text.byte(same) { same += 1 }
+    while !old.is_char_boundary(same) || !text.is_char_boundary(same) { same -= 1 }
     let tail: u64 = 0
     while tail < least - same && old.byte(old.len() - 1 - tail) == text.byte(text.len() - 1 - tail) { tail += 1 }
+    while !old.is_char_boundary(old.len() - tail) || !text.is_char_boundary(text.len() - tail) { tail -= 1 }
     let at = d.sel.caret
     let to = if at <= same { at } else if at >= old.len() - tail { text.len() - (old.len() - at) } else { same }
     d.carry_places(same, old.len() - tail, text.len() - tail - same)
@@ -762,7 +772,8 @@ pub fn Draft.take_save(mut d: Draft, now: u64, at_once: bool) -> Option<SaveJob>
     if d.sending is .Some(_) || d.clash is .Some(_) || !(at_once || (d.due_ns > 0 && now >= d.due_ns)) { return .None }
     d.due_ns = 0
     d.since_ns = 0
-    if !d.is_dirty() { return .None }
+    // After trouble it is tried again also when nothing is left to write, so that the trouble ends.
+    if !d.is_dirty() && d.trouble.is_empty() { return .None }
     let text = d.doc.to_str()
     // A note that became much shorter is kept as it was at once.
     let keep = d.keep || now >= d.kept_ns + KEEP_NS || d.disk.len() > text.len() + SHORTER

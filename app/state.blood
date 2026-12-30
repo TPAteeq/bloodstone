@@ -215,6 +215,8 @@ pub struct State {
     /// The notes that are shown inside others, so that they are not read again after every key.
     inside: std.Map<str, note.Note> = std.Map.new()
     ask: Ask = Ask {}
+    /// Whether the user knows that a late change of another program waits for a place.
+    late_waits: bool = false
     here: Here = Here {}
     /// What Obsidian's settings say about folders.
     vault: vault.Settings = vault.Settings {}
@@ -1021,7 +1023,7 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         }
         .AskType { text } => {
             s.ask.text = text
-            s.ask.trouble = ""
+            if !s.ask.unseen { s.ask.trouble = "" }
         }
         .AskStep { down } => s.step_ask(down)
         .AskPick { at } => {

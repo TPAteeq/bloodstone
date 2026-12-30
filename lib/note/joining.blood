@@ -1,0 +1,250 @@
+/// What must change when the text of one note goes to the end of another: names of footnotes, and the properties.
+namespace note
+
+/// The names of all footnotes that are called or written anywhere in a text, also in code.
+priv fn foot_names(src: view str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while src.find_byte_from(i, |c: u8| c == '[') is .Some(at) {
+        i = at + 1
+        if !has(src, at, "[^") { continue }
+        let end = name_end(src, at + 2)
+        if end > at + 2 { out.push(src[at + 2..end].clone()) }
+    }
+    out
+}
+
+/// Whether the sign at `at` is only text: of the backslashes in front, each second one is itself only a sign.
+priv fn is_escaped(s: str, at: u64) -> bool {
+    let k = at
+    while k > 0 && s.byte(k - 1) == '\\' { k -= 1 }
+    (at - k) % 2 == 1
+}
+
+/// Where the footnotes of a note have their names: in the places that call them and in front of their texts. Code, remarks and what is
+/// only text have none.
+priv fn feet_at(src: str) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    if !src.contains("[^") { return out }
+    let n = read(src)
+    let known: std.Map<str, bool> = std.Map.new()
+    for b in n.blocks {
+        if b.is_foot() && !(b.marker is .None) { known.insert(b.id[FOOT.len()..].clone(), true) }
+        for c in 0..std.num.max(b.cells.len(), 1) {
+            let t: view Text = if b.cells.is_empty() { b.text } else { b.cells[c] }
+            if !t.marks.any({ m => m.style.sup }) { continue }
+            let places = b.trace(src, c)
+            for m in t.marks {
+                let .Note { target } = m.link else { continue }
+                if !m.style.sup || !target.starts_with("#^$FOOT") || m.start >= places.len() { continue }
+                let (name, at) = (target[2 + FOOT.len()..].clone(), places[m.start])
+                // One mark stands for all calls of the same footnote in a row. A sign that is escaped is only text elsewhere.
+                while has(src, at, "[^$name]") {
+                    if !is_escaped(src, at) { out.push((at + 2, at + 2 + name.len())) }
+                    at += 3 + name.len()
+                }
+            }
+        }
+    }
+    // The signs that `read` made of the colons behind the names.
+    let body = src[n.front..]
+    let held = hold_definitions(body)
+    let parts = stretches(src, n.front)
+    let (k, r) = (0u64, 0u64)
+    let i: u64 = 0
+    while held.find_byte_from(i, |c: u8| c == HELD) is .Some(at) {
+        i = at + 1
+        if body.byte(at) != ':' { continue }
+        let to = n.front + at - 1
+        while k < parts.all.len() && parts.all[k].to <= to { k += 1 }
+        while r < parts.remarks.len() && parts.remarks[r].1 <= to { r += 1 }
+        if (k < parts.all.len() && parts.all[k].kind is .Code | .Html) || (r < parts.remarks.len() && parts.remarks[r].0 <= to) { continue }
+        // A name may have a `^` in it, but no bracket.
+        let from = to
+        while from > n.front && !has(src, from - 2, "[^") { from -= 1 }
+        if known.contains(src[from..to].clone()) { out.push((from, to)) }
+    }
+    out.sort()
+    out
+}
+
+/// Gives the footnotes of `src` names that are free, where `there`, the note it goes to, has the same ones. The numbers on show stay.
+pub fn free_feet(src: str, there: str) -> Vec<Patch> {
+    let out: Vec<Patch> = []
+    let own = feet_at(src)
+    if own.is_empty() { return out }
+    // Obsidian takes small and large letters for the same.
+    let other: std.Map<str, bool> = std.Map.new()
+    for name in foot_names(there) { other.insert(std.text.lower(name), true) }
+    let taken: std.Map<str, bool> = std.Map.new()
+    for name in foot_names(src) { taken.insert(std.text.lower(name), true) }
+    let fresh: std.Map<str, str> = std.Map.new()
+    let last: u64 = 0
+    for (from, to) in own {
+        let name = src[from..to].clone()
+        if !other.contains(std.text.lower(name)) { continue }
+        if !fresh.contains(name) {
+            let number = true
+            for i in 0..name.len() { if !std.text.is_ascii_digit(name.byte(i)) { number = false } }
+            let (n, next): (u64, str) = if number { (last + 1, "${last + 1}") } else { (2, "$name-2") }
+            while other.contains(std.text.lower(next)) || taken.contains(std.text.lower(next)) {
+                n += 1
+                next = if number { "$n" } else { "$name-$n" }
+            }
+            if number { last = n }
+            taken.insert(std.text.lower(next), true)
+            fresh.insert(name.clone(), next)
+        }
+        out.push(Patch { from, to, text: fresh.get_cloned(name) ?? name })
+    }
+    out
+}
+
+/// The names of footnotes that `src` calls but does not have, and that `there` has: they would lead to those.
+pub fn lost_feet(src: str, there: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if !src.contains("[^") { return out }
+    let n = read(there)
+    let known = [b.id[FOOT.len()..].clone() for b in n.blocks if b.is_foot() && !(b.marker is .None)]
+    if known.is_empty() { return out }
+    let (own, all) = (read(src), "\n\n${std.text.join(["[^$k]: x" for k in known], "\n\n")}")
+    let has_own = [b.id.clone() for b in own.blocks if b.is_foot()]
+    for b in read("$src$all").blocks {
+        for c in 0..std.num.max(b.cells.len(), 1) {
+            for m in (if b.cells.is_empty() { b.text } else { b.cells[c] }).marks {
+                let .Note { target } = m.link else { continue }
+                if !m.style.sup || !target.starts_with("#^$FOOT") { continue }
+                let name = target[2 + FOOT.len()..].clone()
+                if known.contains(name) && !has_own.contains("$FOOT$name") && !out.contains(name) { out.push(name) }
+            }
+        }
+    }
+    out
+}
+
+/// The properties of two notes together. `front` is the whole block as it goes to the start of the other note. `stays` are the names of
+/// those that are left out, because the other note says something else there or because their values are written in an unusual way.
+@derive(Eq, Show)
+pub struct Joined { front: str, stays: Vec<str> = [], more: bool = false }
+
+/// Adds the properties at the top of `src` to those of `there`. Nothing when one of the two blocks cannot be read for sure.
+pub fn join_props(src: str, there: str) -> Option<Joined> {
+    let (from, to) = (front_end(src), front_end(there))
+    let out = Joined { front: there[0..to].clone() }
+    let mine = read_props(src, from)
+    if mine.is_empty() { return .Some(out) }
+    if !is_clear(mine) || !is_clear(read_props(there, to)) { return .None }
+    let eol: str = if there.contains("\r\n") { "\r\n" } else { "\n" }
+    for p in mine {
+        // A sign for a plugin would make another kind of note of this one.
+        if p.value is .Raw { .. } || p.name.ends_with("-plugin") {
+            out.stays.push(p.name.clone())
+            continue
+        }
+        let end = front_end(out.front)
+        let known = read_props(out.front, end).find_index() { q => std.text.lower(q.name) == std.text.lower(p.name) }
+        if known is .None {
+            let line = "${src[line_around(src, p.start).0..p.end].clone().replace("\r\n", "\n").replace("\n", eol)}$eol"
+            if end == 0 {
+                let start: u64 = if out.front.starts_with("\u{feff}") || (to == 0 && there.starts_with("\u{feff}")) { 3 } else { 0 }
+                out.front = "${there[0..start]}---$eol$line---$eol"
+            } else {
+                let at = line_around(out.front, end - 1).0
+                out.front = "${out.front[0..at]}$line${out.front[at..]}"
+            }
+            out.more = true
+            continue
+        }
+        // An empty one says nothing more.
+        if p.start == p.end || p.value is .List { items } && items.is_empty() { continue }
+        let q = read_props(out.front, end)[known ?? 0].clone()
+        match both_values(src, p, out.front, q, eol) {
+            .Some(text) => {
+                if text != out.front[q.start..q.end] {
+                    out.front = "${out.front[0..q.start]}$text${out.front[q.end..]}"
+                    out.more = true
+                }
+            }
+            .None => out.stays.push(p.name.clone())
+        }
+    }
+    .Some(out)
+}
+
+/// Whether every line belongs to a property with a name of its own.
+priv fn is_clear(all: Vec<Prop>) -> bool {
+    let seen: std.Map<str, bool> = std.Map.new()
+    for p in all {
+        let name = std.text.lower(p.name)
+        if name.is_empty() || seen.contains(name) { return false }
+        seen.insert(name, true)
+    }
+    true
+}
+
+/// The items of a value: how each is written, and what it says. A tag or another name may also stand there without a list.
+priv fn items_of(src: str, p: Prop) -> Option<Vec<(str, str)>> {
+    let was = src[p.start..p.end]
+    match p.value {
+        .List { .. } => {
+            let items = (if was.contains("\n") { line_items(was) } else { flow_items(was) }) ?? return .None
+            .Some([(was[t.from..t.to].clone(), t.text.clone()) for t in items if !t.nothing])
+        }
+        .Text { text } | .Date { text } => {
+            if !is_list_name(p.name) { return .None }
+            let all = if std.text.ascii_lower_str(p.name) == "tags" { text.replace(",", " ").split(" ") } else { text.split(",") }
+            .Some([(written(t.trim(), "", true), t.trim()) for t in all if !t.trim_view().is_empty()])
+        }
+        _ => .None
+    }
+}
+
+/// An item as it is written in a row, where some signs have a meaning that they do not have on a line of their own.
+priv fn in_row(raw: str, text: str) -> str {
+    let odd = raw.contains(",") || raw.contains("[") || raw.contains("]") || raw.contains("{") || raw.contains("}")
+    if odd && !raw.starts_with("\"") && !raw.starts_with("'") { written(text, "", true) } else { raw.clone() }
+}
+
+/// The value `q` of `there` with what `p` of `src` says more. Nothing when both say something different that does not go together.
+priv fn both_values(src: str, p: Prop, there: str, q: Prop, eol: str) -> Option<str> {
+    let was = there[q.start..q.end]
+    // Between the colon and a value stands a space.
+    let gap: str = if q.start > 0 && there.byte(q.start - 1) == ':' { " " } else { "" }
+    if q.value is .Raw { .. } { return .None }
+    let own = src[p.start..p.end].clone().replace("\r\n", "\n")
+    if was.is_empty() {
+        let list = own.starts_with("\n")
+        if q.end == there.len() || there.byte(q.end) != '#' { return .Some(if list { own.replace("\n", eol) } else { "$gap$own" }) }
+        // In front of a remark only a list in one row has room, and a space keeps the two apart.
+        if !list { return .Some("$gap$own ") }
+        return .Some("$gap[${std.text.join([in_row(t.0, t.1) for t in items_of(src, p)?], ", ")}] ")
+    }
+    let (Option.Some(old), Option.Some(new)) = (items_of(there, q), items_of(src, p)) else {
+        return if p.value == q.value { .Some(was.clone()) } else { .None }
+    }
+    let below = was.contains("\n")
+    let more: Vec<str> = []
+    let seen = [said_as(p.name, t.1) for t in old]
+    for (raw, text) in new {
+        let key = said_as(p.name, text)
+        if seen.contains(key) { continue }
+        seen.push(key)
+        more.push(if below { raw.clone() } else { in_row(raw, text) })
+    }
+    if more.is_empty() { return .Some(was.clone()) }
+    if below {
+        let first = (was.find("\n") ?? 0) + 1
+        let lead = was[first..first + (was[first..].find("-") ?? 0)].clone()
+        return .Some("$was${std.text.join(["$eol$lead- $v" for v in more], "")}")
+    }
+    if q.value is .List { .. } && !old.is_empty() {
+        let at = (was.rfind(old[old.len() - 1].0) ?? 0) + old[old.len() - 1].0.len()
+        return .Some("${was[0..at]}${std.text.join([", $v" for v in more], "")}${was[at..]}")
+    }
+    let all = [t.0.clone() for t in old]
+    all.append_move(move more)
+    .Some("$gap[${std.text.join(all, ", ")}]")
+}
+
+/// Tags are the same in small and large letters, with or without their sign.
+priv fn said_as(name: str, item: str) -> str { if std.text.ascii_lower_str(name) == "tags" { std.text.lower(item.strip_prefix("#") ?? item.clone()) } else { item.clone() } }

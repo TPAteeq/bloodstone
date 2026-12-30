@@ -4,18 +4,22 @@ namespace bloodsidian
 /// The letters the vault gives a meaning, or why they are not clear. They are read anew for each change.
 fn State.meanings(s: State) -> Result<Vec<dataview.State>, str> needs { vault.Files } { dataview.read_states(vault.read_plugin(s.lib.root, "obsidian-tasks-plugin")) }
 
-/// The task with what its letter means, or why a click must leave it alone.
-fn State.meant(s: State, t: note.Task) -> Result<note.Task, str> needs { vault.Files } {
-    match dataview.after_click(s.meanings(), t.raw[t.mark - t.start..t.mark - t.start + 1].clone(), t.next_line(s.days.today) is .Some(_)) {
-        .Ok(done) => .Ok(note.Task { done, ..t.clone() })
-        .Err(why) => .Err("This task was left alone: $why.")
+/// The task as a click changes it, or why the click must leave it alone. Everywhere a click opens a task that has any letter, and ends
+/// one that is open. `done` says which of the two it is.
+fn State.meant(s: State, t: note.Task) -> Result<note.Task, str> needs { vault.Files } { s.becomes(t, t.letter != " ") }
+
+/// The same for a task that shall be open, or done.
+fn State.becomes(s: State, t: note.Task, open: bool) -> Result<note.Task, str> needs { vault.Files } {
+    match dataview.may_become(s.meanings(), t.letter, open, t.next_line(s.days.today) is .Some(_)) {
+        .None => .Ok(note.Task { done: open, ..t.clone() })
+        .Some(why) => .Err("This task was left alone: $why.")
     }
 }
 
-/// The task as a click in a note or a card changes it: by its meaning when it comes again, and otherwise only its letter.
+/// The task as a click in a note or a card changes it. Only one that comes again needs more than another letter.
 fn State.as_clicked(s: State, t: note.Task) -> Result<note.Task, str> needs { vault.Files } {
     if !t.signs.repeats.is_empty() && s.days.today > 0 { return s.meant(t) }
-    if t.raw.byte(t.mark - t.start) != ' ' && dataview.no_space(s.meanings()) is .Some(why) { return .Err("This task was left alone: $why.") }
+    if t.letter != " " && dataview.no_space(s.meanings()) is .Some(why) { return .Err("This task was left alone: $why.") }
     .Ok(t.clone())
 }
 
@@ -23,7 +27,7 @@ fn State.as_clicked(s: State, t: note.Task) -> Result<note.Task, str> needs { va
 fn State.board_of(s: State, src: str) -> note.Board needs { vault.Files } {
     let b = note.read_board(src)
     if s.meanings() is .Ok(all) {
-        for l in mut b.lanes { for c in mut l.cards { if c.mark is .Some(m) { c.done = dataview.means_done(all, src[m..m + 1].clone()) } } }
+        for l in mut b.lanes { for c in mut l.cards { if c.mark is .Some(_) { c.done = dataview.means_done(all, c.letter) } } }
     }
     b
 }

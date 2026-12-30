@@ -1,0 +1,117 @@
+namespace note
+
+priv fn with_free_names(src: str, there: str) -> str { with_all(src, free_feet(src, there)) }
+
+test "footnotes get free names when another note has the same ones" {
+    let there = "B says[^1]\n\n[^1]: note of B"
+    let all = [
+        ("A says[^1]\n\n[^1]: note of A", "A says[^2]\n\n[^2]: note of A"), ("a[^1] b[^2] c[^1]\n\n[^2]: two\n[^1]: one", "a[^3] b[^2] c[^3]\n\n[^2]: two\n[^3]: one")
+        ("`[^1]` %%[^1]%% \\[^1] a[^1] ^[in place] ^[1]\n\n```\n[^1]: code\n```\n\n[^1]: \u{e9}", "`[^1]` %%[^1]%% \\[^1] a[^2] ^[in place] ^[1]\n\n```\n[^1]: code\n```\n\n[^2]: \u{e9}")
+        ("no such one [^1]", "no such one [^1]"), ("| a[^1] | b |\n|---|---|\n| [^1] | c |\n\n[^1]: x\n\n    more [^1]", "| a[^2] | b |\n|---|---|\n| [^2] | c |\n\n[^2]: x\n\n    more [^2]")
+        ("> [!note] T[^1]\n> \u{1f600}[^1]\n\n%%\n[^1]: hidden\n%%\n\n[^1]: x", "> [!note] T[^2]\n> \u{1f600}[^2]\n\n%%\n[^1]: hidden\n%%\n\n[^2]: x"), ("---\na: \"[^1]\"\n---\nb[^1]\n\n[^1]: x", "---\na: \"[^1]\"\n---\nb[^2]\n\n[^2]: x")
+        // Two backslashes are one that is shown, and no sign is escaped behind it.
+        ("A \\\\[^1] \\\\\\[^1]\n\n[^1]: x", "A \\\\[^2] \\\\\\[^1]\n\n[^2]: x")
+    ]
+    let bad: Vec<str> = []
+    for (src, want) in all { if with_free_names(src, there) != want { bad.push("$src => ${with_free_names(src, there)}") } }
+    for x in bad { dbg(x.clone()) }
+    assert bad.is_empty()
+    assert with_free_names("a[^Src]\n\n[^Src]: x", "[^src] [^src-2]") == "a[^Src-3]\n\n[^Src-3]: x" && with_free_names("a[^b]\n\n[^b]: x", there) == "a[^b]\n\n[^b]: x"
+    assert with_free_names("a[^a^b]\n\n[^a^b]: x", "[^a^b]") == "a[^a^b-2]\n\n[^a^b-2]: x"
+    assert lost_feet("a[^1] `[^1]`", there) == ["1"] && lost_feet("a[^1]\n\n[^1]: x", there).is_empty() && lost_feet("`[^1]` a[^2]", there).is_empty()
+}
+
+const FEET: [str; 18] = ["[^1]", "[^1]: d\n", "^[in]", "[^2]: ", "word", " ", "\n", "\n\n", "    ", "é", "`", "# ", "- item\n", "]", "\\\\", "[^a^b]", "[^a^b]: ", "\n\n[^^]: e"]
+
+test "whatever the note, its footnotes say the same under other names" (seed: u64) {
+    let d = Dice { state: seed + 31000 }
+    let bad: Vec<str> = []
+    for _ in 0..600 {
+        let src = if d.below(6) == 0 { "\u{feff}" } else { "" }
+        for _ in 0..d.below(17) { src.push("${FEET[d.below(18)]}${wide(mut d)}") }
+        if d.below(3) == 0 { src = src.replace("\n", "\r\n") }
+        let next = with_free_names(src, "[^1] [^2] [^a^b] [^^]")
+        let (a, b) = (read(src), read(next))
+        let same = a.blocks.len() == b.blocks.len()
+        if same { for i in 0..a.blocks.len() { if a.blocks[i].text.plain != b.blocks[i].text.plain && !b.blocks[i].is_foot() || a.blocks[i].marker != b.blocks[i].marker { same = false } } }
+        let named = b.blocks.any({ x => x.id == "fn:1" || x.id == "fn:2" || x.id == "fn:a^b" || x.id == "fn:^" })
+        if !same || named { bad.push("$src => $next") }
+    }
+    for x in bad { dbg(x.clone()) }
+    assert bad.is_empty()
+}
+
+/// The start of the other note, and what stays behind.
+priv fn joined_front(mine: str, there: str) -> str {
+    match join_props("---\n$mine\n---\nA", if there.is_empty() { "B" } else { "---\n$there\n---\nB" }) { .Some(j) => "${j.front.replace("\n", "/")} ${std.text.join(j.stays, ",")}", .None => "unclear" }
+}
+
+test "the properties of two notes are joined without doubles, and what differs stays behind" {
+    let all = [
+        ("tags: [plan]\naliases: [Alpha]\nstatus: done", "", "---/tags: [plan]/aliases: [Alpha]/status: done/---/ "), ("status: done # why\nn: 007", "status: seed\nk: 1", "---/status: seed/k: 1/n: 007/---/ status")
+        ("tags: [a, \"b\", c]", "tags: [B, x] # all", "---/tags: [B, x, a, c] # all/---/ "), ("tags:\n  - a\n  - b", "tags:\n- b\n- '#c'\nk: 1", "---/tags:/- b/- '#c'/- a/k: 1/---/ "), ("tags: [a, \"x: y\"]", "tags:\n  - b", "---/tags:/  - b/  - a/  - \"x: y\"/---/ ")
+        ("tags:\n  - a\n  - \u{e9}", "tags: b c", "---/tags: [b, c, a, \u{e9}]/---/ "), ("aliases: One, Two", "aliases: []", "---/aliases: [One, Two]/---/ "), ("aliases:\n  - One [1]", "aliases: [Zwei]", "---/aliases: [Zwei, \"One [1]\"]/---/ ")
+        ("tags: a", "tags:", "---/tags: a/---/ "), ("tags:\n  - a", "tags:\nk: 1", "---/tags:/  - a/k: 1/---/ "), ("Status: done\nx:", "status: done", "---/status: done/x:/---/ "), ("authors: [a, b]", "authors: [b, c]", "---/authors: [b, c, a]/---/ ")
+        ("authors: a", "authors: [b]", "---/authors: [b]/---/ authors"), ("n:\n  deep: 1\nk: 2", "", "---/k: 2/---/ n"), ("kanban-plugin: board", "", " kanban-plugin"), ("a: 1\na: 2", "", "unclear"), ("what\nk: 1", "", "unclear"), ("k: 1", "what", "unclear")
+        ("Tags: a B", "tags: [b, c]", "---/tags: [b, c, a]/---/ "), ("tags: [a, , b]", "TAGS: [A]", "---/TAGS: [A]/---/ tags")
+        ("k: \"[[x]]\"\nd: 2026-01-01\ny: true", "z: 1", "---/z: 1/k: \"[[x]]\"/d: 2026-01-01/y: true/---/ ")
+        ("status: done", "status: # keep", "---/status: done # keep/---/ "), ("tags: [a]", "tags:   # keep\nk: 1", "---/tags:   [a] # keep/k: 1/---/ ")
+        ("tags:\n  - a\n  - \"c, d\"", "tags: # keep\nk: 1", "---/tags: [a, \"c, d\"] # keep/k: 1/---/ ")
+    ]
+    let bad: Vec<str> = []
+    for (mine, there, want) in all { if joined_front(mine, there) != want { bad.push("$mine + $there => ${joined_front(mine, there)}") } }
+    for x in bad { dbg(x.clone()) }
+    assert bad.is_empty()
+    assert join_props("---\na: 1\nb:\n  - x\n---\n", "\u{feff}B\r\n") is .Some(j) && j.front == "\u{feff}---\r\na: 1\r\nb:\r\n  - x\r\n---\r\n"
+    assert join_props("A", "---\nk: [\n---\n") == .Some(Joined { front: "---\nk: [\n---\n" })
+}
+
+const LINES: [str; 35] = [
+    "tags: [a, B]", "tags: x, y", "tags:\n  - a\n  - 'c, d'", "tags:", "tags: []", "aliases: [\"q, r\", \u{e9}]", "aliases: Two words, [x", "aliases:\n- \u{1f600}\n- b # why", "k: 1", "k: \"1\"", "k: 'it''s' # no", "K: 2", "d: 2026-01-01", "y: true", "list: [1, 007]", "list:\n    - \"007\"\n    - z"
+    "m: |\n  text\n  more", "n: {a: 1}", "o: \"open", "p: [a, [b]]", "# words", "", "\u{8a9e}: \u{8a9e}", "what", "r: \"[[a]]\"", "s: a: b", "t: *x", "tag: a", "u:   far", "list: z"
+    "tags: # why", "aliases:  # why", "k: # why", "list: # why", "u:\t# why"
+]
+
+/// Whether `all` has what `p` says.
+priv fn says_too(all: Vec<Prop>, p: Prop) -> bool {
+    let q = all[all.find_index({ q => std.text.lower(q.name) == std.text.lower(p.name) }) ?? return false].clone()
+    if p.value.shown().is_empty() || q.value == p.value { return true }
+    let own = q.value.shown().replace(", ", " ").replace(",", " ")
+    std.text.lower(p.value.shown().replace(", ", " ").replace(",", " ")).split(" ").all({ w => std.text.lower(own).contains(w) })
+}
+
+test "whatever the properties, each is kept or named" (seed: u64) {
+    let d = Dice { state: seed + 77000 }
+    let bad: Vec<str> = []
+    for _ in 0..3000 {
+        let (a, b) = ("---\n", if d.below(4) == 0 { "" } else { "---\n" })
+        for _ in 0..d.below(5) { a.push("${LINES[d.below(35)]}\n") }
+        if !b.is_empty() {
+            for _ in 0..d.below(5) { b.push("${LINES[d.below(35)]}\n") }
+            b.push("---\n")
+        }
+        a.push("---\nA")
+        b.push("B")
+        if d.below(3) == 0 { a = a.replace("\n", "\r\n") }
+        if d.below(3) == 0 { b = b.replace("\n", "\r\n") }
+        if d.below(4) == 0 { a = "\u{feff}$a" }
+        if d.below(4) == 0 { b = "\u{feff}$b" }
+        let j = join_props(a, b) ?? continue
+        if read_props(a, front_end(a)).is_empty() {
+            assert j.front == b[0..front_end(b)] && !j.more
+            continue
+        }
+        let all = read_props(j.front, front_end(j.front))
+        if front_end("${j.front}B") != j.front.len() || !is_known(all) { bad.push("$a + $b => ${j.front}") }
+        // A remark stays one, and the sign at the very start of a file stays the only one.
+        if remarks_in(j.front) < remarks_in(b) || !j.front.is_empty() && j.front.starts_with("\u{feff}") != b.starts_with("\u{feff}") || j.front.split("\u{feff}").len() > 2 { bad.push("$a + $b => ${j.front}") }
+        for p in read_props(b, front_end(b)) { if !says_too(all, p) { bad.push("${p.name} of $b with $a => ${j.front}") } }
+        for p in read_props(a, front_end(a)) { if !says_too(all, p) && !j.stays.contains(p.name) { bad.push("${p.name} of $a to $b => ${j.front}") } }
+    }
+    for x in bad[0..std.num.min(bad.len(), 5)] { dbg(x.clone()) }
+    assert bad.is_empty()
+}
+
+priv fn remarks_in(s: str) -> u64 { s.replace("\t", " ").split(" # why").len() - 1 }
+
+priv fn is_known(all: Vec<Prop>) -> bool { !all.any({ p => p.name.is_empty() }) }

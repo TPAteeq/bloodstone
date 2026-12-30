@@ -26,6 +26,11 @@ fn State.sync_books(mut s: State) {
 
 /// Counts the links that a new name would change, while it is typed. True when another frame is needed.
 pub fn State.run_ask(mut s: State) -> bool needs { vault.Files } {
+    if s.ask.on is .Some(.MergeInto { from, to }) {
+        if !s.ask.counted.is_empty() { return false }
+        s.ask.counted = s.merge_hint(from, to)
+        return true
+    }
     let folder = s.ask.on is .Some(.Folder { ask: .Rename { .. } })
     let path = match s.ask.on.clone() { .Some(.Rename { path }) => path, .Some(.Folder { ask: .Rename { path } }) => path, _ => return false }
     s.find.used = s.now

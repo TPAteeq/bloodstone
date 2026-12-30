@@ -79,7 +79,7 @@ priv fn crowd(sign: str, size: u64) -> str {
 }
 
 test "a long line full of signs is read at once by links and closed parts" {
-    for sign in ["<", "< ", "<a ", "[", "[a", "[[", "[[a ", "[ ", "] ", "](", "](( ", "a](b ", "(", "`", "` ``", "\\`", "$$", "$$a ", "$$$$", "%%", "<!--", "~~~", " #a", "[a]: <", "[^a]: ", "http:/", "<[[](`$$", "[[ ](( < ", "\n[a]: b", "\n[a]: <b", "\n[a]: b\n\"", "\n[a]: b (", "[^"] {
+    for sign in ["%% [[a]] ", "a [[ <!-- ", "](a \"", "](a '\" ", "> %%\n", "> <!--\n", "%%[[a]]%% ", "<", "< ", "<a ", "[", "[a", "[[", "[[a ", "[ ", "] ", "](", "](( ", "a](b ", "(", "`", "` ``", "\\`", "$$", "$$a ", "$$$$", "%%", "<!--", "~~~", " #a", "[a]: <", "[^a]: ", "http:/", "<[[](`$$", "[[ ](( < ", "\n[a]: b", "\n[a]: <b", "\n[a]: b\n\"", "\n[a]: b (", "[^"] {
         let s = crowd(sign, 200000)
         let _ = links_at(s)
         let _ = closed_parts(s)
@@ -104,4 +104,31 @@ test "the title of an address below the text is no link" {
         links_between(s, 0, s.len(), true, mut out)
         assert [l.name.clone() for l in out if l.name.ends_with(".md")] == ["A.md", "C.md", "D.md"]
     }
+}
+
+test "signs in the title of a link are no signs of the link" {
+    for title in ["\"(\"", "\"a) b\"", "'a) [[no]] (b'", "(a \"b\" c)", "\"a \\\") b\"", "\"one\ntwo) [[no]]\""] {
+        for address in ["./a.md", "<./a.md>", "./a.md#Part"] {
+            let link = "[this]($address $title)"
+            let all = links_at("Read $link now [[b]]")
+            assert [l.name.clone() for l in all] == ["./a.md", "b"] && all[0].start == 5 && all[0].end == 5 + link.len()
+        }
+    }
+    // What is no title ends at the first sign that closes it.
+    for (link, name) in [("[a](b (c).md)", "b (c).md"), ("[a](b.md) \"c)\"", "b.md"), ("[a](b.md \"c)", "b.md"), ("[a](<b (c.md>)", "b (c.md")] { let l = links_at("$link x")[0].clone(); assert l.name == name && l.end == (if link.ends_with("\"") { 9 } else { link.len() }) }
+}
+
+test "links in private remarks follow a rename, and code in them does not" {
+    let src = "a %%[[one]] `[[no]]`%% [[two]] <!-- [x](three.md) -->\n\n%%\n[[four]]\n\n```\n[[no]]\n```\n<!-- [[five]] -->\n%%\n\n[r]: six.md\n"
+    assert links_in(src) == ["one", "two", "three.md", "four", "five", "six.md"]
+    let all = links_at(src)
+    for l in all { assert src[l.from..l.to] == l.name && src[l.start..l.end].contains(l.name) }
+    // A fence in a remark opens no code behind it.
+    assert links_in("%%\n```\n%%\n\n[[yes]]") == ["yes"] && links_in("<!--\n```\n-->\n[[yes]]\n") == ["yes"]
+    assert closed_parts("a %%name%% name") == [(2, 10)]
+    assert closed_parts("%%\nname\n\nname\n%%\nname") == [(0, 16)]
+}
+
+test "a link in code that begins where a remark is taken out is no link" {
+    assert links_in("text `a`%%``%%` [[A]] `` tail\n") == [] && links_in("text `a`%%b%% [[A]] `` tail\n") == ["A"]
 }

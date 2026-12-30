@@ -1,0 +1,40 @@
+/// A paragraph full of one sign that nothing closes must not be read again for each of them.
+namespace note
+
+const LONE_SIGNS: [str; 48] = [
+    "!", "![", "![[", "[![a](b)](c) ", "[![[a]]](b) ", "![a](b) ", "![a]() ", "![a\n", "![[a\n", "*", "*a", "**a ", "**a:**b ", "*a_", "_", "_a_ ", "=", "==a ", "a==", "`a` ==", "~", "~~a~~", "^", "^[", "^[a] ", "[^", "[^a", "[^a] "
+    "%%a%%", "%% ` ", "`%%` ", "\n%% a", "\n%%a%%\n", "\n<!-- ", "\n\nx <!-- ", "$$a", "$$$$a$$$$ ", "| ", "&", "\\", "<b", "<a:b> ", "<https://a.b> ", "https://a.b/c== ", "[a](b)", "[[a]]", "- ", "> "
+]
+
+/// All that is done with a paragraph while someone reads or writes in it, or makes a page of it. Returns how long it took.
+priv fn time_of(s: str) -> u64 needs { std.sys.Clock } {
+    let from = std.sys.Clock.now()
+    for strict in [false, true] {
+        let n = read(s, strict)
+        let _ = n.live_at(s, s.len() / 2)
+        let _ = n.stop_near(s, s.len() / 2, false, s.len() / 2)
+        if strict { let _ = n.disguised(s) }
+    }
+    let _ = without_remarks(s)
+    std.sys.Clock.now() - from
+}
+
+test "twice as many signs take about twice the time" {
+    provide { std.sys.Clock.Live } {
+        let bad: Vec<str> = []
+        let all: Vec<str> = [x.clone() for x in LONE_SIGNS]
+        for x in CROWDS { all.push(x.clone()) }
+        for x in all {
+            let (one, two) = (time_of(crowd(x, 20000)), time_of(crowd(x, 40000)))
+            // Four times would be the square. The rest is for a busy computer.
+            if two > 3 * one + 400_000_000 { bad.push("$x: ${one / 1000000} ms, ${two / 1000000} ms") }
+        }
+        // Many that open, and one that ends them all.
+        for (x, end) in [("<", ">"), ("<a", ">"), ("[^", "]"), ("](", ")"), ("[", "](a)"), ("[[", "]]"), ("(", ")"), ("*", "*a"), ("&", ";"), ("&a", ";"), ("<!-", "-->"), ("%", "%% ")] {
+            let (one, two) = (time_of("${crowd(x, 20000).trim()}$end %%hidden%%"), time_of("${crowd(x, 40000).trim()}$end %%hidden%%"))
+            if two > 3 * one + 400_000_000 { bad.push("$x$end: ${one / 1000000} ms, ${two / 1000000} ms") }
+        }
+        for x in bad { dbg(x.clone()) }
+        assert bad == []
+    }
+}

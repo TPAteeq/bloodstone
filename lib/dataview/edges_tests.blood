@@ -5,7 +5,7 @@ priv fn small() -> (Known, base.World) {
     vault_of([
             ("Read.md", "---\nkind: book\n---\n# Book [rating:: 5]\n\n# Size:: 3\n\n- [ ] ${std.text.join(["a" for _ in 0..70000], "")}\n  more [due:: 2026-12-29]\n")
             ("Many.md", std.text.join(["- [ ] t$i" for i in 0..101], "\n"))
-            ("Odd.md", "---\nown: {\"\": 1, \"\u{1}file\": 2}\n\"\u{1}item\": 4\n---\n- [✓] Reviewed\n- [x] Read\n- [ ] 📅 2026-12-16\n")
+            ("Odd.md", "---\nown: {\"\": 1, \"\u{1}file\": 2}\n\"\u{1}item\": 4\n---\n- [^] Reviewed\n- [x] Read\n- [ ] 📅 2026-12-16\n")
     ])
 }
 
@@ -100,7 +100,7 @@ test "a box that no click can change is shown as it is written, and says why" {
     let a = k.show(w, f, 1)
     assert a.ticks.len() == 3
     let (odd, read, bare) = (a.ticks[0].clone(), a.ticks[1].clone(), a.ticks[2].clone())
-    assert odd.why.contains("its letter [✓] is not a plain one") && a.blocks[odd.block].marker is .Bullet && a.blocks[odd.block].text.plain.starts_with("[✓] Reviewed")
+    assert odd.why.contains("its letter [^] is not a plain one") && a.blocks[odd.block].marker is .Bullet && a.blocks[odd.block].text.plain.starts_with("[^] Reviewed")
     assert read.raw == "- [x] Read" && read.why.is_empty() && a.blocks[read.block].marker is .Task { .. }
     assert bare.why.contains("has no words")
     // Dataview takes this letter for open, and the Tasks plugin was told that it is done.
@@ -147,4 +147,11 @@ test "Dataview's settings count, and what is not done of them is said" {
     k.look = read_look("{\"defaultDateFormat\": 5")
     assert ask("LIST", k, w, 0).ends_with("The settings of Dataview could not be read, so the usual ones count here.")
     assert read_look("") == Look {} && read_look("{}") == Look {}
+}
+
+test "items, tasks and fields in private remarks do not count" {
+    let l = read_leaf("%%\n- [ ] no [a:: 1]\n%%\n\n- [ ] yes %%b [c:: 2]%%[d:: 3]\n  %%x%%\nmore\n<!-- e:: 4 -->\n\n%%\n- [ ] open", 0, 0)
+    assert [t.text.clone() for t in l.items] == ["yes [d:: 3]\nmore", "open"] && l.items[0].fields.len() == 1 && l.fields == []
+    assert l.items[0].raw == "- [ ] yes %%b [c:: 2]%%[d:: 3]" && l.items[0].start == 24
+    assert read_leaf(note.without_remarks("- [ ] a\n\n%%\n- [ ] open", true), 0, 0).items.len() == 1
 }

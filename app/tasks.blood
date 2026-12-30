@@ -136,7 +136,7 @@ fn State.act_on_tasks(mut s: State, act: TasksAct) -> bool {
             let r = s.tasks.rows.get_view(row) ?? return false
             let .One { at } = r else { return false }
             let (path, start, raw) = (s.tasks.all[at].path.clone(), s.tasks.all[at].task.start, s.tasks.all[at].task.raw.clone())
-            let words = s.tasks.all[at].task.mark + 3
+            let words = s.tasks.all[at].task.mark + s.tasks.all[at].task.letter.len() + 2
             s.tasks.on = false
             s.tasks.stays = []
             if s.tree.find(path) is .None { return false }
@@ -323,13 +323,12 @@ priv fn State.collect_tasks(mut s: State) needs { vault.Files } {
     let out: Vec<Listed> = []
     let hides = "${s.vault.templates}/"
     for d in s.books.docs {
-        // Most notes have none, and that is quick to see. Templates hold no real tasks.
-        if !d.low.contains("[ ]") && !d.low.contains("[x]") && !d.low.contains("[-]") && !d.low.contains("[/]") { continue }
+        // Templates hold no real tasks.
         if !s.vault.templates.is_empty() && d.path.starts_with(hides) { continue }
         let nth: u64 = 0
         for t in note.tasks_of(d.text()) {
             let t = t.clone()
-            if letters is .Ok(all) { t.done = dataview.means_done(all, t.raw[t.mark - t.start..t.mark - t.start + 1].clone()) }
+            if letters is .Ok(all) { t.done = dataview.means_done(all, t.letter) }
             let (when, day) = t.time(s.days.today)
             for k in s.tasks.stays {
                 if k.path == d.path && k.nth == nth {

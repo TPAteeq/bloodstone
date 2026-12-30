@@ -37,18 +37,40 @@ priv fn trimmed(text: str, from: u64, to: u64) -> (u64, u64) {
 
 /// All links of a note, with their places, also those in its properties and the addresses that stand below, `[name]: address`.
 pub fn links_at(text: str) -> Vec<LinkAt> {
-    let out: Vec<LinkAt> = []
     // Most notes without a bracket have no link at all.
-    if !text.contains("[") { return out }
+    if !text.contains("[") { return [] }
     let front = note.front_end(text)
+    links_with(text, front, note.stretches(text, front))
+}
+
+/// The same when the parts of the note are known.
+priv fn links_with(text: str, front: u64, parts: note.Stretches) -> Vec<LinkAt> {
+    let out: Vec<LinkAt> = []
     let at: u64 = 0
     while at < front {
         let end = std.num.min(line_end(text, at) + 1, front)
         links_between(text, at, end, false, mut out)
         at = end
     }
-    for g in note.stretches(text, front) { if !(g.kind is .Code) { links_between(text, g.from, g.to, g.kind is .Between, mut out) } }
+    if parts.veiled.is_empty() { links_through(text, parts.all, mut out) } else { links_through(parts.veiled, parts.all, mut out) }
+    if parts.remarks.is_empty() { return out }
+    // A link that has a remark in the middle of its name leads nowhere.
+    out = [l.clone() for l in out if !l.name.contains("\u{2}")]
+    // Links in remarks count too, so that they still lead somewhere when a remark is taken away. Each is read like a small note.
+    for (from, to) in parts.remarks {
+        let inner = text[from..to]
+        if !inner.contains("[") { continue }
+        let (a, b) = if inner.starts_with("%") { (from, to) } else { (from + 4, std.num.max(to - 3, from + 4)) }
+        while a < b && text.byte(from) == '%' && text.byte(a) == '%' { a += 1 }
+        while a < b && text.byte(from) == '%' && text.byte(b - 1) == '%' { b -= 1 }
+        for l in links_at(text[a..b].clone()) { out.push(LinkAt { name: l.name.clone(), from: l.from + a, to: l.to + a, how: l.how, start: l.start + a, end: l.end + a }) }
+    }
+    out.sort_by { a, b => std.Ord.cmp(a.from, b.from) }
     out
+}
+
+priv fn links_through(text: str, all: Vec<note.Stretch>, mut out: Vec<LinkAt>) {
+    for g in all { if !(g.kind is .Code) { links_between(text, g.from, g.to, g.kind is .Between, mut out) } }
 }
 
 /// The links in one part of a note, which no code or link reaches out of.
@@ -92,24 +114,20 @@ priv fn links_between(text: str, start: u64, stop: u64, between: bool, mut out: 
             continue
         }
         if c == ']' && i + 1 < stop && text.byte(i + 1) == '(' {
-            let j = i + 2
-            let deep: u64 = 1
-            while j < stop && text.byte(j) != '\n' {
-                if text.byte(j) == '(' { deep += 1 }
-                if text.byte(j) == ')' { deep -= 1 }
-                if deep == 0 { break }
-                j += 1
-            }
-            let (from, to) = trimmed(text, i + 2, j)
+            let found = ahead.address(text, i + 1)
+            // Without its last sign it may reach to the end of the part.
+            let (words, j) = found ?? (std.num.min(line_end(text, i), stop), std.num.min(line_end(text, i), stop))
+            let end = if found is .Some(_) { j + 1 } else { stop }
+            let (from, to) = trimmed(text, i + 2, words)
             let how: LinkKind = .Address
             if from < to && text.byte(from) == '<' && text[from..to].contains(">") {
                 how = .Pointed
                 from += 1
-                let end = from
-                while text.byte(end) != '>' { end += 1 }
-                to = end
+                let last = from
+                while text.byte(last) != '>' { last += 1 }
+                to = last
             } else {
-                // A title may stand behind the address.
+                // Something like a title may stand behind the address.
                 for at in from..to {
                     if (text.byte(at) == '"' || text.byte(at) == '\'') && at > from && text.byte(at - 1) == ' ' {
                         to = trimmed(text, from, at).1
@@ -117,8 +135,6 @@ priv fn links_between(text: str, start: u64, stop: u64, between: bool, mut out: 
                     }
                 }
             }
-            // Without its last sign on this line, it may reach to the end of the part.
-            let end = if j < stop && text.byte(j) == ')' { j + 1 } else { stop }
             put_address(text, from, to, how, (texts.pop() ?? start, end), mut out)
             i = j
             continue
@@ -168,23 +184,8 @@ priv fn past_title(text: str, at: u64, stop: u64) -> u64 {
         i += 1
     }
     if i == at || i >= stop || lines > 1 { return at }
-    let c = text.byte(i)
-    let close: u8 = if c == '(' { ')' } else if c == '"' || c == '\'' { c } else { return at }
-    i += 1
-    while i < stop && text.byte(i) != close {
-        // This also keeps a list of titles without an end from being read over and over.
-        if c == '(' && text.byte(i) == '(' { return at }
-        // No title goes on behind an empty line.
-        if text.byte(i) == '\n' {
-            let j = i + 1
-            while j < stop && text.byte(j) != '\n' && (text.byte(j) <= 32 || text.byte(j) == '>') { j += 1 }
-            if j >= stop || text.byte(j) == '\n' { return at }
-        }
-        i += if text.byte(i) == '\\' && i + 1 < stop && text.byte(i + 1) != '\n' { 2 } else { 1 }
-    }
-    if i >= stop { return at }
+    let end = note.title_end(text, i, stop) ?? return at
     // Behind a title nothing else stands on the line.
-    let end = i + 1
     i = end
     while i < stop && text.byte(i) != '\n' {
         if text.byte(i) > 32 { return at }

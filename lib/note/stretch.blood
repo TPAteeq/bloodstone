@@ -10,8 +10,23 @@ pub enum StretchKind { Words, Code, Html, Between }
 @derive(Copy, Eq, Show)
 pub struct Stretch { from: u64, to: u64, kind: StretchKind }
 
-/// The parts of a note from byte `front` on, in order and without gaps.
-pub fn stretches(src: str, front: u64) -> Vec<Stretch> {
+/// The parts of a note, in order and without gaps. When it has private `remarks`, `veiled` is its text with other bytes in place of
+/// theirs: it is what Markdown was read from, and where links and tags are looked for. Otherwise it is empty.
+pub struct Stretches { all: Vec<Stretch> = [], remarks: Vec<(u64, u64)> = [], veiled: str = "" }
+
+/// The parts of a note from byte `front` on.
+pub fn stretches(src: str, front: u64) -> Stretches {
+    let s = Stretches {}
+    let veils = find_veils(src, front, false).all
+    if !veils.is_empty() {
+        s.veiled = veiled(src, veils, false)
+        s.remarks = [(v.from, v.to) for v in veils]
+    }
+    s.all = if veils.is_empty() { parts_of(src, front) } else { parts_of(s.veiled, front) }
+    s
+}
+
+priv fn parts_of(src: str, front: u64) -> Vec<Stretch> {
     let out: Vec<Stretch> = []
     let body = src[front..]
     let held = if body.contains("[^") && body.contains("]:") { hold_definitions(body) } else { "" }
@@ -56,6 +71,9 @@ priv fn is_kept_as_written(html: view str) -> bool {
     false
 }
 
+/// How far a bracket is followed before all brackets are looked at.
+priv const NEAR: u64 = 100
+
 /// Finds where signs in one part, `from..stop`, are closed. It remembers what it saw, so that a line full of signs that nothing
 /// closes is read once and not once for each of them.
 pub struct Ahead { from: u64, stop: u64
@@ -67,6 +85,34 @@ pub struct Ahead { from: u64, stop: u64
     /// The last search for `>` and for `]]`: where it began and where it stopped.
     angle: Option<(u64, u64)> = .None
     double: Option<(u64, u64)> = .None
+    /// The last search for a title: where it began, where the title starts, and the `)` behind it. That is 0 when none starts before.
+    title: Option<(u64, u64, u64)> = .None
+    /// Whether that search came to the end of the line.
+    title_over: bool = false
+}
+
+/// How many backticks stand at `at`, and where they end. A private remark between them is gone for the reader, so they are one sign.
+priv fn backticks(s: str, at: u64, stop: u64) -> (u64, u64) {
+    let (n, end, i) = (0u64, at, at)
+    while i < stop && (s.byte(i) == '`' || s.byte(i) == VEIL) {
+        if s.byte(i) == '`' {
+            n += 1
+            end = i + 1
+        }
+        i += 1
+    }
+    (n, end)
+}
+
+/// Whether the backtick at `at` goes on with a sign from before a private remark.
+priv fn goes_on(s: str, at: u64) -> bool {
+    let i = at
+    while i > 0 && s.byte(i - 1) == VEIL { i -= 1 }
+    if i == at || i == 0 || s.byte(i - 1) != '`' { return false }
+    // Of the backslashes in front, each second one is only a sign.
+    let k = i - 1
+    while k > 0 && s.byte(k - 1) == '\\' { k -= 1 }
+    (i - 1 - k) % 2 == 0
 }
 
 /// Where the code or formula that starts at the sign at `at` ends. Nothing when it has no end: then it is only a sign.
@@ -81,21 +127,22 @@ pub fn Ahead.past_closed(mut a: Ahead, s: str, at: u64) -> Option<u64> {
         let i = at
         while i < a.stop {
             if s.byte(i) != '`' { i += 1; continue }
-            let m = how_many(s, i, '`')
+            let (m, end) = backticks(s, i, a.stop)
             runs.insert(m, i)
-            i += m
+            i = end
         }
         a.runs = .Some(move runs)
     }
-    let n = how_many(s, at, '`')
+    if goes_on(s, at) { return .None }
+    let (n, behind) = backticks(s, at, a.stop)
     let last: u64 = if a.runs is .Some(runs) { runs.get_cloned(n) ?? 0 } else { 0 }
     if last <= at { return .None }
-    let i = at + n
+    let i = behind
     while i < a.stop {
         if s.byte(i) != '`' { i += 1; continue }
-        let m = how_many(s, i, '`')
-        if m == n { return .Some(i + m) }
-        i += m
+        let (m, end) = backticks(s, i, a.stop)
+        if m == n { return .Some(end) }
+        i = end
     }
     .None
 }
@@ -103,8 +150,18 @@ pub fn Ahead.past_closed(mut a: Ahead, s: str, at: u64) -> Option<u64> {
 /// Where the `(` or `[` at `at` is closed on its line. Brackets inside it are counted.
 pub fn Ahead.partner(mut a: Ahead, s: str, at: u64) -> Option<u64> {
     let round = s.byte(at) == '('
+    // Most are closed close by, and then no list of all of them is needed.
+    let (open, close): (u8, u8) = if round { ('(', ')') } else { ('[', ']') }
+    let deep: u64 = 0
+    for i in at..std.num.min(at + NEAR, a.stop) {
+        let c = s.byte(i)
+        if c == open { deep += 1 } else if c == '\n' { return .None } else if c == close {
+            deep -= 1
+            if deep == 0 { return .Some(i) }
+        }
+    }
     if (if round { a.round.is_empty() } else { a.square.is_empty() }) {
-        let found = pairs(s, a.from, a.stop, s.byte(at), if round { ')' } else { ']' })
+        let found = pairs(s, a.from, a.stop, open, close)
         if round { a.round = move found } else { a.square = move found }
     }
     let to = if round { a.round[at - a.from] } else { a.square[at - a.from] }
@@ -144,36 +201,71 @@ pub fn Ahead.double_from(mut a: Ahead, s: str, at: u64) -> Option<u64> {
     if i < a.stop && s.byte(i) == ']' { .Some(i) } else { .None }
 }
 
-/// The blocks of comments, from a line that begins with `%%` to the next `%%`. One without an end hides nothing.
-pub fn comments(src: str, all: Vec<Stretch>) -> Vec<(u64, u64)> {
-    let out: Vec<(u64, u64)> = []
-    if !src.contains("%%") || all.is_empty() { return out }
-    let open: Option<u64> = .None
-    // A comment that begins behind words ends with its paragraph at the latest.
-    let behind = false
-    let g: u64 = 0
-    let at = all[0].from
-    while at < src.len() {
-        let (from, to) = line_around(src, at)
-        let first = std.num.max(from, at)
-        while first < to && (src.byte(first) == ' ' || src.byte(first) == '\t' || src.byte(first) == '>') { first += 1 }
-        if first == to { behind = false }
-        let i = first
-        while i + 1 < to {
-            if src.byte(i) != '%' || src.byte(i + 1) != '%' { i += 1; continue }
-            if open is .Some(o) {
-                out.push((o, i + 2))
-                open = .None
-            } else {
-                while g < all.len() && all[g].to <= i { g += 1 }
-                if g < all.len() && all[g].kind is .Code { i += 2; continue }
-                if behind { behind = false } else if i == first { open = .Some(i) } else { behind = true }
-            }
-            i += 2
-        }
-        let next = next_line(src, at)
-        if next == at { break }
-        at = next
+/// Where the address in the `(` at `at` ends, without its title, and where the `)` stands that closes it. Signs in a title close nothing.
+pub fn Ahead.address(mut a: Ahead, s: str, at: u64) -> Option<(u64, u64)> {
+    let first = past_spaces(s, at + 1)
+    if first < a.stop && s.byte(first) == '<' && a.angle_from(s, first) is .Some(e) {
+        let i = past_white(s, e + 1, a.stop)
+        if i < a.stop && s.byte(i) == ')' { return .Some((e + 1, i)) }
+        if i > e + 1 && titled(s, i, a.stop) is .Some(close) { return .Some((e + 1, close)) }
     }
-    out
+    let plain = a.partner(s, at)
+    let (start, close) = a.title_from(s, at + 1, plain ?? a.stop)
+    if close > 0 && start <= (plain ?? start) { return .Some((start, close)) }
+    .Some((plain?, plain?))
+}
+
+/// The first title from `at` on that a `)` follows, when it starts before `to`. It begins behind a blank on this line, or starts the next one.
+priv fn Ahead.title_from(mut a: Ahead, s: str, at: u64, to: u64) -> (u64, u64) {
+    let i = at
+    if a.title is .Some((from, start, close)) && from <= at && at <= start {
+        if close > 0 || start >= to || a.title_over { return (start, close) }
+        i = start
+    }
+    let close: u64 = 0
+    a.title_over = false
+    while i < to {
+        let c = s.byte(i)
+        if c == '\n' {
+            let next = past_white(s, i, a.stop)
+            if titled(s, next, a.stop) is .Some(e) { i = next; close = e } else { a.title_over = true }
+            break
+        }
+        if (c == '"' || c == '\'' || c == '(') && i > at && s.byte(i - 1) <= 32 && titled(s, i, a.stop) is .Some(e) { close = e; break }
+        i += 1
+    }
+    a.title = .Some((at, i, close))
+    (i, close)
+}
+
+/// The `)` behind the title that starts at `at`.
+priv fn titled(s: str, at: u64, stop: u64) -> Option<u64> {
+    let i = past_white(s, title_end(s, at, stop)?, stop)
+    if i < stop && s.byte(i) == ')' { .Some(i) } else { .None }
+}
+
+priv fn past_white(s: str, from: u64, stop: u64) -> u64 {
+    let i = from
+    while i < stop && s.byte(i) <= 32 { i += 1 }
+    i
+}
+
+/// Behind the title of an address that starts at `at`: `"…"`, `'…'` or `(…)`.
+pub fn title_end(s: str, at: u64, stop: u64) -> Option<u64> {
+    if at >= stop { return .None }
+    let c = s.byte(at)
+    let close: u8 = if c == '(' { ')' } else if c == '"' || c == '\'' { c } else { return .None }
+    let i = at + 1
+    while i < stop && s.byte(i) != close {
+        // This also keeps a list of titles without an end from being read over and over.
+        if c == '(' && s.byte(i) == '(' { return .None }
+        // No title goes on behind an empty line.
+        if s.byte(i) == '\n' {
+            let j = i + 1
+            while j < stop && s.byte(j) != '\n' && (s.byte(j) <= 32 || s.byte(j) == '>') { j += 1 }
+            if j >= stop || s.byte(j) == '\n' { return .None }
+        }
+        i += if s.byte(i) == '\\' && i + 1 < stop && s.byte(i + 1) != '\n' { 2 } else { 1 }
+    }
+    if i < stop { .Some(i + 1) } else { .None }
 }

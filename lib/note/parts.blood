@@ -74,27 +74,62 @@ pub fn Note.find_part(n: Note, part: str) -> Option<(u64, u64)> {
         if std.text.lower(n.blocks[at].id) != id { while end < n.blocks.len() && (n.blocks[end].piece == n.blocks[at].piece || n.is_embedded(n.blocks[end])) { end += 1 } }
         return .Some((at, end))
     }
-    let from: u64 = 0
-    let found: Option<(u64, u64)> = .None
+    let i = n.headings().find(part, .None) ?? return .None
+    let level = match n.blocks[i].kind { .Heading { level } => level, _ => 0 }
+    let end = i + 1
+    while end < n.blocks.len() {
+        let e = n.blocks.get_view(end) ?? break
+        if e.kind is .Heading { level: other } && other <= level && !n.is_embedded(e) { break }
+        end += 1
+    }
+    .Some((i, end))
+}
+
+/// The names of the headings with their blocks, in order. A note that is shown inside has its own.
+pub struct Headings { all: Vec<(str, u64)> = [] }
+
+/// The note inside this one that the block belongs to.
+pub fn Note.embed_of(n: Note, b: Block) -> Option<u64> {
+    let at = b.group
+    while at is .Some(g) {
+        if n.groups[g].kind is .Embed { return .Some(g) }
+        at = n.groups[g].parent
+    }
+    .None
+}
+
+priv fn heading_key(inside: Option<u64>, words: str) -> str { "${inside ?? 0} ${inside is .Some(_)} $words" }
+
+/// The headings of a note, once for many links.
+pub fn Note.headings(n: Note) -> Headings {
+    let out = Headings {}
+    for i in 0..n.blocks.len() {
+        let b = n.blocks.get_view(i) ?? break
+        if !(b.kind is .Heading { .. }) { continue }
+        let inside = n.embed_of(b)
+        // What a query found is no part of any note here.
+        if n.is_answer(b) || (inside is .None && n.is_embedded(b)) { continue }
+        out.all.push((heading_key(inside, plain_words(b.text.plain)), i))
+    }
+    out.all.sort()
+    out
+}
+
+/// The heading that `part` names, such as `Beds` or `Beds#South`, in the note `inside`, or in the note itself.
+pub fn Headings.find(h: Headings, part: str, inside: Option<u64>) -> Option<u64> {
+    let found: Option<u64> = .None
     for name in part.split("#") {
         let want = plain_words(name)
         if want.is_empty() { continue }
-        found = .None
-        for i in from..n.blocks.len() {
-            let b = n.blocks.get_view(i) ?? break
-            let level = match b.kind { .Heading { level } => level, _ => 0 }
-            if level == 0 || plain_words(b.text.plain) != want || n.is_embedded(b) { continue }
-            let end = i + 1
-            while end < n.blocks.len() {
-                let e = n.blocks.get_view(end) ?? break
-                if e.kind is .Heading { level: other } && other <= level && !n.is_embedded(e) { break }
-                end += 1
-            }
-            found = .Some((i, end))
-            from = i + 1
-            break
+        // The first one behind the one above it.
+        let least = (heading_key(inside, want), match found { .Some(f) => f + 1, .None => 0 })
+        let (lo, hi) = (0u64, h.all.len())
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if h.all[mid] < least { lo = mid + 1 } else { hi = mid }
         }
-        if found is .None { return .None }
+        if lo == h.all.len() || h.all[lo].0 != least.0 { return .None }
+        found = .Some(h.all[lo].1)
     }
     found
 }

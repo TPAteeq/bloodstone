@@ -1,9 +1,9 @@
 namespace note
 
-const WORDS: [str; 34] = [
+const WORDS: [str; 36] = [
     "word", " ", "\n", "\n\n", "\n\n", "# ", "## Head\n", "- item\n", "- [ ] task\n", "  - deeper\n", "1. one\n", "> quote\n", "> [!note] T\n> in\n", "```\n",
     "```go\ncode\n```\n", "| a | b |\n|---|---|\n| 1 | 2 |\n", "**bold**", "*", "[[note]]", "[a](b)", "`x`", "---\n", "    ", "<div>\n", "</div>\n", "^id",
-    "![[pic.png]]", "\\", "\t", "é", "\r\n", "<!--", "===\n", "==x=="
+    "![[pic.png]]", "\\", "\t", "é", "\r\n", "<!--", "===\n", "==x==", "&copy;", "&"
 ]
 
 /// Random numbers that are the same for the same seed.
@@ -15,9 +15,12 @@ fn Dice.below(mut d: Dice, n: u64) -> u64 {
     (d.state / 8589934592) % n
 }
 
+/// Often a letter of 2, 3 or 4 bytes, so that one stands next to every sign.
+fn wide(mut d: Dice) -> str { ["", "", "", "\u{e9}", "\u{8a9e}", "\u{1f600}"][d.below(6)].clone() }
+
 fn random_text(mut d: Dice, max: u64) -> str {
     let s: str = ""
-    for _ in 0..d.below(max + 1) { s.push(WORDS[d.below(34)]) }
+    for _ in 0..d.below(max + 1) { s.push("${WORDS[d.below(36)]}${wide(mut d)}") }
     s
 }
 
@@ -25,7 +28,7 @@ const NOTED: [str; 14] = ["[^1]", "[^1]: d\n", "^[in]", "[^2]: ", "word", " ", "
 
 fn random_noted(mut d: Dice, max: u64) -> str {
     let s: str = ""
-    for _ in 0..d.below(max + 1) { s.push(NOTED[d.below(14)]) }
+    for _ in 0..d.below(max + 1) { s.push("${NOTED[d.below(14)]}${wide(mut d)}") }
     s
 }
 
@@ -55,6 +58,14 @@ test "after any change, reading only the surroundings gives the same as reading 
         let start = random_text(mut d, 2 + round / 20)
         check_edits(mut d, start, 4, false)
     }
+}
+
+test "a lone return in a line shows nothing twice after a change" {
+    let src = "one\n\nb\r ## Head\nx y\n"
+    let next = src.replace("x y", "x z y")
+    let n = read(src)
+    n.reread(next, Change { at: (src.find("x y") ?? 0) + 2, deleted: 0, inserted: 2 }, false)
+    assert n == read(next)
 }
 
 test "footnotes are numbered the same after any change, and their letters keep their places" (seed: u64) {
@@ -158,4 +169,97 @@ test "tabs are shown as spaces and keep their place" {
     let (shown, places) = raw_line("\tx", 10)
     assert shown == "    x" && places == [10, 10, 10, 10, 11, 12]
     assert find_in_text(places, 10) == 0 && find_in_text(places, 11) == 4 && find_in_text(places, 12) == 5
+}
+
+const TYPED: [str; 35] = [
+    "word", "two words", "é", " ", " ", "**bold** ", " *it*", "~~out~~ ", "==mark== ", " `code` ", "[a](https://b.org)", "[[note]]", "[[note|label]]", "[![](https://b.org/c.svg)](https://a.org)", "[![pic](https://b.org/c.svg)](https://a.org)", "%%not%%", "<!-- not -->"
+    "\n\n", "\n\n", "\n\n# ", "\n\n## Head ^name\n\n", "\n\n## Head ##\n\n", "\n\nHead\n===\n\n", "\n\nwords ^name\n\n", "\n\n- item\n- item ^name\n\n", "\n\n- [ ] task\n\n", "\n\n> quote\n\n", "\n\n> [!note] Title\n> in\n\n", "\n\n%%\nnot\n%%\n\n"
+    "\n\n```go\ncode\n```\n\n", "\n\n| a | b |\n|---|---|\n| 1 | **2** |\n\n", "\n", "x", ".", "&copy;"
+]
+
+/// The texts of a note, each cell of a table on its own.
+priv fn texts_of(n: Note) -> Vec<str> {
+    let out: Vec<str> = []
+    for b in n.blocks { if b.cells.is_empty() { out.push(b.text.plain.clone()) } else { for c in b.cells { out.push(c.plain.clone()) } } }
+    out
+}
+
+test "what is typed at a place on show changes only the words there" (seed: u64) {
+    let d = Dice { state: seed + 12000 }
+    let bad: Vec<str> = []
+    for _ in 0..60 {
+        let src = ""
+        for _ in 0..d.below(7) + 1 { src.push("${TYPED[d.below(35)]}${wide(mut d)}") }
+        let n = read(src)
+        let texts = texts_of(n)
+        let k: u64 = 0
+        for b in n.blocks {
+            for c in 0..std.num.max(b.cells.len(), 1) {
+                let at = b.trace(src, c)
+                let plain = texts[k].clone()
+                k += 1
+                if b.is_veiled() || plain.is_empty() { continue }
+                let live: Option<Live> = if b.cells.is_empty() && b.text.plain.len() > 1 { n.live_at(src, at[boundary(plain, plain.len() / 2)]) } else { .None }
+                for p in 0..=plain.len() {
+                    if !plain.is_char_boundary(p) { continue }
+                    // Blanks and remarks in front of a line break are not on show, and the break stands behind them.
+                    if p < plain.len() && plain.byte(p) == '\n' && at[p] > 0 && (is_blank(src.byte(at[p] - 1)) || has(src, at[p] - 1, "%") || has(src, at[p] - 1, ">")) { continue }
+                    let next = "${src[0..at[p]]}q${src[at[p]..src.len()]}"
+                    let want = texts.clone()
+                    want[k - 1] = "${plain[0..p]}q${plain[p..plain.len()]}"
+                    let got = texts_of(read(next))
+                    if got != want { bad.push("${src.replace("\n", "/")} @$p/${at[p]} $plain") }
+                    // The same with the cursor somewhere else in the block, which shows none of the signs here.
+                    if live is .Some(l) && l.open is .None && l.text.plain == plain && l.places[p] != at[p] { bad.push("live ${src.replace("\n", "/")} @$p/${l.places[p]} and not ${at[p]}") }
+                }
+            }
+        }
+    }
+    for x in bad { dbg(x.clone()) }
+    assert bad.is_empty()
+}
+
+test "letters of several bytes beside any sign are never cut" {
+    for w in ["\u{e9}", "\u{8a9e}", "\u{1f600}"] {
+        for n in 0u64..14 {
+            let s = "&copy;${std.text.join(["x" for _ in 0..n], "")}$w$w `%%a%%` &${std.text.join(["x" for _ in 0..n], "")}$w"
+            let at = read(s).blocks[0].trace(s, 0)
+            assert at[2] == 6 && read(s).live_at(s, 3) is .Some(_) && read(s, true).disguised(s) == s
+        }
+    }
+    assert read("> [!\u{e9}crit]\n> a").blocks[0].text.plain == "\u{c9}crit" && read("> [!\u{8a9e}]").blocks[0].text.plain == "\u{8a9e}"
+    let s = "a &CounterClockwiseContourIntegral; b"
+    assert read(s).blocks[0].trace(s, 0)[6] == 36
+}
+
+const PARTS: [str; 40] = [
+    "a: ", "- ", "[", "]", ",", "\"", "'", "\\", "#", ": ", "\n", "\n", "\n  - ", "1", "007", ".5", "-", "tags: ", "[x] ", "\n- [ ] ", "\n## ", "\n%% kanban:settings", "```", "@{", "}", "2026-12-31"
+    "YYYY", "LT", "L", "D", "{{date:", "}}", "\u{1f4c5} ", "\u{2705}", "\u{1f501} every ", "(due:: ", ")", "%%", "<", "&"
+]
+
+test "whatever stands beside letters of several bytes, nothing is cut in them" (seed: u64) {
+    let d = Dice { state: seed + 5000 }
+    for _ in 0..2000 {
+        let t = ""
+        for _ in 0..d.below(12) { t.push("${PARTS[d.below(40)]}${wide(mut d)}") }
+        let src = "---\n$t\n---\n$t"
+        let _ = date_text(1000, t)
+        let _ = tags_of(src, front_end(src))
+        let b = read_board(src)
+        for l in b.lanes { for c in l.cards { let _ = c.text.clone() } }
+        for p in read_props(src, front_end(src)) { if p.write(src, "${t.replace("\n", " ")}, 1${wide(mut d)}, 007") is .Ok(v) { assert !v.contains("\u{0}") } }
+        let _ = read(src, true).disguised(src)
+        let _ = without_remarks(src)
+        let _ = read(src).parts()
+    }
+}
+
+test "words end in front of what is hidden behind them, and an address on show has its own places" {
+    for (src, end) in [("## Costs ^abc", 8u64), ("## Costs ##", 8), ("Costs\n===", 5), ("a **b** ^c", 7), ("a %%b%%", 1), ("a **b**", 7)] {
+        let at = read(src).blocks[0].trace(src, 0)
+        assert at[at.len() - 1] == end
+    }
+    let src = "[![](https://a.org/b.svg)](https://a.org)"
+    let at = read(src).blocks[0].trace(src, 0)
+    assert at[0] == 27 && at[12] == 39 && at[13] == 41
 }

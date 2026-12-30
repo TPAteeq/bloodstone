@@ -216,6 +216,67 @@ pub fn Rule.after(r: Rule, day: i64) -> Option<i64> {
 @derive(Copy)
 priv struct Written { from: u64, to: u64, sign: Sign, day: i64 }
 
+/// What a field such as `[due:: 2026-06-01]` says the day of.
+priv fn field_sign(s: view str) -> Option<Sign> {
+    let cut = s.find("::") ?? return .None
+    match std.text.lower(s[1..cut].trim()) { "due" => .Some(.Due), "scheduled" => .Some(.Planned), "start" => .Some(.Begins), "completion" => .Some(.Finished), "created" => .Some(.Made), "cancelled" => .Some(.Dropped), _ => .None }
+}
+
+/// Whether a field says only a day. One with more in it has words that must stay.
+priv fn is_only_day(s: view str) -> bool { s[(s.find("::") ?? return false) + 2..s.len() - 1].trim_view().len() == 10 }
+
+/// The days when a task was done or dropped, as `(from, to, done)`. Only the signs, fields and tags that end the line count, as in the
+/// Tasks plugin: in front of a word they are words themselves.
+fn Task.last_days(t: Task) -> Vec<(u64, u64, bool)> {
+    let out: Vec<(u64, u64, bool)> = []
+    let (words, _) = item_at(t.raw) ?? return out
+    let s: view str = t.raw
+    let end = std.num.max(words_end(s), words)
+    let i = words
+    while i < end {
+        let c = s.byte(i)
+        if c == ' ' { i += 1; continue }
+        let from = i
+        let sign: Option<Sign> = .None
+        let to: Option<u64> = .None
+        if c == '[' || c == '(' {
+            let probe = Signs {}
+            to = probe.take_field(s, i)
+            if to is .Some(e) && is_only_day(s[i..e]) { sign = field_sign(s[i..e]) }
+        } else if c == '#' && i + 1 < end && s.byte(i + 1) != ' ' && s.byte(i + 1) != '#' && (i == words || s.byte(i - 1) == ' ') {
+            to = .Some(s.find_byte_from(i, |b: u8| b == ' ') ?? end)
+        } else if c == '@' && has(s, i, "@{") && i + 12 < end && s.byte(i + 12) == '}' && read_day(s[i + 2..]) is .Some(_) { to = .Some(i + 13) }
+        else if sign_at(s, i) is .Some((mark, after)) {
+            let at = past_spaces(s, after)
+            match mark {
+                .Rank { .. } => { to = .Some(after) }
+                .Repeats => {
+                    while at < end && (std.text.is_ascii_alnum(s.byte(at)) || s.byte(at) == ' ' || s.byte(at) == ',' || s.byte(at) == '!') { at += 1 }
+                    to = .Some(at)
+                }
+                _ => if read_day(s[at..]) is .Some(_) {
+                    to = .Some(at + 10)
+                    sign = .Some(mark)
+                }
+            }
+        } else if has(s, i, "🆔") || has(s, i, "⛔") || has(s, i, "🏁") {
+            let at = i + if c == 0xf0 { 4 } else { 3 }
+            if has(s, at, "\u{fe0f}") { at += 3 }
+            at = past_spaces(s, at)
+            while at < end && (std.text.is_ascii_alnum(s.byte(at)) || s.byte(at) == '-' || s.byte(at) == '_' || s.byte(at) == ',') { at += 1 }
+            to = .Some(at)
+        }
+        if to is .Some(e) {
+            if sign is .Some(.Finished) { out.push((from, e, true)) } else if sign is .Some(.Dropped) { out.push((from, e, false)) }
+            i = std.num.max(e, i + 1)
+        } else {
+            out = []
+            i += 1
+        }
+    }
+    out
+}
+
 /// Finds all days in a line, and the parts that a new task does not get: when the old one was done, and its names.
 /// Nothing when a sign has no day that can be read.
 priv fn dates_in(s: str, from: u64) -> Option<(Vec<Written>, Vec<(u64, u64)>)> {
@@ -228,10 +289,9 @@ priv fn dates_in(s: str, from: u64) -> Option<(Vec<Written>, Vec<(u64, u64)>)> {
             let probe = Signs {}
             if probe.take_field(s, i) is .Some(end) {
                 let cut = s[i..end].find("::") ?? 0
-                let sign: Option<Sign> = match std.text.lower(s[i + 1..i + cut].trim()) { "due" => .Some(.Due), "scheduled" => .Some(.Planned), "start" => .Some(.Begins), "completion" => .Some(.Finished), "created" => .Some(.Made), "cancelled" => .Some(.Dropped), _ => .None }
-                if sign is .Some(g) {
+                if field_sign(s[i..end]) is .Some(g) {
                     let at = past_spaces(s, i + cut + 2)
-                    if g is .Finished | .Dropped { gone.push((i, end)) } else { days.push(Written { from: at, to: at + 10, sign: g, day: read_day(s[at..])? }) }
+                    if g is .Finished | .Dropped { if is_only_day(s[i..end]) { gone.push((i, end)) } } else { days.push(Written { from: at, to: at + 10, sign: g, day: read_day(s[at..])? }) }
                 }
                 i = end
                 continue
@@ -282,7 +342,7 @@ pub fn Task.next_line(t: Task, today: i64) -> Option<str> {
     let (days, gone) = dates_in(t.raw, words)?
     let base = t.signs.due ?? t.signs.planned ?? t.signs.begins ?? today
     let next = rule.after(if rule.when_done { today } else { base })?
-    let edits: Vec<(u64, u64, str)> = [(t.mark - t.start, t.mark - t.start + 1, " ")]
+    let edits: Vec<(u64, u64, str)> = [(t.mark - t.start, t.mark - t.start + t.letter.len(), " ")]
     for d in days {
         let day = if d.sign is .Made { today } else { d.day + next - base }
         // A day that cannot be written would be a wrong one.

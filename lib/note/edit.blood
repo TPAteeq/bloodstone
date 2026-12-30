@@ -79,6 +79,13 @@ priv fn cut_tail<T>(mut v: Vec<T>, at: u64) -> Vec<T> {
     out
 }
 
+/// The first of the pieces that share a line, as they do when a lone return stands in it.
+priv fn Note.first_on_line(n: Note, piece: u64) -> u64 {
+    let i = piece
+    while i > 0 && n.pieces[i - 1].end > n.pieces[i].start { i -= 1 }
+    i
+}
+
 /// Reads the pieces around the change and `more` after them. False, and nothing done, when it may reach further.
 priv fn Note.reread_near(mut n: Note, src: str, c: Change, defined: bool, more: u64) -> bool {
     // A definition may change any link in the note, and the frontmatter where the note starts.
@@ -86,7 +93,10 @@ priv fn Note.reread_near(mut n: Note, src: str, c: Change, defined: bool, more: 
     // Begin one piece before the change, because the two may join.
     let from: u64 = 0
     while from + 1 < n.pieces.len() && n.pieces[from + 1].start <= c.at { from += 1 }
-    if from > 0 { from -= 1 }
+    from = n.first_on_line(from)
+    if from > 0 { from = n.first_on_line(from - 1) }
+    // A line that is moved in may go on with what stands above it.
+    while from > 0 && n.pieces[from].start < c.at && is_blank(src.byte(n.pieces[from].start)) { from = n.first_on_line(from - 1) }
     let start = n.pieces[from].start
     if start > c.at { return false }
     // Stop after a piece that the change did not touch. If it still starts where it did, all after it is as it was.
@@ -192,9 +202,8 @@ priv fn skip_signs(src: view str, b: Block) -> u64 {
             while i < b.end && is_blank(src.byte(i)) { i += 1 }
         }
     }
-    if b.is_foot() && has(src, i, "[^") {
-        while i < b.end && src.byte(i) != ']' { i += 1 }
-        i = std.num.min(i + 2, b.end)
+    if b.is_foot() && !(b.marker is .None) && colon_of(src, i) is .Some(c) {
+        i = std.num.min(c + 1, b.end)
         while i < b.end && is_blank(src.byte(i)) { i += 1 }
     }
     if b.kind is .Heading { .. } {
@@ -264,9 +273,41 @@ priv fn Block.trace_in(b: Block, src: view str, cell: u64) -> Vec<u64> {
         return trace_text(src, from, std.num.max(end, from), b.text.plain, true, [])
     }
     let from = std.num.min(skip_signs(src, b), end)
+    end = b.words_end(src, from, end)
     // An item without words ends where it starts, and not behind the items in it.
     if b.text.plain.is_empty() && b.marker is .Bullet | .Number { .. } | .Task { .. } { return [std.num.min(from, line_around(src, b.start).1)] }
     trace_text(src, from, end, b.text.plain, false, b.text.marks)
+}
+
+priv fn starts_between(s: view str, from: u64, to: u64, what: str) -> bool {
+    for i in from..to { if has(s, i, what) { return true } }
+    false
+}
+
+/// Where the words of a block end that stand in `from..to`: in front of ` ^name`, of the signs that close a heading, and of
+/// blanks and remarks.
+fn Block.words_end(b: Block, src: view str, from: u64, to: u64) -> u64 {
+    let end = to
+    if b.kind is .Heading { .. } {
+        let (last, _) = line_around(src, end)
+        let n = src[from..end].trim_end_view().len()
+        while n > 0 && src.byte(from + n - 1) == '#' { n -= 1 }
+        if last > from { end = last - 1 } else if n > 0 && is_blank(src.byte(from + n - 1)) { end = from + src[from..from + n].trim_end_view().len() }
+    }
+    if !b.id.is_empty() {
+        let (kept, id) = cut_id(src[from..end])
+        if id == b.id { end = from + kept.len() }
+    }
+    // Blanks and remarks behind the last word are not on show.
+    while end > from && (is_space(src.byte(end - 1)) || src.byte(end - 1) == VEIL) { end -= 1 }
+    end
+}
+
+/// Where the `;` stands of the name of a letter, such as `&amp;` or `&#38;`, that starts at `at`.
+fn entity_end(s: view str, at: u64, to: u64) -> Option<u64> {
+    let i = at + 1
+    while i < to && (std.text.is_ascii_alnum(s.byte(i)) || s.byte(i) == '#') { i += 1 }
+    if i > at + 1 && i < to && s.byte(i) == ';' { .Some(i) } else { .None }
 }
 
 priv fn trace_text(src: view str, from: u64, to: u64, plain: str, code: bool, marks: Vec<Inline>) -> Vec<u64> {
@@ -281,8 +322,11 @@ priv fn trace_text(src: view str, from: u64, to: u64, plain: str, code: bool, ma
             // A footnote's number stands for all that calls it.
             while s < to && !has(src, s, "[^") && !has(src, s, "^[") { s += 1 }
             for _ in p..marks[m].end { out.push(s) }
+            // The same one called again right behind it is one mark with it.
+            let calls = 1 + plain[p..marks[m].end].count("\u{2009}")
+            if has(plain, p, "\u{2009}") { calls -= 1 }
             p = marks[m].end
-            s = std.num.min(match closing(src[0..to], std.num.min(s + if s < to && src.byte(s) == '^' { 2 } else { 1 }, to)) { .Some(e) => e + 1, .None => to }, to)
+            for _ in 0..calls { s = std.num.min(match closing(src[0..to], std.num.min(s + if s < to && src.byte(s) == '^' { 2 } else { 1 }, to)) { .Some(e) => e + 1, .None => to }, to) }
             continue
         }
         if m < marks.len() && marks[m].start == p && marks[m].style.given {
@@ -318,11 +362,17 @@ priv fn trace_text(src: view str, from: u64, to: u64, plain: str, code: bool, ma
                 continue
             }
             if c == ']' && has(src, s, "](") && !has(plain, p, "](") {
+                if s > from && src.byte(s - 1) == ')' && m < marks.len() && marks[m].start <= p && marks[m].link is .Web { url } && has(plain, p, url) && has(src, s + 2, url)
+                    && starts_between(src, if out.is_empty() { from } else { out[out.len() - 1] }, s, "[![](") {
+                    // A picture without a label in a link shows where the link leads.
+                    for i in 0..url.len() { out.push(s + 2 + i) }
+                    p += url.len()
+                }
                 s = std.num.min((next_of(src, ")", s) ?? to) + 1, to)
                 continue
             }
             if c == '\\' && s + 1 < to && src.byte(s + 1) == want && want != '\\' { s += 1; continue }
-            if c == '&' && want != '&' && next_of(src, ";", s) is .Some(e) && e < to && e - s < 12 {
+            if c == '&' && want != '&' && entity_end(src, s, to) is .Some(e) {
                 // `&amp;` and its like stand for one letter.
                 let n: u64 = 1
                 while p + n < plain.len() && !plain.is_char_boundary(p + n) { n += 1 }
@@ -354,7 +404,7 @@ priv fn trace_text(src: view str, from: u64, to: u64, plain: str, code: bool, ma
         s += 1
     }
     while out.len() <= plain.len() { out.push(to) }
-    // The end of the text is the end of the block, behind any closing signs.
+    // The end of the text is the end of the words, behind any closing signs.
     out[plain.len()] = to
     out
 }

@@ -113,19 +113,17 @@ pub fn no_space(states: Result<Vec<State>, str>) -> Option<str> {
     if state_in(all, " ").kind is .Done | .Dropped | .Plain { .Some("the settings of the Tasks plugin say that the box [ ] is no open task") } else { .None }
 }
 
-/// Whether a task with this letter is done, so that a click opens it again with a space, and otherwise ends it with an `x`.
-/// With `again` a next task is made as well. When one of the letters has no certain meaning it says why, and nothing may be written.
-pub fn after_click(states: Result<Vec<State>, str>, sign: str, again: bool) -> Result<bool, str> {
+/// Why a task with this letter cannot be opened with a space, or ended with an `x`, or nothing when it can. With `again` a next task is
+/// made as well. When one of the letters has no certain meaning, nothing may be written.
+pub fn may_become(states: Result<Vec<State>, str>, sign: str, open: bool, again: bool) -> Option<str> {
     let all = match states {
         .Ok(some) => some.clone()
         // These mean the same in every app.
-        .Err(why) => return if sign == " " || sign == "x" || sign == "X" { .Ok(sign != " ") } else { .Err(why.clone()) }
+        .Err(why) => return if sign == " " || sign == "x" || sign == "X" { .None } else { .Some(why.clone()) }
     }
-    if state_in(all, sign).kind is .Plain { return .Err("the settings of the Tasks plugin say that the box [$sign] is no task") }
-    let done = means_done(all, sign)
-    if !done && !(state_in(all, "x").kind is .Done) { return .Err("the settings of the Tasks plugin give the box [x] another meaning") }
-    if (done || again) && no_space(states) is .Some(why) { return .Err(why) }
-    .Ok(done)
+    if state_in(all, sign).kind is .Plain { return .Some("the settings of the Tasks plugin say that the box [$sign] is no task") }
+    if !open && !(state_in(all, "x").kind is .Done) { return .Some("the settings of the Tasks plugin give the box [x] another meaning") }
+    if open || again { no_space(states) } else { .None }
 }
 
 /// A date as Dataview was told to write it.

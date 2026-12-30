@@ -1,0 +1,96 @@
+/// The signs behind a backslash in a text in double quotes, as YAML has them.
+namespace note
+
+const SHORT: [(u8, u32); 18] = [
+    ('0', 0), ('a', 7), ('b', 8), ('t', 9), ('n', 10), ('v', 11), ('f', 12), ('r', 13), ('e', 27), (' ', 32), ('"', 34), ('/', 47), ('\\', 92)
+    ('N', 0x85), ('_', 0xa0), ('L', 0x2028), ('P', 0x2029), ('\t', 9)
+]
+
+/// The number in the `n` hex digits at `at`.
+priv fn hex_at(s: view str, at: u64, n: u64) -> Option<u32> {
+    if at + n > s.len() { return .None }
+    let out: u32 = 0
+    for i in at..at + n {
+        let c = s.byte(i)
+        let d = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { return .None }
+        if out > 0xfffffff { return .None }
+        out = out * 16 + d.to_u32()
+    }
+    .Some(out)
+}
+
+/// What the backslash at `at` and the signs behind it stand for, and where they end.
+pub fn escape_at(s: view str, at: u64) -> Option<(u32, u64)> {
+    if at + 1 >= s.len() { return .None }
+    let c = s.byte(at + 1)
+    for (sign, code) in SHORT { if sign == c { return .Some((code, at + 2)) } }
+    let n: u64 = if c == 'x' { 2 } else if c == 'u' { 4 } else if c == 'U' { 8 } else { return .None }
+    let code = hex_at(s, at + 2, n) ?? return .None
+    let end = at + 2 + n
+    // Some programs write a sign beyond the first 65536 as two halves.
+    if code >= 0xd800 && code <= 0xdbff && n == 4 && end + 1 < s.len() && s.byte(end) == '\\' && s.byte(end + 1) == 'u' {
+        let low = hex_at(s, end + 2, 4) ?? return .None
+        if low >= 0xdc00 && low <= 0xdfff { return .Some((0x10000 + (code - 0xd800) * 0x400 + (low - 0xdc00), end + 6)) }
+    }
+    if code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff) { return .None }
+    .Some((code, end))
+}
+
+/// The text that is meant, or nothing when a backslash stands before something else.
+fn unescaped(s: view str) -> Option<str> {
+    let out = ""
+    let (from, i) = (0u64, 0u64)
+    while i < s.len() {
+        if s.byte(i) != '\\' {
+            i += 1
+            continue
+        }
+        let (code, end) = escape_at(s, i) ?? return .None
+        out.push(s[from..i])
+        out.push(std.text.from_scalar(std.text.Char(code)))
+        i = end
+        from = end
+    }
+    out.push(s[from..])
+    .Some(out)
+}
+
+/// Whether a sign cannot be seen, or ends a line.
+priv fn is_hidden(c: u32) -> bool { c < 32 || (c >= 0x7f && c <= 0x9f) || c == 0x2028 || c == 0x2029 || c == 0xfeff }
+
+fn has_hidden(s: view str) -> bool {
+    let i: u64 = 0
+    while i < s.len() {
+        let d = std.text.decode_char(s, i)
+        if is_hidden(d.c) { return true }
+        i += d.len
+    }
+    false
+}
+
+/// The text with a backslash for each sign that cannot be seen, and before each backslash.
+fn escaped(s: view str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < s.len() {
+        let d = std.text.decode_char(s, i)
+        let c: u32 = d.c
+        if c == '\\' { out.push("\\\\") } else if is_hidden(c) {
+            let short: Option<u8> = .None
+            for (sign, code) in SHORT { if code == c && short is .None { short = .Some(sign) } }
+            out.push(if short is .Some(sign) { "\\${std.text.from_scalar(std.text.Char(sign.to_u32()))}" } else { "\\u${hex_of(c)}" })
+        } else { out.push(s[i..i + d.len]) }
+        i += d.len
+    }
+    out
+}
+
+/// Four hex digits.
+priv fn hex_of(c: u32) -> str {
+    let out = ""
+    for by in [4096u32, 256, 16, 1] {
+        let d = (c / by % 16).to_u64()
+        out.push("0123456789abcdef"[d..d + 1])
+    }
+    out
+}

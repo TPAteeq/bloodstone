@@ -12,7 +12,7 @@ priv fn Task.marks(t: Task, days: bool) -> (Vec<Mark>, bool) {
     let s = t.raw
     let out: Vec<Mark> = []
     let fields = false
-    let i = t.mark - t.start + 2
+    let i = t.mark - t.start + t.letter.len() + 1
     while i < s.len() {
         let c = s.byte(i)
         if c == '[' || c == '(' {
@@ -53,7 +53,7 @@ priv fn Task.marks(t: Task, days: bool) -> (Vec<Mark>, bool) {
 
 /// Takes signs away with the space before them, or the one behind when they are the first words.
 priv fn Task.without(t: Task, marks: Vec<Mark>) -> Vec<Patch> {
-    let words = past_spaces(t.raw, t.mark - t.start + 2)
+    let words = past_spaces(t.raw, t.mark - t.start + t.letter.len() + 1)
     let out: Vec<Patch> = []
     let kept = words
     for m in marks {
@@ -74,7 +74,7 @@ priv fn Task.put(t: Task, days: bool, value: str, sign: str, name: str) -> Vec<P
         if t.raw[m.value..m.end] == (if days || m.field { value } else { sign }) { return [] }
         return [Patch { from: t.start + m.value, to: t.start + m.end, text: if days || m.field { value.clone() } else { sign.clone() } }]
     }
-    let at = t.start + std.num.max(words_end(t.raw), t.mark - t.start + 2)
+    let at = t.start + std.num.max(words_end(t.raw), t.mark - t.start + t.letter.len() + 1)
     let plain: Vec<Patch> = [Patch { from: at, to: at, text: if days { " $sign $value" } else { " $sign" } }]
     if !fields || t.signs.signed { return plain }
     let field: Vec<Patch> = [Patch { from: at, to: at, text: " [$name:: $value]" }]

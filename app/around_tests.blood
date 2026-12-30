@@ -154,6 +154,20 @@ test "tags are a tree, and a click searches for one" {
     }
 }
 
+test "a click on a tag finds its notes, whatever letters it has" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        put("/l/Class.md", "---\nTAGS: [Școală]\n---\n#Școală")
+        put("/l/More.md", "#școală")
+        let s = shelf()
+        s.open("Class.md", "", false)
+        ask_for(mut s, .Around { act: .Show { tab: .Tags } })
+        settle(mut s)
+        ask_for(mut s, .Around { act: .Pick { row: 0, tab: false } })
+        while s.run_find() {}
+        assert s.find.text.starts_with("tag:") && s.find.hits.len() == 2
+    }
+}
+
 test "without room the panel lies over the note, and Escape closes it" {
     provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
         let s = shelf()

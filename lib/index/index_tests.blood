@@ -56,3 +56,13 @@ test "only web and mail addresses may leave the app" {
     assert aim_of("My%20note.md#Top") == .File { target: Target { name: "My note.md", part: "Top" } }
     assert aim_of("50%.md") == .File { target: Target { name: "50%.md" } }
 }
+
+test "a note read at the start knows the same tags and links as one put in later" {
+    for src in ["---\ntags: [a, b]\nup: \"[[x]]\"\n---\n#c [[y]] `#no [[no]]`", "%%\n```\n[[in]] #no\n%%\n#yes [a](b.md)\n", "", "no signs", "[r]: z.md\n"] {
+        let (l, m) = (Books {}, Books {})
+        l.take("n.md", src)
+        m.put("n.md", src, note.tags_of(src, note.front_end(src)))
+        let (a, b) = (l.docs[0].clone(), m.docs[0].clone())
+        assert a.tags == b.tags && a.links == b.links && a.low == b.low && a.size == b.size
+    }
+}
