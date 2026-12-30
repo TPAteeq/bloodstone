@@ -40,10 +40,13 @@
   A change names the version it was made for, is one undo step, and gets a mark. Agents can never run code blocks.
 - **Changes by agents:** `app/inbox.blood` lists them. In a note on screen a change is made at once and listed as `applied`; in any other note it
   waits (`waits`), and `State.decide_changes` makes it through `change_note` once the user accepts. `fit_change` finds its place in the note as it is now, or
-  refuses. The list is `inbox-NAME.json` in the app's state, never in the vault. All windows of a vault share it: `sync_inbox` reads it again before
-  every change. `app/inbox_panel.blood` draws it with `draw_compared` of the versions panel. `--show inbox|inbox-empty`.
+  refuses. Taking one out needs certainty: the draft follows the agent's text (`Draft.spots`, also through undo and redo), and without that `fit_undo`
+  takes only what is there once and never was there before. An agent may name only what `is_own_file` allows. The list is `inbox-NAME.json` in the app's
+  state, never in the vault. All windows of a vault share it, so never write it whole: every change is an `InboxOp`, made to the file as it is now, with the turn taken
+  (`app/turns.blood`), and kept until that worked. An agent hears `waits` only after that. `app/inbox_panel.blood` draws it with `draw_compared` of the versions panel. `--show inbox|inbox-empty`.
 - **Quick capture:** `app/native/capture_mac.m` has the key for all apps (⌃⌥⌘N, `RegisterEventHotKey`, which needs no permission) and the small box, a
-  panel that does not make the app active. It only hands lines over: `app/quick_capture.blood` sends them the way of `VaultJob.Capture`. Off by default,
+  panel that does not make the app active. It only hands lines over: `app/quick_capture.blood` keeps every line in `captured-NAME.json` until today's note is on disk with it
+  (`tend_captured`), offers what is left at the next start, and tells by the number of equal lines whether one got there. Off by default,
   kept for each vault (`Saved.capture`), never on without a window. Nothing here can test the key itself: try it by hand after changing the native part.
 - **Code in notes:** `docs/diff-block.md` has the formats. `lib/diff_note` reads patches and gives lines stable names for S8;
   `lib/coderef` finds live code; both are drawn by `app/blocks/diff.blood`. `lib/repo` alone starts `git`, and never pushes. It is not started in a vault
