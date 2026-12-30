@@ -248,14 +248,21 @@ These are in the command palette (`Cmd+P`).
   program, such as a sync, takes text away from an open note. In a git repository the commits of the note are listed as well.
   Bloodstone has no versions of notes it never opened or changed; merges and files in Git LFS are not listed or shown. A note renamed by
   another program starts anew, and its old name stands under the deleted notes.
+- Quick capture: `Ctrl+Alt+Cmd+N` in any app opens a small box, Enter adds the line to today's note, and you go on where you were. It is
+  off until you choose **Turn on quick capture from other apps** in the command palette, needs no permission from macOS, and works while Bloodstone is open.
 - `Cmd+Shift+G` opens the git panel: tick the files to commit, or put a commit into the open note. It never pushes.
 
 ### Agents in your terminal
 
-- Coding agents such as Claude Code and OpenCode can read and change the open note from your own terminal through
+- Coding agents such as Claude Code and OpenCode can read your notes and change them from your own terminal through
   `bin/bloodstone-mcp`.
+- A change of the note you are looking at appears at once. A change of any other note waits, and writes nothing until you accept it:
+  a small "2 to review" beside the tabs says so.
+- `Cmd+Shift+A` lists all changes by agents. Each is shown before and after, with **Accept** and **Reject**, or **Undo this** when it is in the
+  note already. What you typed since always stays; if you changed that very place, the app leaves it alone and says so. What waits is
+  still there after a restart, and the agent can ask what became of it.
 - A thin line in the accent colour marks what an agent wrote, and `Cmd+Z` takes it back. Each change names the note version it was
-  made for; agents cannot change a note that is not open or run code blocks.
+  made for. Agents cannot run code blocks, or make, rename or delete notes.
 - Setup instructions are in [skills/bloodstone/README.md](skills/bloodstone/README.md).
 
 ### Make it yours
@@ -289,6 +296,8 @@ These are in the command palette (`Cmd+P`).
 | `Cmd+G` | Graph of all notes; `Tab` shows only nearby notes, `/` finds one, `H` shows headings |
 | `Cmd+Shift+H` | Replace in all notes, or rename a tag or property |
 | `Cmd+Shift+N` | Add a line to today's note |
+| `Ctrl+Alt+Cmd+N` | The same from any other app, once it is turned on in the command palette |
+| `Cmd+Shift+A` | Changes by agents: accept, reject, undo |
 | `0`, `+`, `-`, arrows | In a drawing: show all, zoom, move the view |
 | `V`, `P`, `R`, `O`, `A`, `T`, `Delete`, `Escape` | While a drawing is edited: choose, pen, box, ellipse, arrow, words, delete, stop |
 | `0`, `+`, `-`, arrows, `Enter`, `Delete` | On a canvas: show all, zoom, move the chosen card, edit it, delete it |

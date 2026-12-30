@@ -38,6 +38,13 @@
   one line, so that line numbers hold. Moving a control never changes the file; "Save as default" writes `//=` lines.
 - **Agents:** a request goes from `mcp/` over the socket in `lib/bridge` to `app/agent.blood`, which answers between frames.
   A change names the version it was made for, is one undo step, and gets a mark. Agents can never run code blocks.
+- **Changes by agents:** `app/inbox.blood` lists them. In a note on screen a change is made at once and listed as `applied`; in any other note it
+  waits (`waits`), and `State.decide_changes` makes it through `change_note` once the user accepts. `fit_change` finds its place in the note as it is now, or
+  refuses. The list is `inbox-NAME.json` in the app's state, never in the vault. All windows of a vault share it: `sync_inbox` reads it again before
+  every change. `app/inbox_panel.blood` draws it with `draw_compared` of the versions panel. `--show inbox|inbox-empty`.
+- **Quick capture:** `app/native/capture_mac.m` has the key for all apps (⌃⌥⌘N, `RegisterEventHotKey`, which needs no permission) and the small box, a
+  panel that does not make the app active. It only hands lines over: `app/quick_capture.blood` sends them the way of `VaultJob.Capture`. Off by default,
+  kept for each vault (`Saved.capture`), never on without a window. Nothing here can test the key itself: try it by hand after changing the native part.
 - **Code in notes:** `docs/diff-block.md` has the formats. `lib/diff_note` reads patches and gives lines stable names for S8;
   `lib/coderef` finds live code; both are drawn by `app/blocks/diff.blood`. `lib/repo` alone starts `git`, and never pushes. It is not started in a vault
   before the user has said that the repository is theirs (`State.ask_git`, `More.git_mine`): a repository can name programs that git starts.
