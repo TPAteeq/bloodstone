@@ -57,3 +57,103 @@ test "quick capture is off, turned on in the palette, and remembered" {
         assert !t.capture_key.on && !t.to_save().capture
     }
 }
+
+priv fn waiting_lines() -> str needs { std.sys.Fs } { on_disk("/s/captured-e.json") ?? "" }
+
+/// One round of the window, as far as lines are concerned.
+priv fn line_round(mut s: State) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock, state.Shelf, Turns } {
+    let _ = s.tend_captured("e", false)
+    tell(mut s, .Noted)
+    let _ = s.tend_captured("e", false)
+    let _ = s.tend_captured("e", false)
+}
+
+test "a line that could not be written is offered at the next start, and added once" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } { provide { state.Shelf.Disk("/s"), FakeTurns } {
+        let s = desk("One")
+        provide { save.Notes.ReadOnly } {
+            s.hear_captured("do not lose this")
+            line_round(mut s)
+            assert s.ask.on is .Some(.Capture) && s.ask.text == "do not lose this" && waiting_lines().contains("do not lose this")
+            s.hear_captured("nor this")
+            line_round(mut s)
+            assert s.ask.text == "do not lose this nor this" && s.capture_key.held.len() == 2
+        }
+        // The app ends here. Two windows start, and both offer it.
+        provide { save.Notes.Disk("/e", "/b") } {
+            let (t, u) = (desk("One"), desk("One"))
+            line_round(mut t)
+            line_round(mut u)
+            assert t.ask.on is .Some(.Capture) && t.ask.text == "do not lose this nor this" && u.ask.text == t.ask.text && today_says() == ""
+            let _ = update(mut t, .AskEnter, ui.Cmds.new<Msg>())
+            line_round(mut t)
+            assert today_says() == "- do not lose this nor this\n" && !waiting_lines().contains("lose") && t.ask.on is .None
+            let _ = update(mut u, .AskEnter, ui.Cmds.new<Msg>())
+            line_round(mut u)
+            assert today_says() == "- do not lose this nor this\n" && u.ask.on is .Some(.Capture) && u.ask.trouble.contains("already")
+            let v = desk("One")
+            line_round(mut v)
+            assert v.ask.on is .None
+        }
+    } }
+}
+
+test "a line stays on the list until its note is on disk, and is not offered when it got there" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } { provide { save.Notes.Disk("/e", "/b"), state.Shelf.Disk("/s"), FakeTurns } {
+        let day = "${note.date_text(local_seconds(), "YYYY-MM-DD")}.md"
+        put("/e/$day", "- milk\n")
+        let s = desk("One")
+        s.open(day, "", false)
+        tell(mut s, .Noted)
+        tell(mut s, .Begin)
+        s.hear_captured("milk")
+        let _ = s.tend_captured("e", false)
+        // It is in the draft. If the app ended now, it would be offered.
+        assert draft_text(s) == "- milk\n- milk\n" && today_says() == "- milk\n" && waiting_lines().contains("\"had\":1")
+        let before = waiting_lines()
+        let t = desk("One")
+        line_round(mut t)
+        assert t.ask.on is .Some(.Capture) && t.ask.text == "milk"
+        line_round(mut s)
+        assert today_says() == "- milk\n- milk\n" && !waiting_lines().contains("milk")
+        // The app ended after the note was written, and before the line went from the list.
+        put("/s/captured-e.json", before)
+        let u = desk("One")
+        line_round(mut u)
+        assert u.ask.on is .None && !waiting_lines().contains("milk") && today_says() == "- milk\n- milk\n"
+    } }
+}
+
+test "escape keeps a line for the next start, enter without words throws it away, and a full disk is tried again" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } { provide { state.Shelf.Disk("/s"), FakeTurns } {
+        let s = desk("One")
+        put("/s", "in the way")
+        provide { save.Notes.ReadOnly } {
+            s.hear_captured("both fail")
+            line_round(mut s)
+            assert s.ask.text == "both fail" && s.capture_key.held.is_empty()
+            std.sys.Fs.remove("/s")?
+            assert s.tend_captured("e", true) && waiting_lines().contains("both fail") && s.capture_key.held.len() == 1
+            tell(mut s, .AskClose)
+            line_round(mut s)
+        }
+        provide { save.Notes.Disk("/e", "/b") } {
+            let t = desk("One")
+            line_round(mut t)
+            assert t.ask.text == "both fail"
+            let _ = update(mut t, .AskType { text: "" }, ui.Cmds.new<Msg>())
+            let _ = update(mut t, .AskEnter, ui.Cmds.new<Msg>())
+            line_round(mut t)
+            assert !waiting_lines().contains("both") && today_says() == "" && t.ask.on is .None
+            // Another window has the list for a moment: the line waits for it.
+            put("/held", "")
+            t.hear_captured("patient")
+            let _ = t.tend_captured("e", false)
+            tell(mut t, .Noted)
+            assert today_says() == ""
+            std.sys.Fs.remove("/held")?
+            line_round(mut t)
+            assert today_says() == "- patient\n" && !waiting_lines().contains("patient")
+        }
+    } }
+}

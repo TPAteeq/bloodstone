@@ -15,7 +15,8 @@ pub enum VaultAct {
 pub enum VaultJob {
     Sort
     /// `kind` is a place in `CAPTURES`.
-    Capture { text: str, kind: u64 }
+    /// `ids` are the lines in the app's own list that it stands for.
+    Capture { text: str, kind: u64, ids: Vec<u64> }
     /// A new task for today's note, from the list of tasks.
     Task { text: str }
     Unique
@@ -87,7 +88,8 @@ fn State.run_vault_job(mut s: State, job: VaultJob) -> bool needs { save.Notes, 
             s.refresh(vault.list_all(s.lib.root))
             true
         }
-        .Capture { text, kind } => s.capture(text, kind)
+        // The window does these before, with the list of lines that wait. A web page has no such list.
+        .Capture { text, kind, .. } => !text.is_empty() && s.capture(text, kind)
         .Task { text } => s.add_task(text)
         .Unique => s.make_unique()
         .Merge { from, to } => s.merge_notes(from, to)
@@ -132,10 +134,13 @@ priv fn State.change_as(mut s: State, path: str, line: str) -> Result<Followed, 
 
 /// Adds a line to today's note, which is made when there is none. The open note stays open.
 priv fn State.capture(mut s: State, text: str, kind: u64) -> bool needs { save.Notes, vault.Files, std.sys.Clock } {
-    let done: Result<Followed, str> = match s.make_diary(false) {
-        .Ok((path, _)) => s.change_as(path, captured(text, kind, note.date_text(local_seconds(), "HH:mm")))
-        .Err(why) => .Err(why)
-    }
+    let place: Result<str, str> = match s.make_diary(false) { .Ok((path, _)) => .Ok(path), .Err(why) => .Err(why) }
+    s.capture_at(place, captured(text, kind, note.date_text(local_seconds(), "HH:mm")), text, kind)
+}
+
+/// The same for a note that is there, or why there is none.
+fn State.capture_at(mut s: State, place: Result<str, str>, line: str, text: str, kind: u64) -> bool needs { save.Notes, vault.Files } {
+    let done: Result<Followed, str> = match place { .Ok(path) => s.change_as(path, line), .Err(why) => .Err(why.clone()) }
     match done {
         .Ok(f) => {
             let path = f.path.clone()
@@ -147,15 +152,22 @@ priv fn State.capture(mut s: State, text: str, kind: u64) -> bool needs { save.N
         }
         .Err(why) => {
             // The words must not be lost, so the box comes back with them.
-            let before = if s.ask.on is .Some(.Capture) { s.ask.text.trim() } else { "" }
-            s.ask(.Capture)
-            s.ask.text = if before.is_empty() { text.clone() } else { "$before $text" }
-            s.ask.kind = kind
+            s.give_back(text, kind, "Today's note cannot be changed: $why.")
             s.capture_key.lost = true
-            s.ask.trouble = "Today's note cannot be changed: $why."
             false
         }
     }
+}
+
+/// Opens the box with words that are in no note, behind those that are in it already.
+fn State.give_back(mut s: State, text: str, kind: u64, why: str) {
+    let before = if s.ask.on is .Some(.Capture) { s.ask.text.trim() } else { "" }
+    let held = if before.is_empty() { [] } else { s.capture_key.held.clone() }
+    s.ask(.Capture)
+    s.capture_key.held = held
+    s.ask.text = if before.is_empty() { text.clone() } else { "$before $text" }
+    s.ask.kind = kind
+    s.ask.trouble = why.clone()
 }
 
 /// Makes a note named after this minute, or after the next one that is free.

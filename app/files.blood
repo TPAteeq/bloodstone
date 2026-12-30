@@ -91,6 +91,7 @@ pub fn ask_field() -> ui.Id { ui.key("root").child("ask").child("box").child("in
 fn State.ask(mut s: State, q: Question) {
     // An enlarged picture would hide it.
     s.large = .None
+    s.capture_key.held = []
     let folder = if q is .New | .NewCanvas | .NewDrawing { s.new_place() } else { "" }
     s.tidying.asked = .None
     let kinds: Vec<str> = if q is .New { s.templates() } else if q is .Capture { [k.clone() for k in CAPTURES] } else { [] }
@@ -163,9 +164,11 @@ fn State.answer(mut s: State) -> bool {
         return true
     }
     if q is .Capture {
-        if s.ask.text.trim_view().is_empty() { return true }
+        let ids = std.mem.take(mut s.capture_key.held)
+        s.capture_key.loose = .None
+        if s.ask.text.trim_view().is_empty() && ids.is_empty() { return true }
         s.tools.capture = s.ask.kind
-        s.jobs.push(.Vault { job: .Capture { text: s.ask.text.clone(), kind: s.ask.kind } })
+        s.jobs.push(.Vault { job: .Capture { text: s.ask.text.trim(), kind: s.ask.kind, ids } })
         return true
     }
     if q is .Property { at, name } {

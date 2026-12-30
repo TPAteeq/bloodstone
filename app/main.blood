@@ -418,6 +418,8 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
         calls.close()
         ear.join_ok()
         finish_saving(mut s, saves, saved_ones)
+        // Lines whose note was saved just now are done.
+        let _ = s.tend_captured(name, true)
         saves.close()
         writer.join_ok()
         scripts.close()
@@ -578,6 +580,7 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
         }
         if s.tend_inbox(name, false) { w.invalidate() }
         if s.tend_capture() { w.invalidate() }
+        if s.tend_captured(name, false) { w.invalidate() }
         if s.run_jobs() { w.invalidate() }
         if s.tell_capture_failed() { CaptureKey.failed() }
         if s.tend_look(now) { w.invalidate() }
@@ -679,11 +682,13 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
     // Keys that came together with the wish to close.
     let _ = ready(mut s, sh)
     let _ = s.tend_capture()
+    let _ = s.tend_captured(name, true)
     let _ = s.run_jobs()
     // A change in many notes is not left half done, and no line for today's note is lost.
     for _ in 0..500 {
         if s.jobs.is_empty() { break }
         save_rest(mut s, saves, saved_ones)
+        let _ = s.tend_captured(name, true)
         let _ = s.run_jobs()
     }
     let _ = s.tend_inbox(name, true)

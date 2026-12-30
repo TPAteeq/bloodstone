@@ -25,7 +25,28 @@ pub struct Capture {
     fresh: bool = false
     /// A line could not be written, and waits in the box of the app's own window.
     lost: bool = false
+    /// Lines on their way into today's note, and those that are in its draft but not on disk yet, with its path.
+    wait: Vec<SentLine> = []
+    sent: Vec<(u64, str)> = []
+    /// Lines that are done and still have to go from the app's own list.
+    done: Vec<u64> = []
+    /// The lines of that list whose words are in the box now, and words that could not even be put on it.
+    held: Vec<u64> = []
+    loose: Option<SentLine> = .None
+    /// Whether the list was looked at since the start, and when it could not be written, or 0.
+    looked: bool = false
+    failed: u64 = 0
 }
+
+@derive(Eq, Show)
+pub struct SentLine { text: str, kind: u64, ids: Vec<u64> = [] }
+
+/// A line that was sent and may not be in its note yet. It goes into the note at `path` as `line`, which was there `had` times before.
+@derive(Eq, Show, std.Json)
+pub struct KeptLine { id: u64, text: str, kind: u64 = 0, path: str = "", line: str = "", had: u64 = 0 }
+
+@derive(Eq, Show, std.Json)
+pub struct KeptLines { version: u64 = 1, next: u64 = 1, all: Vec<KeptLine> = [] }
 
 fn State.turn_capture(mut s: State) {
     if !s.capture_key.may { return }
@@ -57,7 +78,7 @@ fn State.hear_capture_key(mut s: State, worked: bool) {
 /// A line from the box. It goes the way of every line for today's note.
 fn State.hear_captured(mut s: State, text: str) {
     if text.trim_view().is_empty() { return }
-    s.jobs.push(.Vault { job: .Capture { text: text.clone(), kind: 0 } })
+    s.jobs.push(.Vault { job: .Capture { text: text.clone(), kind: 0, ids: [] } })
 }
 
 /// Whether a line just failed while the user may be in another app.
@@ -79,5 +100,121 @@ fn State.tend_capture(mut s: State) -> bool needs { CaptureKey } {
         let buf = std.Vec.zeroed_u8(size.to_u64())
         if text_of_native(buf, CaptureKey.take(mut buf)) is .Some(text) { s.hear_captured(text) }
         new = true
+    }
+}
+
+priv fn read_kept(file: str) -> Option<KeptLines> needs { state.Shelf } {
+    let text = list_text(file)?
+    if text.is_empty() { return .Some(KeptLines {}) }
+    let k = try { std.json.decode<KeptLines>(text)? } catch { std.json.Bad { .. } => return if save_list("$file-damaged", text) { .Some(KeptLines {}) } else { .None } }
+    if k.version == 1 { .Some(k) } else { .None }
+}
+
+priv fn times(text: str, line: str) -> u64 { text.replace("\r\n", "\n").split("\n").count({ l => l == line }) }
+
+/// Before a frame, and at the end with `last`: puts what was sent into today's note. Every line is on a list in the app's state from before
+/// it is written until it is in the note on disk, so that it outlives a failure, and is never added twice. True when something is new.
+fn State.tend_captured(mut s: State, name: str, last: bool) -> bool needs { state.Shelf, Turns, std.sys.Clock, save.Notes, vault.Files } {
+    if !s.may_edit { return false }
+    let file = "captured-$name"
+    if s.jobs.any({ j => j is .Vault { job: .Capture { .. } } }) {
+        let others: Vec<FileJob> = []
+        for job in std.mem.take(mut s.jobs) { if job is .Vault { job: .Capture { text, kind, ids } } { s.capture_key.wait.push(SentLine { text: text.clone(), kind, ids: ids.clone() }) } else { others.push(job.clone()) } }
+        s.jobs = move others
+    }
+    if !(s.ask.on is .Some(.Capture)) { s.capture_key.held = [] }
+    for (id, path) in std.mem.take(mut s.capture_key.sent) { if s.is_settled(path) { s.capture_key.done.push(id) } else { s.capture_key.sent.push((id, path.clone())) } }
+    let looks = !s.capture_key.looked && s.ask.on is .None
+    if looks && list_text(file) == .Some("") {
+        s.capture_key.looked = true
+        looks = false
+    }
+    let going = !s.capture_key.wait.is_empty()
+    if !going && !looks && s.capture_key.done.is_empty() && s.capture_key.loose is .None { return false }
+    if !going && !last && s.capture_key.failed > 0 && s.now < s.capture_key.failed + LIST_RETRY_NS { return false }
+    let key = take_turn(name, going || last)
+    // Another copy has the list. Only when the app ends there is no later.
+    if key == TURN_TAKEN && !last { return false }
+    let found: Option<KeptLines> = if key < 0 { .None } else { read_kept(file) }
+    let safe = found is .Some(_)
+    let kept = found ?? KeptLines {}
+    let was = kept.all.clone()
+    if looks && safe {
+        s.capture_key.looked = true
+        for k in was {
+            // The app ended after the line was written and before it went from the list.
+            if !k.path.is_empty() && times(s.says(k.path) ?? "", k.line) > k.had {
+                s.capture_key.done.push(k.id)
+                continue
+            }
+            s.give_back(k.text, k.kind, "This is not in a note yet. Enter adds it, Escape keeps it for the next start, and Enter without words throws it away.")
+            s.capture_key.held.push(k.id)
+        }
+    }
+    if s.capture_key.loose is .Some(g) && safe {
+        let id = kept.keep(g, "", "", 0)
+        if save_list(file, std.json.encode(kept)) {
+            s.capture_key.loose = .None
+            if s.ask.on is .Some(.Capture) { s.capture_key.held.push(id) }
+        } else { kept.all.retain() { k => k.id != id } }
+    }
+    for g in std.mem.take(mut s.capture_key.wait) { s.send_captured(g, file, mut kept, safe) }
+    let done = s.capture_key.done.clone()
+    kept.all.retain() { k => !done.contains(k.id) }
+    let fine = safe && (done.is_empty() || save_list(file, std.json.encode(kept)))
+    if fine { s.capture_key.done = [] }
+    s.capture_key.failed = if fine && s.capture_key.loose is .None { 0 } else { std.num.max(s.now, 1) }
+    if key >= 0 { let _ = Turns.give(key) }
+    true
+}
+
+/// Puts a line on the list, in the place of those it stands for.
+priv fn KeptLines.keep(mut k: KeptLines, g: SentLine, path: str, line: str, had: u64) -> u64 {
+    k.all.retain() { x => !g.ids.contains(x.id) }
+    let id = k.next
+    k.next += 1
+    k.all.push(KeptLine { id, text: g.text.clone(), kind: g.kind, path: path.clone(), line: line.clone(), had })
+    id
+}
+
+/// Writes one line, with the turn taken. `safe` says whether the list can be read.
+priv fn State.send_captured(mut s: State, g: SentLine, file: str, mut kept: KeptLines, safe: bool) needs { state.Shelf, std.sys.Clock, save.Notes, vault.Files } {
+    if g.text.is_empty() {
+        for id in g.ids { s.capture_key.done.push(id) }
+        return
+    }
+    if !g.ids.is_empty() {
+        if !safe {
+            s.give_back(g.text, g.kind, "Bloodstone cannot read its own list of lines now. Try again.")
+            for id in g.ids { s.capture_key.held.push(id) }
+            return
+        }
+        if g.ids.any({ id => !kept.all.any({ k => k.id == id }) }) {
+            let left = [id for id in g.ids if kept.all.any({ k => k.id == id })]
+            s.give_back(g.text, g.kind, "Another window added these words already. Enter adds them once more.")
+            for id in left { s.capture_key.held.push(id) }
+            return
+        }
+    }
+    let place: Result<str, str> = match s.make_diary(false) { .Ok((path, _)) => .Ok(path), .Err(why) => .Err(why) }
+    let line = captured(g.text, g.kind, note.date_text(local_seconds(), "HH:mm"))
+    let path = match place { .Ok(p) => p.clone(), .Err(_) => "" }
+    let old = kept.clone()
+    let id = kept.keep(g, path, line, if path.is_empty() { 0 } else { times(s.says(path) ?? "", line) })
+    let saved = safe && save_list(file, std.json.encode(kept))
+    if !saved { kept = old }
+    if !saved && !g.ids.is_empty() {
+        // It would be offered once more after it was added.
+        s.give_back(g.text, g.kind, "Bloodstone cannot write its own list of lines now. Try again.")
+        for i in g.ids { s.capture_key.held.push(i) }
+        return
+    }
+    if s.capture_at(place, line, g.text, g.kind) {
+        if saved { s.capture_key.sent.push((id, path)) }
+        return
+    }
+    if saved { s.capture_key.held.push(id) } else {
+        let before = match s.capture_key.loose { .Some(l) => "${l.text} ", .None => "" }
+        s.capture_key.loose = .Some(SentLine { text: "$before${g.text}", kind: g.kind })
     }
 }
