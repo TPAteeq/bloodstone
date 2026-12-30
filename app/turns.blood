@@ -1,0 +1,67 @@
+/// Lists in the app's state that all running copies of the app share. Every change of one takes the turn, reads the list anew,
+/// changes it and writes it, so that no copy writes over what another one put there.
+namespace bloodsidian
+
+/// `native/turn.h`. They hold nothing between two calls. The system takes the lock away when the program ends.
+pub extern service TurnLock {
+    fn lock(path: [u8]) -> i64 = "bloodstone_turn_lock";
+    fn unlock(key: i64) -> i64 = "bloodstone_turn_unlock";
+}
+
+/// The same for the rest of the app, so that a test can stand in for it.
+pub service Turns {
+    /// What to give back, `TURN_TAKEN` while another copy has it, or `TURN_BROKEN` when there can be no lock now.
+    fn take(name: str) -> i64
+    fn give(key: i64) -> i64
+}
+
+const TURN_TAKEN: i64 = -1
+const TURN_BROKEN: i64 = -2
+
+/// `folder` holds the lists.
+pub layer Turns.Disk(folder: str): Turns needs { TurnLock, state.Shelf } {
+    fn take(name: str) -> i64 {
+        let path = std.bytes.of_str("$folder/$name.lock")
+        let key = TurnLock.lock(path.view_of())
+        if key != TURN_BROKEN { return key }
+        // At the very first start there is no folder yet. Writing something there makes it.
+        let _ = try { state.Shelf.save("$name-turn", "{}")? } catch { std.sys.IoError { .. } => return TURN_BROKEN }
+        TurnLock.lock(path.view_of())
+    }
+    fn give(key: i64) -> i64 { TurnLock.unlock(key) }
+}
+
+/// There is no place for lists.
+pub layer Turns.None: Turns {
+    fn take(_name: str) -> i64 { TURN_BROKEN }
+    fn give(_key: i64) -> i64 { 0 }
+}
+
+/// Takes the turn. A patient caller waits up to a second for another copy, which needs it only for a moment.
+fn take_turn(name: str, patient: bool) -> i64 needs { Turns, std.sys.Clock } {
+    let tries: u64 = if patient { 200 } else { 1 }
+    for _ in 0..tries {
+        let key = Turns.take(name)
+        if key != TURN_TAKEN || !patient { return key }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    TURN_TAKEN
+}
+
+/// A list that could not be saved is tried again after this long.
+const LIST_RETRY_NS: u64 = 3_000_000_000
+
+/// What a list says on disk: nothing when it cannot be read now, and an empty text when there is none.
+fn list_text(name: str) -> Option<str> needs { state.Shelf } {
+    try { .Some(state.Shelf.load(name)?) } catch {
+        std.sys.IoError { kind, .. } => if kind is .NotFound { .Some("") } else { .None }
+        std.Malformed { .. } => .Some("?")
+    }
+}
+
+fn save_list(name: str, text: str) -> bool needs { state.Shelf } {
+    try {
+        state.Shelf.save(name, text)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}

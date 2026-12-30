@@ -7,7 +7,15 @@ pub enum Doing { Nothing, Typing, Erasing, Card }
 
 /// One entry for each entry in the document's own history. Edits with the same `group` are undone together.
 @derive(Copy)
-priv struct Trail { group: u64, before: ui.doc.Selection, after: ui.doc.Selection }
+priv struct Trail {
+    group: u64, before: ui.doc.Selection, after: ui.doc.Selection
+    /// The change by an agent that this step put in or took out.
+    agent: u64 = 0, puts: bool = false
+}
+
+/// Where the text of an agent's change is now, while nobody wrote in it.
+@derive(Copy, Eq, Show)
+pub struct AgentSpot { id: u64, from: u64, to: u64 }
 
 /// Another program changed the note while it was being written. `theirs` is nothing when the note is gone.
 @derive(Eq, Show)
@@ -37,6 +45,9 @@ pub struct Draft {
     trouble: str = ""
     /// What agents wrote, while nobody changed it since.
     marked: Vec<(u64, u64)> = []
+    /// The same for each change on the list, and those that undo or redo took out (false) or put back (true) since the last look.
+    spots: Vec<AgentSpot> = []
+    turned: Vec<(u64, bool)> = []
     /// Letters that the keyboard has not finished. They are drawn at the cursor, and are not in the text.
     composing: str = ""
     /// Where such letters were put in the text before the keyboard was done with them. What it still sends of them goes there.
@@ -94,9 +105,40 @@ pub fn Draft.go(mut d: Draft, at: u64, extend: bool) {
     d.doing = .Nothing
 }
 
+/// The last step was the change `id` of an agent, which put `len` bytes in at `from`, or took them out.
+fn Draft.tag(mut d: Draft, id: u64, puts: bool, from: u64, len: u64) {
+    if !d.trail.is_empty() {
+        d.trail[d.trail.len() - 1].agent = id
+        d.trail[d.trail.len() - 1].puts = puts
+    }
+    d.spots.retain() { p => p.id != id }
+    if puts { d.spots.push(AgentSpot { id, from, to: from + len }) }
+}
+
+/// The change by an agent got another number.
+fn Draft.renumber(mut d: Draft, old: u64, id: u64) {
+    for p in mut d.spots { if p.id == old { p.id = id } }
+    for t in mut d.trail { if t.agent == old { t.agent = id } }
+    for t in mut d.undone { if t.agent == old { t.agent = id } }
+}
+
+/// Undo or redo went over a step. One of an agent's change is remembered for the list.
+priv fn Draft.turn_over(mut d: Draft, t: Trail, puts: bool, delta: ui.doc.EditDelta) {
+    if t.agent == 0 { return }
+    d.spots.retain() { p => p.id != t.agent }
+    if puts { d.spots.push(AgentSpot { id: t.agent, from: delta.at, to: delta.at + delta.inserted_len }) }
+    d.turned.push((t.agent, puts))
+}
+
 /// Takes the note's text again after the document changed.
 priv fn Draft.follow(mut d: Draft, delta: ui.doc.EditDelta) {
     d.carry_places(delta.at, delta.at + delta.deleted_len, delta.inserted_len)
+    let still: Vec<AgentSpot> = []
+    for p in d.spots {
+        if delta.at >= p.to { still.push(p) }
+        else if delta.at + delta.deleted_len <= p.from { still.push(AgentSpot { id: p.id, from: p.from - delta.deleted_len + delta.inserted_len, to: p.to - delta.deleted_len + delta.inserted_len }) }
+    }
+    d.spots = move still
     if !(sheet_of(d.path) is .Note) { return }
     let c = note.Change { at: delta.at, deleted: delta.deleted_len, inserted: delta.inserted_len }
     let src = d.doc.to_str()
@@ -141,6 +183,7 @@ pub fn Draft.undo(mut d: Draft) {
         }
         d.trail.truncate(d.trail.len() - 1)
         d.follow(delta)
+        d.turn_over(last, !last.puts, delta)
         d.sel = last.before
         d.undone.push(last)
     }
@@ -155,6 +198,7 @@ pub fn Draft.redo(mut d: Draft) {
         let delta = d.doc.apply(d.doc.rev(), .Redo) ?? return
         d.undone.truncate(d.undone.len() - 1)
         d.follow(delta)
+        d.turn_over(next, next.puts, delta)
         d.sel = next.after
         d.trail.push(next)
     }
@@ -688,6 +732,7 @@ pub fn Draft.replace_all(mut d: Draft, text: str) {
     let fresh = Draft.new(d.path, text)
     fresh.go(to, false)
     fresh.composing = d.composing.clone()
+    fresh.turned = d.turned.clone()
     fresh.late = d.late
     fresh.aims = d.aims.clone()
     fresh.aim = d.aim

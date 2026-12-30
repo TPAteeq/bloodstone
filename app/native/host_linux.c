@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <unistd.h>
+#include "turn.h"
 
 // Fixed limits stop the heap from keeping ever larger pieces once a picture was opened.
 void bloodstone_heap_keep_small(void) {

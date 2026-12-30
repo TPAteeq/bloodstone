@@ -10,16 +10,28 @@ pub struct AgentChange { id: u64, path: str, who: str, at: i64 = 0, how: str, wa
 @derive(Eq, Show, std.Json)
 pub struct InboxFile { version: u64 = 1, next: u64 = 1, all: Vec<AgentChange> = [] }
 
+/// One change of the list. The file may say something else by the time it is written.
+@derive(Eq, Show)
+pub enum InboxOp {
+    Add { change: AgentChange }
+    Set { id: u64, how: str }
+    /// A note got another name.
+    Moved { from: str, to: str }
+}
+
 pub struct Inbox {
     on: bool = false
     /// In the order they came.
     all: Vec<AgentChange> = []
     next: u64 = 1
-    /// The list is newer than its file, or the file has to be read again: another window of this vault may have written it.
-    unsaved: bool = false
+    /// What was changed here and is not in the file yet. It is made once more after every reading of the file.
+    ops: Vec<InboxOp> = []
+    /// When the file could not be written, or 0.
+    failed: u64 = 0
+    /// The file has to be read again: another window of this vault may have written it.
     stale: bool = true
-    /// The file could not be written, so what it says is old.
-    cut_off: bool = false
+    /// What the user decided, and is done before the next frame.
+    asks: Vec<(Vec<u64>, bool)> = []
     print: Option<(u64, u32)> = .None
     /// The chosen change, and the first row on show.
     chosen: u64 = 0
@@ -59,6 +71,8 @@ const WAITING_BYTES: u64 = 16 * 1024 * 1024
 const MOST_DECIDED: u64 = 50
 const DECIDED_BYTES: u64 = 4 * 1024 * 1024
 
+/// Whether both ask for the same, whatever became of it.
+priv fn AgentChange.is_same(c: AgentChange, o: AgentChange) -> bool { c.path == o.path && c.from == o.from && c.to == o.to && c.text == o.text && c.was == o.was }
 fn AgentChange.waits(c: AgentChange) -> bool { c.how == "waits" }
 /// Whether its text was put into the note.
 fn AgentChange.is_in(c: AgentChange) -> bool { c.how == "applied" || c.how == "accepted" }
@@ -93,6 +107,38 @@ fn Inbox.rows(b: Inbox) -> Vec<u64> {
 
 fn Inbox.place_of(b: Inbox, id: u64) -> Option<u64> { b.all.find_index() { c => c.id == id } }
 
+/// Changes the list here, and remembers it for the file.
+fn Inbox.make(mut b: Inbox, move op: InboxOp) {
+    b.apply(op)
+    b.ops.push(move op)
+}
+
+priv fn Inbox.apply(mut b: Inbox, op: InboxOp) {
+    match op {
+        .Add { change } => {
+            if b.place_of(change.id) is .None { b.all.push(change.clone()) }
+            b.next = std.num.max(b.next, change.id + 1)
+            b.trim()
+        }
+        .Set { id, how } => { if b.place_of(id) is .Some(i) { b.all[i].how = how.clone() } }
+        .Moved { from, to } => { for c in mut b.all { if c.path == from { c.path = to.clone() } } }
+    }
+    // The note on show may be this one.
+    b.seen = 0
+}
+
+priv fn InboxOp.renumbered(o: InboxOp, old: u64, id: u64) -> InboxOp {
+    match o {
+        .Add { change } => {
+            let c = change.clone()
+            if c.id == old { c.id = id }
+            .Add { change: c }
+        }
+        .Set { id: at, how } => .Set { id: if at == old { id } else { at }, how: how.clone() }
+        .Moved { .. } => o.clone()
+    }
+}
+
 /// Forgets decided changes that are too many or too long. The newest one always stays.
 priv fn Inbox.trim(mut b: Inbox) {
     let (n, bytes) = (0u64, 0u64)
@@ -113,30 +159,21 @@ priv fn Inbox.trim(mut b: Inbox) {
 fn Inbox.add(mut b: Inbox, move c: AgentChange) -> Result<u64, str> {
     if c.waits() {
         // An agent that asks twice gets the same answer.
-        for old in b.all { if old.waits() && old.path == c.path && old.from == c.from && old.to == c.to && old.text == c.text && old.was == c.was { return .Ok(old.id) } }
+        for old in b.all { if old.waits() && old.is_same(c) { return .Ok(old.id) } }
         let bytes = c.bytes()
         for old in b.all { if old.waits() { bytes += old.bytes() } }
         if b.waiting() >= MOST_WAITING || bytes > WAITING_BYTES { return .Err("Too many changes wait for the user already. Ask the user to look at them first.") }
     }
     let id = b.next
-    b.next += 1
     c.id = id
-    b.all.push(move c)
-    b.trim()
-    b.unsaved = true
-    // The note on show may be this one.
-    b.seen = 0
+    b.make(.Add { change: move c })
     .Ok(id)
 }
 
 /// A note got another name.
 fn Inbox.moved(mut b: Inbox, from: str, to: str) {
-    for c in mut b.all {
-        if c.path == from {
-            c.path = to.clone()
-            b.unsaved = true
-        }
-    }
+    // It is done to the file as well, which may name the note where the list here does not.
+    b.make(.Moved { from: from.clone(), to: to.clone() })
 }
 
 /// What agents hear about their changes: the newest 20, the newest first.
@@ -149,35 +186,135 @@ fn Inbox.tell(b: Inbox) -> str {
     "{\"changes\":[${std.text.join(out, ",")}]}"
 }
 
-/// Writes the list when it changed, or reads it again when that was asked for. True when it is another one now.
-fn State.sync_inbox(mut s: State, name: str) -> bool needs { state.Shelf, std.sys.Clock } {
-    let file = "inbox-$name"
-    if s.inbox.unsaved {
-        s.inbox.unsaved = false
-        for c in mut s.inbox.all { if c.at == 0 { c.at = local_seconds() } }
-        let text = std.json.encode(InboxFile { next: s.inbox.next, all: s.inbox.all.clone() })
-        try {
-            state.Shelf.save(file, text)?
-            s.inbox.print = .Some(print_all(text))
-            s.inbox.cut_off = false
-        } catch { std.sys.IoError { .. } => {
-            s.inbox.cut_off = true
-            s.notice = "The list of changes by agents could not be saved, and is forgotten when the app closes."
+/// Where the list of the vault `name` is kept.
+priv fn inbox_file(name: str) -> str { "inbox-$name" }
+
+/// What undo and redo did to changes by agents since the last look. True when there was something.
+fn State.hear_undone(mut s: State) -> bool {
+    let news: Vec<(u64, bool)> = []
+    for d in mut s.drafts { for n in std.mem.take(mut d.turned) { news.push(n) } }
+    for (id, puts) in news { s.inbox.make(.Set { id, how: if puts { "applied" } else { "undone" } }) }
+    !news.is_empty()
+}
+
+/// Reads the list anew, and makes the changes that are not in the file yet once more. False when it cannot be read now.
+priv fn State.read_inbox(mut s: State, name: str) -> bool needs { state.Shelf } {
+    let file = inbox_file(name)
+    let text = list_text(file) ?? return false
+    if s.inbox.ops.is_empty() && (s.inbox.print == .Some(print_all(text)) || (text.is_empty() && s.inbox.all.is_empty())) { return true }
+    let f = InboxFile {}
+    if !text.is_empty() {
+        f = try { std.json.decode<InboxFile>(text)? } catch { std.json.Bad { .. } => {
+            // It is of no use, but it is not thrown away either.
+            if !save_list("$file-damaged", text) { return false }
+            InboxFile {}
         } }
-        return true
+        // A newer Bloodstone wrote it.
+        if f.version != 1 { return false }
     }
-    if !s.inbox.stale || s.inbox.cut_off { return false }
-    s.inbox.stale = false
-    let text = try { state.Shelf.load(file)? } catch { std.sys.IoError { .. } | std.Malformed { .. } => return false }
-    if s.inbox.print == .Some(print_all(text)) { return false }
-    let f = try { std.json.decode<InboxFile>(text)? } catch { std.json.Bad { .. } => return false }
-    if f.version != 1 { return false }
     s.inbox.print = .Some(print_all(text))
+    let ops = s.inbox.ops.clone()
+    let next = s.inbox.next
     s.inbox.all = [c.clone() for c in f.all if c.is_whole()]
-    s.inbox.next = std.num.max(f.next, s.inbox.next)
+    s.inbox.next = f.next
     for c in s.inbox.all { s.inbox.next = std.num.max(s.inbox.next, c.id + 1) }
+    for i in 0..ops.len() {
+        if ops[i] is .Add { change } && s.inbox.place_of(change.id) is .Some(at) && !s.inbox.all[at].is_same(change) {
+            // Another window gave this number away.
+            let (old, id) = (change.id, std.num.max(s.inbox.next, next))
+            ops = [o.renumbered(old, id) for o in ops]
+            if s.inbox.chosen == old { s.inbox.chosen = id }
+            for d in mut s.drafts { d.renumber(old, id) }
+            next = id + 1
+        }
+        s.inbox.apply(ops[i])
+    }
+    s.inbox.next = std.num.max(s.inbox.next, next)
+    s.inbox.ops = ops
     s.inbox.seen = 0
     true
+}
+
+/// Writes the list, which was read since the turn was taken.
+priv fn State.write_inbox(mut s: State, name: str) -> bool needs { state.Shelf, std.sys.Clock } {
+    for c in mut s.inbox.all { if c.at == 0 { c.at = local_seconds() } }
+    let text = std.json.encode(InboxFile { next: s.inbox.next, all: s.inbox.all.clone() })
+    if !save_list(inbox_file(name), text) { return false }
+    s.inbox.print = .Some(print_all(text))
+    s.inbox.ops = []
+    s.inbox.failed = 0
+    true
+}
+
+priv fn State.inbox_failed(mut s: State) {
+    if s.inbox.failed == 0 { s.notice = "The list of changes by agents cannot be saved now. Bloodstone tries again." }
+    s.inbox.failed = std.num.max(s.now, 1)
+}
+
+/// Before a frame, and at the end with `last`: does what the user decided and writes what changed, or reads the list again when
+/// that was asked for. True when something is new.
+fn State.tend_inbox(mut s: State, name: str, last: bool) -> bool needs { state.Shelf, Turns, std.sys.Clock, save.Notes, vault.Files } {
+    let new = s.hear_undone()
+    if s.inbox.asks.is_empty() && s.inbox.ops.is_empty() {
+        if !s.inbox.stale { return new }
+        s.inbox.stale = false
+        let print = s.inbox.print
+        let _ = s.read_inbox(name)
+        return new || s.inbox.print != print
+    }
+    let decides = !s.inbox.asks.is_empty()
+    if !decides && !last && s.inbox.failed > 0 && s.now < s.inbox.failed + LIST_RETRY_NS { return new }
+    let key = take_turn(name, decides || last)
+    if key < 0 || !s.read_inbox(name) {
+        if key >= 0 { let _ = Turns.give(key) }
+        if decides {
+            s.inbox.asks = []
+            s.inbox.said = if key == TURN_TAKEN { "Another window is busy with this list, so nothing was changed. Try again." } else { "The list cannot be read or saved now, so nothing was changed. Try again." }
+        }
+        if key != TURN_TAKEN && !s.inbox.ops.is_empty() { s.inbox_failed() }
+        return new || decides
+    }
+    let _ = s.run_inbox()
+    if !s.inbox.ops.is_empty() && !s.write_inbox(name) { s.inbox_failed() }
+    let _ = Turns.give(key)
+    true
+}
+
+/// Does what the user decided. True when notes changed.
+fn State.run_inbox(mut s: State) -> bool needs { save.Notes, vault.Files } {
+    if s.inbox.asks.is_empty() { return false }
+    s.do_waiting()
+    let changed = false
+    for (ids, yes) in std.mem.take(mut s.inbox.asks) { if s.decide_changes(ids, yes) { changed = true } }
+    changed
+}
+
+/// Answers an agent. A change that waits is in the file before the agent hears of it, or it is not made at all.
+fn State.answer_call(mut s: State, name: str, method: str, params: str) -> Result<str, bridge.Trouble> needs { state.Shelf, Turns, std.sys.Clock, vault.Files, Ruler, Board } {
+    let _ = s.hear_undone()
+    if !s.may_edit || (method != "insert_block" && method != "replace_selection") {
+        if method == "list_changes" { let _ = s.read_inbox(name) }
+        return s.answer_agent(method, params)
+    }
+    let key = take_turn(name, true)
+    if key == TURN_TAKEN { return refused("Another window of this vault is busy with the list of changes, so nothing was done. Ask again.") }
+    if key < 0 || !s.read_inbox(name) {
+        if key >= 0 { let _ = Turns.give(key) }
+        return refused("The list of changes by agents cannot be read or saved now, so nothing was done. Ask again later.")
+    }
+    let before = s.inbox.ops.len()
+    let said = s.answer_agent(method, params)
+    if s.inbox.ops.len() > 0 && !s.write_inbox(name) {
+        s.inbox_failed()
+        if s.inbox.ops.len() > before && s.inbox.ops[before] is .Add { change } && change.waits() {
+            let id = change.id
+            s.inbox.ops.truncate(before)
+            s.inbox.all.retain() { c => c.id != id }
+            said = refused("This change could not be put on the user's list, because the list cannot be saved now. Nothing was done. Ask again later.")
+        }
+    }
+    let _ = Turns.give(key)
+    said
 }
 
 fn State.act_on_inbox(mut s: State, act: InboxAct) {
@@ -237,12 +374,11 @@ priv fn Inbox.choose(mut b: Inbox, id: u64) {
     b.open = []
 }
 
-/// It is done between two frames, after everything typed so far, and after the list was read again.
+/// It is done between two frames, after the list was read again.
 priv fn State.ask_decision(mut s: State, ids: Vec<u64>, yes: bool) {
     if !s.may_edit { s.inbox.said = "Bloodstone was opened for reading only."; return }
     if ids.is_empty() { return }
-    s.inbox.stale = true
-    s.jobs.push(.Inbox { ids: ids.clone(), yes })
+    s.inbox.asks.push((ids.clone(), yes))
 }
 
 /// So much of the note on each side of a change finds its place again when the note was changed before and behind it.
@@ -295,19 +431,17 @@ fn State.decide_changes(mut s: State, ids: Vec<u64>, yes: bool) -> bool needs { 
         let c = s.inbox.all[i].clone()
         // Another window was faster.
         if c.is_in() == yes && !(c.waits() && !yes) { continue }
-        if c.waits() && !yes { s.inbox.all[i].how = "rejected" } else {
-            let out = if yes { s.put_change(c.path, c.was, c.edit()) } else { s.put_change(c.path, c.after(), index.back(c.was, [c.edit()])[0].clone()) }
-            if out is .Err(e) {
+        if c.waits() && !yes { s.inbox.make(.Set { id, how: "rejected" }) } else {
+            if s.put_change(c, yes) is .Err(e) {
                 left += 1
                 why = e.clone()
                 continue
             }
-            s.inbox.all[i].how = if yes { "accepted" } else { "undone" }
+            s.inbox.make(.Set { id, how: if yes { "accepted" } else { "undone" } })
             touched.push(c.path.clone())
         }
         done += 1
         last = file_title(c.path)
-        s.inbox.unsaved = true
     }
     if done > 0 && s.inbox.place_of(s.inbox.chosen) is .Some(i) && !s.inbox.all[i].waits() {
         // The next one that waits is up, if there is one.
@@ -316,7 +450,7 @@ fn State.decide_changes(mut s: State, ids: Vec<u64>, yes: bool) -> bool needs { 
         s.inbox.first = 0
     }
     s.inbox.seen = 0
-    let told = if done == 0 { "" } else if done > 1 { "${count_of(done, "change")} ${if yes { "accepted" } else { "rejected" }}." } else if touched.is_empty() { "Rejected. $last stays as it is." } else if yes { "Accepted, and written into $last." } else { "Undone in $last." }
+    let told = if done == 0 { "This was decided already." } else if done > 1 { "${count_of(done, "change")} ${if yes { "accepted" } else { "rejected" }}." } else if touched.is_empty() { "Rejected. $last stays as it is." } else if yes { "Accepted, and written into $last." } else { "Undone in $last." }
     if left > 0 { told = if done + left == 1 { why } else { "$told ${count_of(left, "change")} could not be made: $why" }.trim() }
     s.inbox.said = told
     if touched.is_empty() { return false }
@@ -326,15 +460,43 @@ fn State.decide_changes(mut s: State, ids: Vec<u64>, yes: bool) -> bool needs { 
     true
 }
 
-/// Makes a change in a note that said `was` then, by the rules of `change_note`.
-priv fn State.put_change(mut s: State, path: str, was: str, e: index.Edit) -> Result<(), str> needs { save.Notes, vault.Files } {
+/// What puts the change `c` into its note, which says `now`, or takes it out again. Taking out needs to be certain which text is the agent's.
+priv fn State.fit_now(s: State, c: AgentChange, now: str, yes: bool) -> Option<index.Edit> {
+    if yes { return fit_change(c.was, now, c.edit()) }
+    if s.draft_at(c.path) is .Some(i) { for p in s.drafts[i].spots { if p.id == c.id && p.to <= now.len() && now[p.from..p.to] == c.text { return .Some(index.Edit { from: p.from, to: p.to, text: c.was[c.from..c.to].clone() }) } } }
+    fit_undo(c, now)
+}
+
+/// Finds an agent's text in a note that nobody watched since. The note says what it said then, or a piece of it with the agent's text, or where
+/// it took some away, is there exactly once and never was there before the agent came.
+fn fit_undo(c: AgentChange, now: str) -> Option<index.Edit> {
+    let after = c.after()
+    let e = index.back(c.was, [c.edit()])[0].clone()
+    if now == after { return .Some(e) }
+    let a = after.floor_char_boundary(e.from - std.num.min(e.from, AROUND_CHANGE))
+    let b = std.num.min(e.to + AROUND_CHANGE, after.len())
+    while !after.is_char_boundary(b) { b += 1 }
+    for (from, to, lines) in [(a, b, false), (note.line_around(after, e.from).0, std.num.max(note.line_around(after, e.to).1, e.to), true), (e.from, e.to, false)] {
+        let piece = after[from..to].clone()
+        if c.was.contains(piece) || only_spot(after, piece, false) is .None { continue }
+        if only_spot(now, piece, lines) is .Some(at) { return .Some(index.Edit { from: at + e.from - from, to: at + e.to - from, text: e.text.clone() }) }
+    }
+    .None
+}
+
+/// Makes a change in its note as it is now, or takes it out again, by the rules of `change_note`.
+priv fn State.put_change(mut s: State, c: AgentChange, yes: bool) -> Result<(), str> needs { save.Notes, vault.Files } {
+    let path = c.path.clone()
     let why = GONE_NOTE.clone()
     for _ in 0..TRIES {
-        if s.tree.find(path) is .None { return .Err(GONE_NOTE.clone()) }
+        if !s.is_own_file(path) { return .Err(GONE_NOTE.clone()) }
         let now = s.says(path) ?? return .Err(GONE_NOTE.clone())
-        let fit = fit_change(was, now, e) ?? return .Err(NO_PLACE.clone())
-        match s.change_note(path, print_all(now), [fit]) {
-            .Ok(_) => return .Ok(())
+        let fit = s.fit_now(c, now, yes) ?? return .Err(if yes { NO_PLACE.clone() } else { NOT_SURE.clone() })
+        match s.change_note(path, print_all(now), [fit.clone()]) {
+            .Ok(_) => {
+                if s.draft_at(path) is .Some(i) { s.drafts[i].tag(c.id, yes, fit.from, fit.text.len()) }
+                return .Ok(())
+            }
             .Err(reason) => { why = "The note was left alone: $reason." }
         }
     }
@@ -343,6 +505,7 @@ priv fn State.put_change(mut s: State, path: str, was: str, e: index.Edit) -> Re
 
 const GONE_NOTE: str = "The note is not there any more."
 const NO_PLACE: str = "This part of the note was changed since, so it stays as it is."
+const NOT_SURE: str = "It is not certain any more which text is the agent's, so the note stays as it is."
 
 /// Compares and lays out the chosen change before a frame. True when something is new.
 fn State.lay_inbox(mut s: State) -> bool needs { vault.Files, Ruler } {
@@ -357,8 +520,8 @@ fn State.lay_inbox(mut s: State) -> bool needs { vault.Files, Ruler } {
     if fresh {
         let c = s.inbox.all[i].clone()
         let now: Option<str> = if s.tree.find(c.path) is .None { .None } else { s.says(c.path) }
-        let fit: Option<index.Edit> = if now is .Some(n) { if c.is_in() { fit_change(c.after(), n, index.back(c.was, [c.edit()])[0]) } else { fit_change(c.was, n, c.edit()) } } else { .None }
-        s.inbox.trouble = if now is .None { GONE_NOTE.clone() } else if fit is .None { NO_PLACE.clone() } else { "" }
+        let fit: Option<index.Edit> = if now is .Some(n) { s.fit_now(c, n, !c.is_in()) } else { .None }
+        s.inbox.trouble = if now is .None { GONE_NOTE.clone() } else if fit is .None { if c.is_in() { NOT_SURE.clone() } else { NO_PLACE.clone() } } else { "" }
         // A change that is not in its note yet is shown as it would be made now.
         s.inbox.got = if !c.is_in() && now is .Some(n) && fit is .Some(e) { compared(c.path, n, index.apply(n, [e]), false) } else { compared(c.path, c.was, c.after(), false) }
         s.inbox.seen = c.id

@@ -2,6 +2,7 @@
 // Every function that returns bytes fills `into` and returns the length, 0 for nothing, or -1 when it did not fit or failed.
 #import <AppKit/AppKit.h>
 #include <mach-o/dyld.h>
+#include "turn.h"
 #include <malloc/malloc.h>
 #include <stdlib.h>
 #include <string.h>

@@ -1,17 +1,26 @@
 #!/usr/bin/env python3
 """Runs the app off screen on a copy of the sample vault, and works in it through bin/bloodstone-mcp as an agent would."""
-import json, os, pathlib, shutil, socket, stat, subprocess, sys, tempfile, time
+import fcntl, json, os, pathlib, shutil, socket, stat, subprocess, sys, tempfile, time
 
 root = pathlib.Path(__file__).resolve().parent.parent
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="bloodsidian-agent-"))
 vault = tmp / "vault"
 shutil.copytree(root / "testdata/vault", vault)
+# Files an agent must not reach by name, on the real disk, which does not tell capital from small letters.
+(vault / "Gr\u00fc\u00dfe.md").write_text("Hello\n")
+for hidden in [".obsidian", ".git", ".trash", ".hidden"]:
+    (vault / hidden).mkdir(exist_ok=True)
+    (vault / hidden / "x.md").write_text("Hello\n")
+(tmp / "outside.md").write_text("Hello\n")
+(vault / "Out.md").symlink_to(tmp / "outside.md")
+(vault / "In.md").symlink_to(vault / "Watering log.md")
+(vault / "Way").symlink_to(vault / "Seeds")
 before = {p: p.read_bytes() for p in vault.rglob("*") if p.is_file()}
 sock = tmp / "bloodstone.sock"
 env = dict(os.environ, XDG_STATE_HOME=str(tmp / "state"), XDG_CONFIG_HOME=str(tmp / "config"), XDG_RUNTIME_DIR=str(tmp), BLOODSTONE_SOCKET=str(sock))
 
 
-def start(seconds):
+def start(seconds, env=env):
     return subprocess.Popen([root / "bin/bloodstone", vault, "--edit", "--note", "Garden plan.md", "--off-screen", str(seconds)], env=env)
 
 
@@ -83,6 +92,24 @@ try:
     changes = {c["change"]: c for c in json.loads(tool("list_changes")[0])["changes"]}
     assert changes[waits["change"]]["state"] == "waits" and changes[waits["change"]]["who"] == "trial", changes
     assert [c["path"] for c in changes.values() if c["state"] == "applied"] == ["Garden plan.md"], changes
+    # Hidden files, links and other spellings are no notes here.
+    for path in [".obsidian/x.md", ".git/x.md", ".trash/x.md", ".hidden/x.md", "Out.md", "In.md", "Way/Tomato.md", "watering log.md", "WATERING LOG.MD", "seeds/Tomato.md", "Gru\u0308\u00dfe.md", "GR\u00dcSSE.md", "Seeds/../Watering log.md", str(vault / "Watering log.md"), "../outside.md"]:
+        text, broken = tool("read_note", path=path)
+        version = "1" if broken else json.loads(text)["version"]
+        said, bad = tool("insert_block", path=path, text="x", version=version)
+        assert bad and "no note" in said, (path, said)
+    # While another copy of the app has the list, and while it cannot be saved, nothing waits.
+    folder = tmp / "state/bloodstone"
+    inbox = next(folder.glob("inbox-*.json"))
+    with open(folder / (inbox.stem.removeprefix("inbox-") + ".lock")) as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        said, bad = tool("insert_block", path="Watering log.md", text="- Busy", version=log["version"])
+        assert bad and "busy" in said, said
+    os.chmod(folder, 0o500)
+    said, bad = tool("insert_block", path="Watering log.md", text="- No place", version=log["version"])
+    os.chmod(folder, 0o700)
+    assert bad and "Nothing was done" in said, said
+    assert [c["state"] for c in json.loads(tool("list_changes")[0])["changes"]] == ["waits", "applied"]
     # The look: read it, change it, and be refused what cannot be used.
     said, bad = tool("get_look")
     assert said.startswith("{"), (said[:300], bad)
@@ -128,7 +155,6 @@ try:
     # What waits is still there after a restart, and the agent hears what the user decided.
     app = start(8)
     wait_for_socket()
-    inbox = next((tmp / "state/bloodstone").glob("inbox-*.json"))
     assert {c["change"]: c["state"] for c in json.loads(tool("list_changes")[0])["changes"]}[waits["change"]] == "waits"
     kept = json.loads(inbox.read_text())
     for c in kept["all"]:
@@ -137,11 +163,39 @@ try:
     inbox.write_text(json.dumps(kept))
     assert {c["change"]: c["state"] for c in json.loads(tool("list_changes")[0])["changes"]}[waits["change"]] == "rejected"
     app.wait(20)
+    # Two copies of the app with the same vault, and an agent in each at the same time: no proposal is lost.
+    second = dict(env, BLOODSTONE_SOCKET=str(tmp / "second.sock"))
+    apps = [start(10), start(10, second)]
+    wait_for_socket()
+    while not (tmp / "second.sock").exists():
+        time.sleep(0.05)
+    asked = []
+    for who, where in [("one", env), ("two", second)]:
+        text = "".join(json.dumps({"jsonrpc": "2.0", "id": n, "method": "tools/call", "params": {"_meta": META, "name": "insert_block", "arguments": {"path": "Watering log.md", "text": f"- {who} {n}", "version": log["version"]}}}) + "\n" for n in range(1, 16))
+        p = subprocess.Popen([root / "bin/bloodstone-mcp"], env=where, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        p.stdin.write(text)
+        p.stdin.flush()
+        asked.append(p)
+    numbers = []
+    for p in asked:
+        for _ in range(15):
+            got = json.loads(p.stdout.readline())["result"]
+            assert not got["isError"], got
+            numbers.append(json.loads(got["content"][0]["text"])["change"])
+        p.stdin.close()
+        p.wait(5)
+    listed = {c["id"]: c for c in json.loads(inbox.read_text())["all"]}
+    assert len(set(numbers)) == 30 and all(listed[n]["how"] == "waits" for n in numbers), numbers
+    assert {listed[n]["text"].strip() for n in numbers} == {f"- {who} {n}" for who in ("one", "two") for n in range(1, 16)}
+    for a in apps:
+        a.wait(20)
     assert [p.name for p, old in before.items() if p.read_bytes() != old] == ["Garden plan.md"]
     assert {p for p in vault.rglob("*") if p.is_file()} == set(before), "something was put into the vault"
     print("ok: an agent found the open note, tested a script and wrote it into the note; its change of another note waited")
 finally:
-    app.poll() is None and app.kill()
+    (tmp / "state/bloodstone").exists() and os.chmod(tmp / "state/bloodstone", 0o700)
+    for a in [app] + globals().get("apps", []):
+        a.poll() is None and a.kill()
     mcp.stdin.close()
     mcp.wait(5)
     shutil.rmtree(tmp)

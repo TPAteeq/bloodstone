@@ -122,6 +122,7 @@ priv fn only_place(text: view str, part: str) -> Result<u64, bridge.Trouble> {
 priv fn State.agent_changes(mut s: State, params: str, adds: bool) -> Result<str, bridge.Trouble> needs { vault.Files, Ruler } {
     if !s.may_edit { return refused("Bloodstone was opened for reading only, so notes cannot be changed.") }
     let path = arg(params, "path") ?? ""
+    if !path.is_empty() && !s.is_own_file(path) { return refused("There is no note $path in this vault. Use the path exactly as read_note and get_context give it. Links to other files are not changed.") }
     if !path.is_empty() && path != s.path() {
         if path != s.other_path() { return s.agent_proposes(path, params, adds) }
         s.flip()
@@ -134,6 +135,12 @@ priv fn State.agent_changes(mut s: State, params: str, adds: bool) -> Result<str
     if trouble_with(s.drafts[i], params) is .Some(t) { return .Err(t) }
     let (from, to, text) = match planned(s.drafts[i], params, adds, s.pane.editing) { .Ok(p) => p, .Err(t) => return .Err(t) }
     s.agent_writes(i, from, to, text, arg(params, "who") ?? "An agent")
+}
+
+/// Whether an agent may name this note: it is in the list of the vault, spelled as there, and no part of its path is a link.
+fn State.is_own_file(s: State, path: str) -> bool needs { vault.Files } {
+    if !vault.is_inside(path) || s.tree.find(path) is .None { return false }
+    try { vault.Files.resolve("${s.lib.root}/$path")? == "${vault.Files.resolve(s.lib.root)?}/$path" } catch { std.sys.IoError { .. } => false }
 }
 
 /// What `from..to` of the note becomes. `writing` is true while the user's cursor is in it.
@@ -190,6 +197,7 @@ priv fn State.agent_writes(mut s: State, i: u64, from: u64, to: u64, text: str, 
     s.lay_draft(i)
     s.show_change(from)
     let id = match s.inbox.add(AgentChange { id: 0, path: s.drafts[i].path.clone(), who: who.clone(), how: "applied", was, from, to, text: text.clone() }) { .Ok(n) => n, .Err(_) => 0 }
+    s.drafts[i].tag(id, true, from, text.len())
     let now = s.drafts[i].doc.to_str()
     .Ok("{\"change\":$id,\"state\":\"applied\",\"version\":\"${version_of(now)}\",\"line\":${line_of(now, from)}}")
 }
