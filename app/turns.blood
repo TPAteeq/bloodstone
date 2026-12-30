@@ -37,16 +37,24 @@ pub layer Turns.None: Turns {
     fn give(_key: i64) -> i64 { 0 }
 }
 
-/// Takes the turn. A patient caller waits up to a second for another copy, which needs it only for a moment.
-fn take_turn(name: str, patient: bool) -> i64 needs { Turns, std.sys.Clock } {
-    let tries: u64 = if patient { 200 } else { 1 }
-    for _ in 0..tries {
-        let key = Turns.take(name)
-        if key != TURN_TAKEN || !patient { return key }
-        std.sys.Clock.sleep(std.time.millis(5))
+/// Takes the turn. While another copy has it no frame waits: what is to be done stays, and is tried again soon. Only at the end, with
+/// `last`, there is no later, and it waits up to a second.
+fn State.take_turn(mut s: State, name: str, last: bool) -> i64 needs { Turns, std.sys.Clock } {
+    if last {
+        for _ in 0..200 {
+            let key = Turns.take(name)
+            if key != TURN_TAKEN { return key }
+            std.sys.Clock.sleep(std.time.millis(5))
+        }
+        return TURN_TAKEN
     }
-    TURN_TAKEN
+    if s.now < s.next_turn { return TURN_TAKEN }
+    let key = Turns.take(name)
+    if key == TURN_TAKEN { s.next_turn = s.now + TURN_AGAIN_NS }
+    key
 }
+
+const TURN_AGAIN_NS: u64 = 250_000_000
 
 /// A list that could not be saved is tried again after this long.
 const LIST_RETRY_NS: u64 = 3_000_000_000

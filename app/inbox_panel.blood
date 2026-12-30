@@ -77,9 +77,9 @@ priv fn draw_inbox_foot(s: State, b: Inbox, inner: f32, mut v: ui.View<Msg>) {
     let fits = b.trouble.is_empty()
     let shown: Option<AgentChange> = if s.may_edit { b.shown() } else { .None }
     let hint = if !b.said.is_empty() { b.said.clone() } else if shown is .Some(c) {
-        if !fits { b.trouble.clone() } else if c.waits() { "Enter accepts, Delete rejects." } else if c.is_in() { "Delete undoes it. What you typed since stays." } else { "" }
+        if !fits { b.trouble.clone() } else if c.is_unsure() { HALFWAY.clone() } else if c.waits() { "Enter accepts, Delete rejects." } else if c.is_in() { "Delete undoes it. What you typed since stays." } else { "" }
     } else { "" }
-    let bad = b.said.is_empty() && !fits
+    let bad = b.said.is_empty() && (!fits || (shown is .Some(c) && c.is_unsure()))
     let room = inner - 24.0 - if shown is .Some(_) { 206.0 } else { 0.0 }
     // What is painted after a button would not show.
     let _ = v.paint_text(s.kind.kit.cut(hint, look.text.small.size, .Body, room), mark_at(12.0, room + 8.0, theme.TextSize { size: look.text.small.size, line: look.text.hit.line }, rgb(if bad { look.color.removed } else { look.color.muted }), .Body))
@@ -106,7 +106,7 @@ priv fn draw_inbox_list(s: State, b: Inbox, w: f32, mut v: ui.View<Msg>) {
             v.stack("r${x.id}", ui.Box { h: .Fixed(PAST_ROW), style }) { mut v =>
                 v.on_click(inbox(.Pick { id: x.id }))
                 let (size, low) = (look.text.found.size, look.text.small.size)
-                let how = if x.waits() { "Waits" } else if x.is_in() { "In the note" } else if x.how == "rejected" { "Rejected" } else { "Undone" }
+                let how = if x.is_unsure() { "Not sure" } else if x.waits() { "Waits" } else if x.is_in() { "In the note" } else if x.how == "rejected" { "Rejected" } else { "Undone" }
                 let wide = s.kind.kit.width(how, low, .Body) + 12.0
                 let _ = v.paint_text(s.kind.kit.cut(file_title(x.path), size, .Body, w - 24.0 - wide), ui.PaintText { at: ui.Rect { x: 12.0, y: 4.0, w: w - 16.0 - wide, h: size * 1.5 }, color: rgb(if x.waits() || x.is_in() { c.text } else { c.muted }), font: font(.Body, size) })
                 let _ = v.paint_text(how, ui.PaintText { at: ui.Rect { x: w - wide, y: 6.0, w: wide, h: low * 1.5 }, color: rgb(if x.waits() { c.link } else { c.muted }), font: font(.Body, low) })

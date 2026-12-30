@@ -181,6 +181,8 @@ pub struct State {
     find: Find = Find {}
     sweep: Sweep = Sweep {}
     inbox: Inbox = Inbox {}
+    /// Not before this is the turn for the shared lists asked for again.
+    next_turn: u64 = 0
     capture_key: Capture = Capture {}
     tools: Tools = Tools {}
     /// The picture that fills the window.

@@ -2,10 +2,27 @@
 /// A change of any other note waits here, and touches nothing until the user accepts it. The list is kept in the app's state.
 namespace bloodsidian
 
+/// A change that is being written into its note or taken out of it. The list says so before the note is touched, and what the note
+/// says before and after, so that a window that finds this later can see how far it came. `how` is what the change is then.
+@derive(Copy, Eq, Show, std.Json)
+pub struct NoteLook { len: u64, print: u32 }
+
+@derive(Eq, Show, std.Json)
+pub struct Halfway {
+    how: str, before: NoteLook, after: NoteLook
+    /// The note says neither, so only the user can tell.
+    unsure: bool = false
+}
+
+priv fn look_of(text: str) -> NoteLook {
+    let (len, print) = print_all(text)
+    NoteLook { len, print }
+}
+
 /// The note `path` said `was`, and in it `from..to` becomes `text`. `how` is `waits`, `applied` at once, `accepted`,
 /// `rejected` or `undone`. `at` is in seconds on the clock in the room.
 @derive(Eq, Show, std.Json)
-pub struct AgentChange { id: u64, path: str, who: str, at: i64 = 0, how: str, was: str, from: u64, to: u64, text: str }
+pub struct AgentChange { id: u64, path: str, who: str, at: i64 = 0, how: str, was: str, from: u64, to: u64, text: str, doing: Option<Halfway> = .None }
 
 @derive(Eq, Show, std.Json)
 pub struct InboxFile { version: u64 = 1, next: u64 = 1, all: Vec<AgentChange> = [] }
@@ -14,7 +31,8 @@ pub struct InboxFile { version: u64 = 1, next: u64 = 1, all: Vec<AgentChange> = 
 @derive(Eq, Show)
 pub enum InboxOp {
     Add { change: AgentChange }
-    Set { id: u64, how: str }
+    /// Only while it still is what it was, `from`. An empty one means always.
+    Set { id: u64, from: str, how: str, doing: Option<Halfway> }
     /// A note got another name.
     Moved { from: str, to: str }
 }
@@ -74,6 +92,7 @@ const DECIDED_BYTES: u64 = 4 * 1024 * 1024
 /// Whether both ask for the same, whatever became of it.
 priv fn AgentChange.is_same(c: AgentChange, o: AgentChange) -> bool { c.path == o.path && c.from == o.from && c.to == o.to && c.text == o.text && c.was == o.was }
 fn AgentChange.waits(c: AgentChange) -> bool { c.how == "waits" }
+fn AgentChange.is_unsure(c: AgentChange) -> bool { c.doing is .Some(d) && d.unsure }
 /// Whether its text was put into the note.
 fn AgentChange.is_in(c: AgentChange) -> bool { c.how == "applied" || c.how == "accepted" }
 fn AgentChange.edit(c: AgentChange) -> index.Edit { index.Edit { from: c.from, to: c.to, text: c.text.clone() } }
@@ -120,7 +139,10 @@ priv fn Inbox.apply(mut b: Inbox, op: InboxOp) {
             b.next = std.num.max(b.next, change.id + 1)
             b.trim()
         }
-        .Set { id, how } => { if b.place_of(id) is .Some(i) { b.all[i].how = how.clone() } }
+        .Set { id, from, how, doing } => { if b.place_of(id) is .Some(i) && (from.is_empty() || b.all[i].how == from) {
+            b.all[i].how = how.clone()
+            b.all[i].doing = doing.clone()
+        } }
         .Moved { from, to } => { for c in mut b.all { if c.path == from { c.path = to.clone() } } }
     }
     // The note on show may be this one.
@@ -134,7 +156,7 @@ priv fn InboxOp.renumbered(o: InboxOp, old: u64, id: u64) -> InboxOp {
             if c.id == old { c.id = id }
             .Add { change: c }
         }
-        .Set { id: at, how } => .Set { id: if at == old { id } else { at }, how: how.clone() }
+        .Set { id: at, from, how, doing } => .Set { id: if at == old { id } else { at }, from: from.clone(), how: how.clone(), doing: doing.clone() }
         .Moved { .. } => o.clone()
     }
 }
@@ -181,7 +203,7 @@ fn Inbox.tell(b: Inbox) -> str {
     let out: Vec<str> = []
     for i in 0..std.num.min(b.all.len(), 20) {
         let c = b.all[b.all.len() - 1 - i].clone()
-        out.push("{\"change\":${c.id},\"path\":${std.json.encode(c.path)},\"who\":${std.json.encode(c.who)},\"state\":${std.json.encode(c.how)},\"words\":${std.json.encode(c.words())}}")
+        out.push("{\"change\":${c.id},\"path\":${std.json.encode(c.path)},\"who\":${std.json.encode(c.who)},\"state\":${std.json.encode(if c.is_unsure() { "unsure" } else { c.how })},\"words\":${std.json.encode(c.words())}}")
     }
     "{\"changes\":[${std.text.join(out, ",")}]}"
 }
@@ -193,7 +215,7 @@ priv fn inbox_file(name: str) -> str { "inbox-$name" }
 fn State.hear_undone(mut s: State) -> bool {
     let news: Vec<(u64, bool)> = []
     for d in mut s.drafts { for n in std.mem.take(mut d.turned) { news.push(n) } }
-    for (id, puts) in news { s.inbox.make(.Set { id, how: if puts { "applied" } else { "undone" } }) }
+    for (id, puts) in news { s.inbox.make(.Set { id, from: "", how: if puts { "applied" } else { "undone" }, doing: .None }) }
     !news.is_empty()
 }
 
@@ -255,52 +277,76 @@ priv fn State.inbox_failed(mut s: State) {
 /// that was asked for. True when something is new.
 fn State.tend_inbox(mut s: State, name: str, last: bool) -> bool needs { state.Shelf, Turns, std.sys.Clock, save.Notes, vault.Files } {
     let new = s.hear_undone()
-    if s.inbox.asks.is_empty() && s.inbox.ops.is_empty() {
+    let halfway = s.inbox.all.any({ c => c.doing is .Some(_) && !c.is_unsure() })
+    if s.inbox.asks.is_empty() && s.inbox.ops.is_empty() && !halfway {
         if !s.inbox.stale { return new }
         s.inbox.stale = false
         let print = s.inbox.print
         let _ = s.read_inbox(name)
+        // Another window stopped in the middle of something. The next frame looks at it.
         return new || s.inbox.print != print
     }
     let decides = !s.inbox.asks.is_empty()
     if !decides && !last && s.inbox.failed > 0 && s.now < s.inbox.failed + LIST_RETRY_NS { return new }
-    let key = take_turn(name, decides || last)
+    let key = s.take_turn(name, last)
+    if key == TURN_TAKEN {
+        if decides { s.inbox.said = "Another window is busy with this list. It is done as soon as that is over." }
+        return new
+    }
     if key < 0 || !s.read_inbox(name) {
         if key >= 0 { let _ = Turns.give(key) }
         if decides {
             s.inbox.asks = []
-            s.inbox.said = if key == TURN_TAKEN { "Another window is busy with this list, so nothing was changed. Try again." } else { "The list cannot be read or saved now, so nothing was changed. Try again." }
+            s.inbox.said = "The list cannot be read or saved now, so nothing was changed. Try again."
         }
-        if key != TURN_TAKEN && !s.inbox.ops.is_empty() { s.inbox_failed() }
+        if !s.inbox.ops.is_empty() || halfway { s.inbox_failed() }
         return new || decides
     }
-    let _ = s.run_inbox()
+    s.look_halfway()
+    let _ = s.run_inbox(name)
     if !s.inbox.ops.is_empty() && !s.write_inbox(name) { s.inbox_failed() }
     let _ = Turns.give(key)
     true
 }
 
-/// Does what the user decided. True when notes changed.
-fn State.run_inbox(mut s: State) -> bool needs { save.Notes, vault.Files } {
+/// Changes that a window began to write and did not finish. With the turn taken nobody is at it any more, so the note itself tells.
+/// Nothing is written: when the note tells nothing, the user is asked.
+priv fn State.look_halfway(mut s: State) needs { vault.Files } {
+    for c in s.inbox.all.clone() {
+        let .Some(d) = c.doing.clone() else { continue }
+        if d.unsure { continue }
+        let now: Option<NoteLook> = match vault.read_note(s.lib.root, c.path) { .Ok(text) => .Some(look_of(text)), .Err(_) => .None }
+        if now == .Some(d.after) { s.inbox.make(.Set { id: c.id, from: c.how.clone(), how: d.how.clone(), doing: .None }) }
+        else if now == .Some(d.before) { s.inbox.make(.Set { id: c.id, from: c.how.clone(), how: c.how.clone(), doing: .None }) }
+        else {
+            d.unsure = true
+            s.inbox.make(.Set { id: c.id, from: c.how.clone(), how: c.how.clone(), doing: .Some(d) })
+        }
+    }
+}
+
+/// Does what the user decided, with the turn taken. True when notes changed.
+fn State.run_inbox(mut s: State, name: str) -> bool needs { save.Notes, vault.Files, state.Shelf, std.sys.Clock } {
     if s.inbox.asks.is_empty() { return false }
     s.do_waiting()
     let changed = false
-    for (ids, yes) in std.mem.take(mut s.inbox.asks) { if s.decide_changes(ids, yes) { changed = true } }
+    for (ids, yes) in std.mem.take(mut s.inbox.asks) { if s.decide_changes(name, ids, yes) { changed = true } }
     changed
 }
 
-/// Answers an agent. A change that waits is in the file before the agent hears of it, or it is not made at all.
-fn State.answer_call(mut s: State, name: str, method: str, params: str) -> Result<str, bridge.Trouble> needs { state.Shelf, Turns, std.sys.Clock, vault.Files, Ruler, Board } {
+/// Answers an agent. A change that waits is in the file before the agent hears of it, or it is not made at all. Nothing while another
+/// window has the turn: then it is asked again, but for `late`, when the agent waited long enough.
+fn State.answer_call(mut s: State, name: str, method: str, params: str, late: bool) -> Option<Result<str, bridge.Trouble>> needs { state.Shelf, Turns, std.sys.Clock, vault.Files, Ruler, Board } {
     let _ = s.hear_undone()
     if !s.may_edit || (method != "insert_block" && method != "replace_selection") {
         if method == "list_changes" { let _ = s.read_inbox(name) }
-        return s.answer_agent(method, params)
+        return .Some(s.answer_agent(method, params))
     }
-    let key = take_turn(name, true)
-    if key == TURN_TAKEN { return refused("Another window of this vault is busy with the list of changes, so nothing was done. Ask again.") }
+    let key = s.take_turn(name, false)
+    if key == TURN_TAKEN { return if !late { .None } else { .Some(refused("Another window of this vault is busy with the list of changes, so nothing was done. Ask again.")) } }
     if key < 0 || !s.read_inbox(name) {
         if key >= 0 { let _ = Turns.give(key) }
-        return refused("The list of changes by agents cannot be read or saved now, so nothing was done. Ask again later.")
+        return .Some(refused("The list of changes by agents cannot be read or saved now, so nothing was done. Ask again later."))
     }
     let before = s.inbox.ops.len()
     let said = s.answer_agent(method, params)
@@ -314,7 +360,7 @@ fn State.answer_call(mut s: State, name: str, method: str, params: str) -> Resul
         }
     }
     let _ = Turns.give(key)
-    said
+    .Some(said)
 }
 
 fn State.act_on_inbox(mut s: State, act: InboxAct) {
@@ -352,7 +398,7 @@ fn State.act_on_inbox(mut s: State, act: InboxAct) {
         }
         // Only what is on show is decided.
         .Decide { id, yes } => { if id != 0 && s.inbox.seen == id { s.ask_decision([id], yes) } }
-        .DecideAll { last, yes } => s.ask_decision([c.id for c in s.inbox.all if c.waits() && c.id <= last], yes)
+        .DecideAll { last, yes } => s.ask_decision([c.id for c in s.inbox.all if c.waits() && !c.is_unsure() && c.id <= last], yes)
         .Unfold { at } => {
             s.inbox.open.push(at)
             s.inbox.panel = .None
@@ -377,7 +423,8 @@ priv fn Inbox.choose(mut b: Inbox, id: u64) {
 /// It is done between two frames, after the list was read again.
 priv fn State.ask_decision(mut s: State, ids: Vec<u64>, yes: bool) {
     if !s.may_edit { s.inbox.said = "Bloodstone was opened for reading only."; return }
-    if ids.is_empty() { return }
+    // One answer after the other: the first may still wait for another window.
+    if ids.is_empty() || !s.inbox.asks.is_empty() { return }
     s.inbox.asks.push((ids.clone(), yes))
 }
 
@@ -422,7 +469,7 @@ priv fn only_spot(text: str, words: str, lines: bool) -> Option<u64> {
 }
 
 /// Accepts or rejects changes. True when notes changed.
-fn State.decide_changes(mut s: State, ids: Vec<u64>, yes: bool) -> bool needs { save.Notes, vault.Files } {
+fn State.decide_changes(mut s: State, name: str, ids: Vec<u64>, yes: bool) -> bool needs { save.Notes, vault.Files, state.Shelf, std.sys.Clock } {
     let touched: Vec<str> = []
     let (done, left, why) = (0u64, 0u64, "")
     let last = ""
@@ -431,13 +478,12 @@ fn State.decide_changes(mut s: State, ids: Vec<u64>, yes: bool) -> bool needs { 
         let c = s.inbox.all[i].clone()
         // Another window was faster.
         if c.is_in() == yes && !(c.waits() && !yes) { continue }
-        if c.waits() && !yes { s.inbox.make(.Set { id, how: "rejected" }) } else {
-            if s.put_change(c, yes) is .Err(e) {
+        if c.waits() && !yes { s.inbox.make(.Set { id, from: c.how.clone(), how: "rejected", doing: .None }) } else {
+            if s.put_change(name, c, yes) is .Err(e) {
                 left += 1
                 why = e.clone()
                 continue
             }
-            s.inbox.make(.Set { id, how: if yes { "accepted" } else { "undone" } })
             touched.push(c.path.clone())
         }
         done += 1
@@ -484,20 +530,37 @@ fn fit_undo(c: AgentChange, now: str) -> Option<index.Edit> {
     .None
 }
 
-/// Makes a change in its note as it is now, or takes it out again, by the rules of `change_note`.
-priv fn State.put_change(mut s: State, c: AgentChange, yes: bool) -> Result<(), str> needs { save.Notes, vault.Files } {
+/// Writes on the list what is about to happen to the note of `c`. False when that failed, and then the list is as before.
+priv fn State.say_ahead(mut s: State, name: str, c: AgentChange, d: Halfway) -> bool needs { state.Shelf, std.sys.Clock } {
+    let ops = s.inbox.ops.clone()
+    s.inbox.make(.Set { id: c.id, from: c.how.clone(), how: c.how.clone(), doing: .Some(d.clone()) })
+    if s.write_inbox(name) { return true }
+    s.inbox.ops = ops
+    if s.inbox.place_of(c.id) is .Some(i) { s.inbox.all[i].doing = c.doing.clone() }
+    false
+}
+
+/// Makes a change in its note as it is now, or takes it out again, by the rules of `change_note`. The list hears of it before and after.
+priv fn State.put_change(mut s: State, name: str, c: AgentChange, yes: bool) -> Result<(), str> needs { save.Notes, vault.Files, state.Shelf, std.sys.Clock } {
+    let how: str = if yes { "accepted" } else { "undone" }
     let path = c.path.clone()
     let why = GONE_NOTE.clone()
     for _ in 0..TRIES {
         if !s.is_own_file(path) { return .Err(GONE_NOTE.clone()) }
         let now = s.says(path) ?? return .Err(GONE_NOTE.clone())
         let fit = s.fit_now(c, now, yes) ?? return .Err(if yes { NO_PLACE.clone() } else { NOT_SURE.clone() })
+        let d = Halfway { how: how.clone(), before: look_of(now), after: look_of(index.apply(now, [fit.clone()])) }
+        if !s.say_ahead(name, c, d) { return .Err("The list of changes cannot be saved now, so the note was left alone. Try again.") }
         match s.change_note(path, print_all(now), [fit.clone()]) {
             .Ok(_) => {
+                s.inbox.make(.Set { id: c.id, from: c.how.clone(), how: how.clone(), doing: .None })
                 if s.draft_at(path) is .Some(i) { s.drafts[i].tag(c.id, yes, fit.from, fit.text.len()) }
                 return .Ok(())
             }
-            .Err(reason) => { why = "The note was left alone: $reason." }
+            .Err(reason) => {
+                s.inbox.make(.Set { id: c.id, from: c.how.clone(), how: c.how.clone(), doing: c.doing.clone() })
+                why = "The note was left alone: $reason."
+            }
         }
     }
     .Err(why)
@@ -505,6 +568,7 @@ priv fn State.put_change(mut s: State, c: AgentChange, yes: bool) -> Result<(), 
 
 const GONE_NOTE: str = "The note is not there any more."
 const NO_PLACE: str = "This part of the note was changed since, so it stays as it is."
+const HALFWAY: str = "Bloodstone stopped while it wrote this, so it may be in the note already. Look at the note first."
 const NOT_SURE: str = "It is not certain any more which text is the agent's, so the note stays as it is."
 
 /// Compares and lays out the chosen change before a frame. True when something is new.

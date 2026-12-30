@@ -18,10 +18,10 @@ layer FakeTurns: Turns needs { std.sys.Fs } {
 }
 
 /// Like `tell`, and then what the window does with the list, but without its file.
-priv fn tell_list(mut s: State, move msg: Msg) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+priv fn tell_list(mut s: State, move msg: Msg) needs { std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
     tell(mut s, move msg)
     let _ = s.hear_undone()
-    let _ = s.run_inbox()
+    provide { state.Shelf.Disk("/lists") } { let _ = s.run_inbox("e") }
     tell(mut s, .Noted)
 }
 
@@ -33,7 +33,7 @@ priv fn agent(mut s: State, method: str, path: str, more: str) -> str needs { va
 priv fn swap_words(mut s: State, path: str, old: str, new: str) -> str needs { vault.Files, Ruler, Board } { agent(mut s, "replace_selection", path, "\"old_text\":\"$old\",\"text\":\"$new\"") }
 
 /// Opens the list, lays it out, and decides the chosen change.
-priv fn decide(mut s: State, yes: bool) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+priv fn decide(mut s: State, yes: bool) needs { std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
     let _ = s.lay_inbox()
     tell_list(mut s, inbox(.Decide { id: s.inbox.chosen, yes }))
 }
@@ -188,7 +188,7 @@ test "all that wait are accepted together, but none that came later" {
 /// An agent asks through the window: a new text for `old` in `log.md`.
 priv fn call_swap(mut s: State, old: str, new: str) -> str needs { vault.Files, Ruler, Board, state.Shelf, Turns, std.sys.Clock } {
     let version = version_of(s.says("log.md") ?? "")
-    match s.answer_call("e", "replace_selection", "{\"who\":\"trial\",\"path\":\"log.md\",\"version\":\"$version\",\"old_text\":\"$old\",\"text\":\"$new\"}") { .Ok(j) => j, .Err(t) => "refused: ${t.message}" }
+    match s.answer_call("e", "replace_selection", "{\"who\":\"trial\",\"path\":\"log.md\",\"version\":\"$version\",\"old_text\":\"$old\",\"text\":\"$new\"}", true) { .Some(.Ok(j)) => j, .Some(.Err(t)) => "refused: ${t.message}", .None => "later" }
 }
 
 priv fn list_file() -> str needs { std.sys.Fs } { on_disk("/s/inbox-e.json") ?? "" }
@@ -267,9 +267,13 @@ test "a list that cannot be saved is tried again, and an agent hears that nothin
         t.moved("log.md", "diary.md")
         assert !t.tend_inbox("e", false) && list_file().contains("log.md") && call_swap(mut t, "no rain", "fog").contains("busy")
         click_answer(mut t, 1, false)
-        assert t.tend_inbox("e", false) && t.inbox.said.contains("busy")
+        let _ = t.tend_inbox("e", false)
+        assert t.inbox.said.contains("busy") && t.answer_call("e", "insert_block", "{}", false) is .None
         std.sys.Fs.remove("/held")?
-        assert t.tend_inbox("e", true) && list_file().contains("diary.md")
+        // Not at once, but a moment later, and then what the user decided is done.
+        assert !t.tend_inbox("e", false)
+        t.now += TURN_AGAIN_NS
+        assert t.tend_inbox("e", false) && list_file().contains("diary.md") && t.inbox.asks.is_empty() && t.inbox.said == GONE_NOTE
     } }
 }
 
@@ -315,6 +319,102 @@ test "a change taken back with the undo key is undone, and undo this never takes
         // A text that is certain is found again, wherever it went.
         let c = AgentChange { id: 1, path: "log.md", who: "x", how: "accepted", was: LOG, from: 5, to: 5, text: "\n\nA line by the agent." }
         assert fit_undo(c, "New first line.\n${c.after()}More.\n") is .Some(e) && index.apply("New first line.\n${c.after()}More.\n", [e]) == "New first line.\n${LOG}More.\n"
+    } }
+}
+
+/// The app's state, where nothing can be written while `/full` is there, and only once more while `/once` is.
+layer FullShelf: state.Shelf needs { std.sys.Fs } {
+    fn load(name: str) -> str fails { std.sys.IoError, std.Malformed } { std.sys.Fs.read_text("/s/$name.json")? }
+    fn save(name: str, text: str) fails { std.sys.IoError } {
+        if std.sys.Fs.exists("/full")? { fail std.sys.io(.Denied, name) }
+        std.sys.Fs.make_dir_all("/s")?
+        std.sys.Fs.write_atomic("/s/$name.json", text)?
+        if std.sys.Fs.exists("/once")? { std.sys.Fs.rename("/once", "/full")? }
+    }
+}
+
+test "a change is never made twice, also when the list cannot be written meanwhile" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } { provide { save.Notes.Disk("/e", "/b"), FullShelf, FakeTurns } {
+        for full in ["/full", "/once"] {
+            let s = mailbox()
+            put("/e/log.md", "red red red\n")
+            put("/s/inbox-e.json", "")
+            assert call_swap(mut s, "red red red", "red red").contains("waits")
+            let t = mailbox()
+            put("/e/log.md", "red red red\n")
+            let _ = t.tend_inbox("e", false)
+            put(full, "")
+            click_answer(mut s, 1, true)
+            let _ = s.tend_inbox("e", false)
+            // Nothing is touched before the list says what comes.
+            if full == "/full" { assert on_disk("/e/log.md") == .Some("red red red\n") && s.inbox.waiting() == 1 && !s.inbox.said.is_empty() }
+            std.sys.Fs.remove("/full")?
+            click_answer(mut t, 1, true)
+            t.now += LIST_RETRY_NS
+            let _ = t.tend_inbox("e", false)
+            assert on_disk("/e/log.md") == .Some("red red\n") && hows(t) == "accepted"
+            s.now += LIST_RETRY_NS
+            let _ = s.tend_inbox("e", true)
+            assert on_disk("/e/log.md") == .Some("red red\n") && list_file().contains("\"accepted\"")
+        }
+    } }
+}
+
+test "a change that was cut off is looked up in the note, and the user is asked when that tells nothing" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } { provide { save.Notes.Disk("/e", "/b"), FullShelf, FakeTurns } {
+        for (now, how) in [(LOG, "waits"), (LOG.replace("no rain", "fog"), "accepted"), (LOG.replace("First", "1st"), "waits")] {
+            put("/s/inbox-e.json", "")
+            let s = mailbox()
+            assert call_swap(mut s, "no rain", "fog").contains("waits")
+            // The app writes the list, then the note, and ends there.
+            put("/once", "")
+            click_answer(mut s, 1, true)
+            let _ = s.tend_inbox("e", false)
+            assert on_disk("/e/log.md") == .Some(LOG.replace("no rain", "fog")) && list_file().contains("\"doing\":{")
+            std.sys.Fs.remove("/full")?
+            put("/e/log.md", now.clone())
+            let t = desk("One")
+            let _ = t.tend_inbox("e", false)
+            let _ = t.tend_inbox("e", false)
+            assert hows(t) == how && on_disk("/e/log.md") == .Some(now.clone())
+            let unsure = now.contains("1st")
+            assert t.inbox.all[0].is_unsure() == unsure && (unsure || !list_file().contains("\"doing\":{"))
+            if !unsure { continue }
+            assert t.inbox.tell().contains("\"unsure\"")
+            // It is not among all that are accepted together, but the user may accept it, or reject it, which writes nothing.
+            let _ = update(mut t, inbox(.DecideAll { last: 1, yes: true }), ui.Cmds.new<Msg>())
+            let _ = t.tend_inbox("e", false)
+            assert on_disk("/e/log.md") == .Some(now.clone())
+            click_answer(mut t, 1, false)
+            let _ = t.tend_inbox("e", false)
+            assert hows(t) == "rejected" && !t.inbox.all[0].is_unsure() && on_disk("/e/log.md") == .Some(now.clone())
+            click_answer(mut t, 1, true)
+            let _ = t.tend_inbox("e", false)
+            assert hows(t) == "accepted" && on_disk("/e/log.md") == .Some(now.replace("no rain", "fog"))
+        }
+    } }
+}
+
+test "an agent cannot write through a link that is open, and the user can" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } { provide { save.Notes.Disk("/e", "/b") } {
+        put("/e/.hidden/private.md", LOG)
+        put("/e/n.md", "One")
+        std.sys.Fs.symlink("/e/.hidden/private.md", "/e/alias.md")?
+        let s = mailbox()
+        s.open("alias.md", "", false)
+        tell(mut s, .Noted)
+        assert s.path() == "alias.md"
+        let v = version_of(LOG)
+        for (method, more) in [("insert_block", "\"text\":\"x\""), ("replace_selection", "\"old_text\":\"no rain\",\"text\":\"x\"")] {
+            assert s.answer_agent(method, "{\"version\":\"$v\",$more}") is .Err(t) && t.message.contains("link")
+        }
+        tell(mut s, .Noted)
+        assert on_disk("/e/.hidden/private.md") == .Some(LOG)
+        tell(mut s, .Begin)
+        type_in(mut s, "Mine ")
+        s.save_soon()
+        tell(mut s, .Noted)
+        assert on_disk("/e/.hidden/private.md") is .Some(t) && t.contains("Mine ")
     } }
 }
 

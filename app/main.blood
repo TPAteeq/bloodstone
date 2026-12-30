@@ -62,9 +62,13 @@ fn ready(mut s: State, sh: ui.Window) -> bool needs { ui.WindowHost, vault.Files
 }
 
 /// Answers an agent. Its changes are on screen with the next frame.
-priv fn hear_agent(mut s: State, name: str, sh: ui.Window, c: bridge.Call) -> bridge.Reply needs { ui.WindowHost, vault.Files, state.Shelf, Turns, std.sys.Clock } {
-    provide { Ruler.Window(sh.host_handle()), Board.Window(sh.host_handle()) } { bridge.Reply { id: c.id, answer: s.answer_call(name, c.method, c.params) } }
+priv fn hear_agent(mut s: State, name: str, sh: ui.Window, c: bridge.Call, late: bool) -> Option<bridge.Reply> needs { ui.WindowHost, vault.Files, state.Shelf, Turns, std.sys.Clock } {
+    provide { Ruler.Window(sh.host_handle()), Board.Window(sh.host_handle()) } {
+        match s.answer_call(name, c.method, c.params, late) { .Some(answer) => .Some(bridge.Reply { id: c.id, answer }), .None => .None }
+    }
 }
+
+const AGENT_WAITS_NS: u64 = 2_000_000_000
 
 /// Runs on its own thread. Without a socket the app works, only agents cannot reach it.
 priv fn hear_agents(place: Option<str>, calls: std.sync.Channel<bridge.Call>, replies: std.sync.Channel<bridge.Reply>) needs { std.os.Libc, std.sys.Unix, std.sys.Fs, std.sys.Clock } {
@@ -503,6 +507,8 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
     let (active, trimmed) = (0u64, false)
     let pace = Pace {}
     let owed: ui.engine.FrameKind = .Idle
+    // What agents asked, and when.
+    let asked: Vec<(bridge.Call, u64)> = []
     while open && !w.quit {
         if args.off_screen > 0 && std.perf.now_ns() - from > args.off_screen * 1_000_000_000 { break }
         s.resize(w.slab.v.vw, w.slab.v.vh)
@@ -569,9 +575,13 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
             s.hear_git(move a)
             w.invalidate()
         }
-        while calls.try_recv() is .Ok(c) {
-            let _ = replies.send(hear_agent(mut s, name, sh, c))
-            w.invalidate()
+        while calls.try_recv() is .Ok(c) { asked.push((c.clone(), now)) }
+        for a in std.mem.take(mut asked) {
+            // Another window may have the list of changes. Then the agent waits a little, and the window does not.
+            if asked.is_empty() && hear_agent(mut s, name, sh, a.0, now > a.1 + AGENT_WAITS_NS) is .Some(r) {
+                let _ = replies.send(move r)
+                w.invalidate()
+            } else { asked.push((a.0.clone(), a.1)) }
         }
         // Only without a window, so that it cannot be started on a vault by mistake.
         if args.torture && args.off_screen > 0 {

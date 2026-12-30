@@ -24,7 +24,7 @@ fn tools() -> Vec<Tool> {
             name: "insert_block", writes: true, about: "Adds Markdown as its own block to the open note, with empty lines around it. In a note that is not on screen the change waits until the user accepts it."
             args: [Arg { name: "text", about: "The new block, as Markdown.", must: true }, Arg { name: "version", about: "The note's version this change was made for.", must: true }, Arg { name: "after_text", about: "A text that occurs once in the note: the new block goes under the block with this text. Leave it out to insert under the cursor, or at the end when the cursor is not in the note." }, Arg { name: "path", about: OTHER_NOTE }]
         }
-        Tool { name: "list_changes", about: "The last 20 changes agents made or asked for, and what became of each: waits, accepted or rejected by the user, applied at once, or undone by the user. A change taken back with the undo key still counts as applied: read_note tells what a note says now." }
+        Tool { name: "list_changes", about: "The last 20 changes agents made or asked for, and what became of each: waits, accepted or rejected by the user, applied at once, or undone by the user. unsure means that Bloodstone stopped while it wrote the change, and the user has to look." }
         Tool { name: "get_look", about: "How the app looks: every colour, size, space and part that can be changed, with its value now and what is allowed, and the last changes." }
         Tool {
             name: "change_look", writes: true, about: "Changes how the app looks, at once and for all notes. Letters that would be hard to read and hidden parts that the app needs are refused, with the reason. The user can undo it with one key."

@@ -152,8 +152,44 @@ test "escape keeps a line for the next start, enter without words throws it away
             tell(mut t, .Noted)
             assert today_says() == ""
             std.sys.Fs.remove("/held")?
+            t.now += TURN_AGAIN_NS
             line_round(mut t)
             assert today_says() == "- patient\n" && !waiting_lines().contains("patient")
         }
+    } }
+}
+
+test "a box that is open already adds nothing that got into the note meanwhile" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } { provide { save.Notes.Disk("/e", "/b"), state.Shelf.Disk("/s"), FakeTurns } {
+        let day = "${note.date_text(local_seconds(), "YYYY-MM-DD")}.md"
+        for typed in ["", " and bread"] {
+            put("/e/$day", "")
+            let entry = "{\"version\":1,\"next\":2,\"all\":[{\"id\":1,\"text\":\"milk\",\"kind\":0,\"path\":\"$day\",\"line\":\"- milk\",\"had\":0}]}"
+            put("/s/captured-e.json", entry)
+            let s = desk("One")
+            line_round(mut s)
+            assert s.ask.text == "milk"
+            // Now the other window saves the note, and stops before it takes the line from the list.
+            put("/e/$day", "- milk\n")
+            let _ = update(mut s, .AskType { text: "milk$typed" }, ui.Cmds.new<Msg>())
+            let _ = update(mut s, .AskEnter, ui.Cmds.new<Msg>())
+            line_round(mut s)
+            assert today_says() == "- milk\n" && !waiting_lines().contains("milk")
+            // Words that were typed since are not thrown away.
+            if typed.is_empty() { assert s.ask.on is .None } else { assert s.ask.text == "milk and bread" && s.ask.trouble.contains("already") }
+        }
+    } }
+}
+
+test "no frame waits for another window" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } { provide { save.Notes.Disk("/e", "/b"), state.Shelf.Disk("/s"), FakeTurns } {
+        let s = desk("One")
+        put("/held", "")
+        let from = std.sys.Clock.now()
+        s.hear_captured("patient")
+        for _ in 0..5 { let _ = s.tend_captured("e", false) }
+        s.inbox.asks.push(([1], true))
+        for _ in 0..5 { let _ = s.tend_inbox("e", false) }
+        assert std.sys.Clock.now() == from
     } }
 }

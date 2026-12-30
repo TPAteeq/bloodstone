@@ -112,6 +112,12 @@ priv fn read_kept(file: str) -> Option<KeptLines> needs { state.Shelf } {
 
 priv fn times(text: str, line: str) -> u64 { text.replace("\r\n", "\n").split("\n").count({ l => l == line }) }
 
+/// Whether the line got into its note on disk, though the list does not say so yet.
+priv fn State.has_line(s: State, k: KeptLine) -> bool needs { vault.Files } {
+    if k.path.is_empty() { return false }
+    match vault.read_note(s.lib.root, k.path) { .Ok(text) => times(text, k.line) > k.had, .Err(_) => false }
+}
+
 /// Before a frame, and at the end with `last`: puts what was sent into today's note. Every line is on a list in the app's state from before
 /// it is written until it is in the note on disk, so that it outlives a failure, and is never added twice. True when something is new.
 fn State.tend_captured(mut s: State, name: str, last: bool) -> bool needs { state.Shelf, Turns, std.sys.Clock, save.Notes, vault.Files } {
@@ -132,7 +138,7 @@ fn State.tend_captured(mut s: State, name: str, last: bool) -> bool needs { stat
     let going = !s.capture_key.wait.is_empty()
     if !going && !looks && s.capture_key.done.is_empty() && s.capture_key.loose is .None { return false }
     if !going && !last && s.capture_key.failed > 0 && s.now < s.capture_key.failed + LIST_RETRY_NS { return false }
-    let key = take_turn(name, going || last)
+    let key = s.take_turn(name, last)
     // Another copy has the list. Only when the app ends there is no later.
     if key == TURN_TAKEN && !last { return false }
     let found: Option<KeptLines> = if key < 0 { .None } else { read_kept(file) }
@@ -143,7 +149,7 @@ fn State.tend_captured(mut s: State, name: str, last: bool) -> bool needs { stat
         s.capture_key.looked = true
         for k in was {
             // The app ended after the line was written and before it went from the list.
-            if !k.path.is_empty() && times(s.says(k.path) ?? "", k.line) > k.had {
+            if s.has_line(k) {
                 s.capture_key.done.push(k.id)
                 continue
             }
@@ -177,6 +183,8 @@ priv fn KeptLines.keep(mut k: KeptLines, g: SentLine, path: str, line: str, had:
     id
 }
 
+priv fn kept_words(all: Vec<KeptLine>) -> str { std.text.join([k.text.trim() for k in all], " ") }
+
 /// Writes one line, with the turn taken. `safe` says whether the list can be read.
 priv fn State.send_captured(mut s: State, g: SentLine, file: str, mut kept: KeptLines, safe: bool) needs { state.Shelf, std.sys.Clock, save.Notes, vault.Files } {
     if g.text.is_empty() {
@@ -189,10 +197,18 @@ priv fn State.send_captured(mut s: State, g: SentLine, file: str, mut kept: Kept
             for id in g.ids { s.capture_key.held.push(id) }
             return
         }
-        if g.ids.any({ id => !kept.all.any({ k => k.id == id }) }) {
-            let left = [id for id in g.ids if kept.all.any({ k => k.id == id })]
-            s.give_back(g.text, g.kind, "Another window added these words already. Enter adds them once more.")
-            for id in left { s.capture_key.held.push(id) }
+        // While the box was open another window may have added some of it. That is looked at now, and never added again unasked.
+        let mine = [k.clone() for k in kept.all if g.ids.contains(k.id)]
+        let left: Vec<KeptLine> = []
+        for k in mine { if s.has_line(k) { s.capture_key.done.push(k.id) } else { left.push(k.clone()) } }
+        if left.len() < g.ids.len() {
+            let same = mine.len() == g.ids.len() && captured(g.text, 0, "") == captured(kept_words(mine), 0, "")
+            if same && left.is_empty() {
+                s.notice = "This is in today's note already."
+                return
+            }
+            s.give_back(if same { kept_words(left) } else { g.text }, g.kind, if same { "The rest is in the note already. Enter adds this." } else { "Another window added these words, or some of them, already. Enter adds what is here once more." })
+            for k in left { s.capture_key.held.push(k.id) }
             return
         }
     }
