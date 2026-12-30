@@ -132,6 +132,8 @@ priv fn State.agent_changes(mut s: State, params: str, adds: bool) -> Result<str
     }
     let i = s.open_draft() ?? return refused("No note is open.")
     if s.drafts[i].path != s.path() { return refused("Another note is being opened. Ask again.") }
+    // The user may write in a note that is a link, but an agent could reach any file through one.
+    if !s.is_own_file(s.path()) { return refused("The open note is a link to another file, or is not in the list of notes, so agents cannot change it.") }
     if trouble_with(s.drafts[i], params) is .Some(t) { return .Err(t) }
     let (from, to, text) = match planned(s.drafts[i], params, adds, s.pane.editing) { .Ok(p) => p, .Err(t) => return .Err(t) }
     s.agent_writes(i, from, to, text, arg(params, "who") ?? "An agent")
