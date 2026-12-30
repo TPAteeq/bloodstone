@@ -128,5 +128,6 @@ pub fn aim_of(address: str) -> Aim {
     }
     if !scheme.is_empty() { return .Refused { scheme } }
     if url.starts_with("//") { return .Refused { scheme: "//" } }
-    .File { target: split_target(decode(url)) }
+    let t = split_target(url)
+    .File { target: Target { name: decode(t.name), part: decode(t.part) } }
 }

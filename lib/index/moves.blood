@@ -98,6 +98,8 @@ pub fn Move.edits(m: Move, home: str, text: str) -> Vec<Edit> {
         let want = m.lost(l.name, home) ?? continue
         let name = m.name_for(want, here, l)
         if l.how is .Address { name = encode(name) }
+        if l.how is .Pointed { name = name.replace("%", "%25") }
+        if !(l.how is .Wiki) { name = name.replace("#", "%23") }
         if in_single_quotes(text, l.from) { name = name.replace("'", "''") }
         out.push(Edit { from: l.from, to: l.to, text: name })
     }

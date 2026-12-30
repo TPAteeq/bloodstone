@@ -76,7 +76,15 @@ fn check_links(mut t: note.Text, from: str, lib: Library) {
 }
 
 priv fn note_link(t: index.Target) -> note.Link {
-    .Note { target: if t.part.is_empty() { t.name.clone() } else { "${t.name}#${t.part}" } }
+    let name = t.name.replace("%", "%25").replace("#", "%23")
+    .Note { target: if t.part.is_empty() { name } else { "$name#${t.part}" } }
+}
+
+/// Undo only the escapes made by note_link. A wiki name can itself contain the letters %23.
+fn checked_target(target: str) -> index.Target {
+    let t = index.split_target(target)
+    t.name = t.name.replace("%23", "#").replace("%25", "%")
+    t
 }
 
 /// What an embed turns out to be.
@@ -103,7 +111,7 @@ priv fn find_embed(target: str, from: str, lib: Library) -> Found {
 priv fn name_instead(mut b: note.Block, path: str) {
     let name = std.path.file_name(path) ?? path.clone()
     b.target = ""
-    b.text = note.Text { plain: "$name opens in its own app.", marks: [note.Inline { start: 0, end: name.len(), link: .Note { target: path.clone() } }] }
+    b.text = note.Text { plain: "$name opens in its own app.", marks: [note.Inline { start: 0, end: name.len(), link: note_link(index.Target { name: path.clone() }) }] }
 }
 
 /// Replaces an embed by a line that says why it cannot be shown. An embed without a target is only its text.
@@ -175,7 +183,7 @@ priv fn put_note(mut page: Page, host: note.Block, path: str, part: str, lib: Li
         page.note.groups.push(note.Group { kind: g.kind.clone(), parent: .Some(parent), depth: g.depth + host.depth })
     }
     let label = if part.is_empty() { file_title(path) } else { "${file_title(path)} › ${part.replace("^", "")}" }
-    let link = note.Inline { start: 0, end: label.len(), link: .Note { target: if part.is_empty() { path.clone() } else { "$path#$part" } } }
+    let link = note.Inline { start: 0, end: label.len(), link: note_link(index.Target { name: path.clone(), part: part.clone() }) }
     page.note.blocks.push(note.Block {
         kind: .Title, start: host.start, end: host.end, text: note.Text { plain: label, marks: [link] }
         marker: host.marker, depth: host.depth, quote: host.quote + 1, group: .Some(group), id: host.id.clone()
@@ -196,7 +204,7 @@ priv fn put_note(mut page: Page, host: note.Block, path: str, part: str, lib: Li
                 .Picture { path: p } => { b.target = p }
                 .Other { path: p, part } => { b.target = if part.is_empty() { p } else { "$p#$part" } }
                 .Note { path: p, .. } => {
-                    let link = note.Inline { start: 0, end: file_title(p).len(), link: .Note { target: p.clone() } }
+                    let link = note.Inline { start: 0, end: file_title(p).len(), link: note_link(index.Target { name: p.clone() }) }
                     b.target = ""
                     b.text = note.Text { plain: "${file_title(p)} is not shown here: notes are shown inside notes only one level deep.", marks: [link] }
                 }

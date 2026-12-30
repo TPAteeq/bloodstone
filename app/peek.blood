@@ -63,7 +63,7 @@ fn State.act_on_peek(mut s: State, act: PeekAct) {
             if s.has_panel() || s.drawer || (s.pane.editing && !held) || (s.in_page && s.is_slim()) { return }
             let Some((link, from)) = s.link_at(row, cell, mark) else { return }
             let .Note { target } = link else { return }
-            let t = index.split_target(target)
+            let t = checked_target(target)
             let .Some(path) = s.lib.path_for(t.name, from) else { return }
             if vault.is_picture(path) { return }
             if s.peek.on && s.peek.path == path && s.peek.part == t.part {

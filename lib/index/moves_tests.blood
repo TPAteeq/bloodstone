@@ -106,3 +106,14 @@ test "the title of an address below the text stays" {
     let src = "[r]: A.md \"[fake]: B.md title\"\n[b]: B.md\n"
     assert after(["A.md", "B.md", "Home.md"], "B.md", "C.md", "Home.md", src) == "[r]: A.md \"[fake]: B.md title\"\n[b]: C.md\n"
 }
+
+test "a hash in an address belongs to the name only when escaped" {
+    let src = "[a](C%23/In.md#A%20B) [b](<C%23/In.md#Top>)"
+    assert aim_of("F%23%20maj.md#A%20B") == .File { target: Target { name: "F# maj.md", part: "A B" } }
+    let books = Books {}
+    books.put("Home.md", src, [])
+    let x = Index.new(["Home.md", "C.md", "C#/In.md"])
+    assert books.links_to(x, "C.md").is_empty()
+    assert books.links_to(x, "C#/In.md")[0].total == 2
+    assert after(["Home.md", "C#/In.md"], "C#/In.md", "C#/New name.md", "Home.md", src) == "[a](C%23/New%20name.md#A%20B) [b](<C%23/New name.md#Top>)"
+}

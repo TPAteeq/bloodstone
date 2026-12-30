@@ -311,3 +311,16 @@ test "in a window as small as a phone's the sidebar lies over the note, and goes
         assert s.side_width() > 0.0
     }
 }
+
+test "an escaped hash opens the right file even when the shorter name exists" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide } {
+        put("/g/C.md", "Other")
+        put("/g/C#/In.md", "# Top")
+        put("/g/Home.md", "# Home\n\n[inside](C%23/In.md#Top)")
+        let s = garden()
+        s.open("Home.md", "", false)
+        send(mut s, .ScrollNote { dy: 0.0 })
+        click(mut s, "inside", false)
+        assert s.path() == "C#/In.md"
+    }
+}
