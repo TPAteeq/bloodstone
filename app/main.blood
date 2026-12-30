@@ -14,8 +14,9 @@ fn start(args: Args, saved: state.Saved, mut sh: ui.Window) -> State needs { ui.
     s.folders = coderef.folders(args.root)
     s.restore(saved)
     if !args.note.is_empty() {
-        match s.tree.find(args.note) {
-            .Some(_) => s.open(args.note, "", false)
+        let path = s.tree.spelled(args.note)
+        match s.tree.find(path) {
+            .Some(_) => s.open(path, "", false)
             .None => { s.pane.reader = Reader.say("There is no note called ${args.note}.") }
         }
     }

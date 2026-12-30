@@ -94,6 +94,15 @@ pub fn Tree.reveal(mut t: Tree, entry: u64) {
 
 pub fn Tree.find(t: Tree, path: str) -> Option<u64> { t.entries.find_index() { e => e.path == path } }
 
+/// The path as the disk spells it. An `ă` can be written in two ways that look the same, and a Mac's files often have the other one
+/// than what is typed. Two files that differ in nothing else are not guessed between.
+pub fn Tree.spelled(t: Tree, path: str) -> str {
+    if t.find(path) is .Some(_) || std.text.is_ascii(path) { return path.clone() }
+    let want = index.in_small(path)
+    let same = [e.path.clone() for e in t.entries if index.in_small(e.path) == want]
+    if same.len() == 1 { same[0].clone() } else { path.clone() }
+}
+
 /// Moves with the arrow keys. Returns the note to open, if any.
 pub fn Tree.step(mut t: Tree, step: Step) -> Option<u64> {
     if t.rows.is_empty() { return .None }

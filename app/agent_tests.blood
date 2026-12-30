@@ -84,6 +84,18 @@ test "an agent reads and opens only notes of this vault" {
     }
 }
 
+test "an agent finds a note whose name has the other spelling of a letter" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        put("/a/Not\u{61}\u{306}.md", "# Here")
+        let s = agent_desk(false)
+        assert ask_agent(mut s, "read_note", "{\"path\":\"Not\u{103}.md\"}").contains("# Here")
+        assert ask_agent(mut s, "open_note", "{\"path\":\"Not\u{103}.md\"}").contains("opened") && s.path() == "Not\u{61}\u{306}.md"
+        put("/a/NOT\u{102}.md", "# Another")
+        s.refresh(vault.list_all("/a"))
+        assert ask_agent(mut s, "read_note", "{\"path\":\"not\u{103}.md\"}").starts_with("refused")
+    }
+}
+
 /// Runs what waits to run, as the thread for scripts would.
 priv fn play_scripts(mut s: State) needs { vault.Files, Ruler, Board, std.sys.Clock } {
     let jobs = s.pics.script_jobs()

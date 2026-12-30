@@ -45,7 +45,7 @@ pub fn State.answer_agent(mut s: State, method: str, params: str) -> Result<str,
     match method {
         "get_context" => .Ok(s.context())
         "read_note" => {
-            let path = arg(params, "path") ?? s.path()
+            let path = s.tree.spelled(arg(params, "path") ?? s.path())
             if path.is_empty() { return refused("No note is open.") }
             match s.text_at(path) {
                 .Some(text) => .Ok("{\"path\":${std.json.encode(path)},\"version\":\"${version_of(text)}\",\"text\":${std.json.encode(text)}}")
@@ -53,7 +53,7 @@ pub fn State.answer_agent(mut s: State, method: str, params: str) -> Result<str,
             }
         }
         "open_note" => {
-            let path = arg(params, "path") ?? return refused("open_note needs a path.")
+            let path = s.tree.spelled(arg(params, "path") ?? return refused("open_note needs a path."))
             if s.tree.find(path) is .None || !std.text.lower(path).ends_with(".md") { return refused("There is no note $path in this vault.") }
             s.open(path, arg(params, "heading") ?? "", false)
             .Ok("{\"opened\":${std.json.encode(path)}}")
