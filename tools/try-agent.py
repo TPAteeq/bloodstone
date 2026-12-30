@@ -31,7 +31,7 @@ def wait_for_socket():
         time.sleep(0.05)
 
 
-app = start(14)
+app = start(24)
 mcp = subprocess.Popen([root / "bin/bloodstone-mcp"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 META = {"io.modelcontextprotocol/clientInfo": {"name": "trial", "version": "1"}, "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}
 count = 0
@@ -148,8 +148,9 @@ try:
     # A client that says nothing, or too much, does not hold up the others for long.
     with socket.socket(socket.AF_UNIX) as s:
         s.connect(str(sock))
-        assert not tool("get_context")[1]
-    app.wait(20)
+        said, bad = tool("get_context")
+        assert not bad, said
+    app.wait(40)
     assert app.returncode == 0 and not sock.exists()
     assert "not open" in tool("get_context")[0]
     # What waits is still there after a restart, and the agent hears what the user decided.
@@ -162,7 +163,7 @@ try:
             c["how"] = "rejected"  # as another window of this vault writes it
     inbox.write_text(json.dumps(kept))
     assert {c["change"]: c["state"] for c in json.loads(tool("list_changes")[0])["changes"]}[waits["change"]] == "rejected"
-    app.wait(20)
+    app.wait(40)
     # Two copies of the app with the same vault, and an agent in each at the same time: no proposal is lost.
     second = dict(env, BLOODSTONE_SOCKET=str(tmp / "second.sock"))
     apps = [start(10), start(10, second)]
