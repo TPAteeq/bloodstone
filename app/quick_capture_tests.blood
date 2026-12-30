@@ -174,9 +174,13 @@ test "a box that is open already adds nothing that got into the note meanwhile" 
             let _ = update(mut s, .AskType { text: "milk$typed" }, ui.Cmds.new<Msg>())
             let _ = update(mut s, .AskEnter, ui.Cmds.new<Msg>())
             line_round(mut s)
-            assert today_says() == "- milk\n" && !waiting_lines().contains("milk")
+            assert today_says() == "- milk\n" && !waiting_lines().contains("- milk")
             // Words that were typed since are not thrown away.
             if typed.is_empty() { assert s.ask.on is .None } else { assert s.ask.text == "milk and bread" && s.ask.trouble.contains("already") }
+            // Nor when the app ends now.
+            let u = desk("One")
+            line_round(mut u)
+            if typed.is_empty() { assert u.ask.on is .None } else { assert u.ask.text == "milk and bread" }
         }
     } }
 }
@@ -188,7 +192,7 @@ test "no frame waits for another window" {
         let from = std.sys.Clock.now()
         s.hear_captured("patient")
         for _ in 0..5 { let _ = s.tend_captured("e", false) }
-        s.inbox.asks.push(([1], true))
+        s.inbox.asks.push(InboxAsk { ids: [1], yes: true })
         for _ in 0..5 { let _ = s.tend_inbox("e", false) }
         assert std.sys.Clock.now() == from
     } }

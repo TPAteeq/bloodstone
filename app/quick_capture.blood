@@ -32,6 +32,8 @@ pub struct Capture {
     done: Vec<u64> = []
     /// The lines of that list whose words are in the box now, and words that could not even be put on it.
     held: Vec<u64> = []
+    /// What the box said when it was opened with them, or nothing when the user had written in it before.
+    given: str = ""
     loose: Option<SentLine> = .None
     /// Whether the list was looked at since the start, and when it could not be written, or 0.
     looked: bool = false
@@ -201,14 +203,24 @@ priv fn State.send_captured(mut s: State, g: SentLine, file: str, mut kept: Kept
         let mine = [k.clone() for k in kept.all if g.ids.contains(k.id)]
         let left: Vec<KeptLine> = []
         for k in mine { if s.has_line(k) { s.capture_key.done.push(k.id) } else { left.push(k.clone()) } }
+        let known = mine.len() == g.ids.len()
         if left.len() < g.ids.len() {
-            let same = mine.len() == g.ids.len() && captured(g.text, 0, "") == captured(kept_words(mine), 0, "")
-            if same && left.is_empty() {
+            let same = !s.capture_key.given.is_empty() && captured(g.text, 0, "") == captured(s.capture_key.given, 0, "")
+            if same && known && left.is_empty() {
                 s.notice = "This is in today's note already."
                 return
             }
-            s.give_back(if same { kept_words(left) } else { g.text }, g.kind, if same { "The rest is in the note already. Enter adds this." } else { "Another window added these words, or some of them, already. Enter adds what is here once more." })
-            for k in left { s.capture_key.held.push(k.id) }
+            // Words the user added are kept like a new line, in the place of the old ones.
+            let old = kept.clone()
+            let id: Option<u64> = if same { .None } else { .Some(kept.keep(g, "", "", 0)) }
+            let stored = id is .Some(_) && save_list(file, std.json.encode(kept))
+            if !same && !stored {
+                kept = old
+                s.capture_key.done.retain() { d => !g.ids.contains(d) }
+                s.capture_key.loose = .Some(SentLine { text: g.text.clone(), kind: g.kind })
+            }
+            s.give_back(if same && known { kept_words(left) } else { g.text }, g.kind, if same && known { "The rest is in the note already. Enter adds this." } else { "Another window added these words, or some of them, already. Enter adds what is here once more." })
+            if stored && id is .Some(n) { s.capture_key.held.push(n) } else { for k in if same { left } else { mine } { s.capture_key.held.push(k.id) } }
             return
         }
     }

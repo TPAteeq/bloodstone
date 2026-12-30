@@ -166,6 +166,7 @@ fn State.give_back(mut s: State, text: str, kind: u64, why: str) {
     s.ask(.Capture)
     s.capture_key.held = held
     s.ask.text = if before.is_empty() { text.clone() } else { "$before $text" }
+    s.capture_key.given = if before.is_empty() || before == s.capture_key.given { s.ask.text.clone() } else { "" }
     s.ask.kind = kind
     s.ask.trouble = why.clone()
 }
