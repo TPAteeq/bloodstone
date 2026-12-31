@@ -376,6 +376,56 @@ test "vim: numbers beyond the table" {
 test "vim: too much text at once is refused, and what was typed stays" {
     let long = "a".repeat(5000)
     assert vimmed("^$long", "yy9999p") == "^$long :?" && vimmed("^", "9999i$long<Esc>").ends_with("^a :?") && vimmed("^", "9999i$long<Esc>").len() < 5010
+    // What stands in front of a line comes again with each of them, and so do the spaces that a line is moved in by.
+    let deep = "${" ".repeat(100_000)}a"
+    let many = std.text.repeat("a\n", 60_000)
+    for (text, keys) in [(deep.clone(), "9999o<Esc>"), (deep.clone(), "9999O<Esc>"), (deep.clone(), "o<Esc>9999."), (deep.clone(), "9999ox<Esc>"), ("> ${deep}", "9999o<Esc>"), (deep.clone(), "yy9999p"), (deep.clone(), "yyV9999p"), (deep.clone(), "y$$9999P"), (many.clone(), "VG9999>"), ("a", "9999o  -  <Esc>"), ("a", "9999o${" ".repeat(300)}x<Esc>")] {
+        let d = VimDesk { v: Vim { on: true }, s: text.clone(), at: if text.starts_with("> ") { 2 } else { 0 } }
+        let began = std.perf.now_ns()
+        for k in vim_keys_of(keys) { d.press(k) }
+        let ms = (std.perf.now_ns() - began) / 1_000_000
+        if d.s.len() > VIM_ROOM + text.len() + 100_010 || ms > 3000 || text.len() > 1000 && !d.said.contains("?") { assert "$keys on ${text.len()}: ${d.s.len()} bytes in $ms ms, said ${d.said}" == "" }
+    }
+}
+
+/// `⏎` is a line break. What Vim 9.1 itself makes of these.
+test "vim: a choice that is done again where there is less text" {
+    let all = [
+        ("^ab⏎cd⏎efghij", "lvj0dG$$.", "ad⏎^"), ("^ab⏎cd⏎efghij", "lvjdG$$.", "a⏎^e"), ("^ab⏎cd⏎ef⏎ghij", "lvjj0dG$$.", "af⏎^"), ("^ab⏎cd⏎efghij", "lvj0~G$$.", "aB⏎Cd⏎^EFGHIJ")
+        ("^ab⏎cd⏎efghij", "lvj0rxG$$.", "ax⏎xd⏎^xxxxxx"), ("^ab⏎cd⏎efghij", "VjdG.", "^"), ("^ab⏎cd⏎éfghéj", "lvj0dG$$.", "ad⏎^")
+    ]
+    assert wrong_in([(a.replace("⏎", "\n"), k.clone(), b.replace("⏎", "\n")) for (a, k, b) in all]) == ""
+}
+
+test "vim: whatever was chosen, it can be done again in any text" {
+    let keys = ["v", "V", "v", ".", ".", "2", "3", "h", "j", "k", "l", "w", "b", "0", "$$", "G", "g", "d", "c", "y", "p", "P", "x", "r", "~", "u", "U", "J", ">", "<", "o", "i", "a", "(", "esc", "D", "s", "}", "{", "%"]
+    let texts = ["", "a", "ab\ncd\nefghij", "\n", "é\n\n🌱b", "a\r\nbc\r\n", "- x\n- (y z)\n\n", "   ", "abc\n"]
+    let seed: u64 = 77
+    for turn in 0..1500u64 {
+        let d = VimDesk { v: Vim { on: true }, s: texts[turn % texts.len()].clone(), at: 0 }
+        let pressed: Vec<str> = []
+        for step in 0..60u64 {
+            seed = (seed * 1103515245 + 12345) % 2147483648
+            let dice = seed / 65536
+            // Now and then another program writes, and the cursor is where it is then.
+            if step % 13 == 12 && !(d.v.mode is .Insert) {
+                d.s = texts[dice % texts.len()].clone()
+                d.at = on_letter(d.s, ui.doc.boundary(d.s, std.num.min(d.at, d.s.len()), .Before))
+                pressed.push("[${d.s}]")
+            }
+            let k = keys[dice % keys.len()].clone()
+            pressed.push(k.clone())
+            let v = d.v.clone()
+            for x in v.key(k, d.s, d.at, 0) {
+                let (a, z) = match x { .Choose { from, to, .. } | .Put { from, to, .. } | .Indent { from, to, .. } => (from, to), .Go { at } => (at, at), _ => (0u64, 0u64) }
+                if !(a <= z && z <= d.s.len() && d.s.is_char_boundary(a) && d.s.is_char_boundary(z)) { assert "${std.text.join(pressed, " ")}: $a..$z" == "" }
+            }
+            // Large numbers are tried elsewhere.
+            if d.v.keys.len() > 2 { d.v.keys = [] }
+            d.press(k)
+            if d.s.len() > 2000 { break }
+        }
+    }
 }
 
 test "vim: a very long line costs no more than its length" {
