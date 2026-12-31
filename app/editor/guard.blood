@@ -140,6 +140,7 @@ priv fn Fence.stands(f: Fence, d: Draft) -> bool { f.tables.all({ t => t.stands(
 priv fn Draft.set_aside(mut d: Draft) -> BeforeTry {
     let doc = d.doc.clone()
     std.mem.swap(mut doc, mut d.doc)
+    d.trying = true
     BeforeTry {
         doc: move doc, trail: std.mem.take(mut d.trail), undone: std.mem.take(mut d.undone), sel: d.sel, group: d.group, doing: d.doing, lack: d.lack, wish_x: d.wish_x, marked: d.marked.clone()
         spots: d.spots.clone(), aims: d.aims.clone(), aim: d.aim, late: d.late, composing: d.composing.clone(), due_ns: d.due_ns, since_ns: d.since_ns
@@ -152,6 +153,8 @@ priv fn Draft.put_back(mut d: Draft, move was: BeforeTry) {
         d.note = note.read(was.doc.to_str())
         d.defined = note.may_define(was.doc.text())
     }
+    d.trying = false
+    d.wrote = []
     d.doc = was.doc
     d.trail = was.trail
     d.undone = was.undone
@@ -170,20 +173,23 @@ priv fn Draft.put_back(mut d: Draft, move was: BeforeTry) {
     d.since_ns = was.since_ns
 }
 
-/// Writes what the try came to into the document, as one edit and one step for undo.
+/// Writes what the try wrote into the document: the same edits at the same places, as one step for undo. What the draft knows of
+/// its text went along with them during the try.
 priv fn Draft.keep_try(mut d: Draft, move was: BeforeTry) {
     let tried = d.doc.rev()
-    let (old, new) = (was.doc.to_str(), d.doc.to_str())
-    let group = if d.trail.is_empty() { d.group } else { d.trail[0].group }
+    let edits = std.mem.take(mut d.wrote)
+    d.trying = false
+    let steps = std.mem.take(mut d.trail)
     d.doc = was.doc
     d.trail = was.trail
     d.undone = was.undone
-    if old != new {
-        let e = index.between(old, new)
-        // The note was read again during the try, and its places went along.
-        if d.splice(e.from, e.to, e.text) is .None { return }
-        d.group = group
-        d.trail.push(Trail { group, before: was.sel, after: d.sel })
+    if !edits.is_empty() {
+        for e in edits { let _ = d.splice(e.from, e.to, e.text) }
+        d.group = steps[0].group
+        steps[0].before = was.sel
+        steps[steps.len() - 1].after = d.sel
+        for t in mut steps { t.group = d.group }
+        for t in move steps { d.trail.push(t) }
         d.undone = []
     }
     if d.lack is .Some(l) && l.rev == tried { d.lack = .Some(Lack { rev: d.doc.rev(), at: l.at, col: l.col }) }

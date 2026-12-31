@@ -566,3 +566,93 @@ test "a change finds its place again, or none" {
     assert fit_change(was, index.apply(was, [add.clone()]), add) is .None
     assert fit_change("", "", index.Edit { from: 0, to: 0, text: "x" }) is .Some(_) && fit_change("", "x", index.Edit { from: 0, to: 0, text: "x" }) is .None
 }
+
+/// Takes the agent's change out from the list.
+priv fn take_out(mut s: State) needs { std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    tell_list(mut s, inbox(.Open))
+    decide(mut s, false)
+    tell_list(mut s, inbox(.Close))
+}
+
+/// `src` is open, and an agent put `new` in the place of `old`.
+priv fn agent_in(src: str, old: str, new: str) -> State needs { std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    let s = desk(src)
+    tell_list(mut s, .Noted)
+    let said = swap_words(mut s, "n.md", old, new)
+    assert said.contains("applied")
+    tell_list(mut s, .Noted)
+    s
+}
+
+test "what an agent took out of a table comes back at its place after writing beside it and undo" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } { provide { save.Notes.Disk("/e", "/b") } {
+        let src = "| A | B |\n|---|---|\n| aaaXa | keep |"
+        // The letter in front of the place is the hard one: nothing is left between them.
+        for at in [22u64, 23, 24, 25] {
+            let s = agent_in(src, "X", "")
+            tell_list(mut s, .Edit { op: .Select { from: at, to: at + 1 } })
+            tell_list(mut s, .Edit { op: .Erase { back: true, word: false } })
+            assert draft_text(s) == src.replace("aaaXa", "aaa")
+            tell_list(mut s, .Edit { op: .Undo })
+            take_out(mut s)
+            assert draft_text(s) == src
+        }
+    } }
+}
+
+test "at random an agent's change and writing beside it are undone in either order, to the byte" {
+    let d = Lots { state: 4711 }
+    let (done, both) = (0u64, 0u64)
+    for _ in 0..160 {
+        // Each time with a list and locks of its own.
+        provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, Held("a`a") } { provide { save.Notes.Disk("/e", "/b") } {
+            let cell = ""
+            for _ in 0..1 + d.below(4) { cell.push(["a", "a", "aa", "é", "b", "\\|", " a"][d.below(7)]) }
+            let old = ["X", "aX", "Xa", "aXa"][d.below(4)].clone()
+            let tail = ["a", "aa", "aaa", "ba", " a"][d.below(5)].clone()
+            let src = "| A | B |\n|---|---|\n| $cell$old$tail | aa `a` |\n\naaa"
+            let s = agent_in(src, old, ["", "", "a", "aa", "Y"][d.below(5)])
+            let first = draft_text(s)
+            let spots = s.drafts[0].spots.clone()
+            let start = (src.find("| $cell") ?? 0) + 2
+            let from = start + d.below(cell.len() + tail.len() + 2)
+            let to = from + d.below(4)
+            while !first.is_char_boundary(from) { from -= 1 }
+            while !first.is_char_boundary(to) { to += 1 }
+            tell_list(mut s, .Edit { op: .Select { from, to } })
+            let steps = s.drafts[0].trail.len()
+            let op: Op = match d.below(9) {
+                0 | 1 => Op.Erase { back: true, word: false }
+                2 => Op.Erase { back: false, word: false }
+                3 => Op.Type { text: "a" }
+                4 => Op.Put { text: "a|a" }
+                5 => Op.Cut
+                6 => Op.Paste
+                7 => Op.Wrap { sign: "**" }
+                _ => Op.Replace { edits: [index.Edit { from: i, to: i + 1, text: ["", "aa", "|"][d.below(3)].clone() } for i in start..first.len() - 5 if first.byte(i) == 'a' && d.below(2) == 0], rev: s.drafts[0].doc.rev() }
+            }
+            tell_list(mut s, .Edit { op: op.clone() })
+            let second = draft_text(s)
+            if second == first { continue }
+            done += 1
+            let story = "$op $from $to ${std.text.fmt_quoted(src)} ${std.text.fmt_quoted(first)} ${std.text.fmt_quoted(second)}"
+            tell_list(mut s, .Edit { op: .Undo })
+            if draft_text(s) != first || s.drafts[0].spots != spots || s.drafts[0].trail.len() != steps { assert story == "undo ${s.drafts[0].spots} $spots" }
+            tell_list(mut s, .Edit { op: .Redo })
+            if draft_text(s) != second { assert story == "redo" }
+            let turned = d.below(2) == 0
+            if !turned { tell_list(mut s, .Edit { op: .Undo }) }
+            let before = draft_text(s)
+            take_out(mut s)
+            let third = draft_text(s)
+            if !turned && third != src { assert story == "reject ${std.text.fmt_quoted(third)}" }
+            if third != before { both += 1 }
+            // All steps back, and all of them again.
+            while s.drafts[0].may_undo() { tell_list(mut s, .Edit { op: .Undo }) }
+            if draft_text(s) != src { assert story == "all back ${std.text.fmt_quoted(draft_text(s))}" }
+            while s.drafts[0].may_redo() { tell_list(mut s, .Edit { op: .Redo }) }
+            if draft_text(s) != third { assert story == "all again ${std.text.fmt_quoted(draft_text(s))}" }
+        } }
+    }
+    assert done > 80 && both > 60
+}
