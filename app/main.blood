@@ -329,6 +329,7 @@ priv fn take_shot(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, st
         // These need the list.
         if show == "pickday" && s.tasks.pick is .None { let _ = s.edit_task(.Pick { row: .None }) }
         if show == "moving" { s.show_moving() }
+        if show == "day-moving" { s.show_day_moving() }
         if show == "newtask" && !s.tasks.adding { let _ = s.edit_task(.New) }
     }
     let kind = scene.step_host_with(s, mut sh, draw)

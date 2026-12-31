@@ -130,7 +130,7 @@ fn State.divide(mut s: State, x: f32) {
 fn State.update_side(mut s: State, right: bool, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     // Pictures belong to no side: pointing at one, or copying its words, leaves the keyboard where it is.
     if s.other is .None || s.right == right || msg is .Sight { .. } { return update(mut s, move msg, move cmds) }
-    if msg is .ScrollNote { .. } | .Over { .. } | .Peek { .. } | .Point { .. } | .Unpoint | .Slide { .. } | .SlideEnd | .Control { .. } | .Diff { .. } | .Play { .. } | .Board { act: .Scroll { .. } } | .Board { act: .Over { .. } } | .Canvas { act: .Wheel { .. } } | .Canvas { act: .Move { .. } } | .Canvas { act: .Leave } | .Sketch { act: .Wheel { .. } | .Move { .. } | .Leave } | .Base { act: .Scroll { .. } | .Kan { act: .Over { .. } | .Scroll { .. } }, .. } | .More { act: .PointFold { .. } } {
+    if msg is .ScrollNote { .. } | .Over { .. } | .Peek { .. } | .Point { .. } | .Unpoint | .Slide { .. } | .SlideEnd | .Control { .. } | .Diff { .. } | .Play { .. } | .Board { act: .Scroll { .. } } | .Board { act: .Over { .. } } | .Canvas { act: .Wheel { .. } } | .Canvas { act: .Move { .. } } | .Canvas { act: .Leave } | .Sketch { act: .Wheel { .. } | .Move { .. } | .Leave } | .Base { act: .Scroll { .. } | .Kan { act: .Over { .. } | .Scroll { .. } } | .Month { act: .Over { .. } | .Scroll { .. } }, .. } | .More { act: .PointFold { .. } } {
         s.flip()
         let out = update(mut s, move msg, move cmds)
         s.flip()

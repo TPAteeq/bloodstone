@@ -1,0 +1,437 @@
+/// A view of a base as a calendar: a month or a week, with each note on its days. Dragging a note to another day changes the dates in it.
+namespace bloodsidian
+
+/// A note with a day. `row` counts in `Table.rows`.
+pub struct MonthNote { row: u64, from: i64, to: i64, at: i64 }
+
+/// The part of a note that stands in one week: from day `col` on, `wide` days long, in the line `line`.
+pub struct MonthBar { note: u64, week: u64, col: u64, wide: u64, line: u64 }
+
+@derive(Copy, Eq, Show)
+pub enum MonthSpot { Nothing, Day { day: i64 }, Note { bar: u64 }, More { day: i64 } }
+
+/// What the button went down on. `day` is the day under the pointer then, and `now` the one under it at present.
+pub struct HeldDay { spot: MonthSpot, path: str, day: i64, now: i64, x: f32, y: f32, moves: bool = false, stuck: bool = false }
+
+pub struct Month {
+    on: bool = false
+    /// A day in the month or week on show, or 0 for today.
+    day: i64 = 0
+    /// One week, in which everything has room.
+    week: bool = false
+    /// The first days of the weeks.
+    weeks: Vec<i64> = []
+    notes: Vec<MonthNote> = []
+    bars: Vec<MonthBar> = []
+    /// For each day, how many notes have no room.
+    more: Vec<u64> = []
+    /// Notes without a date.
+    lost: u64 = 0
+    wide: f32 = 0.0
+    /// The height of all of it, of a week, and how far it is scrolled down.
+    high: f32 = 0.0
+    line: f32 = 0.0
+    deep: f32 = 0.0
+    held: Option<HeldDay> = .None
+    over: MonthSpot = .Nothing
+}
+
+@derive(Eq, Show)
+pub enum MonthAct { Press { x: f32, y: f32 }, Drag { x: f32, y: f32 }, Release { tab: bool }, Drop, Over { spot: MonthSpot }, Scroll { dy: f32 }, Turn { by: i64 }, Today, Week, Near }
+
+const BASE_MONTH_HEAD: f32 = 36.0
+const BASE_MONTH_DAYS: f32 = 22.0
+/// The height of the number of a day, and of a note.
+const DAY_HEAD: f32 = 24.0
+const DAY_LINE: f32 = 20.0
+
+priv const DAY_TEXT: f32 = 12.0
+
+/// How high it is in a note.
+fn State.month_in_note(s: State) -> f32 { BASE_MONTH_HEAD + BASE_MONTH_DAYS + 6.0 * (if s.is_slim() { 66.0 } else { 88.0 }) }
+
+priv fn month_day(k: Month, today: i64) -> i64 { if k.day == 0 { today } else { k.day } }
+
+/// Lays the notes out for a calendar of this size. The month, and how far it is scrolled, stay as in `old`.
+fn State.lay_month(s: State, q: Sheet, old: Month, high: f32) -> Month {
+    let k = Month { on: true, day: old.day, week: old.week, deep: old.deep, wide: q.room, high }
+    let day = month_day(k, s.days.today)
+    k.weeks = if k.week { [day - ((day + 4) % 7 + 7 - s.week_start()) % 7] } else { note.weeks_of(day - note.day_parts(day).2 + 1, s.week_start()) }
+    for r in q.shown.order {
+        let row = q.table.rows.get_view(r) ?? continue
+        let .Date { at, .. } = row.from else {
+            k.lost += 1
+            continue
+        }
+        let from = base.days_in(at)
+        // An end before the start says nothing.
+        let to = if row.to is .Date { at: end, .. } { std.num.max(base.days_in(end), from) } else { from }
+        k.notes.push(MonthNote { row: r, from, to, at })
+    }
+    let room = std.num.max(high - BASE_MONTH_HEAD - BASE_MONTH_DAYS, 1.0)
+    k.line = std.num.max(room / k.weeks.len().to_f32(), DAY_HEAD + 2.0 * DAY_LINE + 2.0)
+    let order = [i for i in 0..k.notes.len()]
+    // Long ones stand on top, so that they stay in one line.
+    order.sort_by() { x, y =>
+        let (a, b) = (k.notes[x].clone(), k.notes[y].clone())
+        if a.from != b.from { return if a.from < b.from { .Less } else { .Greater } }
+        let (m, n) = (a.to - a.from, b.to - b.from)
+        if m != n { return if m > n { .Less } else { .Greater } }
+        if a.at != b.at { return if a.at < b.at { .Less } else { .Greater } }
+        if x < y { .Less } else { .Greater }
+    }
+    for w in 0..k.weeks.len() {
+        let first = k.weeks[w]
+        let mine: Vec<MonthBar> = []
+        // For each line, the first column that is free.
+        let ends: Vec<u64> = []
+        for n in order {
+            let one = k.notes[n].clone()
+            if one.to < first || one.from > first + 6 { continue }
+            let col = std.num.max(one.from - first, 0).to_u64()
+            let end = std.num.min(one.to - first, 6).to_u64() + 1
+            let line = ends.find_index({ e => e <= col }) ?? ends.len()
+            if line == ends.len() { ends.push(end) } else { ends[line] = end }
+            mine.push(MonthBar { note: n, week: w, col, wide: end - col, line })
+        }
+        if k.week { k.line = std.num.max(room, DAY_HEAD + ends.len().to_f32() * DAY_LINE + 4.0) }
+        let most = std.num.max(((k.line - DAY_HEAD - 1.0) / DAY_LINE).to_u64(), 1)
+        let hidden: Vec<u64> = [0 for _ in 0..7]
+        for b in mine {
+            if ends.len() > most && b.line + 1 >= most { for d in b.col..b.col + b.wide { hidden[d] += 1 } } else { k.bars.push(b.clone()) }
+        }
+        k.more.append_move(move hidden)
+    }
+    k.deep = std.num.clamp(k.deep, 0.0, k.most_deep())
+    k
+}
+
+priv fn Month.room(k: Month) -> f32 { std.num.max(k.high - BASE_MONTH_HEAD - BASE_MONTH_DAYS, 1.0) }
+
+priv fn Month.most_deep(k: Month) -> f32 { std.num.max(k.line * k.weeks.len().to_f32() - k.room(), 0.0) }
+
+/// Where a day is, counted from the top left of the weeks.
+priv fn Month.day_at(k: Month, week: u64, col: u64) -> ui.Rect {
+    let cell = k.wide / 7.0
+    ui.Rect { x: col.to_f32() * cell, y: week.to_f32() * k.line - k.deep, w: cell, h: k.line }
+}
+
+fn Month.bar_at(k: Month, b: MonthBar) -> ui.Rect {
+    let r = k.day_at(b.week, b.col)
+    ui.Rect { x: r.x + 3.0, y: r.y + DAY_HEAD + b.line.to_f32() * DAY_LINE, w: r.w * b.wide.to_f32() - 6.0, h: DAY_LINE - 2.0 }
+}
+
+/// Where a day is, if it is on show.
+fn Month.place_of(k: Month, day: i64) -> Option<ui.Rect> {
+    for w in 0..k.weeks.len() { if day >= k.weeks[w] && day < k.weeks[w] + 7 { return .Some(k.day_at(w, (day - k.weeks[w]).to_u64())) } }
+    .None
+}
+
+priv fn Month.day_under(k: Month, x: f32, y: f32) -> i64 {
+    let week = std.num.min((std.num.max(y + k.deep, 0.0) / k.line).to_u64(), std.num.max(k.weeks.len(), 1) - 1)
+    let col = std.num.min((std.num.max(x, 0.0) / (k.wide / 7.0)).to_u64(), 6)
+    k.weeks[week] + col.to_i64()
+}
+
+fn Month.spot(k: Month, x: f32, y: f32) -> MonthSpot {
+    if x < 0.0 || x >= k.wide || y < 0.0 || y + k.deep >= k.line * k.weeks.len().to_f32() || k.weeks.is_empty() { return .Nothing }
+    for b in 0..k.bars.len() {
+        let r = k.bar_at(k.bars[b])
+        if x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h { return .Note { bar: b } }
+    }
+    let day = k.day_under(x, y)
+    let week = k.weeks.find_index({ w => day >= w && day < w + 7 }) ?? 0
+    let at = week * 7 + (day - k.weeks[week]).to_u64()
+    if k.more[at] > 0 && y >= k.day_at(week, 0).y + k.line - DAY_LINE - 2.0 { .More { day } } else { .Day { day } }
+}
+
+/// Which property a calendar writes for its days, or why it cannot.
+priv fn State.day_name(s: State, c: base.Column) -> Result<str, str> {
+    if !c.id.starts_with("note.") { return .Err("These days come from ${c.name}, which cannot be changed by dragging.") }
+    let own = c.id[5..].clone()
+    if own.contains(".") && s.bases.world.files.any({ f => f.is_nested(own) }) { return .Err("$own lies within another property, so its day cannot be changed here.") }
+    .Ok(own)
+}
+
+/// Why a note cannot be dragged.
+priv fn State.why_no_day(s: State, q: Sheet, v: base.View) -> Option<str> {
+    if !s.may_edit { return .Some("This vault is open for reading only.") }
+    if !q.id.is_empty() { return .Some("Notes can be moved when the base is open in a tab of its own.") }
+    let c = v.start.clone() ?? return .Some("This calendar has no property for its days.")
+    if s.day_name(c) is .Err(why) { .Some(why.clone()) } else { .None }
+}
+
+/// The changes for a note that goes `by` days on. Its end goes along.
+priv fn State.day_writes(s: State, v: base.View, file: u64, by: i64) -> Result<Vec<KanWrite>, str> {
+    let out: Vec<KanWrite> = []
+    for (c, needed) in [(v.start.clone(), true), (v.end.clone(), false)] {
+        let col = c ?? continue
+        let name = match s.day_name(col) { .Ok(n) => n, .Err(why) => return .Err(why) }
+        let was = s.bases.world.files[file].said(name)
+        if was is .Date { at, timed } {
+            if !out.any({ o => std.text.lower(o.name) == std.text.lower(name) }) { out.push(KanWrite { name, was, to: .Date { at: at + by * DAY_MS, timed } }) }
+        } else if needed || !was.is_empty() { return .Err("$name is no plain date in ${file_title(s.bases.world.files[file].path)}.") }
+    }
+    .Ok(out)
+}
+
+fn State.act_on_month(mut s: State, i: u64, block: Option<u64>, act: MonthAct) -> Option<ui.Id> {
+    if !s.bases.sheets[i].month.on { return .None }
+    let v = s.bases.sheets[i].look() ?? return .None
+    match act {
+        .Press { x, y } => {
+            let spot = s.bases.sheets[i].month.spot(x, y)
+            if spot is .Nothing { return .None }
+            let day = s.bases.sheets[i].month.day_under(x, y)
+            let path = if spot is .Note { bar } { s.month_path(i, bar) } else { "" }
+            s.bases.sheets[i].month.held = .Some(HeldDay { spot, path, day, now: day, x, y })
+        }
+        .Drag { x, y } => {
+            let h = s.bases.sheets[i].month.held.clone() ?? return .None
+            if h.stuck || !(h.spot is .Note { .. }) { return .None }
+            if !h.moves && std.f32.abs(x - h.x) + std.f32.abs(y - h.y) <= 5.0 { return .None }
+            if !h.moves && s.why_no_day(s.bases.sheets[i], v) is .Some(why) {
+                s.notice = why.clone()
+                s.bases.sheets[i].month.held = .Some(HeldDay { stuck: true, ..h })
+                return .None
+            }
+            let now = s.bases.sheets[i].month.day_under(x, y)
+            s.bases.sheets[i].month.held = .Some(HeldDay { moves: true, now, ..h })
+            let room = s.bases.sheets[i].month.room()
+            s.roll_weeks(i, if y < 16.0 { -10.0 } else if y > room - 16.0 { 10.0 } else { 0.0 })
+        }
+        .Release { tab } => {
+            let h = s.bases.sheets[i].month.held.clone() ?? return .None
+            s.bases.sheets[i].month.held = .None
+            if h.stuck || s.bases.sheets[i].old.rank() > 1 { return .None }
+            match h.spot {
+                .Note { .. } => {
+                    if !h.moves { return s.act_on_base(block, .Go { path: h.path.clone(), part: "", tab }) }
+                    if h.now == h.day { return .None }
+                    let file = s.bases.at.get_cloned(h.path) ?? return .None
+                    match s.day_writes(v, file, h.now - h.day) {
+                        .Ok(writes) => s.bases.moves.push(KanMove { notes: [(h.path.clone(), writes.clone())] })
+                        .Err(why) => { s.notice = why.clone() }
+                    }
+                }
+                .Day { day } => {
+                    if s.may_edit && s.bases.sheets[i].id.is_empty() && v.start is .Some(c) {
+                        if s.day_name(c) is .Err(why) {
+                            s.notice = why.clone()
+                            return .None
+                        }
+                        return s.ask_fresh(i, .None, .Some(day))
+                    }
+                }
+                .More { day } => {
+                    s.bases.sheets[i].month.day = day
+                    s.bases.sheets[i].month.week = true
+                    s.bases.sheets[i].age(.Lines)
+                }
+                .Nothing => {}
+            }
+        }
+        .Drop => { s.bases.sheets[i].month.held = .None }
+        .Over { spot } => {
+            s.bases.sheets[i].month.over = spot
+            s.over = spot is .Note { .. } | .More { .. }
+        }
+        .Scroll { dy } => s.roll_weeks(i, dy)
+        .Turn { by } => {
+            let day = month_day(s.bases.sheets[i].month, s.days.today)
+            let next = if s.bases.sheets[i].month.week { day + 7 * by } else { note.month_beside(day - note.day_parts(day).2 + 1, by) }
+            s.bases.sheets[i].month.day = std.num.max(next, 1)
+            s.bases.sheets[i].month.deep = 0.0
+            s.bases.sheets[i].age(.Lines)
+        }
+        .Today => {
+            s.bases.sheets[i].month.day = 0
+            s.bases.sheets[i].age(.Lines)
+        }
+        .Week => {
+            let (first, last) = month_ends(s.bases.sheets[i].month)
+            let today = s.days.today
+            // The week with today, if it is on show.
+            if !s.bases.sheets[i].month.week && s.bases.sheets[i].month.day != 0 && today >= first && today <= last { s.bases.sheets[i].month.day = today }
+            s.bases.sheets[i].month.week = !s.bases.sheets[i].month.week
+            s.bases.sheets[i].month.deep = 0.0
+            s.bases.sheets[i].age(.Lines)
+        }
+        .Near => {
+            if s.bases.sheets[i].month.nearest(s.days.today) is .Some(day) {
+                s.bases.sheets[i].month.day = day
+                s.bases.sheets[i].age(.Lines)
+            }
+        }
+    }
+    .None
+}
+
+priv fn State.month_path(s: State, i: u64, bar: u64) -> str {
+    let q = s.bases.sheets[i]
+    s.bases.world.files[q.table.rows[q.month.notes[q.month.bars[bar].note].row].file].path.clone()
+}
+
+priv fn State.roll_weeks(mut s: State, i: u64, dy: f32) {
+    let most = s.bases.sheets[i].month.most_deep()
+    s.bases.sheets[i].month.deep = std.num.clamp(s.bases.sheets[i].month.deep + dy, 0.0, most)
+}
+
+/// The keys of a page turn the month.
+fn State.roll_month(mut s: State, i: u64, act: BaseAct) -> bool {
+    match act {
+        .Scroll { dy, .. } => s.roll_weeks(i, dy)
+        .Page { by } => { let _ = s.act_on_month(i, .None, .Turn { by: if by > 0.0 { 1 } else { -1 } }) }
+        .Ends { down } => s.roll_weeks(i, if down { 1.0e9 } else { -1.0e9 })
+        _ => return false
+    }
+    true
+}
+
+priv fn month_ends(k: Month) -> (i64, i64) { if k.weeks.is_empty() { (0, 0) } else { (k.weeks[0], k.weeks[k.weeks.len() - 1] + 6) } }
+
+priv fn apart(a: i64, b: i64) -> i64 { if a > b { a - b } else { b - a } }
+
+/// The day nearest to the one on show that has a note, when nothing is on show.
+priv fn Month.nearest(k: Month, today: i64) -> Option<i64> {
+    if !k.bars.is_empty() || k.more.any({ n => n > 0 }) { return .None }
+    let here = month_day(k, today)
+    let best: Option<i64> = .None
+    for n in k.notes { if best is .None || best is .Some(b) && apart(n.from, here) < apart(b, here) { best = .Some(n.from) } }
+    best
+}
+
+fn State.month_commands(s: State, mut out: Vec<Command>) {
+    let q = s.bases.sheets.get_view(s.sheet_of(.None) ?? return) ?? return
+    if !q.month.on { return }
+    let word = if q.month.week { "week" } else { "month" }
+    for (name, act) in [("Calendar: the next $word", MonthAct.Turn { by: 1 }), ("Calendar: the $word before", MonthAct.Turn { by: -1 }), ("Calendar: today", MonthAct.Today), (if q.month.week { "Calendar: show a month" } else { "Calendar: show a week" }, MonthAct.Week)] { out.push(command(name, "", month_msg(.None, act))) }
+}
+
+priv fn month_msg(block: Option<u64>, act: MonthAct) -> Msg { .Base { block, act: .Month { act: act.clone() } } }
+
+fn draw_month(s: State, q: Sheet, view: base.View, block: Option<u64>, at: ui.Rect, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    let k = q.month
+    if k.weeks.is_empty() { return }
+    let size = look.text.small.size
+    let day = month_day(k, s.days.today)
+    v.stack("month", around(at)) { mut v =>
+        v.stack("on", within(at, ui.StyleId.none())) { mut v =>
+            let name = note.date_text(day * 86400, if s.is_slim() { "MMM YYYY" } else { "MMMM YYYY" })
+            put_text(name, ui.Rect { x: 4.0, y: 0.0, w: 190.0, h: BASE_MONTH_HEAD - 4.0 }, look.text.hit.size, c.heading, .Bold, .Left, mut v)
+            let x = at.w
+            for (key, words, act) in [("next", "›", MonthAct.Turn { by: 1 }), ("now", "Today", MonthAct.Today), ("before", "‹", MonthAct.Turn { by: -1 }), ("week", if k.week { "Month" } else { "Week" }, MonthAct.Week)] {
+                let w = std.num.max(width_of(words, size, s) + 16.0, 30.0)
+                x -= w
+                data_button(s, key, words, ui.Rect { x, y: 2.0, w, h: BASE_MONTH_HEAD - 8.0 }, if words.len() > 3 { c.link } else { c.muted }, month_msg(block, act), mut v)
+                x -= 4.0
+            }
+            // Between them: where the notes are when none is on show, or how many have no day.
+            let from = 4.0 + width_of(name, look.text.hit.size, s) * 1.1 + 14.0
+            let room = x - from - 6.0
+            if k.nearest(s.days.today) is .Some(near) {
+                let words = s.kind.kit.cut("Go to ${note.date_text(near * 86400, "D MMM YYYY")}", size, .Body, room - 12.0)
+                if room > 60.0 { data_button(s, "near", words, ui.Rect { x: from, y: 2.0, w: std.num.min(width_of(words, size, s) + 16.0, room), h: BASE_MONTH_HEAD - 8.0 }, c.link, month_msg(block, .Near), mut v) }
+            } else if k.lost > 0 && room > 80.0 {
+                let of = if view.start is .Some(col) { col.name.clone() } else { "date" }
+                put_text(s.kind.kit.cut("${k.lost} without $of", size, .Body, room), ui.Rect { x: from, y: 0.0, w: room, h: BASE_MONTH_HEAD - 4.0 }, size, c.muted, .Body, .Left, mut v)
+            }
+            for d in 0u64..7 { put_text(s.day_letter(d), ui.Rect { x: d.to_f32() * k.wide / 7.0, y: BASE_MONTH_HEAD, w: k.wide / 7.0 - 7.0, h: BASE_MONTH_DAYS }, size, c.muted, .Body, .Right, mut v) }
+            let area = ui.Rect { x: 0.0, y: BASE_MONTH_HEAD + BASE_MONTH_DAYS, w: at.w, h: k.room() }
+            let clip = v.style(ui.Style { clip_children: true })
+            v.stack("weeks", around(area)) { mut v =>
+                v.stack("in", within(area, clip)) { mut v => draw_weeks(s, q, view, mut v) }
+            }
+        }
+        v.on_input() { move e => month_input(s, q, block, e) }
+    }
+}
+
+priv fn draw_weeks(s: State, q: Sheet, view: base.View, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    let k = q.month
+    let month = note.day_parts(month_day(k, s.days.today)).1
+    let held: Option<HeldDay> = if k.held is .Some(h) && h.moves { .Some(h.clone()) } else { .None }
+    for w in 0..k.weeks.len() {
+        for d in 0u64..7 {
+            let r = k.day_at(w, d)
+            if r.y > k.room() || r.y + r.h < 0.0 { continue }
+            let day = k.weeks[w] + d.to_i64()
+            let (_, m, n) = note.day_parts(day)
+            let other = !k.week && m != month
+            if other { put_rect(r, c.panel, 0.0, mut v) }
+            put_rect(ui.Rect { x: r.x, y: r.y, w: r.w, h: 1.0 }, c.rule, 0.0, mut v)
+            if d > 0 { put_rect(ui.Rect { x: r.x, y: r.y, w: 1.0, h: r.h }, c.rule, 0.0, mut v) }
+            if k.over == (.Day { day }) && held is .None && s.may_edit && q.id.is_empty() {
+                let _ = v.paint_rect(ui.PaintRect { at: r, fill: ui.Color.from_rgb(c.strong_rule, 0.12) })
+                put_text("+", ui.Rect { x: r.x + 6.0, y: r.y + 2.0, w: 20.0, h: DAY_HEAD - 4.0 }, look.text.small.size, c.muted, .Body, .Left, mut v)
+            }
+            let now = day == s.days.today
+            let num = ui.Rect { x: r.x + r.w - 27.0, y: r.y + 3.0, w: 23.0, h: DAY_HEAD - 6.0 }
+            if now { put_rect(num, c.blue, (DAY_HEAD - 6.0) / 2.0, mut v) }
+            put_text("$n", ui.Rect { x: num.x, y: num.y, w: num.w - if now { 0.0 } else { 3.0 }, h: num.h }, DAY_TEXT, if now { c.on_blue } else if other { c.muted } else { c.text }, if now { .Bold } else { .Body }, if now { .Center } else { .Right }, mut v)
+            let more = k.more[w * 7 + d]
+            if more > 0 { put_text(if r.w < 80.0 { "+$more" } else { "$more more" }, ui.Rect { x: r.x + 8.0, y: r.y + r.h - DAY_LINE - 1.0, w: r.w - 12.0, h: DAY_LINE - 2.0 }, DAY_TEXT, if k.over == (.More { day }) { c.link } else { c.muted }, .Body, .Left, mut v) }
+        }
+    }
+    for b in 0..k.bars.len() {
+        let bar = k.bars[b].clone()
+        let away = held is .Some(h) && h.spot is .Note { bar: mine } && k.bars[mine].note == bar.note
+        paint_note_bar(s, q, view, bar.note, k.bar_at(bar), k.weeks[bar.week] + bar.col.to_i64() > k.notes[bar.note].from, k.over == (.Note { bar: b }), if away { 0.35 } else { 1.0 }, mut v)
+    }
+    // Where it would go, in all its length.
+    if held is .Some(h) && h.spot is .Note { bar } {
+        let one = k.notes[k.bars[bar].note].clone()
+        let line = k.bars[bar].line
+        let (from, to) = (one.from + h.now - h.day, one.to + h.now - h.day)
+        for w in 0..k.weeks.len() {
+            if to < k.weeks[w] || from > k.weeks[w] + 6 { continue }
+            let col = std.num.max(from - k.weeks[w], 0).to_u64()
+            let end = std.num.min(to - k.weeks[w], 6).to_u64() + 1
+            let r = k.bar_at(MonthBar { note: 0, week: w, col, wide: end - col, line })
+            put_rect(r, c.ground, look.space.row_corner * 0.7, mut v)
+            paint_note_bar(s, q, view, k.bars[bar].note, r, false, true, 1.0, mut v)
+            let _ = v.paint_rect(ui.PaintRect { at: r, radius: look.space.row_corner * 0.7, border_w: 1.5, fill: ui.Color.clear(), border_color: rgb(c.blue) })
+        }
+    }
+}
+
+/// A note on its days. With a group its colour tells which one.
+priv fn paint_note_bar(s: State, q: Sheet, view: base.View, n: u64, r: ui.Rect, goes_on: bool, hot: bool, clear: f32, mut v: ui.View<Msg>) {
+    let c = s.look.color
+    let one = q.month.notes[n].clone()
+    let row = q.table.rows.get_view(one.row) ?? return
+    let tint = if view.group is .Some(_) && !(q.table.parts.get_cloned(row.part) is .Some(.Nothing)) { c.series[row.part % 6] } else { c.blue }
+    let _ = v.paint_rect(ui.PaintRect { at: r, radius: s.look.space.row_corner * 0.7, fill: ui.Color.from_rgb(tint, (if hot { 0.34 } else { 0.18 }) * clear) })
+    if !goes_on { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: r.x, y: r.y + 2.0, w: 3.0, h: r.h - 4.0 }, radius: 1.5, fill: ui.Color.from_rgb(tint, clear) }) }
+    let name = base.bare_name(s.bases.world.files[row.file].path)
+    let timed = row.from is .Date { timed, .. } && timed
+    let words = if timed && !goes_on && r.w > 90.0 { "${note.date_text((one.at - one.from * DAY_MS) / 1000, "HH:mm")} $name" } else { name }
+    let room = r.w - 11.0
+    let _ = v.paint_text(s.kind.kit.cut(words, DAY_TEXT, .Body, room), ui.PaintText { at: ui.Rect { x: r.x + 7.0, y: r.y, w: room, h: r.h }, color: ui.Color.from_rgb(c.text, clear), font: ui.Font.aligned(DAY_TEXT, slot(.Body), .Left) })
+}
+
+priv fn month_input(s: State, q: Sheet, block: Option<u64>, e: ui.InputEvent) -> ui.Reply<Msg> {
+    let k = q.month
+    let y = e.y - BASE_MONTH_HEAD - BASE_MONTH_DAYS
+    let act: MonthAct = match e.kind {
+        .Wheel { dy, .. } => {
+            if block is .Some(_) { return .Send(.ScrollNote { dy }) }
+            .Scroll { dy }
+        }
+        .Down { button: .Left, .. } => .Press { x: e.x, y }
+        .Move => if k.held is .Some(_) { .Drag { x: e.x, y } } else {
+            let spot = k.spot(e.x, y)
+            if spot == k.over { return .Pass }
+            .Over { spot }
+        }
+        .Up { button: .Left } => if k.held is .Some(_) { .Release { tab: e.mods.cmd } } else { return .Pass }
+        .Cancel => .Drop
+        .Leave => if k.over is .Nothing { return .Pass } else { .Over { spot: .Nothing } }
+        _ => return .Pass
+    }
+    .Send(month_msg(block, act))
+}

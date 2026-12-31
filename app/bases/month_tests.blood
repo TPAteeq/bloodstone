@@ -1,0 +1,126 @@
+/// Calendars of bases, with a real pointer.
+namespace bloodsidian
+
+priv const MONTH_PLAN: str = "views:\n  - type: calendar\n    name: Plan\n    filters: file.inFolder(\"K\")\n    startDate: note.day\n    endDate: note.until\n"
+
+priv fn month_desk(plan: str, all: Vec<(str, str)>) -> (State, ui.Scene<Msg>) needs { std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    let s = kan_desk(plan, all)
+    let w = ui.Scene.new<Msg>(1200.0, 800.0)
+    w.prefer(.Instant)
+    step_kan(mut s, mut w, .Move { x: 1.0, y: 1.0 })
+    s.bases.sheets[0].month.day = note.day_number(2026, 4, 15) ?? 0
+    s.bases.sheets[0].age(.Lines)
+    step_kan(mut s, mut w, .Move { x: 2.0, y: 1.0 })
+    (s, w)
+}
+
+priv fn april(day: i64) -> i64 { note.day_number(2026, 4, day) ?? 0 }
+
+/// A point of a day in the window, `down` below its top.
+priv fn day_point(s: State, day: i64, down: f32) -> (f32, f32) {
+    let r = s.bases.sheets[0].month.place_of(day) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    kan_point(s, r.x + r.w / 2.0, BASE_MONTH_HEAD + BASE_MONTH_DAYS + r.y + down)
+}
+
+priv fn day_drag(mut s: State, mut w: ui.Scene<Msg>, from: i64, down: f32, to: i64) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    let (x, y) = day_point(s, from, down)
+    step_kan(mut s, mut w, .Move { x, y })
+    step_kan(mut s, mut w, .Down { x, y })
+    let (to_x, to_y) = day_point(s, to, down)
+    step_kan(mut s, mut w, .Move { x: to_x, y: to_y })
+    step_kan(mut s, mut w, .Up { x: to_x, y: to_y })
+}
+
+/// Each note that shows, with the day of its month and its length.
+priv fn month_said(s: State) -> str {
+    let q = s.bases.sheets.get_view(0) ?? return "none"
+    std.text.join(["${base.bare_name(s.bases.world.files[q.table.rows[q.month.notes[b.note].row].file].path)} ${note.day_parts(q.month.weeks[b.week] + b.col.to_i64()).2}+${b.wide}" for b in q.month.bars], " | ")
+}
+
+test "a note dragged to another day changes only the days, and one step takes it back" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            let all: Vec<(str, str)> = [("a.md", "---\r\nday: 2026-04-07 # sow\r\nuntil: \"2026-04-13\"\r\n---\r\n🌱\r\n"), ("b.md", "---\nday: 2026-04-09T09:30\n---\n"), ("c.md", "no day\n"), ("d.md", "---\nday: soon\n---\n")]
+            let (s, w) = month_desk(MONTH_PLAN, all)
+            // From Tuesday on over a Sunday it stands in two weeks.
+            assert month_said(s) == "a 7+5 | b 9+1 | a 12+2" && s.bases.sheets[0].month.lost == 2
+            let before = kan_texts(all)
+            day_drag(mut s, mut w, april(8), DAY_HEAD + 8.0, april(16))
+            assert file_text("/v/K/a.md") == "---\r\nday: 2026-04-15 # sow\r\nuntil: \"2026-04-21\"\r\n---\r\n🌱\r\n"
+            assert month_said(s) == "b 9+1 | a 15+4 | a 19+3"
+            // A time stays as it is written.
+            day_drag(mut s, mut w, april(9), DAY_HEAD + 8.0, april(1))
+            assert file_text("/v/K/b.md") == "---\nday: 2026-04-01T09:30\n---\n"
+            for _ in 0..2 { undo_kan(mut s, mut w) }
+            assert kan_texts(all) == before && month_said(s) == "a 7+5 | b 9+1 | a 12+2"
+            // The buttons above it can be reached.
+            let (next_x, next_y) = kan_point(s, s.bases.sheets[0].room - 14.0, 14.0)
+            step_kan(mut s, mut w, .Move { x: next_x, y: next_y })
+            step_kan(mut s, mut w, .Down { x: next_x, y: next_y })
+            step_kan(mut s, mut w, .Up { x: next_x, y: next_y })
+            assert s.bases.sheets[0].month.bars.is_empty() && s.bases.sheets[0].month.day == (note.day_number(2026, 5, 1) ?? 0)
+            let _ = update(mut s, .Base { block: .None, act: .Page { by: -0.9 } }, ui.Cmds.new<Msg>())
+            step_kan(mut s, mut w, .Move { x: 7.0, y: 1.0 })
+            // A click opens it.
+            let (x, y) = day_point(s, april(9), DAY_HEAD + DAY_LINE + 8.0)
+            step_kan(mut s, mut w, .Move { x, y })
+            step_kan(mut s, mut w, .Down { x, y })
+            step_kan(mut s, mut w, .Up { x, y })
+            assert s.path() == "K/b.md"
+        }
+    }
+}
+
+test "a click on an empty day makes a note with that day" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            let (s, w) = month_desk(MONTH_PLAN, [("a.md", "---\nday: 2026-04-07\n---\n")])
+            day_drag(mut s, mut w, april(22), 60.0, april(22))
+            assert s.ask.on is .Some(.FreshRow) && s.ask.text == "K/"
+            let _ = update(mut s, .AskType { text: "K/Peas" }, ui.Cmds.new<Msg>())
+            step_kan(mut s, mut w, .Key { key: .Enter })
+            step_kan(mut s, mut w, .Move { x: 3.0, y: 1.0 })
+            assert file_text("/v/K/Peas.md") == "---\nday: 2026-04-22\n---\n" && month_said(s) == "a 7+1 | Peas 22+1"
+        }
+    }
+}
+
+test "what cannot be moved in a calendar stays and says why" {
+    for (plan, text, want) in [("startDate: file.ctime", "x\n", "cannot be changed by dragging"), ("startDate: note.day\n    endDate: note.until", "---\nday: 2026-04-07\nuntil: later\n---\n", "until is no plain date in a"), ("startDate: plan.day", "---\nplan:\n  day: 2026-04-07\n---\n", "lies within another property")] {
+        provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+            provide { save.Notes.Disk("/v", "/b") } {
+                let (s, w) = month_desk("views:\n  - type: calendar\n    name: Plan\n    filters: file.name == \"a.md\"\n    $plan\n", [("a.md", text.clone())])
+                let first = if s.bases.sheets[0].month.notes.is_empty() { april(7) } else { s.bases.sheets[0].month.notes[0].from }
+                s.bases.sheets[0].month.day = first
+                s.bases.sheets[0].age(.Lines)
+                step_kan(mut s, mut w, .Move { x: 4.0, y: 1.0 })
+                day_drag(mut s, mut w, first, DAY_HEAD + 8.0, first + 1)
+                assert s.notice.contains(want) && file_text("/v/K/a.md") == text
+            }
+        }
+    }
+}
+
+test "a full day counts what has no room, and a week shows all of it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            let all = [("n$i.md", "---\nday: 2026-04-07\n---\n") for i in 10..30]
+            let (s, w) = month_desk(MONTH_PLAN, all)
+            let k = s.bases.sheets[0].month
+            let shown = k.bars.len()
+            assert shown > 0 && shown < 20 && k.more.any({ n => n == 20 - shown })
+            let (x, y) = day_point(s, april(7), s.bases.sheets[0].month.line - 8.0)
+            step_kan(mut s, mut w, .Move { x, y })
+            step_kan(mut s, mut w, .Down { x, y })
+            step_kan(mut s, mut w, .Up { x, y })
+            assert s.bases.sheets[0].month.week && s.bases.sheets[0].month.bars.len() == 20 && s.ask.on is .None
+            // The month after has nothing, and says where the notes are.
+            for act in [MonthAct.Week, .Turn { by: 1 }] { let _ = update(mut s, .Base { block: .None, act: .Month { act: act.clone() } }, ui.Cmds.new<Msg>()) }
+            step_kan(mut s, mut w, .Move { x: 5.0, y: 1.0 })
+            assert s.bases.sheets[0].month.bars.is_empty()
+            let _ = update(mut s, .Base { block: .None, act: .Month { act: .Near } }, ui.Cmds.new<Msg>())
+            step_kan(mut s, mut w, .Move { x: 6.0, y: 1.0 })
+            assert s.bases.sheets[0].month.bars.len() == shown
+        }
+    }
+}

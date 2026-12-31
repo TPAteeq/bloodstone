@@ -32,6 +32,7 @@ pub struct Sheet {
     x: f32 = 0.0
     /// The lanes, when the view is a board.
     kan: Kan = Kan {}
+    month: Month = Month {}
     /// The size it was laid out for, and what is above and below the rows.
     room: f32 = 0.0
     high: f32 = 0.0
@@ -481,7 +482,7 @@ const LEAST: f32 = 120.0
 priv fn State.columns_of(s: State, i: u64) -> (Vec<f32>, Vec<bool>) {
     let q = s.bases.sheets.get_view(i) ?? return ([], [])
     let .Some(v) = q.look() else { return ([], []) }
-    if v.look is .Board { return ([], []) }
+    if v.look is .Board | .Month { return ([], []) }
     let sp = s.look.space
     let size = s.look.text.found.size
     let widths: Vec<f32> = []
@@ -564,6 +565,7 @@ priv fn State.lay_sheet(mut s: State, i: u64, wait: str) {
     let (top, foot) = (if tab { sp.base_top + small + sp.tight } else { small + sp.tight }, 0.0f32)
     let v = q.look()
     let kan = Kan {}
+    let month = Month { day: q.month.day, week: q.month.week, deep: q.month.deep }
     let why = if !q.trouble.is_empty() { q.trouble.clone() } else if v is .None { "This base has no views." } else if v is .Some(w) && w.trouble is .Some(t) { t.text() } else { wait.clone() }
     if !why.is_empty() {
         // Without views there are no tabs above it.
@@ -580,7 +582,7 @@ priv fn State.lay_sheet(mut s: State, i: u64, wait: str) {
         let groups: Vec<base.Group> = if q.shown.groups.is_empty() { [base.Group { name: "", from: 0, to: q.shown.order.len() }] } else { q.shown.groups.clone() }
         if w.look is .Table { top += small } else if tab { top += sp.jump / 2.0 }
         if w.look is .Board { kan = s.lay_kan(q, w) }
-        for g in 0..(if w.look is .Board { 0 } else { groups.len() }) {
+        for g in 0..(if w.look is .Board | .Month { 0 } else { groups.len() }) {
             let grouped = !q.shown.groups.is_empty()
             if groups[g].from >= most && grouped && groups[g].from < groups[g].to { break }
             if grouped {
@@ -611,7 +613,7 @@ priv fn State.lay_sheet(mut s: State, i: u64, wait: str) {
             lines.push(.Say { text: if q.find.is_empty() { "No file passes the filters." } else { "Nothing here holds “${q.find}”." } })
             highs.push(row)
         }
-        if if w.look is .Board { kan.cut } else { most < q.shown.order.len() } {
+        if if w.look is .Month { false } else if w.look is .Board { kan.cut } else { most < q.shown.order.len() } {
             lines.push(.More { n: q.shown.order.len() })
             highs.push(row)
         }
@@ -632,9 +634,14 @@ priv fn State.lay_sheet(mut s: State, i: u64, wait: str) {
             }
         }
         // Below the lanes of a tab there is only what has to be said.
-        if tab && w.look is .Board { for h in highs { foot += h } }
+        if tab && w.look is .Board | .Month { for h in highs { foot += h } }
     }
     if tab && kan.on { kan.high = std.num.max(q.high - top - foot - LANE_GAP, 120.0) }
+    let own: f32 = if kan.on { kan.high + LANE_GAP } else { 0.0 }
+    if why.is_empty() && v is .Some(w) && w.look is .Month {
+        month = s.lay_month(q, q.month, if tab { std.num.max(q.high - top - foot - LANE_GAP, 200.0) } else { s.month_in_note() })
+        own = month.high + LANE_GAP
+    }
     let total: f32 = 0.0
     for h in highs { total += h }
     // The last row of a tab may move up from the edge of the window.
@@ -652,7 +659,8 @@ priv fn State.lay_sheet(mut s: State, i: u64, wait: str) {
     s.bases.sheets[i].list = move list
     s.bases.sheets[i].top = top
     s.bases.sheets[i].foot = foot
-    s.bases.sheets[i].tall = top + total + if kan.on { kan.high + LANE_GAP } else { 0.0 }
+    s.bases.sheets[i].tall = top + total + own
+    s.bases.sheets[i].month = move month
     s.bases.sheets[i].keep_kan(move kan)
 }
 

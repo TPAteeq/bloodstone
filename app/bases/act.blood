@@ -24,6 +24,8 @@ pub enum BaseAct {
     Undo
     /// The lanes of a board.
     Kan { act: KanAct }
+    /// The days of a calendar.
+    Month { act: MonthAct }
     /// Sorts the board by a property that dragging then writes.
     ByHand
     /// The list of what the view shows.
@@ -71,6 +73,8 @@ fn State.act_on_base(mut s: State, block: Option<u64>, act: BaseAct) -> Option<u
     }
     let i = s.sheet_of(block) ?? return .None
     if act is .Kan { act: what } { return s.act_on_kan(i, block, what) }
+    if act is .Month { act: what } { return s.act_on_month(i, block, what) }
+    if s.bases.sheets[i].month.on && s.roll_month(i, act) { return .None }
     if s.bases.sheets[i].kan.on && s.roll_kan(i, act) { return .None }
     match act {
         .View { at } => s.show_view(i, at)

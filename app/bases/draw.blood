@@ -472,8 +472,8 @@ fn draw_base_tab(s: State, p: Pane, right: bool, mut v: ui.View<Msg>) {
         draw_views(s, q, .None, gap, look.space.base_top, mut v)
         let small = look.text.small.line
         if view.look is .Table && !q.cols.is_empty() && q.lines.len() > 1 && q.trouble.is_empty() && view.trouble is .None { draw_heads(s, q, view, .None, ui.Rect { x: gap, y: q.top - small, w: q.room, h: small }, mut v) }
-        if q.kan.on {
-            draw_kan(s, q, view, .None, ui.Rect { x: gap, y: q.top, w: q.room, h: q.kan.high }, mut v)
+        if q.kan.on || q.month.on {
+            if q.month.on { draw_month(s, q, view, .None, ui.Rect { x: gap, y: q.top, w: q.room, h: q.month.high }, mut v) } else { draw_kan(s, q, view, .None, ui.Rect { x: gap, y: q.top, w: q.room, h: q.kan.high }, mut v) }
             // Words painted after another part would not show, so they are a part of their own.
             let said = ui.Rect { x: gap, y: q.high - q.foot, w: q.room, h: std.num.max(q.foot, 1.0) }
             v.stack("said", around(said)) { mut v =>
@@ -531,6 +531,10 @@ fn draw_base_block(s: State, p: Pane, block: u64, at: ui.Rect, mut v: ui.View<Ms
             if q.kan.on {
                 draw_kan(s, q, view, .Some(block), ui.Rect { x: 0.0, y, w: q.room, h: q.kan.high }, mut v)
                 y += q.kan.high + LANE_GAP
+            }
+            if q.month.on {
+                draw_month(s, q, view, .Some(block), ui.Rect { x: 0.0, y, w: q.room, h: q.month.high }, mut v)
+                y += q.month.high + LANE_GAP
             }
             for l in 0..q.lines.len() {
                 let high = ui.engine.points(q.list.rows.height(l))

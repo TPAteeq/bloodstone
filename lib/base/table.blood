@@ -9,6 +9,9 @@ pub struct Row {
     part: u64 = 0
     /// Its place in `Table.bands`.
     band: u64 = 0
+    /// For a calendar: its first and its last day.
+    from: Value = .Nothing
+    to: Value = .Nothing
 }
 
 /// Rows that belong together. `from` and `to` count in the rows as they are shown.
@@ -68,13 +71,17 @@ pub fn World.table(w: World, b: Base, v: View, this: u64) -> Table {
         if !ok { continue }
         let row = Row { file: i, cells: [w.cell(b, c, i, this) for c in v.order] }
         if v.cover is .Some(c) { row.cover = w.cell(b, c, i, this) }
+        if v.look is .Month {
+            if v.start is .Some(c) { row.from = w.cell(b, c, i, this) }
+            if v.end is .Some(c) { row.to = w.cell(b, c, i, this) }
+        }
         let value: Value = if v.group is .Some(c) { w.cell(b, c, i, this) } else { .Nothing }
         if across is .Some(c) {
             let one = w.cell(b, c, i, this)
             aside.push(if one.is_empty() { .Nothing } else { one })
         }
         let by = [w.for_sorting(w.cell(b, c, i, this)) for (c, _) in v.sort]
-        for one in w.groups_of(value, v.split) {
+        for one in w.groups_of(value, v.split && !(v.look is .Month)) {
             let mine = row.clone()
             if across is .Some(_) { mine.band = aside.len() - 1 }
             if v.groups is .Some(wanted) && v.group is .Some(_) {

@@ -13,6 +13,12 @@ fn State.show_base(mut s: State, name: str) -> bool {
         "cards" => { if views.find_index({ v => v.look is .Cards }) is .Some(at) { let _ = s.act_on_base(block, .View { at }) } }
         "list" => { if views.find_index({ v => v.look is .List }) is .Some(at) { let _ = s.act_on_base(block, .View { at }) } }
         "groups" => { if views.find_index({ v => v.group is .Some(_) }) is .Some(at) { let _ = s.act_on_base(block, .View { at }) } }
+        "calendar" | "week" | "day-moving" => {
+            if views.find_index({ v => v.look is .Month }) is .Some(at) { let _ = s.act_on_base(block, .View { at }) }
+            let i = s.sheet_of(block) ?? return true
+            s.bases.sheets[i].month.day = note.day_number(2026, 4, 15) ?? 0
+            s.bases.sheets[i].month.week = name == "week"
+        }
         "board" | "moving" => { if views.find_index({ v => v.look is .Board }) is .Some(at) { let _ = s.act_on_base(block, .View { at }) } }
         "sorted" => {
             let _ = s.act_on_base(block, .Sort { col: 0 })
@@ -32,6 +38,15 @@ fn State.show_base(mut s: State, name: str) -> bool {
         _ => return false
     }
     true
+}
+
+/// A note of a calendar on its way to another day, for a picture.
+fn State.show_day_moving(mut s: State) {
+    let i = s.sheet_of(.None) ?? return
+    if s.bases.sheets[i].month.bars.is_empty() || s.bases.sheets[i].month.held is .Some(_) { return }
+    let r = s.bases.sheets[i].month.bar_at(s.bases.sheets[i].month.bars[0])
+    let _ = s.act_on_month(i, .None, .Press { x: r.x + 5.0, y: r.y + 5.0 })
+    let _ = s.act_on_month(i, .None, .Drag { x: r.x + r.w * 1.6, y: r.y + s.bases.sheets[i].month.line })
 }
 
 /// The first card of a base's board on its way to the next lane, for a picture.

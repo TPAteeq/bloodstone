@@ -80,3 +80,22 @@ views:
         direction: ASC
     image: cover
     imageAspectRatio: 0.4
+  - type: calendar
+    name: Sowing days
+    startDate: note.sow
+    groupBy:
+      property: kind
+      direction: ASC
+    order:
+      - file.name
+  - type: kanban
+    name: Kinds by hand
+    groupBy:
+      property: sown
+      direction: ASC
+    swimlaneBy: note.kind
+    laneColors: true
+    laneLimit: {"Yes": 3}
+    order:
+      - file.name
+      - sow

@@ -469,6 +469,11 @@ priv fn State.with_writes(s: State, path: str, src: str, writes: Vec<KanWrite>) 
     let text = src.clone()
     for one in writes {
         if before.said(one.name) != one.was { return .Err("${one.name} changed in ${file_title(path)} in the meantime") }
+        // A day alone changes only its own letters.
+        if one.was is .Date { at: old, timed } && one.to is .Date { at: next, timed: same } && timed == same && (next - old) % DAY_MS == 0 && note.put_day(text, one.name, base.days_in(old), base.days_in(next)) is .Some(t) {
+            text = t
+            continue
+        }
         if one.to is .List { all } {
             let words: Vec<str> = []
             for item in all { if base.lane_word(item) is .Some((word, _)) { words.push(word) } else { return .Err("${one.name} holds something that cannot be written again") } }

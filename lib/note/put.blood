@@ -45,3 +45,15 @@ pub fn put_items(src: str, name: str, items: Vec<str>) -> Result<str, str> {
     if !(p.value is .List { .. }) { return .Err("$name is no list there") }
     match p.write(src, std.text.join(items, ", ")) { .Ok(text) => .Ok("${src[0..p.start]}$text${src[p.end..]}"), .Err(why) => .Err(why) }
 }
+
+/// `src` with one day written instead of another in the property `name`. A time after it, quotes and a comment stay. Nothing when it is not written like that.
+pub fn put_day(src: str, name: str, was: i64, now: i64) -> Option<str> {
+    let low = std.text.lower(name)
+    for p in read_props(src, front_end(src)) {
+        if std.text.lower(p.name) != low { continue }
+        let old = date_text(was * 86400, "YYYY-MM-DD")
+        let at = p.start + (src[p.start..p.end].find(old) ?? return .None)
+        return .Some("${src[0..at]}${date_text(now * 86400, "YYYY-MM-DD")}${src[at + old.len()..]}")
+    }
+    .None
+}
