@@ -21,7 +21,8 @@ fn State.want_missing(mut s: State, row: u64, cell: u64, mark: u64) {
     let block = s.pane.reader.rows[row].block
     let b = s.pane.reader.page.note.blocks.get_view(block) ?? return
     let plain = if cell == 0 { b.text.plain.clone() } else { b.cells[cell - 1].plain.clone() }
-    let spot = LinkSpot { start: b.start, plain, cell, mark }
+    let own = mark - made_marks(if cell == 0 { b.text } else { b.cells[cell - 1] }, mark)
+    let spot = LinkSpot { start: b.start, plain, cell, mark: own }
     s.jobs.push(.Grow { from: s.pane.reader.page.path_of(block), name: "", spot: .Some(spot) })
 }
 

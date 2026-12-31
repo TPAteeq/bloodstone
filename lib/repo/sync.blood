@@ -1,0 +1,139 @@
+/// Pull and push, only after a click. It goes forward or joins cleanly, and otherwise leaves everything as it was: it never forces,
+/// never settles a conflict, never asks for a password, and never touches another branch.
+namespace repo
+
+/// Where the branch goes: `remote` is its name, `url` the address without a password, `branch` the one here and `there` the one at the remote.
+@derive(Eq, Show)
+pub struct Way { remote: str, url: str, branch: str, there: str, new: bool = false }
+
+/// What came of it: how many commits came, how many went, and whether two lines were joined.
+@derive(Copy, Eq, Show)
+pub struct Synced { came: u64, went: u64, joined: bool = false }
+
+const NET_NS: u64 = 120_000_000_000
+
+/// Hides what stands before the `@` of a web address: it may hold a password.
+pub fn shown_url(url: str) -> str {
+    if !url.contains("://") { return url.clone() }
+    let at = url.find("://") ?? 0
+    let rest = url[at + 3..].clone()
+    let host = rest.split("/")[0].clone()
+    let bare = host.split("@")
+    if bare.len() < 2 { return url.clone() }
+    "${url[0..at + 3]}${bare[bare.len() - 1]}${rest[host.len()..]}"
+}
+
+/// A name that git could take for an option is none.
+priv fn is_plain_name(name: str) -> bool { !name.is_empty() && !name.starts_with("-") && !name.contains("\n") && !name.contains(":") && !name.contains(" ") }
+
+/// Where a pull and push would go. Nothing is asked over the network.
+pub fn way(root: str) -> Result<Way, str> needs { std.sys.Process } {
+    let branch = match git(root, ["symbolic-ref", "--quiet", "--short", "HEAD"]) { .Ok(b) => line_of(b), .Err(_) => return .Err("no branch is checked out, so there is nothing to pull or push") }
+    if !is_plain_name(branch) { return .Err("this branch has a name that cannot be used here") }
+    let remotes = match git(root, ["remote"]) { .Ok(r) => [l.clone() for l in r.lines() if !l.is_empty()], .Err(why) => return .Err(why) }
+    if remotes.is_empty() { return .Err("this repository has no remote. Add one with git remote add origin ADDRESS") }
+    let remote = match git(root, ["config", "--get", "branch.$branch.remote"]) { .Ok(r) => line_of(r), .Err(_) => "" }
+    let there = match git(root, ["config", "--get", "branch.$branch.merge"]) { .Ok(r) => line_of(r), .Err(_) => "" }
+    let new = remote.is_empty() || there.is_empty()
+    if new {
+        if remotes.len() > 1 && !remotes.contains("origin") { return .Err("there is more than one remote, and the branch $branch follows none. Set it once with git push -u REMOTE $branch") }
+        remote = if remotes.contains("origin") { "origin" } else { remotes[0].clone() }
+        there = "refs/heads/$branch"
+    }
+    if !remotes.contains(remote) || !is_plain_name(remote) || !there.starts_with("refs/heads/") || !is_plain_name(there) { return .Err("the branch $branch does not follow a branch of a remote") }
+    let pushes = match git(root, ["remote", "get-url", "--push", "--all", remote.clone()]) { .Ok(u) => u.trim(), .Err(why) => return .Err(why) }
+    let pulls = match git(root, ["remote", "get-url", remote.clone()]) { .Ok(u) => u.trim(), .Err(why) => return .Err(why) }
+    if pushes != pulls { return .Err("this remote pulls from one address and pushes to another. Do that in the Terminal") }
+    if !is_known_way(pulls) { return .Err("only https, ssh and folders on this computer are used as remotes") }
+    .Ok(Way { remote, url: shown_url(pulls), branch, there: there[11..].clone(), new })
+}
+
+/// `ext::` and its like would start a program that the address names.
+priv fn is_known_way(url: str) -> bool {
+    if url.is_empty() || url.starts_with("-") || url.contains("::") || url.contains("\n") { return false }
+    if url.contains("://") { return url.starts_with("https://") || url.starts_with("ssh://") || url.starts_with("file://") }
+    true
+}
+
+/// What git says, in words that help.
+fn plainly(said: str) -> str {
+    let low = std.text.lower(said)
+    if low.contains("could not read username") || low.contains("terminal prompts disabled") || low.contains("authentication failed") || low.contains("could not read password") {
+        return "the remote wants a password, and Bloodstone never asks for one. Pull once in the Terminal, so that git remembers it, or use an SSH address"
+    }
+    if low.contains("permission denied (publickey") || low.contains("host key verification failed") { return "SSH did not let you in. Connect once in the Terminal, and add your key with ssh-add" }
+    if low.contains("could not resolve host") || low.contains("connection timed out") || low.contains("network is unreachable") || low.contains("operation timed out") { return "the remote cannot be reached. Are you online?" }
+    if low.contains("non-fast-forward") || low.contains("fetch first") { return "somebody pushed in the same moment. Try again" }
+    if low.contains("protected branch") || low.contains("pre-receive hook declined") || low.contains("remote rejected") { return "the remote does not take these commits" }
+    if low.contains("not found") || low.contains("does not appear to be a git repository") || low.contains("does not exist") { return "there is no repository at the remote's address, or you may not see it" }
+    for l in said.split("\n") {
+        let t = l.trim()
+        for lead in ["fatal: ", "error: "] { if t.starts_with(lead) { return shown_words(t[lead.len()..].clone()) } }
+    }
+    "git did not work"
+}
+
+/// Git repeats addresses in what it says. A password in one stays hidden.
+priv fn shown_words(line: str) -> str { std.text.join([if w.contains("://") { shown_url(w) } else { w.clone() } for w in line.split(" ")], " ") }
+
+/// A merge or something like it that was begun and not ended.
+pub fn is_halfway(root: str) -> bool needs { std.sys.Process } {
+    for name in ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD"] { if git(root, ["rev-parse", "--quiet", "--verify", name.clone()]) is .Ok(_) { return true } }
+    false
+}
+
+priv fn number_in(text: str) -> u64 { try { std.num.parse_u64(text.trim())? } catch { std.Malformed { .. } | std.Overflow { .. } => 0 } }
+
+/// Brings what is new at the remote, joins it, and sends what is new here. `to` is what the user has seen and agreed to.
+pub fn pull_push(root: str, to: Way) -> Result<Synced, str> needs { std.sys.Process } {
+    let now = match way(root) { .Ok(w) => w, .Err(why) => return .Err(why) }
+    if now != to { return .Err("the branch or its remote changed. Look again and press once more") }
+    if is_halfway(root) { return .Err("git is in the middle of a merge or something like it. End that in the Terminal first") }
+    let own = "refs/remotes/${to.remote}/${to.there}"
+    let came: u64 = 0
+    let joined = false
+    // An empty answer means that the remote does not have this branch yet.
+    let heads = match far(root, ["ls-remote", "--heads", to.remote.clone(), "refs/heads/${to.there}"]) { .Ok(t) => t, .Err(why) => return .Err(why) }
+    if !heads.trim().is_empty() {
+        // Without `+`, so that a history that was written anew is refused.
+        if far(root, ["fetch", "--no-tags", "--no-recurse-submodules", "--no-auto-maintenance", to.remote.clone(), "refs/heads/${to.there}:$own"]) is .Err(why) {
+            return .Err(if why.contains("somebody pushed") { "the history at the remote was written anew. That has to be looked at in the Terminal" } else { why })
+        }
+        let counts = match git(root, ["rev-list", "--left-right", "--count", "HEAD...$own", "--"]) { .Ok(t) => t.trim().replace("\t", " ").split(" "), .Err(why) => return .Err(why) }
+        let ahead = number_in(counts[0])
+        came = if counts.len() > 1 { number_in(counts[counts.len() - 1]) } else { 0 }
+        if came > 0 && ahead == 0 {
+            if git(root, ["merge", "--ff-only", "--no-autostash", "--quiet", own.clone()]) is .Err(_) { return .Err("nothing was pulled: files that you changed and did not commit would be written over. Commit them first") }
+        } else if came > 0 {
+            // First only in thought: this changes no file.
+            if git(root, ["merge-tree", "--write-tree", "--quiet", "HEAD", own.clone()]) is .Err(why) {
+                if git(root, ["merge-tree", "--write-tree", "--name-only", "--no-messages", "HEAD", own.clone()]) is .Err(_) && why.contains("usage") { return .Err("this git is too old to join two lines safely. Update it, or merge in the Terminal") }
+                return .Err("the same lines were changed here and at the remote. Nothing was changed. Merge in the Terminal, then press again")
+            }
+            if git(root, ["merge", "--no-ff", "--no-edit", "--no-autostash", "--quiet", own.clone()]) is .Err(_) {
+                if is_halfway(root) { let _ = git(root, ["merge", "--abort"]) }
+                return .Err("the two lines could not be joined, and nothing was changed. If you have changes that are not committed, commit them first")
+            }
+            joined = true
+        }
+    }
+    let went = match git(root, if heads.trim().is_empty() { ["rev-list", "--count", "HEAD", "--"] } else { ["rev-list", "--count", "$own..HEAD", "--"] }) { .Ok(t) => number_in(t), .Err(_) => return .Err("there are no commits yet") }
+    if went > 0 {
+        let args: Vec<str> = ["push", "--no-recurse-submodules", "--quiet"]
+        if to.new { args.push("--set-upstream") }
+        args.push(to.remote.clone())
+        args.push("refs/heads/${to.branch}:refs/heads/${to.there}")
+        if far(root, args) is .Err(why) { return .Err(if came > 0 { "${count_words(came)} came in, but nothing was pushed: $why" } else { "nothing was pushed: $why" }) }
+    }
+    .Ok(Synced { came, went, joined })
+}
+
+priv fn count_words(n: u64) -> str { if n == 1 { "1 commit" } else { "$n commits" } }
+
+/// Commits everything that changed under `root`. Nothing when there is nothing, or something else is going on.
+pub fn commit_all(root: str, message: str) -> Result<Option<str>, str> needs { std.sys.Process } {
+    if is_halfway(root) { return .Ok(.None) }
+    let items = match status(root) { .Ok(i) => i, .Err(why) => return .Err(why) }
+    if items.is_empty() { return .Ok(.None) }
+    match commit(root, items, message) { .Ok(id) => .Ok(.Some(id)), .Err(why) => .Err(why) }
+}

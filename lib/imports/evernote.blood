@@ -1,0 +1,375 @@
+/// An `.enex` file of Evernote: XML with one page of its own kind of HTML for each note, and pictures packed in it.
+namespace imports
+
+/// A tag or a stretch of words.
+priv struct Piece { tag: str = "", shut: bool = false, alone: bool = false, attrs: str = "", text: str = "" }
+
+/// What stands between `<name …>` and `</name>` in `s` from `at` to `end`, as two places. `end`, `end` when there is none.
+fn inside(s: str, name: str, at: u64, end: u64) -> (u64, u64) {
+    let from = at
+    loop {
+        let open = seek(s, "<$name", from)
+        if open >= end { return (end, end) }
+        let after = open + name.len() + 1
+        // `<data` is not `<data-x`.
+        if after < end && (s.byte(after) == '>' || s.byte(after) <= ' ') {
+            let start = seek(s, ">", after) + 1
+            let stop = seek(s, "</$name>", start)
+            return if stop >= end { (end, end) } else { (start, stop) }
+        }
+        from = after
+    }
+}
+
+priv fn field(s: str, name: str, at: u64, end: u64) -> str {
+    let (a, b) = inside(s, name, at, end)
+    if a >= b { "" } else { spelled(s[a..b].trim()) }
+}
+
+/// `&amp;` and its like as letters.
+fn spelled(text: str) -> str {
+    if !text.contains("&") { return text.clone() }
+    let out = ""
+    let i: u64 = 0
+    while i < text.len() {
+        let at = seek(text, "&", i)
+        out.push(text[i..at])
+        if at == text.len() { break }
+        let end = seek(text, ";", at)
+        let name = if end < text.len() && end - at < 12 { text[at + 1..end].clone() } else { "" }
+        let sign: str = match name {
+            "amp" => "&"
+            "lt" => "<"
+            "gt" => ">"
+            "quot" => "\""
+            "apos" => "'"
+            "nbsp" => " "
+            "ndash" => "–"
+            "mdash" => "—"
+            "hellip" => "…"
+            "lsquo" => "‘"
+            "rsquo" => "’"
+            "ldquo" => "“"
+            "rdquo" => "”"
+            "bull" => "•"
+            "copy" => "©"
+            "euro" => "€"
+            _ => letter_of(name)
+        }
+        if sign.is_empty() {
+            out.push("&")
+            i = at + 1
+        } else {
+            out.push(sign)
+            i = end + 1
+        }
+    }
+    out
+}
+
+/// The letter of `#233` or `#xe9`.
+priv fn letter_of(name: str) -> str {
+    if !name.starts_with("#") || name.len() < 2 { return "" }
+    let n: u32 = 0
+    let hex = name.byte(1) == 'x' || name.byte(1) == 'X'
+    for i in if hex { 2u64 } else { 1 }..name.len() {
+        let b = name.byte(i)
+        let v: u32 = if b >= '0' && b <= '9' { (b - '0').to_u32() } else if hex && b >= 'a' && b <= 'f' { (b - 'a').to_u32() + 10 } else if hex && b >= 'A' && b <= 'F' { (b - 'A').to_u32() + 10 } else { return "" }
+        n = n * if hex { 16 } else { 10 } + v
+        if n > 0x10ffff { return "" }
+    }
+    if n < 32 && n != 9 && n != 10 || (n >= 0xd800 && n < 0xe000) { return "" }
+    let b: Vec<u8> = []
+    if n < 0x80 { b.push(n.to_u8()) } else if n < 0x800 {
+        b.push((0xc0 | (n >> 6)).to_u8())
+        b.push((0x80 | (n & 63)).to_u8())
+    } else if n < 0x10000 {
+        b.push((0xe0 | (n >> 12)).to_u8())
+        b.push((0x80 | ((n >> 6) & 63)).to_u8())
+        b.push((0x80 | (n & 63)).to_u8())
+    } else {
+        b.push((0xf0 | (n >> 18)).to_u8())
+        b.push((0x80 | ((n >> 12) & 63)).to_u8())
+        b.push((0x80 | ((n >> 6) & 63)).to_u8())
+        b.push((0x80 | (n & 63)).to_u8())
+    }
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+priv fn attr(attrs: str, name: str) -> str {
+    for q in ["\"", "'"] {
+        let at = seek(attrs, " $name=$q", 0)
+        if at < attrs.len() {
+            let from = at + name.len() + 3
+            return spelled(attrs[from..seek(attrs, q, from)].clone())
+        }
+    }
+    ""
+}
+
+priv fn pieces(html: str) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    let i: u64 = 0
+    while i < html.len() {
+        let open = seek(html, "<", i)
+        if open > i { out.push(Piece { text: spelled(html[i..open].clone()) }) }
+        if open == html.len() { break }
+        if html[open..].starts_with("<!--") {
+            i = std.num.min(seek(html, "-->", open) + 3, html.len())
+            continue
+        }
+        let end = seek(html, ">", open)
+        if end == html.len() { break }
+        i = end + 1
+        let body = html[open + 1..end].clone()
+        if body.starts_with("!") || body.starts_with("?") { continue }
+        let shut = body.starts_with("/")
+        if shut { body = body[1..].clone() }
+        let alone = body.ends_with("/")
+        if alone { body = body[0..body.len() - 1].clone() }
+        let n: u64 = 0
+        while n < body.len() && body.byte(n) > ' ' { n += 1 }
+        let (tag, rest) = (body[0..n].clone(), body[n..].clone())
+        out.push(Piece { tag: std.text.lower(tag), shut, alone, attrs: " ${rest.replace("\n", " ").trim()}" })
+    }
+    out
+}
+
+priv struct Pen { out: str = "", line: str = "", lists: Vec<u64> = [], quote: u64 = 0, code: bool = false, item: str = "", cells: Vec<str> = [], in_cell: bool = false, rows: u64 = 0, gap: bool = false }
+
+/// Ends the line. `apart` leaves an empty one before what follows.
+priv fn Pen.end(mut p: Pen, apart: bool = false, bare: bool = true) {
+    let text = if p.code { std.mem.replace(mut p.line, "") } else { std.mem.replace(mut p.line, "").trim() }
+    // The words of an item may stand in a box of their own.
+    if !bare && text.is_empty() && !p.item.is_empty() { return }
+    if p.in_cell {
+        if !text.is_empty() { p.cells[p.cells.len() - 1].push(if p.cells[p.cells.len() - 1].is_empty() { text } else { "<br>$text" }) }
+        return
+    }
+    if !text.is_empty() || !p.item.is_empty() {
+        if p.gap && !p.out.is_empty() { p.out.push("\n") }
+        p.gap = false
+        p.out.push("${"> ".repeat(p.quote)}${std.mem.replace(mut p.item, "")}$text\n")
+    }
+    if apart && p.lists.is_empty() { p.gap = true }
+}
+
+/// The page of a note as Markdown. `pictures` leads from the sum of a picture to its path.
+fn markdown_of(html: str, pictures: std.Map<str, str>) -> str {
+    let p = Pen {}
+    let links: Vec<str> = []
+    let skip: u64 = 0
+    for x in pieces(html) {
+        if x.tag.is_empty() {
+            if skip > 0 { continue }
+            if p.code { p.line.push(x.text) } else {
+                let words = plain_words(x.text.replace("\r", "").replace("\n", " ").replace("\t", " "))
+                // A line that begins like a heading or a list was only words.
+                if p.line.is_empty() {
+                    words = words.trim_start()
+                    for lead in ["#", "- ", "+ ", ">"] { if words.starts_with(lead) { words = "\\$words" } }
+                }
+                p.line.push(if p.in_cell { words.replace("|", "\\|") } else { words })
+            }
+            continue
+        }
+        match x.tag {
+            "br" => p.end()
+            "div" | "p" | "en-note" | "section" | "article" => p.end(x.tag == "p" && p.item.is_empty(), false)
+            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+                p.end(true)
+                if !x.shut { p.item = "${"#".repeat((x.tag.byte(1) - '0').to_u64())} " }
+                if x.shut { p.gap = true }
+            }
+            "b" | "strong" => mark(mut p, "**", x.shut)
+            "i" | "em" => mark(mut p, "*", x.shut)
+            "s" | "strike" | "del" => mark(mut p, "~~", x.shut)
+            "a" => {
+                if !x.shut { links.push(attr(x.attrs, "href")) } else if !links.is_empty() {
+                    let url = links.pop() ?? ""
+                    let at = seek(p.line, "\u{1}", 0)
+                    let words = if at < p.line.len() { p.line[at + 1..].clone() } else { "" }
+                    if at < p.line.len() { p.line = p.line[0..at].clone() }
+                    let ok = url.starts_with("https://") || url.starts_with("http://") || url.starts_with("mailto:")
+                    p.line.push(if !ok || words.trim_view().is_empty() { words } else if words.trim() == url || plain_words(url) == words.trim() { "<${url.replace(">", "%3E")}>" } else { "[${words.trim()}](${url.replace(" ", "%20").replace("(", "%28").replace(")", "%29")})" })
+                }
+                if !x.shut { p.line.push("\u{1}") }
+            }
+            "ul" | "ol" => {
+                p.end(true)
+                if x.shut {
+                    let _ = p.lists.pop() ?? 0
+                    p.end(true)
+                } else { p.lists.push(if x.tag == "ol" { 1 } else { 0 }) }
+            }
+            "li" => {
+                p.end()
+                if !x.shut && !p.lists.is_empty() {
+                    let n = p.lists.len() - 1
+                    let lead = "    ".repeat(n)
+                    if p.lists[n] > 0 {
+                        p.item = "$lead${p.lists[n]}. "
+                        p.lists[n] += 1
+                    } else { p.item = "$lead- " }
+                }
+            }
+            "en-todo" => {
+                if !x.shut {
+                    let sign = if attr(x.attrs, "checked") == "true" { "[x] " } else { "[ ] " }
+                    if p.item.is_empty() { p.item = "- $sign" } else { p.item.push(sign) }
+                }
+            }
+            "blockquote" => {
+                p.end(true)
+                if x.shut { if p.quote > 0 { p.quote -= 1 } } else { p.quote += 1 }
+            }
+            "hr" => {
+                p.end(true)
+                p.line = "---"
+                p.end(true)
+            }
+            "pre" => {
+                if !p.in_cell {
+                    if x.shut && p.code {
+                        p.end()
+                        p.code = false
+                        p.line = "```"
+                    } else if !x.shut {
+                        p.end(true)
+                        p.line = "```"
+                        p.end()
+                        p.code = true
+                    }
+                    if x.shut { p.end(true) }
+                }
+            }
+            "table" => {
+                p.end(true)
+                p.rows = 0
+                if x.shut { p.gap = true }
+            }
+            "tr" => {
+                if !x.shut { p.cells = [] } else if !p.cells.is_empty() {
+                    p.end()
+                    p.in_cell = false
+                    p.line = "| ${std.text.join(p.cells, " | ")} |"
+                    p.end()
+                    if p.rows == 0 {
+                        p.line = "|${" --- |".repeat(p.cells.len())}"
+                        p.end()
+                    }
+                    p.rows += 1
+                    p.cells = []
+                }
+            }
+            "td" | "th" => {
+                p.end()
+                p.in_cell = !x.shut
+                if !x.shut { p.cells.push("") }
+            }
+            "en-media" => {
+                if !x.shut {
+                    if pictures.get_cloned(std.text.lower(attr(x.attrs, "hash"))) is .Some(at) { p.line.push("![[$at]]") } else { p.line.push("*(A file is missing here.)*") }
+                }
+            }
+            "en-crypt" => {
+                if x.shut { skip = 0 } else if !x.alone {
+                    skip = 1
+                    p.line.push("*(This part is locked with a password and stays in Evernote.)*")
+                }
+            }
+            "style" | "script" | "title" | "head" => { if !x.alone { skip = if x.shut { 0 } else { 1 } } }
+            _ => ()
+        }
+    }
+    p.end()
+    if p.code { p.out.push("```\n") }
+    p.out.replace("\u{1}", "")
+}
+
+/// Bold and its like. A sign without words between is taken away again.
+priv fn mark(mut p: Pen, sign: str, shut: bool) {
+    if p.code { return }
+    if shut {
+        if p.line.ends_with(sign) { p.line = p.line[0..p.line.len() - sign.len()].clone() } else {
+            let bare = p.line.trim_end()
+            p.line = "$bare$sign${p.line[bare.len()..]}"
+        }
+    } else { p.line.push(sign) }
+}
+
+/// `20260102T030405Z` as Obsidian has it.
+priv fn time_of(t: str) -> str {
+    if t.len() < 15 || t.byte(8) != 'T' { return "" }
+    for i in 0..15 { if i != 8 && !std.text.is_ascii_digit(t.byte(i)) { return "" } }
+    "${t[0..4]}-${t[4..6]}-${t[6..8]}T${t[9..11]}:${t[11..13]}:${t[13..15]}"
+}
+
+/// Reads all notes of an `.enex` file.
+pub fn read_enex(src: str) -> Plan {
+    let plan = Plan {}
+    let taken: std.Set<str> = std.Set.new()
+    let (at, lost): (u64, u64) = (0, 0)
+    loop {
+        let (from, to) = inside(src, "note", at, src.len())
+        if from >= to { break }
+        at = to + 7
+        // Words of a page could look like the other fields, so those are looked for around it.
+        let (page_from, page_to) = inside(src, "content", from, to)
+        let after = if page_from < page_to { page_to } else { from }
+        let title = field(src, "title", from, std.num.min(page_from, to))
+        let pictures: std.Map<str, str> = std.Map.new()
+        let first = seek(src, "<resource>", after)
+        let r = first
+        while r < to {
+            let (a, b) = inside(src, "resource", r, to)
+            if a >= b { break }
+            r = b + 11
+            let (x, y) = inside(src, "data", a, b)
+            let packed = if x < y { src[x..y].clone() } else { "" }
+            let .Some(bytes) = unpacked(packed) else {
+                lost += 1
+                continue
+            }
+            let name = field(src, "file-name", y, b)
+            let mime = field(src, "mime", y, b)
+            let end = if is_harmless(name) { ending_of(name) } else { match mime { "image/png" => "png", "image/jpeg" | "image/jpg" => "jpg", "image/gif" => "gif", "image/webp" => "webp", "application/pdf" => "pdf", "audio/mpeg" => "mp3", "audio/wav" => "wav", "audio/x-m4a" | "audio/mp4" => "m4a", "video/mp4" => "mp4", _ => "" } }
+            if end.is_empty() || bytes.is_empty() {
+                lost += 1
+                continue
+            }
+            let bare = if name.is_empty() { reach.name_of(title) } else if ending_of(name).is_empty() { reach.name_of(name) } else { reach.name_of(stem_of(name)) }
+            let path = free_path("Attachments/$bare.$end", mut taken)
+            pictures.insert(md5(bytes.view_of()), path.clone())
+            plan.files.push(NewFile { path, from: .Packed { text: packed } })
+        }
+        let front = ""
+        let made = time_of(field(src, "created", after, first))
+        let changed = time_of(field(src, "updated", after, first))
+        if !made.is_empty() { front.push("created: $made\n") }
+        if !changed.is_empty() { front.push("updated: $changed\n") }
+        let link = field(src, "source-url", after, first)
+        if !link.is_empty() { front.push("source: ${reach.quoted(link)}\n") }
+        let tags: Vec<str> = []
+        let t = after
+        loop {
+            let (a, b) = inside(src, "tag", t, std.num.min(first, to))
+            if a >= b { break }
+            t = b
+            let tag = tag_of(spelled(src[a..b].clone()))
+            if !tag.is_empty() { tags.push("  - $tag\n") }
+        }
+        if !tags.is_empty() { front.push("tags:\n${std.text.join(tags, "")}") }
+        let page = if page_from < page_to { src[page_from..page_to].trim() } else { "" }
+        if page.starts_with("<![CDATA[") {
+            // The end of such a part inside it is written as two parts.
+            page = page.replace("]]]]><![CDATA[>", "]]>")
+            page = page[9..if page.ends_with("]]>") { page.len() - 3 } else { page.len() }].clone()
+        } else { page = spelled(page) }
+        let name = reach.name_of(title)
+        if name != title.trim() && !title.trim_view().is_empty() { front = "aliases:\n  - ${reach.quoted(title.trim())}\n$front" }
+        plan.notes.push(NewNote { path: free_path("$name.md", mut taken), text: "${if front.is_empty() { "" } else { "---\n$front---\n" }}${markdown_of(page, pictures)}" })
+    }
+    if lost > 0 { plan.said.push("$lost attachments cannot be used here and stay in Evernote.") }
+    plan
+}

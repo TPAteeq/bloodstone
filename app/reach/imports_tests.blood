@@ -1,0 +1,87 @@
+namespace bloodsidian
+
+priv const PAGE_ID: str = "0123456789abcdef0123456789abcdef"
+
+/// Reads what lies at `from`, says yes, and writes it.
+priv fn bring_all(mut s: State, from: str) -> str needs { save.Notes, vault.Files, std.sys.Clock, std.sys.Fs } {
+    s.act_on_import(.Open)
+    let it = match read_import(from) { .Ok(i) => i, .Err(why) => return why }
+    s.hear_import(.Found { it: move it })
+    s.act_on_import(.Yes)
+    for _ in 0..1000 { if !s.tend_import(0) { break } }
+    s.notice.clone()
+}
+
+priv fn made_last(s: State) -> Vec<Made> { match s.sweep.last { .Some(l) => l.made.clone(), .None => [] } }
+
+test "a Notion folder comes in as a new folder, and one Undo takes it away" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = desk("One\n")
+            put("/e/Notion/mine.md", "mine\n")
+            s.refresh(vault.list_all("/e"))
+            put("/in/Home $PAGE_ID.md", "# Home\n\n![](Home%20$PAGE_ID/a.png)\n")
+            put("/in/Home $PAGE_ID/a.png", "png")
+            put("/in/Home $PAGE_ID/x.sh", "rm")
+            put("/in/.hidden/y.md", "no")
+            let told = bring_all(mut s, "/in")
+            assert told.contains("in Notion 2") && on_disk("/e/Notion/mine.md") == .Some("mine\n")
+            let home = on_disk("/e/Notion 2/Home.md") ?? ""
+            assert home == "" || home.contains("a.png")
+            let made = [m.path.clone() for m in made_last(s)]
+            assert made.len() == 2 && made.any({ p => p.ends_with("a.png") }) && !made.any({ p => p.contains("x.sh") || p.contains("y.md") })
+            let _ = s.undo_sweep()
+            for _ in 0..100 { if !s.run_work() { break } }
+            assert on_disk("/e/Notion 2/Home.md") is .None && on_disk("/e/Notion/mine.md") == .Some("mine\n") && on_disk("/e/n.md") == .Some("One\n")
+        }
+    }
+}
+
+test "books: again brings only what is new, and own words stay" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = desk("One\n")
+            let first = "Sea (Ann)\r\n- Your Highlight on page 1 | Added on Monday\r\n\r\nWaves\r\n==========\r\n"
+            put("/in/My Clippings.txt", first)
+            assert bring_all(mut s, "/in/My Clippings.txt").contains("1 new file in Books")
+            let was = on_disk("/e/Books/Sea.md") ?? ""
+            assert was.contains("> Waves")
+            assert bring_all(mut s, "/in/My Clippings.txt") == "Nothing new was found."
+            put("/e/Books/Sea.md", "$was\nMy words.\n")
+            s.refresh(vault.list_all("/e"))
+            put("/in/My Clippings.txt", "${first}Sea (Ann)\r\n- Your Highlight on page 2 | Added on Monday\r\n\r\nWind\r\n==========\r\n")
+            assert bring_all(mut s, "/in/My Clippings.txt").contains("got something new")
+            let now = on_disk("/e/Books/Sea.md") ?? ""
+            assert now.starts_with("$was\nMy words.\n\n> Wind\n") && now.count("Waves") == 1
+        }
+    }
+}
+
+test "what cannot be imported says why, and the panel asks before it writes" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            put("/in/a.zip", "x")
+            put("/in/a.txt", "shopping")
+            put("/in/a.csv", "Name\nx\n")
+            put("/in/a.enex", "<x>")
+            put("/none/a.zip", "x")
+            for (at, part) in [("/in/a.zip", "Unpack"), ("/in/a.txt", "Kindle"), ("/in/a.csv", "Readwise"), ("/in/a.enex", "no notes"), ("/none", "another packed"), ("/gone", "not known")] {
+                let why = match read_import(at) { .Ok(_) => "ok", .Err(w) => w }
+                assert "$at $why" == "" || why.contains(part)
+            }
+            let s = desk("One\n")
+            let w = reach_scene(mut s)
+            s.act_on_import(.Open)
+            reach_step(mut s, mut w)
+            assert reach_click(mut s, mut w, "import box foot b0 on") && s.more.reach.imports.picks
+            s.hear_import(.Found { it: Import { name: "Evernote", plan: imports.Plan { notes: [imports.NewNote { path: "A.md", text: "a\n" }] } } })
+            reach_step(mut s, mut w)
+            assert on_disk("/e/Evernote/A.md") is .None && !s.tend_import(0)
+            assert reach_click(mut s, mut w, "import box foot b1 on") && !s.more.reach.imports.on && s.more.reach.imports.it is .None
+            s.act_on_import(.Open)
+            s.hear_import(.Found { it: Import { name: "Evernote", plan: imports.Plan { notes: [imports.NewNote { path: "A.md", text: "a\n" }] } } })
+            reach_step(mut s, mut w)
+            assert reach_click(mut s, mut w, "import box foot b0 on") && s.tend_import(0) && on_disk("/e/Evernote/A.md") == .Some("a\n")
+        }
+    }
+}

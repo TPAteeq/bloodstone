@@ -47,6 +47,13 @@ pub struct Saved {
     no_bar: bool = false
     /// The user said that the vault's git repository is their own.
     git_mine: bool = false
+    /// Links from other programs may write in this vault without a question.
+    links_write: bool = false
+    /// The programs that may be asked about the notes of this vault: `claude`, `codex`.
+    may_ask: Vec<str> = []
+    /// Where a pull and push may go, as the user saw it, and after how many minutes changes are committed; 0 is never.
+    pushes_to: str = ""
+    commit_every: u64 = 0
     /// The key for a line from other apps is on in this vault.
     capture: bool = false
     /// Unknown words are not marked in this vault.
@@ -82,11 +89,52 @@ pub fn last_vault(folder: str) -> Option<str> needs { std.sys.Fs } {
     } catch { std.sys.IoError { .. } | std.Malformed { .. } => .None }
 }
 
+/// An empty folder, for programs that would otherwise read what lies around them.
+pub fn quiet_room(folder: str) -> Option<str> needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.make_dir_all("$folder/quiet")?
+        .Some("$folder/quiet")
+    } catch { std.sys.IoError { .. } => .None }
+}
+
 pub fn keep_last_vault(folder: str, path: str) needs { std.sys.Fs } {
     let _ = try {
         std.sys.Fs.make_dir_all(folder)?
         std.sys.Fs.write_atomic("$folder/last-vault", path)?
     } catch { std.sys.IoError { .. } => return }
+}
+
+/// The folders of the vaults that were opened here, the newest first. They are the only ones that a link can open.
+@derive(Eq, Show, std.Json)
+priv struct Known { version: u64 = 1, vaults: Vec<str> = [] }
+
+const MOST_KNOWN: u64 = 50
+
+pub fn known_vaults() -> Vec<str> needs { Shelf } {
+    let text = try { Shelf.load("vaults")? } catch { std.sys.IoError { .. } | std.Malformed { .. } => return [] }
+    let k = try { std.json.decode<Known>(text)? } catch { std.json.Bad { .. } => return [] }
+    [v.clone() for v in k.vaults if v.starts_with("/") && v != "/"]
+}
+
+pub fn keep_known_vault(root: str) needs { Shelf } {
+    if !root.starts_with("/") || root == "/" { return }
+    let was = known_vaults()
+    let now: Vec<str> = [root.clone()]
+    for v in was { if v != root && now.len() < MOST_KNOWN { now.push(v.clone()) } }
+    if now == was { return }
+    let _ = try { Shelf.save("vaults", std.json.encode(Known { vaults: now }))? } catch { std.sys.IoError { .. } => return }
+}
+
+test "vaults that were opened are known, the newest first" {
+    provide { std.sys.MemFs } {
+        provide { Shelf.Disk("/s") } {
+            assert known_vaults().is_empty()
+            for v in ["/a", "/b", "/a", "/", "c"] { keep_known_vault(v) }
+            assert known_vaults() == ["/a", "/b"]
+            std.sys.Fs.write_atomic("/s/vaults.json", "{broken")?
+            assert known_vaults().is_empty()
+        }
+    }
 }
 
 test "the last vault is remembered until its folder is gone" {

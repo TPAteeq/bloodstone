@@ -9,6 +9,8 @@ pub struct Library { root: str = "", index: index.Index = index.Index {}, notes:
     hidden: Vec<str> = []
     /// The same files as links find them. They are apart from `index`, so that no list of notes has them.
     rest: index.Index = index.Index {}
+    /// The sources of its lists, by `@` and their key.
+    cites: std.Map<str, cite.Source> = std.Map.new()
 }
 
 pub fn Library.new(root: str, all: vault.Listing) -> Library {
@@ -65,7 +67,8 @@ fn check_links(mut t: note.Text, from: str, lib: Library) {
             .Web { url } => match index.aim_of(url) {
                 .Web { url: safe } => .Web { url: safe }
                 .File { target } => if lib.has(target.name, from) { note_link(target) } else { .Missing }
-                .Refused { .. } => .Missing
+                // The app follows its own links itself.
+                .Refused { .. } => if reach.is_link(url) { .Web { url: url.clone() } } else { .Missing }
             }
             .Note { target } => {
                 let to = index.split_target(target)
@@ -227,7 +230,7 @@ pub struct RawPart { from: u64, to: u64, text: str }
 pub fn read_page(src: str, path: str, lib: Library, strict: bool = false) -> Page needs { vault.Files } {
     let inside: std.Map<str, note.Note> = std.Map.new()
     let page = make_page(note.read(src, strict), path, lib, .None, mut inside, .None, strict)
-    page.feet_last()
+    page.finish(lib)
     page
 }
 
@@ -344,6 +347,7 @@ pub fn make_page(n: note.Note, path: str, lib: Library, raw: Option<RawPart>, mu
             page.note.blocks.push(move b)
         }
     }
+    page.mark_cites(lib)
     if strict { page.hush() }
     page
 }

@@ -1,0 +1,59 @@
+/// CSL JSON: a list of sources, as Zotero and Pandoc have it.
+namespace cite
+
+priv struct Bits { raw: str }
+
+priv fn Bits.field(b: Bits, name: str) -> str {
+    let bytes = std.bytes.of_str(b.raw)
+    let c = std.json.Cursor.new(bytes.view_of())
+    try {
+        while c.next_field()? is .Some(f) { if f.key_str()? == name { return std.text.from_utf8_slice(f.value.raw()?) ?? "" } }
+    } catch { std.json.Bad { .. } => return "" }
+    ""
+}
+
+/// A text or a number.
+priv fn Bits.words(b: Bits, name: str) -> str {
+    let raw = b.field(name).trim()
+    if raw.starts_with("\"") { return (try { std.json.decode<str>(raw)? } catch { std.json.Bad { .. } => "" }).replace("\n", " ").trim() }
+    if raw.is_empty() || raw.starts_with("[") || raw.starts_with("{") || raw == "null" { "" } else { raw }
+}
+
+priv fn items_of(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let bytes = std.bytes.of_str(raw)
+    let c = std.json.Cursor.new(bytes.view_of())
+    try {
+        while out.len() < MOST_SOURCES && c.next_elem()? is .Some(v) { out.push(std.text.from_utf8_slice(v.raw()?) ?? "") }
+    } catch { std.json.Bad { .. } => return out }
+    out
+}
+
+/// Nothing when it is other JSON.
+pub fn read_csl(src: str) -> Vec<Source> {
+    let out: Vec<Source> = []
+    if !src.trim_view().starts_with("[") { return out }
+    for raw in items_of(src) {
+        let b = Bits { raw: raw.clone() }
+        let key = b.words("citation-key")
+        if key.is_empty() { key = b.words("id") }
+        if !is_key(key) || b.words("type").is_empty() { continue }
+        let s = Source { key, kind: b.words("type"), title: b.words("title"), within: b.words("container-title"), publisher: b.words("publisher"), volume: b.words("volume"), issue: b.words("issue"), pages: b.words("page").replace("-", "–"), doi: b.words("DOI"), url: b.words("URL"), about: b.words("abstract") }
+        let people = b.field("author")
+        if people.is_empty() { people = b.field("editor") }
+        for p in items_of(people) {
+            let n = Bits { raw: p.clone() }
+            let family = n.words("family")
+            let lead = n.words("non-dropping-particle")
+            if family.is_empty() { family = n.words("literal") } else if !lead.is_empty() { family = "$lead $family" }
+            if !family.is_empty() { s.authors.push(Name { family, given: n.words("given") }) }
+        }
+        let parts = items_of((Bits { raw: b.field("issued") }).field("date-parts"))
+        if !parts.is_empty() {
+            let first = items_of(parts[0])
+            if !first.is_empty() { s.year = first[0].replace("\"", "") }
+        }
+        out.push(s)
+    }
+    out
+}

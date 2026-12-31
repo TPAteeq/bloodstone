@@ -1,0 +1,6 @@
+/// Reads lists of sources, `.bib` and CSL JSON, and finds where a note cites them as `[@key]`. It touches no files.
+Package {
+    name: "cite"
+    version: "0.1.0"
+    caps: []
+}

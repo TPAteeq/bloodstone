@@ -574,7 +574,7 @@ priv fn State.prop_hint(s: State, at: u64) -> str {
 }
 
 /// A line cut into pieces of `fit` letters.
-priv fn in_pieces(line: str, fit: u64) -> Vec<str> {
+fn in_pieces(line: str, fit: u64) -> Vec<str> {
     let out: Vec<str> = []
     let (piece, n) = ("", 0u64)
     for ch in line.chars() {

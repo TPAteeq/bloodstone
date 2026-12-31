@@ -46,7 +46,7 @@ fn State.check_names(mut s: State) { if s.names.on && !s.names_fit() { s.names.o
 
 /// Offers names after something was typed.
 fn State.offer_names(mut s: State, i: u64) {
-    if s.offer_parts(i) { return }
+    if s.offer_parts(i) || s.offer_cites(i) { return }
     let .Some(from) = s.drafts[i].link_start() else {
         s.offer_more(i)
         return

@@ -3,7 +3,7 @@
 namespace bloodsidian
 
 @derive(Copy, Eq, Show)
-pub enum SetKey { Colors, TextSize, NoteWidth, Side, Week, Motion, Sidebar, Calendar, Props, Counts, Bar, Order, Spelling, Capture, Spotlight, Obsidian }
+pub enum SetKey { Colors, TextSize, NoteWidth, Side, Week, Motion, Sidebar, Calendar, Props, Counts, Bar, Order, Spelling, Capture, Spotlight, Obsidian, LinkWrites, CommitEvery }
 
 @derive(Copy, Eq, Show)
 pub enum SettingsAct {
@@ -40,11 +40,11 @@ const ALONG: [str; 5] = ["size.title", "size.heading2", "size.heading3", "size.t
 const ORDERS: [(vault.Order, str); 4] = [(.Name, "Name, A to Z"), (.NameBack, "Name, Z to A"), (.Newest, "Newest first"), (.Oldest, "Oldest first")]
 const READY: [theme.Ready; 3] = [.Blood, .Dark, .Light]
 
-priv fn heading(name: str) -> SetRow { SetRow { key: .None, name: name.clone() } }
+fn heading(name: str) -> SetRow { SetRow { key: .None, name: name.clone() } }
 
-priv fn one_of(key: SetKey, name: str, options: Vec<str>, at: Option<u64>, about: str) -> SetRow { SetRow { key: .Some(key), name: name.clone(), options: options.clone(), at, about: about.clone() } }
+fn one_of(key: SetKey, name: str, options: Vec<str>, at: Option<u64>, about: str) -> SetRow { SetRow { key: .Some(key), name: name.clone(), options: options.clone(), at, about: about.clone() } }
 
-priv fn turned(key: SetKey, name: str, on: bool, about: str) -> SetRow { one_of(key, name, ["Off", "On"], .Some(if on { 1 } else { 0 }), about) }
+fn turned(key: SetKey, name: str, on: bool, about: str) -> SetRow { one_of(key, name, ["Off", "On"], .Some(if on { 1 } else { 0 }), about) }
 
 /// Something that Obsidian's settings decide, and the file it is in.
 priv fn read_only_row(name: str, value: str, file: str) -> SetRow { SetRow { key: .Some(.Obsidian), name: name.clone(), value: value.clone(), about: "From .obsidian/$file, set in Obsidian." } }
@@ -81,6 +81,7 @@ fn State.setting_rows(s: State) -> Vec<SetRow> {
     if s.spell.may { out.push(turned(.Spelling, "Spell check", !s.spell.off, "Marks unknown words while you write, with this Mac's dictionaries.")) }
     if s.capture_key.may { out.push(turned(.Capture, "Quick capture", s.capture_key.on, "$CAPTURE_KEY in any app adds a line to today's note.")) }
     if s.spot.may { out.push(turned(.Spotlight, "Notes in Spotlight", s.spot.on, "Asks before it puts anything there.")) }
+    if s.may_edit && !s.in_page { out.append_move(s.reach_rows()) }
     let v = s.vault
     out.push(heading("From Obsidian, to read only"))
     out.push(read_only_row("Daily notes", diary_words(v.day), "daily-notes.json"))
@@ -229,6 +230,8 @@ priv fn State.put_setting(mut s: State, key: SetKey, to: u64) -> Option<Msg> {
         .Spelling => return .Some(.More { act: .Spelling })
         .Capture => return .Some(.More { act: .QuickCapture })
         .Spotlight => return .Some(.Spot { act: if to == 1 { .Ask } else { .Stop } })
+        .LinkWrites => return .Some(linking(.Refuse))
+        .CommitEvery => return .Some(syncing(.Every { minutes: COMMIT_TIMES[std.num.min(to, COMMIT_TIMES.len() - 1)] }))
         .Obsidian => ()
     }
     .None

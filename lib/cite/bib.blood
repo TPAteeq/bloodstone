@@ -1,0 +1,225 @@
+/// BibTeX, as Zotero, JabRef and others write it.
+namespace cite
+
+priv struct Bib { src: str, i: u64 = 0, words: std.Map<str, str> = std.Map.new() }
+
+priv fn Bib.skip(mut b: Bib) { while b.i < b.src.len() && b.src.byte(b.i) <= ' ' { b.i += 1 } }
+priv fn Bib.at(b: Bib, c: u8) -> bool { b.i < b.src.len() && b.src.byte(b.i) == c }
+
+/// Letters up to one of the signs that end a name.
+priv fn Bib.name(mut b: Bib) -> str {
+    b.skip()
+    let from = b.i
+    while b.i < b.src.len() {
+        let c = b.src.byte(b.i)
+        if c <= ' ' || c == ',' || c == '=' || c == '{' || c == '}' || c == '(' || c == ')' || c == '"' || c == '#' { break }
+        b.i += 1
+    }
+    b.src[from..b.i].clone()
+}
+
+/// What stands in `{…}` or `"…"`, or a number or word, joined with `#`.
+priv fn Bib.value(mut b: Bib) -> str {
+    let out = ""
+    loop {
+        b.skip()
+        if b.at('{') || b.at('"') {
+            let quote = b.at('"')
+            b.i += 1
+            let (from, deep) = (b.i, 0u64)
+            while b.i < b.src.len() {
+                let c = b.src.byte(b.i)
+                if c == '\\' {
+                    b.i += 2
+                    continue
+                }
+                if quote && c == '"' && deep == 0 { break }
+                if c == '{' { deep += 1 }
+                if c == '}' {
+                    if deep == 0 { break }
+                    deep -= 1
+                }
+                b.i += 1
+            }
+            b.i = std.num.min(b.i, b.src.len())
+            out.push(b.src[from..b.i])
+            if b.i < b.src.len() { b.i += 1 }
+        } else {
+            let word = b.name()
+            out.push(b.words.get_cloned(std.text.lower(word)) ?? word)
+        }
+        b.skip()
+        if !b.at('#') { return out }
+        b.i += 1
+    }
+}
+
+pub fn read_bib(src: str) -> Vec<Source> {
+    let out: Vec<Source> = []
+    let b = Bib { src: src.clone() }
+    while out.len() < MOST_SOURCES {
+        while b.i < b.src.len() && b.src.byte(b.i) != '@' { b.i += 1 }
+        if b.i >= b.src.len() { break }
+        b.i += 1
+        let kind = std.text.lower(b.name())
+        b.skip()
+        if !(b.at('{') || b.at('(')) { continue }
+        if kind == "comment" || kind == "preamble" {
+            if b.at('{') { let _ = b.value() }
+            continue
+        }
+        b.i += 1
+        if kind == "string" {
+            let name = std.text.lower(b.name())
+            b.skip()
+            if b.at('=') {
+                b.i += 1
+                b.words.insert(name, b.value())
+            }
+            continue
+        }
+        let s = Source { key: b.name(), kind }
+        b.skip()
+        // A key has no blanks.
+        if b.i < b.src.len() && !b.at(',') && !b.at('}') && !b.at(')') { continue }
+        let editors: Vec<Name> = []
+        loop {
+            b.skip()
+            if b.at(',') {
+                b.i += 1
+                continue
+            }
+            let was = b.i
+            let field = std.text.lower(b.name())
+            b.skip()
+            if field.is_empty() || !b.at('=') {
+                if b.at('}') || b.at(')') { b.i += 1 }
+                if b.i == was && b.i < b.src.len() && b.src.byte(b.i) != '@' { b.i += 1 }
+                break
+            }
+            b.i += 1
+            let raw = b.value()
+            match field {
+                "author" => { s.authors = names_in(raw) }
+                "editor" => { editors = names_in(raw) }
+                "title" => { s.title = unlatex(raw) }
+                "year" => { if s.year.is_empty() { s.year = unlatex(raw) } }
+                "date" => { s.year = unlatex(raw).split("-")[0].clone() }
+                "journal" | "journaltitle" | "booktitle" => { s.within = unlatex(raw) }
+                "publisher" | "institution" | "school" => { s.publisher = unlatex(raw) }
+                "volume" => { s.volume = unlatex(raw) }
+                "number" | "issue" => { s.issue = unlatex(raw) }
+                "pages" => { s.pages = unlatex(raw) }
+                "doi" => { s.doi = raw.replace("\\_", "_").trim() }
+                "url" => { s.url = raw.replace("\\_", "_").replace("\\%", "%").trim() }
+                "abstract" => { s.about = unlatex(raw) }
+                _ => ()
+            }
+        }
+        if s.authors.is_empty() { s.authors = editors }
+        if is_key(s.key) { out.push(s) }
+    }
+    out
+}
+
+fn is_key(key: str) -> bool {
+    if key.is_empty() || key.len() > 200 { return false }
+    for i in 0..key.len() { if !is_key_letter(key.byte(i)) { return false } }
+    true
+}
+
+/// `Field, Ann and Moss, Bo` and `Ann Field and {The Society}`.
+priv fn names_in(raw: str) -> Vec<Name> {
+    let out: Vec<Name> = []
+    for one in raw.replace("\n", " ").replace("\t", " ").split(" and ") {
+        let t = one.trim()
+        if t.is_empty() { continue }
+        if t == "others" {
+            out.push(Name { family: "others" })
+            continue
+        }
+        if t.starts_with("{") && t.ends_with("}") {
+            out.push(Name { family: unlatex(t) })
+            continue
+        }
+        let parts = [unlatex(p) for p in t.split(",")]
+        if parts.len() > 1 {
+            out.push(Name { family: parts[0].clone(), given: parts[parts.len() - 1].clone() })
+            continue
+        }
+        let words = unlatex(t).split(" ")
+        // `van`, `de` and their like belong to the last name.
+        let at = words.len() - 1
+        while at > 1 && !words[at - 1].is_empty() && std.text.lower(words[at - 1]) == words[at - 1] { at -= 1 }
+        out.push(Name { family: std.text.join([w.clone() for w in words[at..]], " "), given: std.text.join([w.clone() for w in words[0..at]], " ") })
+    }
+    out
+}
+
+const ACCENTS: str = "\"aä \"oö \"uü \"AÄ \"OÖ \"UÜ \"eë \"iï 'aá 'eé 'ií 'oó 'uú 'yý 'AÁ 'EÉ 'IÍ 'OÓ 'UÚ 'cć 'nń 'sś 'zź `aà `eè `iì `oò `uù `AÀ `EÈ ^aâ ^eê ^iî ^oô ^uû ^AÂ ^EÊ ~nñ ~aã ~oõ ~NÑ ~AÃ ~OÕ cçc ccç cCÇ vcč všš vsš vzž všŠ vSŠ vCČ vZŽ všs vrř veě vnň =aā =eē =iī =oō =uū .zż .ZŻ .eė .IİHoő Hoő Huű kaą keę raå rAÅ ruů "
+
+/// Text of LaTeX as people read it. What is not known loses only its braces and its backslash.
+fn unlatex(raw: str) -> str {
+    let s = raw.replace("\n", " ").replace("\r", " ").replace("\t", " ")
+    let out = ""
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '{' || b == '}' {
+            i += 1
+            continue
+        }
+        if b == '~' {
+            out.push(" ")
+            i += 1
+            continue
+        }
+        if b == '-' && s[i..].starts_with("--") {
+            out.push("–")
+            while i < s.len() && s.byte(i) == '-' { i += 1 }
+            continue
+        }
+        if b != '\\' || i + 1 >= s.len() {
+            let d = std.text.decode_char(s, i)
+            out.push(s[i..i + d.len])
+            i += d.len
+            continue
+        }
+        let c = s.byte(i + 1)
+        let word = i + 1
+        while word < s.len() && (s.byte(word) | 32) >= 0x61u8 && (s.byte(word) | 32) <= 0x7Au8 { word += 1 }
+        let name = s[i + 1..word].clone()
+        let letter: str = match name { "ss" => "ß", "o" => "ø", "O" => "Ø", "ae" => "æ", "AE" => "Æ", "oe" => "œ", "aa" => "å", "AA" => "Å", "l" => "ł", "L" => "Ł", "i" => "i", "textendash" => "–", "textemdash" => "—", "textquoteright" => "’", _ => "" }
+        if !letter.is_empty() {
+            out.push(letter)
+            i = word
+            while i < s.len() && s.byte(i) == ' ' { i += 1 }
+            continue
+        }
+        if name.len() > 1 {
+            // A command such as `\emph` goes, and its words stay.
+            i = word
+            while i < s.len() && s.byte(i) == ' ' { i += 1 }
+            continue
+        }
+        if name.is_empty() && !(c == '"' || c == '\'' || c == '`' || c == '^' || c == '~' || c == '=' || c == '.') {
+            if c < 128 { out.push(s[i + 1..i + 2]) }
+            i += if c < 128 { 2 } else { 1 }
+            continue
+        }
+        // An accent and its letter, with braces or blanks between.
+        let j = i + 2
+        while j < s.len() && (s.byte(j) == '{' || s.byte(j) == ' ' || s.byte(j) == '\\') { j += 1 }
+        if j >= s.len() || s.byte(j) >= 128 {
+            i = std.num.min(j, s.len())
+            continue
+        }
+        let sign = "${s[i + 1..i + 2]}${s[j..j + 1]}"
+        let found = s[j..j + 1].clone()
+        for a in ACCENTS.split(" ") { if a.len() > 2 && a.starts_with(sign) { found = a[2..].clone() } }
+        out.push(found)
+        i = j + 1
+    }
+    let words = [w.clone() for w in out.split(" ") if !w.is_empty()]
+    std.text.join(words, " ")
+}

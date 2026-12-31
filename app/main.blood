@@ -61,12 +61,14 @@ fn ready(mut s: State, sh: ui.Window) -> bool needs { ui.WindowHost, vault.Files
         if s.run_graph() { loaded = true }
         if s.run_around() { loaded = true }
         if s.run_peek() { loaded = true }
+        if s.tend_ask() { loaded = true }
         loaded
     }
 }
 
 /// Answers an agent. Its changes are on screen with the next frame.
 priv fn hear_agent(mut s: State, name: str, sh: ui.Window, c: bridge.Call, late: bool) -> Option<bridge.Reply> needs { ui.WindowHost, vault.Files, state.Shelf, Turns, std.sys.Clock } {
+    if is_from_cli(c.method) { return s.answer_cli(c, late) }
     provide { Ruler.Window(sh.host_handle()), Board.Window(sh.host_handle()) } {
         match s.answer_call(name, c.method, c.params, late) { .Some(answer) => .Some(bridge.Reply { id: c.id, answer }), .None => .None }
     }
@@ -91,6 +93,10 @@ fn sized(args: Args, saved: state.Saved) -> state.Saved {
 
 /// Brings up a box for a picture.
 priv fn show_box(mut s: State, name: str) needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, vault.Files } {
+    if name == "references" {
+        if s.cite_job() is .Some(job) { s.hear_cites(read_sources(job)) }
+        return
+    }
     if s.show_base(name) || s.show_sketch(name) || s.show_more(name) || s.show_data(name) || s.show_folders(name) || s.show_inbox(name) { return }
     if name.starts_with("versions") || name == "deleted" { return s.show_past(name) }
     match name {
@@ -344,7 +350,7 @@ const SAVE_AFTER_NS: u64 = 1_000_000_000
 const REST_AFTER_NS: u64 = 2_000_000_000
 const TRIM_AFTER_NS: u64 = 10_000_000_000
 
-priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, std.sys.Unix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, std.tasks.Tasks, vault.Files, state.Shelf, Turns, state.LookFile, save.Notes, Browser, Heap, Native, CaptureKey, Speller, SpotClicks, SpotIndex } {
+priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, std.sys.Unix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, std.tasks.Tasks, vault.Files, state.Shelf, Turns, state.LookFile, save.Notes, Browser, Heap, Native, CaptureKey, Speller, SpotClicks, SpotIndex, LinkCalls } {
     let name = state.name_for(args.root)
     let saved = sized(args, state.load(name))
     let from = std.perf.now_ns()
@@ -359,8 +365,14 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
     s.more.past.place = backup_place(args.root) ?? ""
     s.capture_key.may = on_mac() && args.off_screen == 0 && s.may_edit
     s.spell.may = on_mac() && s.may_edit
+    if args.off_screen == 0 { state.keep_known_vault(args.root) }
+    s.more.reach.links.known = state.known_vaults()
+    if !args.link.is_empty() { s.hear_link(args.link) }
+    if program_path() is .Some(exe) && bundle_of(exe) is .Some(_) { s.more.reach.program = exe }
     s.may_switch = program_path() is .Some(exe) && bundle_of(exe) is .Some(_)
     let shelf = state_folder(args.root)
+    // The way for agents lies beside this program.
+    let around = AskPlaces { programs: ask_places(std.sys.Env.var("HOME") ?? "", std.sys.Env.var("PATH") ?? "/usr/bin:/bin"), shelf: shelf.clone(), socket: bridge.place(), helper: if program_path() is .Some(exe) { "${std.path.parent(exe) ?? ""}/bloodstone-mcp" } else { "" } }
     let sight = sight_place(args.root, shelf)
     s.sight.on = on_mac()
     s.spot.may = on_mac() && s.may_switch && shelf is .Some(_)
@@ -377,6 +389,10 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
     let line = Workers {
         sights: std.sync.Channel.unbounded<SightAsk>(), sight_ends: std.sync.Channel.unbounded<u64>(), sighted: std.sync.Channel.unbounded<SightSaid>()
         spots: std.sync.Channel.unbounded<SpotAsk>(), spotted: std.sync.Channel.unbounded<SpotSaid>()
+        brings: std.sync.Channel.unbounded<str>(), brought: std.sync.Channel.unbounded<ImportSaid>()
+        cite_jobs: std.sync.Channel.unbounded<CiteJob>(), cited: std.sync.Channel.unbounded<Vec<cite.Source>>()
+        asks: std.sync.Channel.unbounded<AskJob>(), ask_ends: std.sync.Channel.unbounded<u64>(), asked: std.sync.Channel.unbounded<AskSaid>()
+        ask_runs: std.sync.Channel.unbounded<runner.Job>(), ask_news: std.sync.Channel.unbounded<runner.News>()
         runs: std.sync.Channel.unbounded<runner.Job>(), stops: std.sync.Channel.unbounded<u64>(), news: std.sync.Channel.unbounded<runner.News>()
         webs: std.sync.Channel.unbounded<GraphJob>(), placed: std.sync.Channel.unbounded<GraphDone>()
         maps: std.sync.Channel.unbounded<graphify.Job>(), map_ends: std.sync.Channel.unbounded<u64>(), mapped: std.sync.Channel.unbounded<graphify.News>()
@@ -395,6 +411,10 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
         // Script blocks run beside the window, so that none of them can hold it up.
         let player = fork { run_scripts(scripts, shown) }
         let hand = fork { runner.serve(line.runs, line.stops, line.news) }
+        let bringer = fork { serve_imports(line.brings, line.brought) }
+        let citer = fork { serve_cites(line.cite_jobs, line.cited) }
+        let asker = fork { serve_asks(line.asks, line.ask_runs, line.ask_news, line.asked, around) }
+        let speaker = fork { runner.serve(line.ask_runs, line.ask_ends, line.ask_news) }
         let mapper = fork { place_graphs(line.webs, line.placed) }
         let guide = fork { graphify.serve(line.maps, line.map_ends, line.mapped) }
         let clerk = fork { serve_git(line.gits, line.said) }
@@ -407,6 +427,11 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
         line.sight_ends.close()
         line.sights.close()
         line.spots.close()
+        line.ask_ends.close()
+        line.asks.close()
+        line.cite_jobs.close()
+        line.brings.close()
+        line.ask_runs.close()
         line.stops.close()
         line.runs.close()
         line.gits.close()
@@ -420,6 +445,11 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
         teller.join_ok()
         mapper.join_ok()
         hand.join_ok()
+        speaker.join_ok()
+        line.ask_news.close()
+        asker.join_ok()
+        citer.join_ok()
+        bringer.join_ok()
         clerk.join_ok()
         keeper.join_ok()
         paster.join_ok()
@@ -450,6 +480,15 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
     line.sighted.release()
     line.spots.release()
     line.spotted.release()
+    line.asks.release()
+    line.cite_jobs.release()
+    line.cited.release()
+    line.brings.release()
+    line.brought.release()
+    line.ask_ends.release()
+    line.asked.release()
+    line.ask_runs.release()
+    line.ask_news.release()
     line.runs.release()
     line.stops.release()
     line.news.release()
@@ -476,6 +515,15 @@ priv struct Workers {
     sighted: std.sync.Channel<SightSaid>
     spots: std.sync.Channel<SpotAsk>
     spotted: std.sync.Channel<SpotSaid>
+    brings: std.sync.Channel<str>
+    brought: std.sync.Channel<ImportSaid>
+    cite_jobs: std.sync.Channel<CiteJob>
+    cited: std.sync.Channel<Vec<cite.Source>>
+    asks: std.sync.Channel<AskJob>
+    ask_ends: std.sync.Channel<u64>
+    asked: std.sync.Channel<AskSaid>
+    ask_runs: std.sync.Channel<runner.Job>
+    ask_news: std.sync.Channel<runner.News>
     runs: std.sync.Channel<runner.Job>
     stops: std.sync.Channel<u64>
     news: std.sync.Channel<runner.News>
@@ -495,7 +543,7 @@ priv struct Workers {
 /// A scene with room for all shortcuts. The library makes room for what is on show, and would leave out the last keys of a nearly empty window.
 fn new_scene(w: f32, h: f32) -> ui.Scene<Msg> { ui.Scene.open<Msg>(256, w, h) }
 
-priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u64, jobs: std.sync.Channel<str>, done: std.sync.Channel<Decoded>, changes: std.sync.Channel<str>, saves: std.sync.Channel<SaveJob>, saved_ones: std.sync.Channel<SaveAnswer>, scripts: std.sync.Channel<ScriptJob>, script_ends: std.sync.Channel<ScriptDone>, calls: std.sync.Channel<bridge.Call>, replies: std.sync.Channel<bridge.Reply>, line: Workers) needs { ui.WindowHost, std.sys.Stdio, std.sys.Clock, vault.Files, state.Shelf, Turns, state.LookFile, save.Notes, export.Outbox, Browser, Heap, Native, CaptureKey, Speller, SpotClicks, SpotIndex } {
+priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u64, jobs: std.sync.Channel<str>, done: std.sync.Channel<Decoded>, changes: std.sync.Channel<str>, saves: std.sync.Channel<SaveJob>, saved_ones: std.sync.Channel<SaveAnswer>, scripts: std.sync.Channel<ScriptJob>, script_ends: std.sync.Channel<ScriptDone>, calls: std.sync.Channel<bridge.Call>, replies: std.sync.Channel<bridge.Reply>, line: Workers) needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio, std.sys.Clock, vault.Files, state.Shelf, Turns, state.LookFile, save.Notes, export.Outbox, Browser, Heap, Native, CaptureKey, Speller, SpotClicks, SpotIndex, LinkCalls } {
     let _ = s.tend_look(std.sys.Clock.now())
     s.notice = if s.looks.trouble.is_empty() { "" } else { s.notice.clone() }
     let w = new_scene(s.width, s.height)
@@ -529,6 +577,7 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
             let paths = burst.take()
             for path in paths { if vault.is_picture(path) { s.pics.drop_changed(path, mut sh) } }
             s.heard(paths)
+            s.cites_heard(paths)
             refreshes += 1
             s.refresh(vault.list_all(args.root))
             w.invalidate()
@@ -545,6 +594,19 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
         }
         while line.news.try_recv() is .Ok(n) {
             s.hear_run(n)
+            w.invalidate()
+        }
+        while line.brought.try_recv() is .Ok(a) {
+            s.hear_import(move a)
+            w.invalidate()
+        }
+        if s.cite_job() is .Some(job) { let _ = line.cite_jobs.send(move job) }
+        while line.cited.try_recv() is .Ok(a) {
+            s.hear_cites(move a)
+            w.invalidate()
+        }
+        while line.asked.try_recv() is .Ok(a) {
+            s.hear_ask(a)
             w.invalidate()
         }
         while line.placed.try_recv() is .Ok(d) {
@@ -576,6 +638,12 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
             w.invalidate()
         }
         s.tend_spotlight()
+        if on_mac() && args.off_screen == 0 { while next_link() is .Some(url) { s.hear_link(url) } }
+        if s.tend_links() { w.invalidate() }
+        s.tend_commits(now)
+        if std.mem.replace(mut s.more.reach.links.away, .None) is .Some((folder, url)) {
+            if program_path() is .Some(exe) && bundle_of(exe) is .Some(app) { Browser.open_link(app, folder, url) } else { s.notice = "The link is for another vault, and this program cannot open a second window." }
+        }
         while line.said.try_recv() is .Ok(a) {
             s.hear_git(move a)
             w.invalidate()
@@ -598,6 +666,14 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
         if s.tend_captured(name, false) { w.invalidate() }
         if s.tend_spelling() { w.invalidate() }
         if s.run_jobs() { w.invalidate() }
+        if s.tend_import(BRING_NS) { w.invalidate() }
+        if std.mem.replace(mut s.more.reach.imports.picks, false) && args.off_screen == 0 {
+            if choose_import() is .Some(at) {
+                s.more.reach.imports.reading = true
+                let _ = line.brings.send(at)
+            } else if !on_mac() { s.notice = "Choosing a file works only on a Mac." }
+            w.invalidate()
+        }
         if s.tell_capture_failed() { CaptureKey.failed() }
         if s.tend_look(now) { w.invalidate() }
         if s.run_export() { w.invalidate() }
@@ -619,6 +695,8 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
         for job in move starts { let _ = line.runs.send(move job) }
         for id in s.pics.run_stops { let _ = line.stops.send(id) }
         s.pics.run_stops = []
+        for job in std.mem.take(mut s.more.reach.ask.jobs) { let _ = line.asks.send(job.clone()) }
+        for id in std.mem.take(mut s.more.reach.ask.ends) { let _ = line.ask_ends.send(id) }
         let webs: Vec<GraphJob> = []
         std.mem.swap(mut webs, mut s.graph.jobs)
         for job in move webs { let _ = line.webs.send(move job) }
@@ -743,7 +821,7 @@ priv fn run_errands(mut s: State, mut sh: ui.Window) needs { ui.WindowHost, Brow
 }
 
 /// The folder for what the app remembers. Nothing is remembered when it would lie inside the vault itself.
-priv fn state_folder(root: str) -> Option<str> needs { std.sys.Env } {
+fn state_folder(root: str) -> Option<str> needs { std.sys.Env } {
     let base = match std.sys.Env.var_non_empty("XDG_STATE_HOME") {
         .Some(p) => if p.starts_with("/") { p } else { return .None }
         .None => "${std.sys.Env.var_non_empty("HOME") ?? return .None}/.local/state"
@@ -788,14 +866,15 @@ priv fn vault_from_dock() -> Option<str> needs { std.sys.Env, std.sys.Fs, Native
 }
 
 /// The folder for what is not about one vault.
-priv fn own_folder() -> Option<str> needs { std.sys.Env } { state_folder("") }
+fn own_folder() -> Option<str> needs { std.sys.Env } { state_folder("") }
 
 /// Exit codes: 0 done, 1 could not draw, 2 bad options.
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, Heap, Native, CaptureKey, SpellCalls, Speller.Mac, TurnLock, SpotClicks, SpotIndex, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, Heap, Native, CaptureKey, SpellCalls, Speller.Mac, TurnLock, SpotClicks, SpotIndex, LinkCalls, std.tasks.Tasks = std.tasks.PoolTasks } {
         keep_small()
         // Only the app itself starts it like this.
         if std.os.args() == [READ_PICTURES] { return Native.read_pictures().to_u8() }
+        if is_cli(std.os.args()) { return provide { vault.MadeCalls, save.DiskCalls } { run_cli(std.os.args()) } }
         let args = match read_args(std.os.args()) {
             .Ok(a) => a
             .Err(why) => {
@@ -804,7 +883,10 @@ pub fn main() -> u8 {
             }
         }
         let app: Option<str> = if program_path() is .Some(exe) { bundle_of(exe) } else { .None }
-        if app is .Some(_) { SpotClicks.listen() }
+        if app is .Some(_) {
+            SpotClicks.listen()
+            LinkCalls.listen()
+        }
         if app is .Some(_) && std.os.args().is_empty() {
             args.root = vault_from_dock() ?? return 0
             args.edit = true

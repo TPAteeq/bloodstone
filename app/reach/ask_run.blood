@@ -1,0 +1,237 @@
+/// Asks the user's own `claude` or `codex` program, on a thread of its own. It gets as little as it can do with: it reads in this vault,
+/// and changes go through bloodstone-mcp, where the user sees them. Nothing here ever turns off a question for permission.
+namespace bloodsidian
+
+@derive(Copy, Eq, Show)
+pub enum Who { Claude, Codex }
+
+fn Who.program(w: Who) -> str { match w { .Claude => "claude", .Codex => "codex" } }
+fn Who.name(w: Who) -> str { match w { .Claude => "Claude", .Codex => "Codex" } }
+fn Who.company(w: Who) -> str { match w { .Claude => "Anthropic", .Codex => "OpenAI" } }
+
+@derive(Eq, Show)
+pub enum AskJob { Find, Go { id: u64, who: Who, root: str, prompt: str } }
+
+@derive(Eq, Show)
+pub enum AskSaid {
+    Found { all: Vec<Who> }
+    /// Whether it can change notes through the app.
+    Begun { id: u64, tools: bool }
+    Text { id: u64, text: str }
+    Doing { id: u64, what: str }
+    /// `why` is empty when all went well.
+    End { id: u64, why: str }
+}
+
+/// The tools of bloodstone-mcp that it may use. Whatever they change waits in the list of changes, or can be undone there.
+const ASK_TOOLS: [str; 5] = ["get_context", "read_note", "replace_selection", "insert_block", "list_changes"]
+
+const ASK_MS: u64 = 600000
+const ASK_OUTPUT: u64 = 60_000_000
+
+/// Where the programs may lie, the app's own folder, bloodstone-mcp, and where agents reach the app.
+struct AskPlaces { programs: Vec<str>, shelf: Option<str>, helper: str, socket: Option<str> }
+
+/// Programs of a Mac app do not know the folders that a Terminal knows.
+fn ask_places(home: str, path: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if home.starts_with("/") { for p in [".local/bin", ".claude/local", ".npm-global/bin", ".bun/bin"] { out.push("$home/$p") } }
+    for p in ["/opt/homebrew/bin", "/usr/local/bin"] { out.push(p.clone()) }
+    // Only whole paths: a folder like `.` would be the vault, or whatever is open.
+    for p in path.split(":") { if p.starts_with("/") && !out.contains(p) { out.push(p.clone()) } }
+    out
+}
+
+priv fn find_program(name: str, places: Vec<str>) -> Option<str> needs { std.sys.Fs } {
+    for p in places {
+        let at = "$p/$name"
+        let mode = try { std.sys.Fs.stat(at)?.mode } catch { std.sys.IoError { .. } => continue }
+        if mode & 0xF000u16 == 0x8000u16 && mode & 0x49u16 != 0u16 { return .Some(at) }
+    }
+    .None
+}
+
+/// The command that asks. `mcp` is the path of bloodstone-mcp, or empty.
+fn ask_command(who: Who, program: str, path: str, root: str, room: str, mcp: str, prompt: str) -> runner.Command {
+    let args: Vec<str> = ["PATH=$path", program.clone()]
+    match who {
+        .Claude => {
+            // `--restricted`: no commands, no network tools, no settings, and only these folders. Older programs refuse the word, and that is well.
+            for a in ["-p", "--restricted", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--no-session-persistence", "--disable-slash-commands", "--no-chrome", "--permission-mode", "dontAsk", "--tools", "Read,Grep,Glob", "--strict-mcp-config"] { args.push(a.clone()) }
+            if !mcp.is_empty() {
+                args.push("--mcp-config")
+                args.push("{\"mcpServers\":{\"bloodstone\":{\"type\":\"stdio\",\"command\":${std.json.encode(mcp)},\"args\":[]}}}")
+                args.push("--allowedTools")
+                args.push(std.text.join(["mcp__bloodstone__$t" for t in ASK_TOOLS], ","))
+            }
+            args.push("--add-dir")
+            args.push(root.clone())
+        }
+        .Codex => {
+            for a in ["exec", "--json", "--sandbox", "read-only", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules", "--cd"] { args.push(a.clone()) }
+            args.push(room.clone())
+            if !mcp.is_empty() {
+                let all = std.text.join(["\"$t\"" for t in ASK_TOOLS], ",")
+                // The user has agreed to these five in the panel, and what they change can be seen and undone.
+                for a in ["command=${std.json.encode(mcp)}", "enabled_tools=[$all]", "default_tools_approval_mode=\"approve\""] {
+                    args.push("-c")
+                    args.push("mcp_servers.bloodstone.$a")
+                }
+            }
+            args.push("-")
+        }
+    }
+    runner.Command { program: "/usr/bin/env", folder: room.clone(), args, input: prompt.clone(), apart: true, most_ms: ASK_MS, most_output: ASK_OUTPUT }
+}
+
+/// Something in a line of what the program prints.
+@derive(Eq, Show)
+priv enum Heard { Nothing, Text { text: str }, Doing { what: str }, Failed { why: str }, Finished }
+
+priv fn json_part(json: str, name: str) -> str {
+    let bytes = std.bytes.of_str(json)
+    let c = std.json.Cursor.new(bytes.view_of())
+    try {
+        while c.next_field()? is .Some(f) {
+            if f.key_str()? == name { return std.text.from_utf8_slice(f.value.raw()?) ?? "" }
+        }
+    } catch { std.json.Bad { .. } => return "" }
+    ""
+}
+
+priv fn json_words(json: str, name: str) -> str {
+    let raw = json_part(json, name)
+    if !raw.starts_with("\"") { return "" }
+    try { std.json.decode<str>(raw)? } catch { std.json.Bad { .. } => "" }
+}
+
+fn heard_from(who: Who, line: str) -> Heard {
+    if !line.starts_with("{") { return .Nothing }
+    let kind = json_words(line, "type")
+    if who is .Claude {
+        match kind {
+            "stream_event" => {
+                let event = json_part(line, "event")
+                if json_words(event, "type") == "content_block_delta" {
+                    let d = json_part(event, "delta")
+                    if json_words(d, "type") == "text_delta" { return .Text { text: json_words(d, "text") } }
+                }
+                if json_words(event, "type") == "content_block_start" {
+                    let b = json_part(event, "content_block")
+                    if json_words(b, "type") == "tool_use" { return .Doing { what: doing(json_words(b, "name")) } }
+                    // Text after a look at notes begins a paragraph of its own.
+                    if json_words(b, "type") == "text" { return .Text { text: "\n\n" } }
+                }
+            }
+            "result" => {
+                if json_part(line, "is_error").trim() == "true" {
+                    let why = json_words(line, "result")
+                    return .Failed { why: if why.is_empty() { "it stopped early (${json_words(line, "subtype")})" } else { why } }
+                }
+                return .Finished
+            }
+            _ => ()
+        }
+        return .Nothing
+    }
+    let item = json_part(line, "item")
+    match kind {
+        "item.completed" => { if json_words(item, "type") == "agent_message" { return .Text { text: "\n\n${json_words(item, "text")}" } } }
+        "item.started" => {
+            match json_words(item, "type") {
+                "mcp_tool_call" => return .Doing { what: doing(json_words(item, "tool")) }
+                "command_execution" => return .Doing { what: "Looking in the vault…" }
+                _ => ()
+            }
+        }
+        "turn.completed" => return .Finished
+        "turn.failed" => return .Failed { why: json_words(json_part(line, "error"), "message") }
+        _ => ()
+    }
+    .Nothing
+}
+
+priv fn doing(tool: str) -> str {
+    if tool.ends_with("replace_selection") || tool.ends_with("insert_block") { "Changing a note…" } else if tool == "Grep" || tool == "Glob" { "Searching…" } else { "Reading…" }
+}
+
+/// Runs on its own thread. A message on `ends` stops the question with that number.
+fn serve_asks(jobs: std.sync.Channel<AskJob>, runs: std.sync.Channel<runner.Job>, news: std.sync.Channel<runner.News>, said: std.sync.Channel<AskSaid>, around: AskPlaces) needs { std.sys.Clock, std.sys.Fs, std.sys.Unix, std.os.Libc } {
+    loop {
+        let job = try { jobs.recv()? } catch { std.sync.ChannelClosed { .. } => return }
+        let places = around.programs
+        match job {
+            .Find => { let _ = said.send(.Found { all: [w for w in [Who.Claude, Who.Codex] if find_program(w.program(), places) is .Some(_)] }) }
+            .Go { id, who, root, prompt } => {
+                let .Some(program) = find_program(who.program(), places) else {
+                    let _ = said.send(.End { id, why: "The program ${who.program()} is not there any more." })
+                    continue
+                }
+                let room: Option<str> = if around.shelf is .Some(folder) { state.quiet_room(folder) } else { .None }
+                let .Some(quiet) = room else {
+                    let _ = said.send(.End { id, why: "There is no place to run it in." })
+                    continue
+                }
+                let mcp = if serves(root, around) { around.helper.clone() } else { "" }
+                let _ = said.send(.Begun { id, tools: !mcp.is_empty() })
+                ask_now(id, who, ask_command(who, program, std.text.join(places, ":"), root, quiet, mcp, prompt), runs, news, said)
+            }
+        }
+    }
+}
+
+/// Whether bloodstone-mcp is there, and would reach this vault and not a window with another one.
+priv fn serves(root: str, around: AskPlaces) -> bool needs { std.sys.Fs, std.sys.Unix, std.os.Libc, std.sys.Clock } {
+    if around.helper.is_empty() || !(try { std.sys.Fs.exists(around.helper)? } catch { std.sys.IoError { .. } => false }) { return false }
+    let place = around.socket.clone() ?? return false
+    bridge.ask(place, "cli_vault", "{}", 3000) is .Ok(json) && json_words(json, "path") == root
+}
+
+/// Has the program run on the thread of lib/runner, and tells its words while it still speaks.
+fn ask_now(id: u64, who: Who, command: runner.Command, runs: std.sync.Channel<runner.Job>, news: std.sync.Channel<runner.News>, said: std.sync.Channel<AskSaid>) {
+    let _ = runs.send(runner.Job { id, command: command.clone() })
+    let (rest, aside, why) = ("", "", "")
+    let (spoke, finished) = (false, false)
+    loop {
+        let n = try { news.recv()? } catch { std.sync.ChannelClosed { .. } => break }
+        match n {
+            .Output { text, .. } => {
+                rest.push(text)
+                let lines = rest.split("\n")
+                rest = lines[lines.len() - 1].clone()
+                for i in 0..lines.len() - 1 {
+                    match heard_from(who, lines[i]) {
+                        .Text { text: t } => {
+                            spoke = spoke || !t.trim().is_empty()
+                            let _ = said.send(.Text { id, text: t })
+                        }
+                        .Doing { what } => { let _ = said.send(.Doing { id, what }) }
+                        .Failed { why: w } => { why = w }
+                        .Finished => { finished = true }
+                        .Nothing => ()
+                    }
+                }
+            }
+            .Aside { text, .. } => { if aside.len() < 4000 { aside.push(text) } }
+            .End { end, .. } => {
+                let told = match end {
+                    .Stopped => "Stopped."
+                    .TooLong => "It took longer than ten minutes, so it was stopped."
+                    .TooMuch => "It printed too much, so it was stopped."
+                    .Broken { why: w } => "${note.with_capital(w)}."
+                    .Done { code } => if !why.is_empty() { why.clone() } else if finished && spoke { "" } else if code != 0u8 || !finished { ask_trouble(who, aside) } else { "It said nothing." }
+                }
+                let _ = said.send(.End { id, why: told })
+                break
+            }
+        }
+    }
+}
+
+/// What went wrong, from what the program said about itself.
+priv fn ask_trouble(who: Who, aside: str) -> str {
+    let last = ""
+    for l in aside.split("\n") { if !l.trim().is_empty() { last = l.trim() } }
+    if last.contains("unknown option") || last.contains("unexpected argument") { return "Your ${who.program()} is too old for this. Update it, and ask again." }
+    "${who.name()} did not answer. ${if last.is_empty() { "Run ${who.program()} in the Terminal once, to see whether you are signed in." } else { last }}"
+}

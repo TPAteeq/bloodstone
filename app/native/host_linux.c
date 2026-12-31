@@ -30,6 +30,8 @@ int64_t bloodstone_spotlight_clear(const uint8_t *vault, size_t n) { (void)vault
 int64_t bloodstone_spotlight_lock(const uint8_t *folder, size_t n) { (void)folder; (void)n; return -1; }
 int64_t bloodstone_spotlight_unlock(int64_t f) { (void)f; return -1; }
 void bloodstone_spotlight_listen(void) {}
+void bloodstone_links_listen(void) {}
+int64_t bloodstone_links_take(uint8_t *into, size_t cap) { (void)into; (void)cap; return 0; }
 int64_t bloodstone_spotlight_clicked(uint8_t *into, size_t cap) { (void)into; (void)cap; return 0; }
 // Only a Mac has the key for quick capture.
 int64_t bloodstone_capture_listen(const uint8_t *vault, size_t n) { (void)vault; (void)n; return -1; }
@@ -40,3 +42,4 @@ int64_t bloodstone_spell_ask(uint64_t id, const uint8_t *text, size_t n) { (void
 int64_t bloodstone_spell_take(uint8_t *into, size_t cap) { (void)into; (void)cap; return 0; }
 int64_t bloodstone_spell_guess(const uint8_t *text, size_t n, uint64_t from, uint64_t to, uint8_t *into, size_t cap) { (void)text; (void)n; (void)from; (void)to; (void)into; (void)cap; return -1; }
 int64_t bloodstone_spell_word(const uint8_t *word, size_t n, int64_t what) { (void)word; (void)n; (void)what; return -1; }
+int64_t bloodstone_choose_import(uint8_t *into, size_t cap) { (void)into; (void)cap; return -1; }

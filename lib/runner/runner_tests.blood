@@ -38,3 +38,20 @@ test "a block that goes too far is stopped, with everything it started" {
         assert try_out("sh", "sleep 40", 9000, true).end is .Stopped
     }
 }
+
+test "a program that is asked reads its question, and letters come whole" {
+    provide { std.sys.Host } {
+        let stops: std.sync.Channel<u64> = std.sync.Channel.unbounded<u64>()
+        let news: std.sync.Channel<News> = std.sync.Channel.unbounded<News>()
+        let script = "cat; echo aside >&2; printf '\\303'; sleep 0.2; printf '\\251 \\360\\237'; sleep 0.2; printf '\\220\\242'"
+        let end = run(Job { id: 1, command: Command { program: "sh", folder: "/tmp", args: ["-c", script], input: "what é?\n", apart: true } }, stops, news, 5000)
+        let (all, aside) = ("", "")
+        while news.try_recv() is .Ok(n) { match n { .Output { text: t, .. } => all.push(t), .Aside { text: t, .. } => aside.push(t), _ => () } }
+        assert end == .Done { code: 0 } && all == "what é?\né 🐢" && aside == "aside\n"
+        // One that never reads, or is not there, does not hold anything up.
+        assert run(Job { id: 1, command: Command { program: "true", folder: "/tmp", args: ["x"], input: "x".repeat(300000) } }, stops, news, 5000) is .Done { .. }
+        assert run(Job { id: 1, command: Command { program: "/no/such", folder: "/tmp", args: ["x"], input: "x" } }, stops, news, 5000) is .Broken { .. }
+        stops.release()
+        news.release()
+    }
+}

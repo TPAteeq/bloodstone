@@ -87,7 +87,7 @@ fn State.stop_run(mut s: State) { for r in s.pics.ran { if r.end is .None { s.pi
 
 /// Takes in what the running block said.
 pub fn State.hear_run(mut s: State, news: runner.News) {
-    let id = match news { .Output { id, .. } => id, .End { id, .. } => id }
+    let id = match news { .Output { id, .. } => id, .Aside { id, .. } => id, .End { id, .. } => id }
     let found = s.pics.ran.find_index() { r => r.id == id }
     let .Some(i) = found else { return }
     match news {
@@ -96,6 +96,7 @@ pub fn State.hear_run(mut s: State, news: runner.News) {
             s.pics.ran[i].text = all
             if cut { s.pics.ran[i].cut = true }
         }
+        .Aside { .. } => ()
         .End { end, .. } => { s.pics.ran[i].end = .Some(end.clone()) }
     }
     let path = s.pics.ran[i].path.clone()

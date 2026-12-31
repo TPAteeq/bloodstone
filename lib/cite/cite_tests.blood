@@ -1,0 +1,27 @@
+namespace cite
+
+test "BibTeX as programs write it" {
+    let all = read_bib("junk\n@comment{no @article{x,}}\n@string{ed = \"The Press\"}\n@article{field2020sea,\n  title = {The {Sea} \\& a {\\'e}toile, 10--12},\n  author = {Field, Ann and Bo van Moss and {The Society}},\n  journal = {Waves},\n  year = 2020, volume = {3}, number = 4, pages = {1--9},\n  doi = {10.1/x\\_y},\n}\n@book(m1, title = \"Quoted {\"}x\", publisher = ed # \" London\", date = {2019-04-01}, editor = {G{\\\"o}del, Kurt})\n@misc{bad key, title={x}}\n@misc{open, title = {never ends")
+    assert all.len() == 3 && all[0].key == "field2020sea" && all[0].title == "The Sea & a étoile, 10–12"
+    assert all[0].authors == [Name { family: "Field", given: "Ann" }, Name { family: "van Moss", given: "Bo" }, Name { family: "The Society" }]
+    assert all[0].short() == "Field et al. 2020" && all[0].link() == "https://doi.org/10.1/x_y"
+    assert all[0].reference() == "Field, Ann; van Moss, Bo; The Society (2020). The Sea & a étoile, 10–12. *Waves* 3(4), 1–9. <https://doi.org/10.1/x_y>"
+    assert all[1].publisher == "The Press London" && all[1].year == "2019" && all[1].authors[0].family == "Gödel" && all[1].short() == "Gödel 2019"
+    assert read_bib("").is_empty() && read_bib("@").is_empty() && read_bib("@article{").is_empty() && read_bib("@article{a,=,}{").len() == 1
+}
+
+test "CSL JSON" {
+    let all = read_csl("[{\"id\":\"moss21\",\"type\":\"book\",\"title\":\"Stone *x*\",\"author\":[{\"family\":\"Moss\",\"given\":\"Bo\"},{\"literal\":\"WHO\"}],\"issued\":{\"date-parts\":[[2021,3]]},\"publisher\":\"P\",\"volume\":2},{\"id\":\"no type\"},{\"id\":7}]")
+    assert all.len() == 1 && all[0].year == "2021" && all[0].short() == "Moss and WHO 2021" && all[0].volume == "2"
+    assert all[0].reference() == "Moss, Bo; WHO (2021). *Stone \\*x\\**. P."
+    assert read_csl("{\"a\":1}").is_empty() && read_csl("[{").is_empty() && read_csl("").is_empty()
+}
+
+test "where a text cites" {
+    let text = "[@one] [see @two, p. 3; -@three:x.] me@x.org [mail me@x.org] @four [@é_1]\n[@ ] [open\n@five]"
+    assert [text[c.from..c.to].clone() for c in cited_in(text)] == ["@one", "@two", "@three:x", "@é_1"]
+}
+
+test "an address that is not safe is no link" {
+    assert (Source { key: "a", url: "javascript:x" }).link() == "" && (Source { key: "a", url: "https://x.org/a b" }).link() == "" && (Source { key: "a", url: "https://x.org" }).link() == "https://x.org"
+}

@@ -1,0 +1,63 @@
+/// A web page as a note, with the properties that Obsidian's Web Clipper writes, and the bookmarklet that sends one.
+namespace reach
+
+/// The folder that Obsidian's Web Clipper uses.
+pub const CLIPPINGS: str = "Clippings"
+
+/// How long the text in a link may get, as it is written there. Browsers cut or refuse much longer ones.
+pub const TEXT_ROOM: u64 = 20000
+
+/// A name for a note, from a title that anybody may have written.
+pub fn name_of(title: str) -> str {
+    let out = ""
+    let gap = false
+    let i: u64 = 0
+    while i < title.len() {
+        let d = std.text.decode_char(title, i)
+        let c: u32 = d.c
+        let from = i
+        i += d.len
+        // Signs that names and links cannot hold, those nobody can see, and those that turn the direction of letters.
+        let bad = c < 32 || (c >= 0x7f && c <= 0x9f) || (c >= 0x200b && c <= 0x200f && c != 0x200d) || (c >= 0x2028 && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069) || c == 0xfeff
+        let space = c == ' ' || c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|' || c == '#' || c == '^' || c == '[' || c == ']'
+        if bad || space {
+            gap = true
+            continue
+        }
+        if gap && !out.is_empty() { out.push(" ") }
+        gap = false
+        out.push(title[from..i])
+    }
+    let short = cut_at(out, 120).trim()
+    while short.starts_with(".") { short = short[1..].trim() }
+    while short.ends_with(".") { short = short[0..short.len() - 1].trim() }
+    if short.is_empty() { "Untitled" } else { short }
+}
+
+/// A text between double quotes, as YAML has it. `<%` would start a program in the Templater plugin of Obsidian.
+pub fn quoted(text: str) -> str { "\"${text.replace("\\", "\\\\").replace("\"", "\\\"").replace("<%", "<\\x25")}\"" }
+
+/// Text from outside that is to be only text. The Templater plugin of Obsidian runs what stands behind `<%`.
+pub fn tamed(text: str) -> str { text.replace("<%", "<\\%") }
+
+/// The note for a page. `day` is today, such as `2026-12-31`.
+pub fn clip_note(c: Clip, day: str) -> str {
+    let out = "---\ntitle: ${quoted(c.title)}\nsource: ${quoted(c.url)}\n"
+    if c.author.is_empty() { out.push("author:\n") } else {
+        let plain = !c.author.contains("[") && !c.author.contains("]") && !c.author.contains("|") && !c.author.contains("#")
+        out.push("author:\n  - ${quoted(if plain { "[[${c.author}]]" } else { c.author.clone() })}\n")
+    }
+    out.push(if c.published.is_empty() { "published:\n" } else { "published: ${quoted(c.published)}\n" })
+    out.push("created: $day\ndescription: ${quoted(c.about)}\ntags:\n  - \"clippings\"\n---\n")
+    if !c.text.trim_view().is_empty() { for line in c.text.trim().split("\n") { out.push(if line.trim_view().is_empty() { ">\n" } else { "> ${tamed(line).trim_end()}\n" }) } }
+    if c.cut { out.push("\n*The text was too long for a link, so its end is missing here.*\n") }
+    out
+}
+
+/// What the browser runs when the bookmark is clicked. It has no percent sign, space or line end, which browsers change.
+const SCRIPT: str = "(function(){var~d=document,e=encodeURIComponent,c=0,t=String(window.getSelection()),m=function(){for(var~i=0;i!=arguments.length;i++){var~n=arguments[i],x=d.querySelector('meta[name=\"'+n+'\"],meta[property=\"'+n+'\"]');if(x&&x.content)return~x.content.slice(0,300)}return''},w=function(s){return~s.replace(/[\\ud800-\\udbff](?![\\udc00-\\udfff])/g,'').replace(/(^|[^\\ud800-\\udbff])[\\udc00-\\udfff]/g,'$1')};t=w(t);while(e(t).length>LIMIT){t=w(t.slice(0,Math.floor(t.length*0.9)));c=1}location.href='bloodstone://clip?vault=NAME&title='+e(w(d.title.slice(0,300)))+'&url='+e(w(location.href.slice(0,4000)))+'&author='+e(w(m('author','article:author')))+'&published='+e(w(m('article:published_time','date')))+'&description='+e(w(m('description','og:description')))+'&text='+e(t)+(c?'&cut=1':'')})()"
+
+/// The bookmarklet for one vault. The browser turns `%20` back before it runs it, so the vault's name is written that way twice.
+pub fn bookmarklet(vault: str) -> str {
+    "javascript:${SCRIPT.replace("~", "%20").replace("\"", "%22").replace("LIMIT", "$TEXT_ROOM").replace("NAME", encoded(encoded(vault)))}"
+}

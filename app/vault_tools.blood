@@ -22,6 +22,8 @@ pub enum VaultJob {
     Unique
     Merge { from: str, to: str }
     Throw { paths: Vec<str> }
+    /// Writes what a link from another program asked for.
+    FromLink { what: LinkWrite }
 }
 
 pub struct Tools {
@@ -94,6 +96,7 @@ fn State.run_vault_job(mut s: State, job: VaultJob) -> bool needs { save.Notes, 
         .Unique => s.make_unique()
         .Merge { from, to } => s.merge_notes(from, to)
         .Throw { paths } => s.throw_away(paths)
+        .FromLink { what } => s.write_from_link(what)
     }
 }
 
@@ -120,7 +123,7 @@ fn State.says(s: State, path: str) -> Option<str> needs { vault.Files } {
 }
 
 /// Changes a note as `make` says, also when another program writes to it at this moment.
-priv fn State.change_as(mut s: State, path: str, line: str) -> Result<Followed, str> needs { save.Notes, vault.Files } {
+fn State.change_as(mut s: State, path: str, line: str) -> Result<Followed, str> needs { save.Notes, vault.Files } {
     let why = "it cannot be read"
     for _ in 0..TRIES {
         let text = s.says(path) ?? return .Err(why)

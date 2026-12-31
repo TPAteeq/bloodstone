@@ -6,12 +6,12 @@ priv fn piled(s: State) -> str {
     let out: Vec<str> = []
     for (name, on) in [
         ("graph", s.graph.on), ("looks", s.looks.on), ("settings", s.more.settings.on), ("drawer", s.drawer), ("around", s.around.over), ("quick", s.quick.on), ("find", s.find.on), ("tasks", s.tasks.on)
-        ("columns", s.bases.columns.on), ("data", s.data.on is .Some(_)), ("git", s.git.on), ("past", s.more.past.on), ("inbox", s.inbox.on), ("menu", s.tidying.menu is .Some(_)), ("ask", s.ask.on is .Some(_)), ("large", s.large is .Some(_))
+        ("columns", s.bases.columns.on), ("data", s.data.on is .Some(_)), ("git", s.git.on), ("past", s.more.past.on), ("inbox", s.inbox.on), ("reach", s.more.reach.is_open()), ("menu", s.tidying.menu is .Some(_)), ("ask", s.ask.on is .Some(_)), ("large", s.large is .Some(_))
     ] { if on { out.push(name.clone()) } }
     std.text.join(out, " ")
 }
 
-const PANELS: u64 = 18
+const PANELS: u64 = 19
 
 priv fn open_panel(mut s: State, mut w: ui.Scene<Msg>, n: u64) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
     let msg: Msg = match n {
@@ -35,6 +35,7 @@ priv fn open_panel(mut s: State, mut w: ui.Scene<Msg>, n: u64) needs { vault.Fil
         _ => .Noted
     }
     let _ = update(mut s, move msg, ui.Cmds.new<Msg>())
+    if n == 18 { s.want_write(LinkWrite { path: "", text: "x", add: true }) }
     if n == 12 { s.large = .Some(draw.Drawing { w: 10.0, h: 10.0 }) }
     press_once(mut s, mut w, .Move { x: 1.0, y: 1.0 })
 }

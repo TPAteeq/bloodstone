@@ -1,0 +1,177 @@
+/// Git beyond single commits: a pull and push after a click, and commits by themselves, which are off until the user turns them on.
+/// Both work only in a repository that the user has called their own.
+namespace bloodsidian
+
+@derive(Copy, Eq, Show)
+pub enum SyncAct { Go, Yes, No, Every { minutes: u64 } }
+
+pub struct Syncing {
+    /// The place the user is asked about, and the one they agreed to.
+    asks: Option<repo.Way> = .None
+    agreed: str = ""
+    told: str = ""
+    running: bool = false
+    every: u64 = 0
+    /// When the next commit is due, and whether one is being made.
+    due: u64 = 0
+    committing: bool = false
+    /// It did not work once. Then it waits until the app starts again, or the user turns it on again.
+    failed: bool = false
+}
+
+const COMMIT_TIMES: [u64; 4] = [0, 10, 30, 60]
+const MINUTE_NS: u64 = 60_000_000_000
+
+fn syncing(act: SyncAct) -> Msg { reaching(.Sync { act }) }
+
+fn Syncing.every_row(y: Syncing) -> u64 {
+    for i in 0..COMMIT_TIMES.len() { if COMMIT_TIMES[i] == y.every { return i } }
+    0
+}
+
+/// What the user agrees to. Another address or branch is asked about again.
+priv fn way_key(w: repo.Way) -> str { "${w.remote} ${w.url} ${w.branch} ${w.there}" }
+
+fn State.act_on_sync(mut s: State, act: SyncAct) {
+    match act {
+        .Go => {
+            if !s.git.on { s.act_on_git(.Open) }
+            if !s.git.on || !s.more.git_mine || s.more.reach.sync.running { return }
+            s.more.reach.sync.told = ""
+            s.git.trouble = ""
+            if !s.may_edit {
+                s.git.trouble = "Bloodstone was opened for reading only."
+                return
+            }
+            // A note that is not saved yet would meet the one that comes in.
+            for i in 0..s.drafts.len() {
+                if s.drafts[i].is_dirty() || s.drafts[i].needs_care() {
+                    s.save_soon()
+                    s.git.trouble = "${file_title(s.drafts[i].path)} is being saved. Try again in a moment."
+                    return
+                }
+            }
+            s.more.reach.sync.running = true
+            s.ask_git(.Way { root: s.lib.root.clone() })
+        }
+        .Yes => {
+            let .Some(way) = s.more.reach.sync.asks.clone() else { return }
+            s.more.reach.sync.asks = .None
+            s.more.reach.sync.agreed = way_key(way)
+            s.touched = true
+            s.start_sync(way)
+        }
+        .No => { s.more.reach.sync.asks = .None }
+        .Every { minutes } => {
+            s.more.reach.sync.every = minutes
+            s.more.reach.sync.failed = false
+            s.more.reach.sync.due = 0
+            s.touched = true
+            // Whose repository it is has to be said first.
+            if minutes > 0 && !s.more.git_mine { s.act_on_git(.Open) }
+        }
+    }
+}
+
+priv fn State.start_sync(mut s: State, way: repo.Way) {
+    s.more.reach.sync.running = true
+    s.ask_git(.Sync { root: s.lib.root.clone(), way: way.clone() })
+}
+
+/// Takes in what git said about these. False when it was about something else.
+fn State.hear_sync(mut s: State, said: GitSaid) -> bool {
+    match said {
+        .Way { way } => {
+            s.git.busy = false
+            s.more.reach.sync.running = false
+            // The panel was closed in the meantime: then nothing more happens.
+            if !s.git.on { return true }
+            if s.more.reach.sync.agreed == way_key(way) { s.start_sync(way) } else { s.more.reach.sync.asks = .Some(way.clone()) }
+        }
+        .Synced { done } => {
+            s.more.reach.sync.running = false
+            let told = told_sync(done)
+            if s.git.on {
+                s.more.reach.sync.told = told
+                s.ask_git(.Status { root: s.lib.root.clone() })
+            } else {
+                s.git.busy = false
+                s.notice = told
+            }
+        }
+        .NotSynced { why } => {
+            s.git.busy = false
+            s.more.reach.sync.running = false
+            let told = "${note.with_capital(why)}."
+            if s.git.on { s.git.trouble = told } else { s.notice = told }
+        }
+        .CommittedAll { id } => {
+            s.more.reach.sync.committing = false
+            if id is .Some(_) && s.git.on { s.ask_git(.Status { root: s.lib.root.clone() }) }
+        }
+        .NotCommitted { why } => {
+            s.more.reach.sync.committing = false
+            s.more.reach.sync.failed = true
+            s.notice = "Your changes could not be committed, so this stops until you open Bloodstone again: $why."
+        }
+        _ => return false
+    }
+    true
+}
+
+fn told_sync(d: repo.Synced) -> str {
+    if d.came == 0 && d.went == 0 { return "Nothing new here, and nothing new there." }
+    let own = d.went - if d.joined { 1 } else { 0 }
+    let parts: Vec<str> = []
+    if d.came > 0 { parts.push("${count_of(d.came, "commit")} came in") }
+    if own > 0 { parts.push("${count_of(own, "commit")} went out") }
+    "${std.text.join(parts, ", ")}${if d.joined { ", and both were joined" } else { "" }}."
+}
+
+/// Commits what changed when it is time. Called often, and does nothing most of the time.
+fn State.tend_commits(mut s: State, now: u64) needs { std.sys.Clock } {
+    let y = s.more.reach.sync
+    if y.every == 0 || y.failed || y.committing || !s.more.git_mine || !s.may_edit || s.in_page { return }
+    if y.due == 0 {
+        s.more.reach.sync.due = now + y.every * MINUTE_NS
+        return
+    }
+    if now < y.due || y.running || s.git.busy { return }
+    // Half a word is no version: it waits until the notes are saved.
+    for d in s.drafts { if d.is_dirty() || d.needs_care() { return } }
+    s.more.reach.sync.due = now + y.every * MINUTE_NS
+    s.more.reach.sync.committing = true
+    s.git.jobs.push(.CommitAll { root: s.lib.root.clone(), message: "Notes of ${note.date_text(local_seconds(), "YYYY-MM-DD HH:mm")}" })
+}
+
+fn State.sync_commands(s: State, mut out: Vec<Command>) {
+    if s.may_edit { out.push(command("Git: pull and push", "", syncing(.Go))) }
+}
+
+/// Asked before the first time, and again when the address or the branch is another.
+fn draw_sync_ask(s: State, way: repo.Way, inner: f32, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    let line = look.text.hit.line
+    v.stack("title", ui.Box { h: .Fixed(line) }) { mut v => let _ = v.paint_text("Pull from and push to this place?", mark_at(12.0, inner - 20.0, look.text.hit, rgb(c.text), .Bold)) }
+    let small = theme.TextSize { size: look.text.small.size, line: 22.0 }
+    let why = wrapped("${way.url}\nThe branch ${way.branch} goes to ${way.there} at ${way.remote}${if way.new { ", and follows it from now on" } else { "" }}.\nCommits go there and come from there. Changes that are not committed stay here.\nNothing is forced. If the same lines were changed in both places, nothing happens, and you are told.", small.size, inner - 28.0, s.kind)
+    v.stack("why", ui.Box { h: .Fixed(why.len().to_f32() * small.line + 8.0) }) { mut v =>
+        for i in 0..why.len() {
+            let m = mark_at(12.0, inner - 20.0, small, rgb(if i == 0 { c.text } else { c.muted }), .Body)
+            let _ = v.paint_text(why[i], ui.PaintText { at: ui.Rect { y: i.to_f32() * small.line + m.at.y, ..m.at }, ..m })
+        }
+    }
+    v.stack("foot", ui.Box { h: .Fixed(line) }) { mut v =>
+        draw_quiet_on("yes", "Pull and push", ui.Rect { x: 8.0, y: 4.0, w: 116.0, h: line - 8.0 }, true, look, mut v, syncing(.Yes))
+        draw_quiet_on("no", "No", ui.Rect { x: 132.0, y: 4.0, w: 52.0, h: line - 8.0 }, false, look, mut v, syncing(.No))
+    }
+}
+
+/// For a picture. Nothing is started.
+fn State.show_push(mut s: State) {
+    s.more.git_mine = true
+    s.act_on_git(.Open)
+    s.git.jobs = []
+    let _ = s.hear_sync(.Way { way: repo.Way { remote: "origin", url: "https://example.org/me/notes.git", branch: "main", there: "main" } })
+}

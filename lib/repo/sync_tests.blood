@@ -1,0 +1,103 @@
+namespace repo
+
+const MADE: str = "git config user.name T && git config user.email t@example.com && git config core.hooksPath /dev/null && git config commit.gpgsign false"
+
+/// A remote in a folder, and two copies of it, `a` and `b`, with one note.
+priv fn two_copies() -> str needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let root = "/tmp/bloodstone-sync-${std.perf.now_ns()}"
+    std.sys.Fs.make_dir_all(root)?
+    sh(root, "git init -q --bare -b main far.git && git init -q -b main a && cd a && $MADE && printf '1\\n2\\n3\\n4\\n5\\n' > n.md && git add . && git commit -qm first && git remote add origin ../far.git")?
+    root
+}
+
+priv fn go(root: str) -> Result<Synced, str> needs { std.sys.Process } { match way(root) { .Ok(w) => pull_push(root, w), .Err(why) => .Err(why) } }
+
+test "pull and push: first push, forward, a clean join, and a conflict that changes nothing" {
+    provide { std.sys.Host } {
+        let root = two_copies()?
+        let (a, b) = ("$root/a", "$root/b")
+        assert way(a) == .Ok(Way { remote: "origin", url: "../far.git", branch: "main", there: "main", new: true })
+        assert go(a) == .Ok(Synced { came: 0, went: 1 })
+        assert way(a) is .Ok(w) && !w.new
+        assert go(a) == .Ok(Synced { came: 0, went: 0 })
+        sh(root, "git clone -q far.git b && cd b && $MADE")?
+        sh(b, "sed -i.x s/1/one/ n.md && rm n.md.x && git commit -qam one")?
+        assert go(b) == .Ok(Synced { came: 0, went: 1 }) && go(a) == .Ok(Synced { came: 1, went: 0 })
+        assert sh(a, "head -1 n.md")? == "one"
+        // Both changed, at different ends.
+        sh(a, "echo 6 >> n.md && git commit -qam six")?
+        sh(b, "sed -i.x s/one/ONE/ n.md && rm n.md.x && git commit -qam ONE")?
+        assert go(a) == .Ok(Synced { came: 0, went: 1 }) && go(b) == .Ok(Synced { came: 1, went: 2, joined: true })
+        assert sh(b, "head -1 n.md; tail -1 n.md")? == "ONE\n6"
+        // The same line.
+        assert go(a) is .Ok(_)
+        sh(a, "sed -i.x s/3/three/ n.md && rm n.md.x && git commit -qam x")?
+        sh(b, "sed -i.x s/3/drei/ n.md && rm n.md.x && git commit -qam y")?
+        assert go(a) is .Ok(_)
+        let was = sh(b, "git rev-parse HEAD; cat n.md; git status --porcelain")?
+        let far = sh("$root/far.git", "git rev-parse main")?
+        assert go(b) is .Err(why) && why.contains("same lines")
+        assert sh(b, "git rev-parse HEAD; cat n.md; git status --porcelain")? == was && sh("$root/far.git", "git rev-parse main")? == far && !is_halfway(b)
+        std.sys.Fs.remove_tree(root)?
+    }
+}
+
+test "what is not committed is never lost, and a history written anew is refused" {
+    provide { std.sys.Host } {
+        let root = two_copies()?
+        let (a, b) = ("$root/a", "$root/b")
+        assert go(a) is .Ok(_)
+        sh(root, "git clone -q far.git b && cd b && $MADE")?
+        sh(a, "echo 6 >> n.md && git commit -qam six")?
+        assert go(a) is .Ok(_)
+        sh(b, "echo mine >> n.md")?
+        assert go(b) is .Err(why) && why.contains("Commit them first") && sh(b, "tail -1 n.md")? == "mine"
+        sh(b, "git checkout -q n.md")?
+        assert go(b) == .Ok(Synced { came: 1, went: 0 })
+        sh(a, "git commit -q --amend -m other && git push -qf origin main")?
+        let far = sh("$root/far.git", "git rev-parse main")?
+        assert go(b) is .Err(anew) && anew.contains("written anew") && sh("$root/far.git", "git rev-parse main")? == far
+        // In the middle of something nothing is done.
+        sh(b, "git update-ref MERGE_HEAD HEAD")?
+        assert go(b) is .Err(_) && commit_all(b, "x") == .Ok(.None)
+        std.sys.Fs.remove_tree(root)?
+    }
+}
+
+test "remotes that would start programs, hide or are missing are refused, and passwords are not shown" {
+    provide { std.sys.Host } {
+        let root = two_copies()?
+        let a = "$root/a"
+        sh(a, "git remote set-url origin 'ext::sh -c touch% $root/bad'")?
+        assert way(a) is .Err(_)
+        sh(a, "git remote set-url origin https://me:secret@example.org/x.git")?
+        assert way(a) is .Ok(w) && w.url == "https://example.org/x.git"
+        sh(a, "git remote set-url --push origin ../far.git")?
+        assert way(a) is .Err(_)
+        sh(a, "git remote remove origin")?
+        assert way(a) is .Err(none) && none.contains("no remote")
+        // The user agreed to another address.
+        sh(a, "git remote add origin ../far.git")?
+        let .Ok(seen) = way(a) else { assert false; return }
+        sh(a, "git remote set-url origin ../other.git")?
+        assert pull_push(a, seen) is .Err(changed) && changed.contains("changed")
+        assert go(a) is .Err(gone) && gone.contains("no repository")
+        sh(a, "git checkout -q --detach")?
+        assert way(a) is .Err(_) && try { !std.sys.Fs.exists("$root/bad")? } catch { std.sys.IoError { .. } => false }
+        assert plainly("fatal: could not read Username for 'https://example.org': terminal prompts disabled\n").contains("password")
+        assert plainly("fatal: unable to access https://me:secret@example.org/x: odd\n") == "unable to access https://example.org/x: odd"
+        assert shown_url("git@github.com:x/y.git") == "git@github.com:x/y.git"
+        std.sys.Fs.remove_tree(root)?
+    }
+}
+
+test "everything that changed is committed by itself, and nothing when nothing did" {
+    provide { std.sys.Host } {
+        let root = two_copies()?
+        let a = "$root/a"
+        assert commit_all(a, "x") == .Ok(.None)
+        sh(a, "echo n > new.md && rm n.md")?
+        assert commit_all(a, "Notes, 2 files") is .Ok(.Some(_)) && sh(a, "git status --porcelain")? == "" && sh(a, "git log -1 --format=%s")? == "Notes, 2 files"
+        std.sys.Fs.remove_tree(root)?
+    }
+}

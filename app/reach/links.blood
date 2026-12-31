@@ -1,0 +1,303 @@
+/// Links from other programs, and links in notes that name a vault. `lib/reach` reads them. Any web page can send one, so what writes is
+/// shown first, and only vaults that were opened here before are ever opened.
+namespace bloodsidian
+
+/// The calls belong to the main thread.
+pub extern service LinkCalls {
+    fn listen() -> () = "bloodstone_links_listen";
+    /// The oldest link. Without room it only tells the length.
+    fn take(mut into: [u8]) -> i64 = "bloodstone_links_take";
+    /// Asks for a file or a folder to import.
+    fn choose(mut into: [u8]) -> i64 = "bloodstone_choose_import";
+}
+
+/// What a link would write. `path` is empty for today's note. With `only` a taken name is no reason to take another one, and `call` is
+/// the number of the call from the command line that waits for it.
+@derive(Eq, Show)
+pub struct LinkWrite { path: str, text: str, add: bool, cut: bool = false, only: bool = false, call: u64 = 0 }
+
+@derive(Copy, Eq, Show)
+pub enum LinkAct { Yes, No, Trust, Copy, CopyPart, Bookmarklet, Refuse }
+
+pub struct Links {
+    /// Links that wait for their turn.
+    heard: Vec<str> = []
+    /// What waits for an answer, and since when.
+    on: Option<LinkWrite> = .None
+    since: u64 = 0
+    /// The user said for this vault that links may write without a question.
+    trusted: bool = false
+    /// The folders of the vaults that were opened here.
+    known: Vec<str> = []
+    /// Another vault to open in a window of its own, with the link.
+    away: Option<(str, str)> = .None
+}
+
+/// More links than this at once are a page that plays tricks.
+const MOST_LINKS: u64 = 3
+/// A click that was meant for what lay here before does not count.
+const TOO_SOON_NS: u64 = 700_000_000
+
+fn linking(act: LinkAct) -> Msg { reaching(.Link { act }) }
+
+/// The folder of the vault that a link means: the open one, another known one, or none.
+fn vault_meant(name: str, here: str, known: Vec<str>) -> Option<str> {
+    if name.is_empty() { return .Some(here.clone()) }
+    for by_id in [false, true] {
+        if is_vault(name, here, by_id) { return .Some(here.clone()) }
+        for k in known { if is_vault(name, k, by_id) { return .Some(k.clone()) } }
+    }
+    .None
+}
+
+priv fn is_vault(name: str, root: str, by_id: bool) -> bool { if by_id { state.name_for(root) == name } else { (std.path.file_name(root) ?? "") == name } }
+
+/// The name for this vault in a link. Two vaults of one name need more.
+priv fn State.link_name(s: State) -> str {
+    let name = std.path.file_name(s.lib.root) ?? s.title
+    for k in s.more.reach.links.known { if k != s.lib.root && (std.path.file_name(k) ?? "") == name { return state.name_for(s.lib.root) } }
+    name
+}
+
+fn State.hear_link(mut s: State, url: str) { if s.more.reach.links.heard.len() < MOST_LINKS { s.more.reach.links.heard.push(url.clone()) } }
+
+/// Before a frame: follows the next link. True when something is new.
+fn State.tend_links(mut s: State) -> bool needs { state.Shelf, vault.Files, std.sys.Clock } {
+    // A click in a note, on a card or in a base leaves its address here.
+    if reach.is_link(s.errands.url) { s.hear_link(std.mem.replace(mut s.errands.url, "")) }
+    // A question is answered first.
+    if s.more.reach.links.heard.is_empty() || s.ask.on is .Some(_) || s.more.reach.links.on is .Some(_) { return false }
+    let url = try { s.more.reach.links.heard.remove(0)? } catch { std.NotFound { .. } => return false }
+    match reach.read_link(url) {
+        .Err(why) => { s.notice = why }
+        .Ok(l) => {
+            s.more.reach.links.known = state.known_vaults()
+            match vault_meant(l.vault, s.lib.root, s.more.reach.links.known) {
+                .None => { s.notice = "This link is for the vault “${reach.cut_at(l.vault, 60)}”, which was never opened here. Open it once, and then use the link again." }
+                .Some(root) => if root == s.lib.root { s.follow_want(l.want) } else { s.more.reach.links.away = .Some((root, url)) }
+            }
+        }
+    }
+    true
+}
+
+fn State.follow_want(mut s: State, want: reach.Want) needs { std.sys.Clock } {
+    if want is .Open { file, part } {
+        s.close_panels()
+        if file.is_empty() { return }
+        match s.lib.path_for(file, "") {
+            .Some(path) => if s.path() != path || !part.is_empty() { s.open(path, part, !s.pane.tabs.is_empty() && s.path() != path) }
+            .None => { s.notice = "There is no note “${reach.cut_at(file, 80)}” in this vault." }
+        }
+        return
+    }
+    if want is .Search { text } {
+        s.close_panels()
+        s.find.on = true
+        s.find.check = true
+        s.find.text = text.clone()
+        s.find.stale = true
+        return
+    }
+    if want is .Today {
+        // Opening makes the note when there is none, as the key for it does. From outside that is a question.
+        let d = s.vault.day.clone()
+        let name = "${note.date_text(local_seconds(), d.format)}.md"
+        let path = if d.folder.is_empty() { name } else { "${d.folder}/$name" }
+        s.close_panels()
+        if s.tree.find(path) is .Some(_) {
+            if s.path() != path { s.open(path, "", !s.pane.tabs.is_empty()) }
+            return
+        }
+        s.want_write(LinkWrite { path: "", text: "", add: true })
+        return
+    }
+    if !s.may_edit {
+        s.notice = "This vault is open for reading only, so the link wrote nothing."
+        return
+    }
+    match s.plan_write(want) { .Ok(w) => s.want_write(w), .Err(why) => { s.notice = why } }
+}
+
+/// What a link would write, and where.
+fn State.plan_write(s: State, want: reach.Want) -> Result<LinkWrite, str> needs { std.sys.Clock } {
+    match want {
+        .Append { file, text } => {
+            if file.is_empty() { return .Ok(LinkWrite { path: "", text: text.clone(), add: true }) }
+            let path = s.lib.path_for(file, "") ?? return .Err("There is no note “${reach.cut_at(file, 80)}” in this vault, so nothing was written.")
+            if !(sheet_of(path) is .Note) { return .Err("Text can only be added to notes.") }
+            .Ok(LinkWrite { path, text: text.clone(), add: true })
+        }
+        .New { file, text, inside } => {
+            let home = if inside { "" } else { s.new_place() }
+            let name = if file.is_empty() { "Untitled" } else { file.clone() }
+            match path_from(if home.is_empty() { name } else { "$home/$name" }) {
+                .Ok(path) => .Ok(LinkWrite { path, text: text.clone(), add: false })
+                .Err(why) => .Err("The link names a note that cannot be made. $why")
+            }
+        }
+        .Clip { clip } => .Ok(LinkWrite { path: "${reach.CLIPPINGS}/${reach.name_of(clip.title)}.md", text: reach.clip_note(clip, note.date_text(local_seconds(), "YYYY-MM-DD")), add: false, cut: clip.cut })
+        _ => .Err("This link writes nothing.")
+    }
+}
+
+/// Writes at once when this vault trusts links, and asks otherwise.
+fn State.want_write(mut s: State, w: LinkWrite) {
+    if !s.may_edit {
+        s.notice = "This vault is open for reading only, so the link wrote nothing."
+        return
+    }
+    if s.more.reach.links.trusted {
+        s.jobs.push(.Vault { job: .FromLink { what: w.clone() } })
+        return
+    }
+    s.close_panels()
+    s.more.reach.links.on = .Some(w.clone())
+    s.more.reach.links.since = s.now
+    s.rose = s.now
+}
+
+fn State.act_on_link(mut s: State, act: LinkAct) {
+    match act {
+        .Yes | .Trust => {
+            let .Some(w) = s.more.reach.links.on.clone() else { return }
+            if s.now < s.more.reach.links.since + TOO_SOON_NS { return }
+            if act is .Trust {
+                s.more.reach.links.trusted = true
+                s.touched = true
+            }
+            s.more.reach.links.on = .None
+            s.jobs.push(.Vault { job: .FromLink { what: w } })
+        }
+        .No => { s.more.reach.links.on = .None }
+        .Refuse => {
+            s.more.reach.links.trusted = !s.more.reach.links.trusted
+            s.touched = true
+        }
+        .Copy => {
+            s.errands.clip = .Some(reach.link_to(s.link_name(), s.path()))
+            s.notice = "The link to this note is copied. Any program can open it."
+        }
+        .CopyPart => {
+            let h = s.heading_here() ?? return
+            s.errands.clip = .Some(reach.link_to(s.link_name(), s.path(), h.words))
+            s.notice = "The link to “${h.words}” is copied. Any program can open it."
+        }
+        .Bookmarklet => {
+            s.errands.clip = .Some(reach.bookmarklet(s.link_name()))
+            s.notice = "Copied. In your browser, make a new bookmark and paste this as its address. A click on it sends the page, and the text you chose, to this vault."
+        }
+    }
+}
+
+fn State.link_commands(s: State, mut out: Vec<Command>) {
+    if !s.path().is_empty() {
+        out.push(command("Copy link to this note", "", linking(.Copy)))
+        if s.heading_here() is .Some(h) { out.push(command("Copy link to the heading “${h.words}”", "", linking(.CopyPart))) }
+    }
+    if s.may_edit { out.push(command("Copy the bookmarklet that saves web pages here", "", linking(.Bookmarklet))) }
+}
+
+/// Writes what a link asked for, and says what came of it. True when files changed.
+fn State.write_from_link(mut s: State, w: LinkWrite) -> bool needs { save.Notes, vault.Files, std.sys.Clock } {
+    let said = if w.add { s.add_from_link(w) } else { s.make_from_link(w) }
+    if w.call > 0 { s.more.reach.cli = CliTurn { call: w.call, done: .Some(said.clone()) } }
+    match said {
+        .Ok(path) => {
+            s.notice = keys(if w.text.is_empty() && w.add { "" } else if w.add { "Added to ${file_title(path)}. Ctrl+Z takes it back." } else { "${file_title(path)} is a new note. Ctrl+Z takes it back.${if w.cut { " The page's text was too long for a link, so its end is missing." } else { "" }}" })
+            true
+        }
+        .Err(why) => {
+            s.notice = why
+            false
+        }
+    }
+}
+
+/// Adds to a note, or to today's, which is made when there is none. Without text it only opens it.
+priv fn State.add_from_link(mut s: State, w: LinkWrite) -> Result<str, str> needs { save.Notes, vault.Files, std.sys.Clock } {
+    let path = w.path.clone()
+    if path.is_empty() {
+        let (at, new) = match s.make_diary(false) { .Ok(made) => made, .Err(why) => return .Err(why) }
+        path = at
+        if w.text.is_empty() {
+            if s.path() != path { s.open(path, "", !s.pane.tabs.is_empty()) }
+            if new { s.may_go_back(Swept { made: [Made { path: path.clone(), print: .Some(print_all(s.says(path) ?? "")) }] }) }
+            return .Ok(path)
+        }
+    }
+    match s.change_as(path, w.text) {
+        .Ok(f) => {
+            s.may_go_back(Swept { notes: [f] })
+            s.heard([path.clone()])
+            s.refresh(vault.list_all(s.lib.root))
+            .Ok(path)
+        }
+        .Err(why) => .Err("Nothing was added to ${file_title(path)}: $why.")
+    }
+}
+
+/// Makes a note. A name that is taken gets a number, or with `only` nothing is made.
+priv fn State.make_from_link(mut s: State, w: LinkWrite) -> Result<str, str> needs { save.Notes, vault.Files, std.sys.Clock } {
+    let path = s.as_on_disk(w.path)
+    let _ = save.Notes.folder(std.path.parent(path) ?? "")
+    for n in 1..200 {
+        let at = numbered(path, n)
+        let outcome: save.Outcome = if s.tree.find(at) is .Some(_) { .Failed { why: "it exists" } } else { save.Notes.create(at, w.text) }
+        if outcome is .Failed { why } {
+            if !why.contains("exists") { return .Err("Cannot make this note: $why.") }
+            if w.only { return .Err("There is already a note ${file_title(at)}.") }
+            continue
+        }
+        if !(outcome is .Done) { return .Err("Cannot make this note: it changed on disk.") }
+        s.refresh(vault.list_all(s.lib.root))
+        s.show_in_tree(at)
+        s.open(at, "", !s.pane.tabs.is_empty())
+        s.may_go_back(Swept { made: [Made { path: at.clone(), print: .Some(print_all(w.text)) }] })
+        return .Ok(at)
+    }
+    .Err("There are too many notes of this name.")
+}
+
+/// `A.md`, `A 2.md`, `A 3.md` and so on.
+fn numbered(path: str, n: u64) -> str {
+    if n < 2 { return path.clone() }
+    let end = std.text.lower(std.path.file_name(path) ?? path).rfind(".") ?? return "$path $n"
+    let cut = path.len() - ((std.path.file_name(path) ?? path).len() - end)
+    "${path[0..cut]} $n${path[cut..]}"
+}
+
+fn draw_link_keys(mut v: ui.View<Msg>) {
+    v.key(.Escape, ui.Mods {}, linking(.No))
+    // Enter alone may have been meant for something else when the box appeared.
+    v.key(.Enter, ui.Mods { cmd: true }, linking(.Yes))
+}
+
+fn draw_link_ask(s: State, w: LinkWrite, mut v: ui.View<Msg>) {
+    let name = if w.path.is_empty() { "today's note" } else { file_title(w.path) }
+    let folder = std.path.parent(w.path) ?? ""
+    let lines: Vec<str> = [if w.add { if w.text.is_empty() { "A link from another program asks for today's note, which is not there yet." } else { "A link from another program wants to add this at the end of $name." } } else { "A link from another program wants to make the note $name${if folder.is_empty() { "" } else { " in $folder" }}." }]
+    if w.cut { lines.push("The page's text was too long for a link, so its end is missing.") }
+    lines.push(keys("If you did not ask for this, close it. Ctrl+Enter writes it, Escape does not."))
+    draw_tell("link", s, Tell {
+        title: if w.add { if w.text.is_empty() { "Make today's note?" } else { "Add to $name?" } } else { "Make this note?" }, lines, code: w.text.clone(), away: linking(.No)
+        buttons: [TellButton { label: if w.add && !w.text.is_empty() { "Add it" } else { "Make it" }, on: true, msg: linking(.Yes) }, TellButton { label: "No", msg: linking(.No) }, TellButton { label: "Always write from links in this vault", msg: linking(.Trust) }]
+    }, mut v)
+}
+
+/// For a picture.
+fn State.show_link(mut s: State, name: str) {
+    let c = reach.Clip { title: "How to grow tomatoes", url: "https://example.org/tomatoes", author: "Ann Field", about: "From seed to plate.", text: "Sow them inside in March.\n\nPlant them out after the last frost, half a metre apart." }
+    let w = if name == "clip" { LinkWrite { path: "Clippings/How to grow tomatoes.md", text: reach.clip_note(c, "2026-12-31"), add: false } } else { LinkWrite { path: s.path(), text: "- Order straw for the beds", add: true } }
+    s.may_edit = true
+    s.want_write(w)
+}
+
+/// The next link that another program sent. A longer one than any that is read is thrown away.
+fn next_link() -> Option<str> needs { LinkCalls } {
+    let none: Vec<u8> = []
+    let size = LinkCalls.take(mut none)
+    if size <= 0 || size.to_u64() > reach.MOST_LINK { return .None }
+    let buf = std.Vec.zeroed_u8(size.to_u64())
+    text_of_native(buf, LinkCalls.take(mut buf))
+}

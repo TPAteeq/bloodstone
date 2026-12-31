@@ -56,7 +56,7 @@
   unchanged part. Places are only true for the text they were found in, and the number of a text begins anew after another program's change: `stands` compares the word before anything is offered or changed.
   The list is the one for names (`Offer.Spelling`). `--show spelling|suggest` with `--edit --at` asks the real dictionaries; tests use `FakeSpell`.
 - **Code in notes:** `docs/diff-block.md` has the formats. `lib/diff_note` reads patches and gives lines stable names for S8;
-  `lib/coderef` finds live code; both are drawn by `app/blocks/diff.blood`. `lib/repo` alone starts `git`, and never pushes. It is not started in a vault
+  `lib/coderef` finds live code; both are drawn by `app/blocks/diff.blood`. `lib/repo` alone starts `git`. Only `sync.blood` in it reaches a remote, after a click: never forced, and a conflict leaves everything as it was. It is not started in a vault
   before the user has said that the repository is theirs (`State.ask_git`, `More.git_mine`): a repository can name programs that git starts.
 - **Running code:** only `lib/runner` starts it, only through `State.want_run` after a click, and it asks once per note and
   again for every new text. `tools/write-places.sh` fails if `lib/bridge`, `lib/script`, `mcp/` or `app/agent.blood` can reach it.
@@ -216,6 +216,11 @@
   `State.keep_outgoing` before another program's text replaces a draft's. `--show versions|versions-beside|deleted` draws them (set `XDG_STATE_HOME`).
 - **Exported pages:** `lib/export` makes one web page of a note, and its `outbox.blood` alone writes it, always as a new file, in `~/Downloads`
   or the folder in `BLOODSTONE_EXPORTS`. `--show export` writes one, so set that variable first.
+- **Other programs:** `app/reach/` has a file for each: `links.blood` (`lib/reach` reads links and web clips), `cli.blood`, `ask.blood` with `ask_run.blood`, `sync.blood`,
+  `imports.blood` (`lib/imports` only turns texts into a plan) and `cites.blood` (`lib/cite`). `reach.blood` joins their messages (`Msg.More`, `.Reach`) and state (`State.more.reach`), and draws the box they ask with (`Tell`).
+  Whatever comes from outside is shown before it is written. Never run the real `claude` or `codex` in a test: `ask_tests.blood` has a pretended one, and nothing may be passed that skips permissions.
+  Imports write through `save.Notes.create` and `attachment`, some with each frame. `Page.finish` ends a page that is only read: footnotes, then references.
+  `--show link|clip|ask|ask-first|push|import|import-first|cite|references` draws them.
 - **Find in the note:** `app/find_here.blood`. `--show here|newprop` draws the bar and the box for a new property.
 - **Blood traps met here:** `v.on_input` belongs after the node it is for, and its `e.x`, `e.y` start at that node's
   corner. A text box with room for two lines draws from the top left, so use `mark_at` or `mark_to` for one line.

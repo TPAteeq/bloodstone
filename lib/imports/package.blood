@@ -1,0 +1,7 @@
+/// Turns what other programs export into notes: Notion, Evernote, Kindle and Readwise. It touches no files.
+Package {
+    name: "imports"
+    version: "0.1.0"
+    caps: []
+    deps: [Dep { name: "reach" }]
+}

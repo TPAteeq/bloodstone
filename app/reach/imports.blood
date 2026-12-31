@@ -1,0 +1,357 @@
+/// Brings notes from other programs. The user chooses a file or a folder, sees what would be made and where, and says yes. Everything goes
+/// into a new folder, or for books only into notes of their own, and nothing that exists is written over.
+namespace bloodsidian
+
+@derive(Copy, Eq, Show)
+pub enum ImportAct { Open, Pick, Yes, No }
+
+/// What was found. `root` is the folder whose files come along.
+pub struct Import { name: str, root: str = "", plan: imports.Plan = imports.Plan {}, books: Vec<imports.Book> = [] }
+
+pub enum ImportSaid { Found { it: Import }, Trouble { why: str } }
+
+pub struct Importing {
+    on: bool = false
+    /// The window for choosing is wanted, and somebody reads.
+    picks: bool = false
+    reading: bool = false
+    trouble: str = ""
+    it: Option<Import> = .None
+    /// The folder that everything goes into.
+    into: str = ""
+    /// Which step comes next, while it writes.
+    at: Option<u64> = .None
+    done: Swept = Swept {}
+    failed: u64 = 0
+    first: str = ""
+    /// Paths that a book of this import has already.
+    used: Vec<str> = []
+}
+
+const BRING_NS: u64 = 6_000_000
+const MOST_FILES: u64 = 20000
+const MOST_DEEP: u64 = 20
+const MOST_PAGE: u64 = 20_000_000
+const MOST_PAGES: u64 = 300_000_000
+const MOST_PACKED: u64 = 400_000_000
+const MOST_FILE: u64 = 200_000_000
+const BOOKS: str = "Books"
+
+fn importing(act: ImportAct) -> Msg { reaching(.Import { act }) }
+
+fn Importing.close(mut m: Importing) {
+    m.on = false
+    if m.at is .None { m.it = .None }
+}
+
+fn choose_import() -> Option<str> needs { LinkCalls } {
+    let buf = std.Vec.zeroed_u8(4096)
+    let n = LinkCalls.choose(mut buf)
+    text_of_native(buf, n)
+}
+
+// Reading, on a thread of its own.
+
+fn serve_imports(jobs: std.sync.Channel<str>, said: std.sync.Channel<ImportSaid>) needs { std.sys.Fs } {
+    loop {
+        let at = try { jobs.recv()? } catch { std.sync.ChannelClosed { .. } => return }
+        let _ = said.send(match read_import(at) { .Ok(it) => .Found { it: move it }, .Err(why) => .Trouble { why } })
+    }
+}
+
+priv fn read_whole(path: str, most: u64) -> Result<str, str> needs { std.sys.Fs } {
+    let st = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => return .Err("${std.path.file_name(path) ?? path} cannot be read.") }
+    if !(st.kind is .File) { return .Err("This is not a plain file.") }
+    if st.len > most { return .Err("${std.path.file_name(path) ?? path} is larger than ${most / 1000000} MB. That is too much for one import.") }
+    try { .Ok(std.sys.Fs.read_text(path)?) } catch { std.sys.IoError { .. } | std.Malformed { .. } => .Err("${std.path.file_name(path) ?? path} is not text in UTF-8.") }
+}
+
+/// Finds out what lies at `at`, and reads it.
+fn read_import(at: str) -> Result<Import, str> needs { std.sys.Fs } {
+    if is_folder_here(at) { return read_folder(at) }
+    let end = imports.ending_of(at)
+    if end == "zip" { return .Err("Unpack this file first: double-click it in the Finder. Then choose the folder.") }
+    if end != "enex" && end != "txt" && end != "csv" { return .Err("This kind of file is not known here. Choose an unpacked Notion export, an .enex file, My Clippings.txt or a CSV from Readwise.") }
+    let text = match read_whole(at, if end == "enex" { MOST_PACKED } else { MOST_PAGE * 3 }) { .Ok(t) => t, .Err(why) => return .Err(why) }
+    match end {
+        "enex" => {
+            let plan = imports.read_enex(text)
+            if plan.notes.is_empty() { return .Err("There are no notes in this file.") }
+            .Ok(Import { name: "Evernote", plan: move plan })
+        }
+        "txt" => {
+            let books = if imports.is_kindle(text) { imports.read_kindle(text) } else { [] }
+            if books.is_empty() { return .Err("This is not the file “My Clippings.txt” of a Kindle, or nothing is marked in it.") }
+            .Ok(Import { name: "Kindle", books })
+        }
+        _ => {
+            let rows = imports.read_csv(text, 200000)
+            if rows.is_empty() || !imports.is_readwise(rows[0]) { return .Err("This table is not from Readwise. For Notion, choose the whole folder.") }
+            let books = imports.read_readwise(rows)
+            if books.is_empty() { return .Err("Nothing is marked in this table.") }
+            .Ok(Import { name: "Readwise", books })
+        }
+    }
+}
+
+priv fn read_folder(root: str) -> Result<Import, str> needs { std.sys.Fs } {
+    let leaves: Vec<imports.Leaf> = []
+    let todo: Vec<(str, u64)> = [("", 0)]
+    let (bytes, zips): (u64, u64) = (0, 0)
+    while !todo.is_empty() {
+        let (dir, deep) = todo.pop() ?? break
+        let all = try { std.sys.Fs.list(if dir.is_empty() { root.clone() } else { "$root/$dir" })? } catch { std.sys.IoError { .. } => return .Err("This folder cannot be read.") }
+        for e in all {
+            if e.name.starts_with(".") { continue }
+            let path = if dir.is_empty() { e.name.clone() } else { "$dir/${e.name}" }
+            // Links could lead anywhere.
+            if e.kind is .Dir {
+                if deep + 1 > MOST_DEEP { return .Err("The folders in it lie too deep in each other.") }
+                todo.push((path, deep + 1))
+                continue
+            }
+            if !(e.kind is .File) { continue }
+            if leaves.len() >= MOST_FILES { return .Err("There are more than $MOST_FILES files in it. Import it in parts.") }
+            let end = imports.ending_of(path)
+            if end == "zip" { zips += 1 }
+            if end != "md" && end != "csv" {
+                leaves.push(imports.Leaf { path })
+                continue
+            }
+            let text = match read_whole("$root/$path", MOST_PAGE) { .Ok(t) => t, .Err(why) => return .Err(why) }
+            bytes += text.len()
+            if bytes > MOST_PAGES { return .Err("There is too much text in it for one import. Import it in parts.") }
+            leaves.push(imports.Leaf { path, text: .Some(text) })
+        }
+    }
+    // The same order every time, and a page before what lies in its folder.
+    leaves.sort_by_key({ l => l.path.clone() })
+    if !leaves.any({ l => l.text is .Some(_) }) { return .Err(if zips > 0 { "There is another packed file in this folder. Unpack that one too, and choose the folder with the pages." } else { "There are no pages of Notion in this folder. Export them as Markdown & CSV." }) }
+    let plan = imports.read_notion(leaves)
+    .Ok(Import { name: "Notion", root: root.clone(), plan: move plan })
+}
+
+// Asking, and writing.
+
+fn State.act_on_import(mut s: State, act: ImportAct) {
+    match act {
+        .Open => {
+            if s.in_page || !s.may_edit || s.ask.on is .Some(_) { return }
+            if s.more.reach.imports.at is .Some(_) {
+                s.notice = "An import is still being written."
+                return
+            }
+            s.close_panels()
+            s.more.reach.imports = Importing { on: true }
+        }
+        .Pick => { if s.more.reach.imports.on && !s.more.reach.imports.reading { s.more.reach.imports.picks = true } }
+        .Yes => {
+            if !s.more.reach.imports.on || s.more.reach.imports.it is .None || s.sweep.work is .Some(_) { return }
+            s.more.reach.imports.on = false
+            s.more.reach.imports.at = .Some(0)
+        }
+        .No => { s.more.reach.imports.close() }
+    }
+}
+
+fn State.hear_import(mut s: State, move said: ImportSaid) {
+    s.more.reach.imports.reading = false
+    // It was closed in the meantime.
+    if !s.more.reach.imports.on { return }
+    match move said {
+        .Trouble { why } => { s.more.reach.imports.trouble = why }
+        .Found { it } => {
+            s.more.reach.imports.into = if it.books.is_empty() { s.free_folder(it.name) } else { BOOKS }
+            s.more.reach.imports.it = .Some(move it)
+        }
+    }
+}
+
+/// A folder that the vault does not have.
+priv fn State.free_folder(s: State, name: str) -> str {
+    for n in 1..1000 {
+        let at = if n == 1 { name.clone() } else { "$name $n" }
+        let low = "${std.text.lower(at)}/"
+        if !s.lib.notes_paths().any({ p => std.text.lower(p).starts_with(low) }) && !s.lib.hidden.any({ p => std.text.lower(p).starts_with(low) }) { return at }
+    }
+    name.clone()
+}
+
+/// Every file that the vault shows.
+priv fn Library.notes_paths(l: Library) -> Vec<str> { l.index.paths.clone() }
+
+/// Writes some of it, for about `room` nanoseconds. True when there is something new to draw.
+fn State.tend_import(mut s: State, room: u64) -> bool needs { save.Notes, vault.Files, std.sys.Clock, std.sys.Fs } {
+    if s.more.reach.imports.at is .None { return false }
+    let until = std.sys.Clock.now() + room
+    loop {
+        let at = s.more.reach.imports.at ?? break
+        if !s.bring(at) {
+            s.end_import()
+            return true
+        }
+        s.more.reach.imports.at = .Some(at + 1)
+        if std.sys.Clock.now() >= until { break }
+    }
+    let all = match s.more.reach.imports.it { .Some(i) => i.plan.notes.len() + i.plan.files.len() + i.books.len(), .None => 0 }
+    s.notice = "Importing ${s.more.reach.imports.at ?? 0} of $all…"
+    true
+}
+
+/// Writes one thing. False when there is none left.
+priv fn State.bring(mut s: State, at: u64) -> bool needs { save.Notes, vault.Files, std.sys.Fs } {
+    let into = s.more.reach.imports.into.clone()
+    let note: Option<imports.NewNote> = .None
+    let file: Option<imports.NewFile> = .None
+    let book: Option<imports.Book> = .None
+    let root = ""
+    match s.more.reach.imports.it {
+        .None => return false
+        .Some(it) => {
+            let (n, f) = (it.plan.notes.len(), it.plan.files.len())
+            root = it.root.clone()
+            if at < n { note = .Some(it.plan.notes[at].clone()) } else if at < n + f { file = .Some(it.plan.files[at - n].clone()) } else if at < n + f + it.books.len() { book = .Some(it.books[at - n - f].clone()) } else { return false }
+        }
+    }
+    if book is .Some(b) {
+        s.bring_book(b)
+        return true
+    }
+    let path = "$into/${if note is .Some(n) { n.path.clone() } else if file is .Some(f) { f.path.clone() } else { "" }}"
+    let _ = save.Notes.folder(std.path.parent(path) ?? "")
+    if note is .Some(n) {
+        s.made_one(path, save.Notes.create(path, n.text), .Some(print_all(n.text)))
+        return true
+    }
+    let bytes: Option<Vec<u8>> = match file {
+        .Some(f) => match f.from {
+            .Packed { text } => imports.unpacked(text)
+            .Beside { path: from } => bytes_beside(root, from)
+        }
+        .None => .None
+    }
+    match bytes {
+        .Some(b) => s.made_one(path, save.Notes.attachment(path, b.view_of()), .None)
+        .None => { s.more.reach.imports.failed += 1 }
+    }
+    true
+}
+
+/// A file of the export, as long as it is still a plain one inside it.
+priv fn bytes_beside(root: str, path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let at = "$root/$path"
+    try {
+        let st = std.sys.Fs.stat(at)?
+        if !(st.kind is .File) || st.len > MOST_FILE || !std.sys.Fs.resolve(at)?.starts_with("${std.sys.Fs.resolve(root)?}/") { return .None }
+        .Some(std.sys.Fs.read(at)?)
+    } catch { std.sys.IoError { .. } => .None }
+}
+
+priv fn State.made_one(mut s: State, path: str, outcome: save.Outcome, print: Option<(u64, u32)>) {
+    if !outcome.is_done() {
+        s.more.reach.imports.failed += 1
+        return
+    }
+    if s.more.reach.imports.first.is_empty() && path.ends_with(".md") { s.more.reach.imports.first = path.clone() }
+    s.more.reach.imports.done.made.push(Made { path: path.clone(), print })
+}
+
+priv fn State.bring_book(mut s: State, b: imports.Book) needs { save.Notes, vault.Files } {
+    let name = b.file()
+    // Two books can have one title.
+    if s.more.reach.imports.used.contains(std.text.lower(name)) { name = "${reach.name_of("${b.title} - ${b.author}")}.md" }
+    s.more.reach.imports.used.push(std.text.lower(name))
+    let path = s.as_on_disk("$BOOKS/$name")
+    let _ = save.Notes.folder(BOOKS)
+    if s.tree.find(path) is .Some(_) {
+        let has = s.says(path) ?? {
+            s.more.reach.imports.failed += 1
+            return
+        }
+        let (more, n) = b.missing(has)
+        if n == 0 { return }
+        match s.change_as(path, "\n${more.trim_end()}") {
+            .Ok(f) => {
+                if s.more.reach.imports.first.is_empty() { s.more.reach.imports.first = path.clone() }
+                s.more.reach.imports.done.notes.push(f)
+            }
+            .Err(_) => { s.more.reach.imports.failed += 1 }
+        }
+        return
+    }
+    let text = b.write()
+    s.made_one(path, save.Notes.create(path, text), .Some(print_all(text)))
+}
+
+priv fn State.end_import(mut s: State) needs { vault.Files } {
+    let m = std.mem.replace(mut s.more.reach.imports, Importing {})
+    let (made, added) = (m.done.made.len(), m.done.notes.len())
+    let paths = [f.path.clone() for f in m.done.notes]
+    s.refresh(vault.list_all(s.lib.root))
+    if !paths.is_empty() { s.heard(paths) }
+    let lost = if m.failed > 0 { " ${count_of(m.failed, "file")} could not be written." } else { "" }
+    if made + added == 0 {
+        s.notice = "Nothing new was found.$lost"
+        return
+    }
+    let parts: Vec<str> = []
+    if made > 0 { parts.push("${count_of(made, "new file")} in ${m.into}") }
+    if added > 0 { parts.push("${count_of(added, "note")} got something new") }
+    if !m.first.is_empty() {
+        s.show_in_tree(m.first)
+        s.open(m.first, "", !s.pane.tabs.is_empty())
+    }
+    s.may_go_back(m.done)
+    s.notice = keys("${std.text.join(parts, ", ")}.$lost Ctrl+Z takes it back.")
+}
+
+fn draw_import(s: State, mut v: ui.View<Msg>) {
+    let m = s.more.reach.imports
+    let no = TellButton { label: "Close", msg: importing(.No) }
+    let t = if m.it is .Some(it) { import_question(it, m.into) } else {
+        Tell {
+            title: "Import notes"
+            lines: if m.reading { ["Looking inside…"] } else if !m.trouble.is_empty() { [m.trouble.clone()] } else {
+                [
+                    "Notion: export as Markdown & CSV, unpack it, and choose the folder."
+                    "Evernote: an .enex file."
+                    "Kindle: the file My Clippings.txt from the device. Readwise: its CSV export."
+                    "First you see what would be made and where. Nothing that exists is written over."
+                ]
+            }
+            buttons: if m.reading { [no] } else { [TellButton { label: "Choose…", on: true, msg: importing(.Pick) }, no] }
+            away: importing(.No)
+        }
+    }
+    draw_tell("import", s, t, mut v)
+}
+
+priv fn import_question(it: Import, into: str) -> Tell {
+    let lines: Vec<str> = []
+    let code = ""
+    if it.books.is_empty() {
+        let p = it.plan
+        lines.push("${count_of(p.notes.len(), "note")} and ${count_of(p.files.len(), "attachment")} go into the new folder “$into”.")
+        for l in p.said { lines.push(l.clone()) }
+        code = std.text.join([n.path.clone() for n in p.notes[0..std.num.min(p.notes.len(), 200)]], "\n")
+        if p.notes.len() > 200 { code.push("\n…") }
+    } else {
+        let marks: u64 = 0
+        for b in it.books { marks += b.marks.len() }
+        lines.push("${count_of(it.books.len(), "book")} with ${count_of(marks, "mark")} go into the folder “$into”, one note for each book.")
+        lines.push("A book that has a note there gets only the marks that are missing at its end.")
+        code = std.text.join(["${b.file()}: ${count_of(b.marks.len(), "mark")}" for b in it.books[0..std.num.min(it.books.len(), 200)]], "\n")
+    }
+    Tell { title: "Import this from ${it.name}?", lines, code, buttons: [TellButton { label: "Import", on: true, msg: importing(.Yes) }, TellButton { label: "No", msg: importing(.No) }], away: importing(.No) }
+}
+
+/// For a picture. Nothing is read.
+fn State.show_import(mut s: State, name: str) {
+    s.may_edit = true
+    s.act_on_import(.Open)
+    if name == "import-first" { return }
+    s.hear_import(.Found { it: Import { name: "Notion", plan: imports.Plan {
+        notes: [imports.NewNote { path: p.clone(), text: "" } for p in ["Home.md", "Projects/Boat.md", "Projects/Harbour.md", "Projects.base"]]
+        files: [imports.NewFile { path: "Projects/sail.png", from: .Packed { text: "" } }], said: ["2 files of other kinds stay where they are."]
+    } } })
+}
