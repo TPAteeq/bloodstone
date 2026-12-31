@@ -9,6 +9,7 @@ pub struct Library { root: str = "", index: index.Index = index.Index {}, notes:
     hidden: Vec<str> = []
     /// The same files as links find them. They are apart from `index`, so that no list of notes has them.
     rest: index.Index = index.Index {}
+    folders: Vec<str> = []
 }
 
 pub fn Library.new(root: str, all: vault.Listing) -> Library {
@@ -18,7 +19,7 @@ pub fn Library.new(root: str, all: vault.Listing) -> Library {
     for p in all.pictures { paths.push(p.clone()) }
     let others = [e.path.clone() for e in all.entries if e.kind is .File]
     for p in others { paths.push(p.clone()) }
-    Library { root: root.clone(), index: index.Index.new(paths), notes, others, hidden: all.others.clone(), rest: index.Index.new(all.others) }
+    Library { root: root.clone(), index: index.Index.new(paths), notes, others, hidden: all.others.clone(), rest: index.Index.new(all.others), folders: [e.path.clone() for e in all.entries if e.kind is .Folder] }
 }
 
 /// The path a link leads to, or nothing.
@@ -36,7 +37,7 @@ pub fn Library.outside_for(lib: Library, name: str, from: str) -> Option<str> {
     .Some(lib.rest.paths[lib.rest.find(name, from)?].clone())
 }
 
-fn Library.has(lib: Library, name: str, from: str) -> bool { lib.path_for(name, from) is .Some(_) || lib.outside_for(name, from) is .Some(_) }
+fn Library.has(lib: Library, name: str, from: str) -> bool { lib.path_for(name, from) is .Some(_) || lib.outside_for(name, from) is .Some(_) || lib.folder_for(name, from) is .Some(_) }
 
 /// A group of blocks that came from the note at `path`.
 priv struct Source { group: u64, path: str }
