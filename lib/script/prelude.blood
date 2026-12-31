@@ -2,7 +2,10 @@
 namespace script
 
 /// It must stay on one line: the lines of the script are counted after it.
-fn prelude(values: str) -> str {
+fn prelude(values: str) -> str { "${parts_prelude(values)}(function(){" }
+
+/// The same without the start of the script's own function: plugins put more in between.
+pub fn parts_prelude(values: str) -> str {
     let js: Vec<str> = [
         "const __values=JSON.parse(${std.json.encode(values)});const __parts=[];const __names=new Set();"
         "const __bad=(m)=>{throw new Error(m)};"
@@ -42,7 +45,6 @@ fn prelude(values: str) -> str {
         "const shapes=(o)=>{o=Array.isArray(o)?{shapes:o}:o||{};const w=__num(o.width??400,'width'),h=__num(o.height??200,'height');if(w<1||h<1||w>4000||h>4000)__bad('width and height of shapes must be 1 to 4000');"
         "const steps=o.steps??[o.shapes];if(!Array.isArray(steps)||steps.length<1||steps.length>60||!steps.every(Array.isArray))__bad('shapes needs shapes: a list, or steps: 1 to 60 lists');"
         "if(steps.reduce((n,s)=>n+s.length,0)>2000)__bad('at most 2000 shapes can be drawn');__put({kind:'shapes',w:w,h:h,steps:steps.map((s)=>s.map(__shape))})};"
-        "(function(){"
     ]
     let out: str = ""
     for part in js { out.push(part) }
