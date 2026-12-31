@@ -5,6 +5,8 @@ namespace bloodsidian
 pub struct PaperView {
     /// The file whose place was set, and where to go in it as soon as it is known.
     placed: str = ""
+    /// The version of the file that all below was found and chosen in (`PaperFile.name`).
+    of: u64 = 0
     goal: Option<PaperGoal> = .None
     /// How far the view is down, and to the right of the middle, in points of the window.
     top: f64 = 0.0
@@ -118,6 +120,19 @@ fn PaperFile.page_at(f: PaperFile, y: f64, scale: f32) -> u64 {
     a
 }
 
+/// Another version of the file came. What was found, chosen or pointed at in the one before says nothing about this one.
+priv fn PaperView.meet(mut d: PaperView, f: PaperFile) {
+    if d.of == f.name { return }
+    d.of = f.name
+    d.held = .None
+    d.from = .None
+    d.chosen = .None
+    d.over = .Nothing
+    d.contents = d.contents && !f.paper.chapters.is_empty()
+    d.contents_top = 0.0
+    d.seek = PaperSeek { on: d.seek.on, text: d.seek.text.clone(), jumps: d.seek.jumps }
+}
+
 /// Where a page stands in a view of this width.
 fn PaperView.page_rect(d: PaperView, f: PaperFile, page: u64, w: f32) -> ui.Rect {
     let l = f.paper.leaves[page]
@@ -190,6 +205,7 @@ fn State.act_on_paper(mut s: State, act: PaperAct) {
     let (w, h) = s.canvas_room(s.right)
     let slim = s.is_slim()
     let f = s.pics.papers.files.get_view(i) ?? return
+    s.pane.paper.meet(f)
     match act {
         .Down { x, y, clicks, more } => {
             s.pane.paper.held = .Some((x, y))
@@ -296,6 +312,7 @@ fn State.act_on_paper(mut s: State, act: PaperAct) {
 /// The chosen words, as the PDF has them.
 fn State.chosen_in_paper(s: State) -> Option<str> {
     let i = s.paper_of(s.pane)?
+    if s.pane.paper.of != s.pics.papers.files[i].name { return .None }
     let c = s.pane.paper.chosen?
     let t = (s.pics.papers.files[i].words.get_view(c.page)?).says(c.from, c.to)
     if t.trim_view().is_empty() { .None } else { .Some(t) }
@@ -311,9 +328,11 @@ priv fn State.paper_under(s: State, f: PaperFile, x: f32, y: f32, w: f32) -> Pap
         let r = words.links[k]
         if px.to_f64() >= r.x && py.to_f64() >= r.y && px.to_f64() <= r.x + r.w && py.to_f64() <= r.y + r.h { return .Link { page, at: k } }
     }
-    for q in 0..s.pics.papers.quotes.all.len() {
-        if s.pics.papers.quotes.path != f.path || s.pics.papers.quotes.all[q].part.page != page + 1 { continue }
-        for r in s.pics.papers.quotes.rooms_of(q) { if px >= r.x && py >= r.y && px <= r.x + r.w && py <= r.y + r.h { return .Quote { at: q } } }
+    if s.pics.papers.quotes.of(f) is .Some(m) {
+        for q in 0..s.pics.papers.quotes.marks[m].all.len() {
+            if s.pics.papers.quotes.marks[m].all[q].part.page != page + 1 { continue }
+            for r in s.pics.papers.quotes.marks[m].rooms_of(q) { if px >= r.x && py >= r.y && px <= r.x + r.w && py <= r.y + r.h { return .Quote { at: q } } }
+        }
     }
     if words.letter_at(px, py, true) is .Some(_) { .Letters } else { .Nothing }
 }
@@ -327,7 +346,11 @@ priv fn State.follow_paper(mut s: State, over: PaperOver, i: u64, tab: bool) {
                 match index.aim_of(link.url) { .Web { url } => { s.errands.url = url.clone() }, _ => { s.notice = "This link cannot be followed." } }
             }
         }
-        .Quote { at } => s.open_quote(at, tab)
+        .Quote { at } => {
+            let m = s.pics.papers.quotes.of(s.pics.papers.files[i]) ?? return
+            let q = s.pics.papers.quotes.marks[m].all.get_cloned(at) ?? return
+            s.open_quote(q, tab)
+        }
         _ => ()
     }
 }
@@ -426,6 +449,7 @@ fn State.run_papers(mut s: State) -> bool needs { vault.Files } {
 priv fn State.place_paper(mut s: State, i: u64) -> bool {
     let (w, h) = s.canvas_room(s.right)
     let f = s.pics.papers.files.get_view(i) ?? return false
+    s.pane.paper.meet(f)
     let was = (s.pane.paper.top, s.pane.paper.side, s.pane.paper.scale)
     let scale = f.scale(s.pane.paper.zoom, w, s.is_slim())
     if scale != s.pane.paper.scale {

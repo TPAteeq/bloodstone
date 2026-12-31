@@ -3,18 +3,25 @@
 namespace bloodsidian
 
 pub struct PaperQuotes {
-    /// The PDF whose quotes these are, and where the letters of each stand.
-    path: str = ""
+    /// One for each PDF on show.
+    marks: Vec<PaperMarks> = []
+    /// The words that wait for a note, the version of the PDF that they are from, and the note that was chosen.
+    words: str = ""
+    name: u64 = 0
+    into: Option<str> = .None
+    from: str = ""
+    link: PaperLinkText = PaperLinkText {}
+}
+
+/// The quotes from one PDF, and where the letters of each stand in its version `name`.
+pub struct PaperMarks {
+    path: str
+    name: u64 = 0
     all: Vec<index.PaperQuote> = []
     rooms: std.Map<u64, Vec<eyes.Room>> = std.Map.new()
     typed: u64 = 0
     looked: u64 = 0
     rev: u64 = 0
-    /// The words that wait for a note, and the note that was chosen.
-    words: str = ""
-    into: Option<str> = .None
-    from: str = ""
-    link: PaperLinkText = PaperLinkText {}
 }
 
 /// What the link of a new quote says besides its file.
@@ -37,7 +44,10 @@ fn quote_ink(color: str) -> u32 {
 /// Those that the bar over chosen words offers.
 const QUOTE_COLORS: [str; 4] = ["yellow", "red", "note", "important"]
 
-fn PaperQuotes.rooms_of(q: PaperQuotes, at: u64) -> Vec<eyes.Room> { q.rooms.get_cloned(at) ?? [] }
+fn PaperMarks.rooms_of(m: PaperMarks, at: u64) -> Vec<eyes.Room> { m.rooms.get_cloned(at) ?? [] }
+
+/// The quotes that belong to just this version of the file.
+fn PaperQuotes.of(q: PaperQuotes, f: PaperFile) -> Option<u64> { q.marks.find_index() { m => m.name == f.name && m.path == f.path } }
 
 /// Reads the quotes from the PDF at `path` out of the notes. True when there is something new to draw.
 fn State.run_quotes(mut s: State, path: str) -> bool needs { vault.Files } {
@@ -45,35 +55,51 @@ fn State.run_quotes(mut s: State, path: str) -> bool needs { vault.Files } {
     for d in s.drafts { typed += d.doc.rev() }
     s.find.used = s.now
     if s.read_books() { return true }
-    let q = s.pics.papers.quotes.path == path
-    if !q || (s.pics.papers.quotes.typed != typed && s.now >= s.pics.papers.quotes.looked + QUOTES_WAIT_NS) {
+    let known = s.pics.papers.quotes.marks.find_index() { m => m.path == path }
+    let k = known ?? s.pics.papers.quotes.marks.len()
+    if known is .None {
+        // The window has two sides.
+        if k > 1 {
+            let _ = try { s.pics.papers.quotes.marks.remove(0)? } catch { std.NotFound { .. } => return false }
+            k -= 1
+        }
+        s.pics.papers.quotes.marks.push(PaperMarks { path: path.clone() })
+    }
+    let was = (s.pics.papers.quotes.marks[k].typed, s.pics.papers.quotes.marks[k].looked)
+    if known is .None || (was.0 != typed && s.now >= was.1 + QUOTES_WAIT_NS) {
         s.sync_books()
-        s.pics.papers.quotes.typed = typed
-        s.pics.papers.quotes.looked = s.now
-        s.pics.papers.quotes.rev = 0
+        s.pics.papers.quotes.marks[k].typed = typed
+        s.pics.papers.quotes.marks[k].looked = s.now
+        s.pics.papers.quotes.marks[k].rev = 0
     }
     let news = false
-    if !q || s.pics.papers.quotes.rev != s.books.rev {
-        s.pics.papers.quotes.rev = s.books.rev
-        s.pics.papers.quotes.path = path.clone()
-        s.pics.papers.quotes.all = s.books.quotes_from(s.lib.index, path)
-        s.pics.papers.quotes.rooms = std.Map.new()
+    if known is .None || s.pics.papers.quotes.marks[k].rev != s.books.rev {
+        s.pics.papers.quotes.marks[k].rev = s.books.rev
+        s.pics.papers.quotes.marks[k].all = s.books.quotes_from(s.lib.index, path)
+        s.pics.papers.quotes.marks[k].rooms = std.Map.new()
         news = true
     }
     let i = s.pics.papers.at(path) ?? return news
-    for k in 0..s.pics.papers.quotes.all.len() {
-        if s.pics.papers.quotes.rooms.contains(k) { continue }
-        let one = s.pics.papers.quotes.all[k].clone()
+    // The words stand somewhere else in another version.
+    if s.pics.papers.quotes.marks[k].name != s.pics.papers.files[i].name {
+        s.pics.papers.quotes.marks[k].name = s.pics.papers.files[i].name
+        s.pics.papers.quotes.marks[k].rooms = std.Map.new()
+    }
+    for q in 0..s.pics.papers.quotes.marks[k].all.len() {
+        if s.pics.papers.quotes.marks[k].rooms.contains(q) { continue }
+        let one = s.pics.papers.quotes.marks[k].all[q].clone()
         let page = one.part.page - 1
         let l = s.pics.papers.files[i].paper.leaves.get_cloned(page) ?? continue
         let words = s.pics.papers.files[i].words.get_view(page) ?? continue
         let near: Option<eyes.Room> = if one.part.rect is .Some(r) { .Some(l.from_file(r)) } else { .None }
         let found = if one.words.is_empty() { Option<(u64, u64)>.None } else { words.find_quote(one.words, near) }
-        s.pics.papers.quotes.rooms.insert(k, if found is .Some((a, b)) { words.rooms(a, b) } else if near is .Some(r) { [r] } else { [] })
+        s.pics.papers.quotes.marks[k].rooms.insert(q, if found is .Some((a, b)) { words.rooms(a, b) } else if near is .Some(r) { [r] } else { [] })
         news = true
     }
     news
 }
+
+const NOT_LINKED: str = "Links cannot name this file, because its name or folder has one of the signs # | [ ] ^ %% <!--."
 
 /// Takes the chosen words, and asks for a note if none is open on the other side.
 fn State.quote_paper(mut s: State, color: str) {
@@ -93,12 +119,13 @@ fn State.quote_paper(mut s: State, color: str) {
     while from < to && words.says(from, from + 1).trim().is_empty() { from += 1 }
     while from < to && words.says(to - 1, to).trim().is_empty() { to -= 1 }
     let room = eyes.around_all(words.rooms(from, to)) ?? return
-    if ["#", "|", "[", "]", "^"].any({ x => s.path().contains(x) }) {
-        s.notice = "Links cannot name this file, because its name or folder has one of the signs # | [ ] ^."
+    if !note.can_be_linked(s.path()) {
+        s.notice = NOT_LINKED.clone()
         return
     }
     s.pics.papers.quotes.words = eyes.one_line(said)
     s.pics.papers.quotes.from = s.path()
+    s.pics.papers.quotes.name = s.pics.papers.files[i].name
     s.pics.papers.quotes.link = PaperLinkText { page: c.page + 1, rect: .Some(s.pics.papers.files[i].paper.leaves[c.page].to_file(room)), color: color.clone() }
     if s.other is .Some(o) && o.sheet() is .Note && !o.path().is_empty() {
         s.pics.papers.quotes.into = .Some(o.path())
@@ -115,9 +142,7 @@ fn State.quote_text(s: State, home: str) -> str {
     let r = q.link.rect ?? (0.0, 0.0, 0.0, 0.0)
     let box = std.text.join(["${x.round().to_i64()}" for x in [r.0, r.1, r.2, r.3]], ",")
     let color = if q.link.color.is_empty() { "" } else { "&color=${q.link.color}" }
-    // A quote that begins like a list or a heading stays plain words.
-    let words = q.words.clone()
-    if words.starts_with("#") || words.starts_with("- ") || words.starts_with("+ ") || words.starts_with("* ") || words.starts_with(">") || words.starts_with("[!") { words = "\\$words" }
+    let words = note.as_plain_words(q.words)
     "> $words\n>\n> [[$name#page=${q.link.page}&rect=$box$color|${file_title(q.from)}, p. ${q.link.page}]]"
 }
 
@@ -125,6 +150,10 @@ fn State.quote_text(s: State, home: str) -> str {
 fn State.write_quote(mut s: State) -> bool needs { vault.Files } {
     let path = s.pics.papers.quotes.into.clone() ?? return false
     s.pics.papers.quotes.into = .None
+    if s.pics.papers.named(s.pics.papers.quotes.name) is .None {
+        s.notice = "The PDF has changed since. Choose the words once more."
+        return true
+    }
     let i = s.fresh_draft(path) ?? {
         s.notice = "${file_title(path)} cannot be changed now. Open it to see why."
         return true
@@ -157,8 +186,7 @@ fn State.show_beside(mut s: State, path: str, found: Option<(u64, u64)>) {
 }
 
 /// Shows where a quote on the page was written.
-fn State.open_quote(mut s: State, at: u64, tab: bool) {
-    let q = s.pics.papers.quotes.all.get_cloned(at) ?? return
+fn State.open_quote(mut s: State, q: index.PaperQuote, tab: bool) {
     if tab {
         s.open(q.path, "", true)
         s.pane.wanted = .Some(Goal { path: q.path.clone(), found: .Some((q.at, q.end)) })

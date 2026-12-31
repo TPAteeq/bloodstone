@@ -24,7 +24,7 @@ fn draw_paper(s: State, p: Pane, right: bool, mut v: ui.View<Msg>) {
         }
         let i = s.paper_of(p) ?? return
         let f = s.pics.papers.files.get_view(i) ?? return
-        if p.paper.placed != path { return }
+        if p.paper.placed != path || p.paper.of != f.name { return }
         let slot = if right { "r" } else { "l" }
         let (from, to) = p.paper.shown(f, h)
         for page in from..to { draw_paper_page(s, p, f, page, "$slot$page", (w, h), mut v) }
@@ -69,10 +69,10 @@ priv fn draw_paper_page(s: State, p: Pane, f: PaperFile, page: u64, slot: str, r
         if shared(whole, seen) is .Some(on) { put_cut("tile$key", whole, on, image, mut v) }
     }
     let marks: Vec<(eyes.Room, ui.Color)> = []
-    if s.pics.papers.quotes.path == f.path {
-        for q in 0..s.pics.papers.quotes.all.len() {
-            if s.pics.papers.quotes.all[q].part.page != page + 1 { continue }
-            for r in s.pics.papers.quotes.rooms_of(q) { marks.push((r, ui.Color.from_rgb(quote_ink(s.pics.papers.quotes.all[q].part.color), 0.34))) }
+    if s.pics.papers.quotes.of(f) is .Some(k) {
+        for q in 0..s.pics.papers.quotes.marks[k].all.len() {
+            if s.pics.papers.quotes.marks[k].all[q].part.page != page + 1 { continue }
+            for r in s.pics.papers.quotes.marks[k].rooms_of(q) { marks.push((r, ui.Color.from_rgb(quote_ink(s.pics.papers.quotes.marks[k].all[q].part.color), 0.34))) }
         }
     }
     let words = f.words.get_view(page)
@@ -122,7 +122,7 @@ priv fn draw_paper_bar(s: State, p: Pane, f: PaperFile, w: f32, h: f32, mut v: u
     for (_, wide, _) in tools { all += wide }
     let high = line + 12.0
     let words = match p.paper.over {
-        .Quote { at } => if s.pics.papers.quotes.all.get_cloned(at) is .Some(q) { "Quoted in ${file_title(q.path)}. A click shows it." } else { "" }
+        .Quote { at } => if s.pics.papers.quotes.of(f) is .Some(k) && s.pics.papers.quotes.marks[k].all.get_cloned(at) is .Some(q) { "Quoted in ${file_title(q.path)}. A click shows it." } else { "" }
         .Link { page, at } => if f.words.get_view(page) is .Some(t) && at < t.links.len() { if t.links[at].page > 0 { "Leads to page ${t.links[at].page}" } else { "Opens ${t.links[at].url}" } } else { "" }
         _ => ""
     }

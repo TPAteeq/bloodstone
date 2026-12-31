@@ -5,6 +5,7 @@ namespace bloodsidian
 
 pub struct PaperFile {
     path: str
+    /// Another number each time it is opened, so a new version of the file has a new one. All that was found or chosen in it goes with that.
     name: u64
     /// Why it cannot be shown.
     why: str = ""
@@ -21,6 +22,8 @@ pub struct PaperFile {
     /// The text of the pages from the first on, once something was searched.
     texts: Vec<str> = []
     used: u64 = 0
+    /// The last look at the window in which it was on show.
+    pass: u64 = 0
 }
 
 /// A picture of a part of a page. `slot` is the place on the screen that it was made for.
@@ -35,6 +38,9 @@ pub struct Papers {
     on: bool = false
     files: Vec<PaperFile> = []
     next: u64 = 1
+    pass: u64 = 1
+    /// The reader can hold no more files.
+    full: bool = false
     /// What the thread works on, and what it is to do.
     busy: Option<PaperWhat> = .None
     asks: Vec<PaperAsk> = []
@@ -57,7 +63,7 @@ pub enum PaperWhat { Open, Draw { slot: str, page: u64, part: eyes.Part }, Words
 pub struct PaperSaid { name: u64, what: PaperWhat, news: PaperNews }
 pub enum PaperNews { Opened { paper: eyes.Paper }, Drawn { small: eyes.Small }, Words { words: eyes.Words }, Texts { texts: Vec<str> }, Bad { why: str }, Done }
 
-/// Pages whose words are kept, how many files stay open, and how much text is asked for at once.
+/// Pages whose words are kept, how many files stay open when they are out of sight, and how much text is asked for at once.
 const PAPER_WORDS: u64 = 24
 const PAPERS_KEPT: u64 = 4
 const PAPER_TEXTS: u64 = 10
@@ -67,16 +73,17 @@ const PAPER_POINTS: f64 = 6_000_000.0
 fn is_paper(b: note.Block) -> bool { b.kind is .Embed && !b.target.is_empty() && vault.is_pdf(index.split_target(b.target).name) }
 
 fn Papers.at(p: Papers, path: str) -> Option<u64> { p.files.find_index() { f => f.path == path } }
-priv fn Papers.named(p: Papers, name: u64) -> Option<u64> { p.files.find_index() { f => f.name == name } }
+fn Papers.named(p: Papers, name: u64) -> Option<u64> { p.files.find_index() { f => f.name == name } }
 
 /// Asks for a PDF, unless it is there or on its way.
 fn Papers.want(mut p: Papers, path: str, now: u64) {
     if !p.on { return }
     if p.at(path) is .Some(i) {
         p.files[i].used = now
+        p.files[i].pass = p.pass
         return
     }
-    p.files.push(PaperFile { path: path.clone(), name: p.next, used: now })
+    p.files.push(PaperFile { path: path.clone(), name: p.next, used: now, pass: p.pass })
     p.next += 1
 }
 
@@ -85,6 +92,7 @@ fn Papers.trouble(p: Papers, path: str) -> str {
     if !p.on { return "PDFs are shown on a Mac only. A click opens it in its own app." }
     let i = p.at(path) ?? return "Loading ${file_title(path)}…"
     if !p.files[i].why.is_empty() { return "Cannot show this PDF: ${p.files[i].why}." }
+    if p.full && !p.files[i].asked { return "Too many PDFs are on show at once. A click opens this one." }
     if p.files[i].ready { "" } else { "Loading ${file_title(path)}…" }
 }
 
@@ -155,18 +163,22 @@ fn Papers.forget(mut p: Papers, path: str) {
 
 /// Decides what to ask for next. `wants` names pictures and `words` pages, those needed most first.
 fn Papers.tend(mut p: Papers, wants: Vec<PaperWant>, words: Vec<(u64, u64)>, seek: Option<u64>) {
-    // Files that nobody looks at any more are closed, the oldest first.
+    // Files that nobody looks at any more are closed, the oldest first. One on show never is: it would be opened again at once.
+    let pass = p.pass
+    p.pass += 1
     while p.files.len() > PAPERS_KEPT {
-        let old: u64 = 0
-        for i in 1..p.files.len() { if p.files[i].used < p.files[old].used { old = i } }
-        let path = p.files[old].path.clone()
+        let old: Option<u64> = .None
+        for i in 0..p.files.len() { if p.files[i].pass != pass && (old is .None || p.files[i].used < p.files[old ?? 0].used) { old = .Some(i) } }
+        let gone = old ?? break
+        let path = p.files[gone].path.clone()
         p.forget(path)
     }
+    p.full = p.files.count({ f => f.asked && f.why.is_empty() }) >= eyes.MOST_OPEN
     p.drop_tiles() { t => !wants.any({ w => w.slot == t.slot }) }
     if p.busy is .Some(_) || !p.asks.is_empty() { return }
     let what: Option<(u64, PaperWhat)> = .None
     for i in 0..p.files.len() {
-        if p.files[i].asked { continue }
+        if p.files[i].asked || p.full { continue }
         p.files[i].asked = true
         what = .Some((i, .Open))
         break
@@ -183,7 +195,8 @@ fn Papers.tend(mut p: Papers, wants: Vec<PaperWant>, words: Vec<(u64, u64)>, see
         for (name, page) in words {
             let i = p.named(name) ?? continue
             if !p.files[i].ready || p.files[i].words.contains(page) || p.files[i].bad.contains("w$page") { continue }
-            if p.files[i].words.len() >= PAPER_WORDS { p.files[i].words = std.Map.new() }
+            // Those of pages on show stay, however many there are.
+            if p.files[i].words.len() >= PAPER_WORDS { for k in p.files[i].words.keys() { if !words.any({ w => w.0 == name && w.1 == k }) { let _ = p.files[i].words.remove(k) } } }
             what = .Some((i, .Words { page }))
             break
         }
