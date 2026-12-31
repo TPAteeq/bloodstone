@@ -83,7 +83,6 @@ fn State.setting_rows(s: State) -> Vec<SetRow> {
     if s.capture_key.may { out.push(turned(.Capture, "Quick capture", s.capture_key.on, "$CAPTURE_KEY in any app adds a line to today's note.")) }
     if s.spot.may { out.push(turned(.Spotlight, "Notes in Spotlight", s.spot.on, "Asks before it puts anything there.")) }
     if s.may_edit && !s.in_page { out.append_move(s.reach_rows()) }
-    out.push(heading("Finding notes"))
     s.way_rows(mut out)
     if s.may_edit {
         out.push(heading("While writing"))

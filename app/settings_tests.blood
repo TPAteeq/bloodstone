@@ -34,6 +34,10 @@ priv fn row_for(s: State, name: str) -> u64 { s.setting_rows().find_index({ r =>
 priv fn press_option(mut s: State, mut w: ui.Scene<Msg>, name: str, spot: u64) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
     let i = row_for(s, name)
     let rows = s.setting_rows()
+    // The wheel brings the row into view, down from the first one.
+    for _ in 0..rows.len() { w.input_with(mut s, .Wheel { x: s.width / 2.0, y: s.height / 2.0, dx: 0.0, dy: -40.0 }, draw, update) }
+    for _ in 0..rows.len() { if s.more.settings.chosen < i { w.input_with(mut s, .Wheel { x: s.width / 2.0, y: s.height / 2.0, dx: 0.0, dy: 40.0 }, draw, update) } }
+    next_picture(mut s, mut w)
     let pad = s.look.space.quick_pad
     let line = s.look.text.hit.line
     let at = s.setting_spots(rows[i], s.settings_room() - 2.0 * pad)[spot].1
@@ -112,6 +116,9 @@ test "sizes go along with the text, but not those set on their own" {
 test "the panel says which colours are worn" {
     provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
         let s = desk("One")
+        // Every heading stands there once.
+        let heads = [r.name.clone() for r in s.setting_rows() if r.key is .None]
+        for h in heads { assert heads.count({ x => x == h }) == 1 }
         for i in [1u64, 2, 0] {
             let row = row_for(s, "Colours")
             let _ = update(mut s, settings(.Put { row, to: i }), ui.Cmds.new<Msg>())
