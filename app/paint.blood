@@ -35,7 +35,10 @@ fn paint_runs(p: rich.Placed, text: note.Text, at: Pen, set: rich.Setting, kind:
         let .Some(m) = r.mark else { continue }
         let mark = text.marks.get_view(m.to_u64()) ?? continue
         let line_y = at.y + r.line.to_f32() * p.line
-        if mark.style.mark {
+        if mark.style.tint != 0 {
+            let box = ui.Rect { x: at.x + r.x - s.highlight / 2.0, y: line_y + s.highlight, w: r.w + s.highlight, h: p.line - 2.0 * s.highlight }
+            let _ = v.paint_rect(ui.PaintRect { at: box, fill: rgb(tint_ground(mark.style.tint, look)), radius: s.row_corner })
+        } else if mark.style.mark {
             let box = ui.Rect { x: at.x + r.x - s.highlight, y: line_y + s.highlight, w: r.w + 2.0 * s.highlight, h: p.line - 2.0 * s.highlight }
             let _ = v.paint_rect(ui.PaintRect { at: box, fill: rgb(look.color.blue), radius: s.row_corner })
         } else if mark.style.code && !set.code {
@@ -60,6 +63,7 @@ fn paint_runs(p: rich.Placed, text: note.Text, at: Pen, set: rich.Setting, kind:
                 }
             }
             if mark.style.mark { color = look.color.on_blue }
+            if mark.style.tint != 0 { color = tint_ink(mark.style.tint, look) }
             strike = mark.style.strike
         }
         if r.face is .Math && r.mark is .Some(m) {

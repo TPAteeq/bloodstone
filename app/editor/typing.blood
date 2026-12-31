@@ -160,6 +160,7 @@ priv fn name_op(s: State, key: ui.KeyIn, m: ui.Mods) -> Option<Op> {
 /// The keys that work in a note. Ctrl arrives as `cmd`. On a Mac, Option goes by words and Command by lines.
 fn op_for(key: ui.KeyIn, m: ui.Mods, mac: bool) -> Option<Op> {
     if m.opt && m.cmd && !m.ctrl && !m.shift && key is .Up | .Down { return .Some(.Shift { way: if key is .Up { .Up } else { .Down }, alone: false }) }
+    if mac && m.ctrl && m.cmd && m.shift && !m.opt && key is .Left | .Right { return .Some(.Write { act: .Line { act: if key is .Right { .More } else { .Less } } }) }
     // Elsewhere Alt belongs to the window: back and forward.
     if m.opt && (!mac || m.cmd) { return .None }
     if mac && m.ctrl { return if m.opt || m.cmd { .None } else { control_op(key, m.shift) } }

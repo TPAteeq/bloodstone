@@ -15,10 +15,12 @@ pub struct ChosenBar {
     at: Option<BarPlace> = .None
     /// One of its buttons was clicked, so it goes with the choice that this leaves.
     follows: bool = false
+    /// It shows the colours.
+    colors: bool = false
 }
 
 @derive(Eq)
-pub enum BarAct { Rest { turn: u64 }, Sign { sign: str }, Link, Heading, Turn }
+pub enum BarAct { Rest { turn: u64 }, Sign { sign: str }, Link, Heading, Turn, Colors, Color { hex: str }, Clean }
 
 /// Takes note of a press of the pointer on the text, or that it was let go.
 fn State.bar_hears(mut s: State, op: Op, mut cmds: ui.Cmds<Msg>) {
@@ -31,6 +33,7 @@ fn State.bar_hears(mut s: State, op: Op, mut cmds: ui.Cmds<Msg>) {
 fn State.act_on_bar(mut s: State, act: BarAct, mut cmds: ui.Cmds<Msg>) {
     match act {
         .Rest { turn } => {
+            s.more.bar.colors = false
             if turn == s.more.bar.turn && !s.more.bar.off && !s.pane.press.held { s.more.bar.at = s.bar_place() }
             return
         }
@@ -38,6 +41,10 @@ fn State.act_on_bar(mut s: State, act: BarAct, mut cmds: ui.Cmds<Msg>) {
             s.more.bar.off = !s.more.bar.off
             s.more.bar.at = .None
             s.touched = true
+            return
+        }
+        .Colors => {
+            s.more.bar.colors = true
             return
         }
         _ => {}
@@ -49,6 +56,8 @@ fn State.act_on_bar(mut s: State, act: BarAct, mut cmds: ui.Cmds<Msg>) {
     match act {
         .Sign { sign } => s.add_op(.Wrap { sign: sign.clone() })
         .Link => s.add_op(.Link)
+        .Color { hex } => s.add_op(.Write { act: .Color { hex: hex.clone() } })
+        .Clean => s.add_op(.Write { act: .Line { act: .Clean } })
         _ => s.add_op(.NextHeading)
     }
     s.more.bar.follows = !(act is .Link)
@@ -156,7 +165,7 @@ fn State.bar_box(s: State) -> Option<ui.Rect> {
     if low <= 0.0 || high >= s.note_view() { return .None }
     let (left, down): (f32, f32) = match s.card_text() { .Some(at) => (at.x, at.y), .None => (s.note_side(s.right), 0.0) }
     let tall = s.bar_tall() + 2.0 * sp.tight
-    let wide = s.bar_wide() * BUTTONS.to_f32() + 2.0 * sp.tight
+    let wide = s.bar_wide() * (if s.more.bar.colors { BAR_COLORS + 2 } else { BUTTONS }).to_f32() + 2.0 * sp.tight
     let up = sp.tabs + down
     let y = if up + high - tall - sp.quick_drop >= sp.tabs { up + high - tall - sp.quick_drop } else { up + low + sp.quick_drop }
     if y + tall > s.height { return .None }
@@ -165,11 +174,11 @@ fn State.bar_box(s: State) -> Option<ui.Rect> {
     .Some(ui.Rect { x, y, w: wide, h: tall })
 }
 
-const BUTTONS: u64 = 5
+const BUTTONS: u64 = 6
 
 /// Fingers and slim windows get larger buttons.
 priv fn State.bar_tall(s: State) -> f32 { if s.is_slim() { 40.0 } else { 28.0 } }
-priv fn State.bar_wide(s: State) -> f32 { if s.is_slim() { 48.0 } else { 38.0 } }
+priv fn State.bar_wide(s: State) -> f32 { if !s.is_slim() { 38.0 } else if s.more.bar.colors { 42.0 } else { 48.0 } }
 
 fn draw_chosen_bar(s: State, mut v: ui.View<Msg>) {
     let at = s.bar_box() ?? return
@@ -187,10 +196,15 @@ fn draw_chosen_bar(s: State, mut v: ui.View<Msg>) {
     let fades = v.style(ui.Style { fade_enter: true })
     v.stack("chosen-bar", ui.Box { style: fades, ..around(at) }) { mut v =>
         v.row("buttons", ui.Box { w: .Fixed(at.w), h: .Fixed(at.h), style }) { mut v =>
+            if s.more.bar.colors {
+                draw_bar_colors(s, d, w, h, mut v)
+                return
+            }
             for (key, label, face, on, act) in [
                 ("bold", "B", rich.Face.Bold, d.has_sign("**"), BarAct.Sign { sign: "**" })
                 ("italic", "I", rich.Face.Italic, d.has_sign("*"), BarAct.Sign { sign: "*" })
                 ("mark", "ab", rich.Face.Body, d.has_sign("=="), BarAct.Sign { sign: "==" })
+                ("colors", "", rich.Face.Body, d.tint_here() != 0, BarAct.Colors)
                 ("link", "Link", rich.Face.Body, false, BarAct.Link)
                 ("heading", if level is .Some(n) && n > 0 { "H$n" } else { "H" }, rich.Face.Bold, level is .Some(n) && n > 0, BarAct.Heading)
             ] {
@@ -199,6 +213,7 @@ fn draw_chosen_bar(s: State, mut v: ui.View<Msg>) {
                 v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h), style: button }) { mut v =>
                     let size = theme.TextSize { size: if key == "link" { look.text.small.size } else { look.text.section.size }, line: h }
                     if key == "mark" { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: w * 0.22, y: h * 0.22, w: w * 0.56, h: h * 0.56 }, fill: rgb(c.blue), radius: 3.0 }) }
+                    if key == "colors" { for k in 0..3u64 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: w * 0.2 + k.to_f32() * w * 0.2, y: (h - w * 0.2) / 2.0, w: w * 0.2, h: w * 0.2 }, fill: rgb(tint_ground(note.tint_of(note.TINTS[k + 1].1), look)), radius: w * 0.1 }) } }
                     let _ = v.paint_text(label, mark_to(0.0, w, size, rgb(if !may { c.strong_rule } else if key == "mark" { c.on_blue } else { c.text }), face, .Center))
                     if may { v.on_click(.More { act: .Bar { act: act.clone() } }) }
                 }

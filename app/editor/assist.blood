@@ -25,6 +25,9 @@ pub enum WriteAct {
     /// Goes to the first of these places, and Tab to the next ones.
     Hop { at: Vec<u64> }
     PastePlain
+    Line { act: LineAct }
+    /// Puts a colour behind the chosen words, or takes it away.
+    Color { hex: str }
 }
 
 pub struct Assist {
@@ -36,6 +39,7 @@ pub struct Assist {
     /// Copied web pages are pasted as plain text. `page` is the HTML for the paste that is on its way.
     no_pages: bool = false
     page: str = ""
+    widths: Widths = Widths {}
 }
 
 fn State.assist(mut s: State, act: AssistAct, mut cmds: ui.Cmds<Msg>) {
@@ -66,6 +70,8 @@ fn State.write_act(mut s: State, i: u64, act: WriteAct) needs { vault.Files, Rul
             let text = Board.read()
             if !s.drafts[i].type_in_cell(text, true) { s.drafts[i].paste(text) }
         }
+        .Line { act } => s.line_act(i, act)
+        .Color { hex } => { if !s.drafts[i].color_words(hex) { s.notice = "Choose words in one paragraph first." } }
     }
 }
 
@@ -131,6 +137,8 @@ fn write(move act: WriteAct) -> Msg { assist(.Write { act }) }
 /// What the palette offers for the open note.
 fn State.write_commands(s: State, mut out: Vec<Command>) {
     out.push(command("Paste as plain text", "Ctrl+Shift+V", write(.PastePlain)))
+    s.line_commands(mut out)
+    s.color_commands(mut out)
 }
 
 fn Assist.to_save(a: Assist, mut saved: state.Saved) {

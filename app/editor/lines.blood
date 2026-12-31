@@ -1,0 +1,270 @@
+/// Commands for lines and for the letters of words, and choosing more or less around the cursor.
+namespace bloodsidian
+
+@derive(Copy, Eq, Show)
+pub enum LineAct { Double, Upper, Lower, Title, Sort, SortDown, Number, Callout, More, Less, Clean }
+
+/// The choices that "choose more" went through, for going back. They count while the text is the same.
+pub struct Widths { path: str = "", rev: u64 = 0, was: Vec<ui.doc.Selection> = [] }
+
+const NOT_IN_PROPS: str = "This is not done in the properties."
+
+fn State.line_act(mut s: State, i: u64, act: LineAct) {
+    if s.drafts[i].low() < s.drafts[i].note.front && !(act is .More | .Less) {
+        s.notice = NOT_IN_PROPS
+        return
+    }
+    let why = match act {
+        .Double => s.drafts[i].double_lines()
+        .Upper => s.drafts[i].change_letters(.Upper)
+        .Lower => s.drafts[i].change_letters(.Lower)
+        .Title => s.drafts[i].change_letters(.Title)
+        .Sort => s.drafts[i].sort_lines(false)
+        .SortDown => s.drafts[i].sort_lines(true)
+        .Number => s.drafts[i].number_again()
+        .Callout => s.drafts[i].turn_callout()
+        .Clean => s.drafts[i].clean_words()
+        .More => {
+            s.choose_more(i)
+            ""
+        }
+        .Less => {
+            s.choose_less(i)
+            ""
+        }
+    }
+    if !why.is_empty() { s.notice = why }
+}
+
+/// All lines that the cursor or the choice touches, without the last line's end.
+fn Draft.whole_lines(d: Draft) -> (u64, u64) {
+    let src = d.doc.text()
+    let from = note.line_around(src, d.low()).0
+    // A choice that ends where a line starts holds nothing of that line.
+    let last = if d.has_selection() && src.byte(d.high() - 1) == '\n' { d.high() - 1 } else { d.high() }
+    (from, std.num.max(note.line_around(src, last).1, from))
+}
+
+/// The lines again below themselves, with the cursor or the choice in the new ones.
+fn Draft.double_lines(mut d: Draft) -> str {
+    if d.grid() is .Some(_) { return "A row of a table is not doubled." }
+    let (from, to) = d.whole_lines()
+    let text = d.doc.text()[from..to].clone()
+    let was = d.sel
+    d.begin(.Nothing)
+    let steps = d.trail.len()
+    let new = "${d.line_break()}$text"
+    d.put(to, to, new)
+    d.sel = ui.doc.Selection { anchor: std.num.min(was.anchor, to) + new.len(), caret: std.num.min(was.caret, to) + new.len() }
+    d.end_step(steps)
+    ""
+}
+
+/// Changes the letters of the chosen words, or of the word at the cursor. The choice stays.
+priv fn Draft.change_letters(mut d: Draft, how: note.Letters) -> str {
+    let (from, to) = if d.has_selection() { (d.low(), d.high()) } else { d.word_at(d.sel.caret) }
+    if d.note.blocks.any({ b => b.kind is .Code && b.start < to && b.end > from }) { return "Code keeps its letters." }
+    let new = note.in_letters(d.doc.text()[from..to].clone(), how)
+    d.swap_chosen(from, to, new)
+    ""
+}
+
+/// Puts `new` in the place, and chooses it if something was chosen.
+priv fn Draft.swap_chosen(mut d: Draft, from: u64, to: u64, new: str) {
+    if d.doc.text()[from..to] == new { return }
+    let (chosen, back) = (d.has_selection(), d.sel.caret < d.sel.anchor)
+    let at = std.num.min(d.sel.caret, from + new.len())
+    let steps = d.trail.len()
+    d.swap(from, to, new)
+    let (a, z) = (from, from + new.len())
+    d.sel = if !chosen { ui.doc.Selection { anchor: at, caret: at } } else if back { ui.doc.Selection { anchor: z, caret: a } } else { ui.doc.Selection { anchor: a, caret: z } }
+    // A place in the middle of a letter is none.
+    if !chosen && !d.doc.text().is_char_boundary(at) { d.go(z, false) }
+    d.end_step(steps)
+}
+
+/// The lines to work on: the chosen ones, or the whole list or paragraph with the cursor.
+priv fn Draft.lines_here(d: Draft) -> (u64, u64) {
+    if d.has_selection() { return d.whole_lines() }
+    let p = match d.note.piece_at(d.sel.caret) { .Ok(p) => p, .Err(_) => return d.whole_lines() }
+    (d.note.pieces[p].start, d.note.pieces[p].end)
+}
+
+priv fn Draft.sort_lines(mut d: Draft, down: bool) -> str {
+    let (from, to) = d.lines_here()
+    let src = d.doc.text()
+    if d.note.blocks.any({ b => b.kind is .Table { .. } && b.start < to && b.end > from }) { return "The rows of a table are not sorted here." }
+    // Lines of code can be sorted by themselves, but not together with the signs around them.
+    if d.note.blocks.any({ b => b.kind is .Code && b.start < to && b.end > from && !(from > b.start && to < b.end) }) { return "There is code between these lines." }
+    let part = src[from..to].clone()
+    let (title, all) = note.line_chunks(part)
+    if all.len() < 2 { return "Choose the lines to sort first." }
+    let keys = [index.name_key(c.words) for c in all]
+    let order = [i for i in 0..all.len()]
+    // Lines that are alike stay in their order.
+    order.sort_by() { a, b => if keys[a] == keys[b] { a.cmp(b) } else if down { keys[b].cmp(keys[a]) } else { keys[a].cmp(keys[b]) } }
+    let out = title
+    for i in 0..order.len() { out.push("${all[order[i]].text}${all[i].gap}") }
+    let numbered = d.note.blocks.any({ b => b.marker is .Number { .. } && b.start < to && b.end > from })
+    d.rewrite_lines(from, to, if numbered { d.numbered_from(part, out) } else { out })
+}
+
+priv fn digits_first(line: str) -> u64 {
+    let n: u64 = 0
+    while n < line.len() && std.text.is_ascii_digit(line.byte(n)) { n += 1 }
+    n
+}
+
+/// Numbers sorted items from the number that was the first one.
+priv fn Draft.numbered_from(d: Draft, was: str, now: str) -> str {
+    let (a, b) = (was.trim_start(), now.trim_start())
+    let (n, m) = (digits_first(a), digits_first(b))
+    if n == 0 || m == 0 { return note.renumbered(now) }
+    let lead = now.len() - b.len()
+    note.renumbered("${now[0..lead]}${a[0..n]}${b[m..]}")
+}
+
+priv fn Draft.number_again(mut d: Draft) -> str {
+    let (from, to) = d.lines_here()
+    if !d.note.blocks.any({ b => b.marker is .Number { .. } && b.start <= to && b.end >= from }) { return "There is no numbered list here." }
+    let new = note.renumbered(d.doc.text()[from..to].clone())
+    d.rewrite_lines(from, to, new)
+}
+
+/// What a note is made of, in no order.
+fn looks_of(n: note.Note) -> Vec<str> {
+    let out: Vec<str> = []
+    for b in n.blocks {
+        // The lines of a paragraph may change places.
+        let lines = [l.clone() for l in b.text.plain.clone().split("\n")]
+        lines.sort()
+        out.push("${b.depth} ${b.quote} ${b.kind} ${std.text.join(lines, "\n")}")
+    }
+    out.sort()
+    out
+}
+
+/// Writes lines in a new order or with new numbers, but only when the note still has the same parts, as deep as before.
+priv fn Draft.rewrite_lines(mut d: Draft, from: u64, to: u64, new: str) -> str {
+    let src = d.doc.to_str()
+    if src[from..to] == new { return "" }
+    let after = note.read("${src[0..from]}$new${src[to..]}")
+    if looks_of(after) != looks_of(d.note) { return "Nothing was changed: the lines would be read as something else." }
+    d.swap_chosen(from, to, new)
+    ""
+}
+
+/// Puts a frame around the lines, or takes it away. The title of a callout stays as a line when it says something.
+priv fn Draft.turn_callout(mut d: Draft) -> str {
+    let src = d.doc.to_str()
+    if d.grid() is .Some(_) && !d.has_selection() { return "Choose the whole table first." }
+    let (from, to) = d.lines_here()
+    let (end, steps, chosen) = (d.line_break(), d.trail.len(), d.has_selection())
+    let lines = [l.clone() for l in src[from..to].clone().split("\n")]
+    let framed = !lines.any({ l => !l.trim_view().is_empty() && !l.trim_start_view().starts_with(">") })
+    let out: Vec<str> = []
+    if framed {
+        for l in lines {
+            let lead = l.len() - l.trim_start_view().len()
+            let rest = if lead < l.len() { l[lead + 1..].clone() } else { "" }
+            if rest.starts_with(" ") { rest = rest[1..].clone() }
+            if out.is_empty() && rest.trim_view().starts_with("[!") {
+                let words = try { rest[rest.find("]")? + 1..].trim() } catch { std.NotFound { .. } => rest.trim() }
+                if words.starts_with("+") || words.starts_with("-") { words = words[1..].trim() }
+                if words.is_empty() { continue }
+                out.push("${l[0..lead]}$words")
+                if lines.len() > 1 { out.push("") }
+                continue
+            }
+            out.push("${l[0..lead]}$rest")
+        }
+    } else {
+        out.push("> [!note]")
+        for l in lines { out.push(if l.trim_view().is_empty() { ">" } else { "> $l" }) }
+    }
+    let new = std.text.join([l.replace("\r", "") for l in out], end)
+    // A frame has to begin on its own.
+    let above = from > d.note.front && !note.line_around(src, from - 1).0.eq(from - 1) && !src[note.line_around(src, from - 1).0..from].trim_view().is_empty()
+    d.swap_chosen(from, to, if above && !framed { "$end$new" } else { new })
+    if !chosen || !framed {
+        d.go(from + d.doc.len() + (to - from) - src.len(), false)
+        d.end_step(steps)
+    }
+    ""
+}
+
+/// Takes the signs for bold, italic, colours, code and links away from the chosen words. What they say stays.
+priv fn Draft.clean_words(mut d: Draft) -> str {
+    let (from, to) = if d.has_selection() { (d.low(), d.high()) } else { d.word_at(d.sel.caret) }
+    if from >= to { return "Choose words first." }
+    if d.note.blocks.any({ b => b.kind is .Code && b.start < to && b.end > from }) { return "Code has no such signs." }
+    // Signs right around the choice belong to it.
+    let src = d.doc.to_str()
+    let (a, z) = note.with_signs_around(src, from, to)
+    d.swap_chosen(a, z, note.without_signs(src[a..z].clone()))
+    ""
+}
+
+/// Chooses the next larger thing around the choice: a word, what stands between two signs, a sentence, a line, a paragraph, an item with all
+/// that is under it, a section, the note.
+priv fn State.choose_more(mut s: State, i: u64) {
+    let d = s.drafts.get_view(i) ?? return
+    let (rev, path, was) = (d.doc.rev(), d.path.clone(), d.sel)
+    let (from, to) = d.wider() ?? return
+    if s.more.assist.widths.rev != rev || s.more.assist.widths.path != path { s.more.assist.widths = Widths { path, rev } }
+    s.more.assist.widths.was.push(was)
+    s.drafts[i].go(from, false)
+    s.drafts[i].go(to, true)
+}
+
+priv fn State.choose_less(mut s: State, i: u64) {
+    let w = s.more.assist.widths
+    let n = w.was.len()
+    let (rev, path) = (s.drafts[i].doc.rev(), s.drafts[i].path.clone())
+    // What was chosen in another way since has nothing to go back to.
+    if n == 0 || w.rev != rev || w.path != path || w.was[n - 1].anchor < s.drafts[i].low() || std.num.max(w.was[n - 1].anchor, w.was[n - 1].caret) > s.drafts[i].high() { return }
+    let to = w.was[n - 1]
+    s.more.assist.widths.was.truncate(n - 1)
+    s.drafts[i].go(to.anchor, false)
+    s.drafts[i].go(to.caret, true)
+}
+
+/// The smallest range that holds the choice and more.
+fn Draft.wider(d: Draft) -> Option<(u64, u64)> {
+    let src = d.doc.text()
+    let (low, high) = (d.low(), d.high())
+    let best: Option<(u64, u64)> = .None
+    let all: Vec<(u64, u64)> = [d.word_at(d.sel.caret), (d.note.front, src.len()), (0, src.len())]
+    let (a, z) = note.line_around(src, low)
+    if high <= z {
+        let words = std.num.min(a + sign_of(src[a..z]).end, low)
+        all.push((words, z))
+        all.push((a, z))
+        for r in note.pairs_around(src[a..z].clone(), low - a, high - a) { all.push((a + r.0, a + r.1)) }
+        if note.sentence_around(src[a..z].clone(), words - a, low - a, high - a) is .Some((x, y)) { all.push((a + x, a + y)) }
+        if d.grid() is .Some(_) && note.row_cells(src, a, 0) is .Some(cells) { for (x, y) in cells { all.push((x, y)) } }
+    }
+    for p in d.note.pieces { if p.start <= low && p.end >= high { all.push((p.start, p.end)) } }
+    let n = d.note
+    for i in 0..n.blocks.len() {
+        let b = n.blocks.get_view(i) ?? break
+        let start = note.line_around(src, b.start).0
+        if start > low || n.is_embedded(b) { continue }
+        let last = n.under(i) - 1
+        if n.blocks[last].end < high { continue }
+        all.push((start, n.blocks[last].end))
+    }
+    for (x, y) in all {
+        if x > low || y < high || (x, y) == (low, high) || y > src.len() { continue }
+        if best is .Some((p, q)) && q - p <= y - x { continue }
+        best = .Some((x, y))
+    }
+    best
+}
+
+fn State.line_commands(s: State, mut out: Vec<Command>) {
+    for (name, key, act) in [
+        ("Duplicate this line", "", LineAct.Double), ("Upper case letters", "", .Upper), ("Lower case letters", "", .Lower), ("Title case letters", "", .Title), ("Sort lines from A to Z", "", .Sort), ("Sort lines from Z to A", "", .SortDown)
+        ("Number this list again", "", .Number), ("Turn a callout on or off", "", .Callout), ("Choose more around the cursor", "Ctrl+Super+Shift+→", .More), ("Choose less around the cursor", "Ctrl+Super+Shift+←", .Less), ("Remove formatting", "", .Clean)
+    ] { out.push(command(name, if on_mac() { key } else { "" }, write(.Line { act }))) }
+}
