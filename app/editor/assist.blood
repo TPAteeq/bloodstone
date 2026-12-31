@@ -9,24 +9,33 @@ pub enum AssistAct {
     /// Gives the field of a question the keyboard, when it came up between frames.
     AnswerHere
     Turn { key: AssistKey }
+    /// Does this in the open note, and gives it the keyboard.
+    Write { act: WriteAct }
     /// Opens the note with the user's own short words.
     ShortWords
 }
 
 /// The switches of these helpers.
 @derive(Copy, Eq, Show)
-pub enum AssistKey { ShortWords, MathWords }
+pub enum AssistKey { ShortWords, MathWords, Days, Emoji, Pages }
 
 /// What they do to a note, at the cursor.
 @derive(Eq, Show)
 pub enum WriteAct {
     /// Goes to the first of these places, and Tab to the next ones.
     Hop { at: Vec<u64> }
+    PastePlain
 }
 
 pub struct Assist {
     fresh: Fresh = Fresh {}
     short: ShortWords = ShortWords {}
+    /// Nothing is offered after `@` or `:`.
+    no_days: bool = false
+    no_emoji: bool = false
+    /// Copied web pages are pasted as plain text. `page` is the HTML for the paste that is on its way.
+    no_pages: bool = false
+    page: str = ""
 }
 
 fn State.assist(mut s: State, act: AssistAct, mut cmds: ui.Cmds<Msg>) {
@@ -34,6 +43,11 @@ fn State.assist(mut s: State, act: AssistAct, mut cmds: ui.Cmds<Msg>) {
         .FreshTemplate => { if s.ask_fresh_rule() { cmds.focus(ask_field()) } }
         .Turn { key } => s.turn_assist(key)
         .ShortWords => s.open_short_words()
+        .Write { act } => {
+            s.add_op(.Begin)
+            s.add_op(.Write { act: act.clone() })
+            cmds.focus(s.note_field())
+        }
         .AnswerHere => {
             s.more.assist.fresh.calls = false
             if s.ask.on is .Some(q) && !q.is_still() { cmds.focus(ask_field()) }
@@ -47,6 +61,10 @@ fn State.write_act(mut s: State, i: u64, act: WriteAct) needs { vault.Files, Rul
             s.pane.editing = true
             let end = s.drafts[i].doc.len()
             s.drafts[i].hop_through(at, 0, end)
+        }
+        .PastePlain => {
+            let text = Board.read()
+            if !s.drafts[i].type_in_cell(text, true) { s.drafts[i].paste(text) }
         }
     }
 }
@@ -75,6 +93,9 @@ fn State.assist_rows(s: State) -> Vec<AssistRow> {
     [
         assist_row(.ShortWords, "Short words that grow", a.short.own, "Your own, from the note $SHORT_NOTE. The command \"Edit my short words\" opens it.")
         assist_row(.MathWords, "Short words in formulas", a.short.math, "Between dollar signs, // becomes a fraction, @a an alpha, and so on. Tab goes to the next place.")
+        assist_row(.Days, "Days after @", !a.no_days, "Words like @tomorrow or @in 3 days offer the date, a link to that day's note, or the due day of a task.")
+        assist_row(.Emoji, "Emoji after :", !a.no_emoji, "A colon and two letters, such as :ro, offer emoji by name.")
+        assist_row(.Pages, "Paste web pages as Markdown", !a.no_pages, "Headings, lists, links and tables stay. ${keys("Ctrl+Shift+V")} pastes plain text.")
     ]
 }
 
@@ -89,6 +110,9 @@ fn State.turn_assist(mut s: State, key: AssistKey) {
             s.more.assist.short.math = !s.more.assist.short.math
             s.more.assist.short.stale = true
         }
+        .Days => { s.more.assist.no_days = !s.more.assist.no_days }
+        .Emoji => { s.more.assist.no_emoji = !s.more.assist.no_emoji }
+        .Pages => { s.more.assist.no_pages = !s.more.assist.no_pages }
     }
     s.touched = true
 }
@@ -102,22 +126,37 @@ fn State.assist_commands(s: State, mut out: Vec<Command>) {
     for r in s.assist_rows() { out.push(command("${r.name}: turn ${if r.on { "off" } else { "on" }}", "", assist(.Turn { key: r.key }))) }
 }
 
+fn write(move act: WriteAct) -> Msg { assist(.Write { act }) }
+
+/// What the palette offers for the open note.
+fn State.write_commands(s: State, mut out: Vec<Command>) {
+    out.push(command("Paste as plain text", "Ctrl+Shift+V", write(.PastePlain)))
+}
+
 fn Assist.to_save(a: Assist, mut saved: state.Saved) {
     saved.fresh = [state.ForFolder { folder: r.folder.clone(), template: r.template.clone() } for r in a.fresh.rules]
     saved.short_words = a.short.own
     saved.math_words = a.short.math
+    saved.no_days = a.no_days
+    saved.no_emoji = a.no_emoji
+    saved.no_pages = a.no_pages
 }
 
 fn Assist.restore(mut a: Assist, saved: state.Saved) {
     a.fresh.rules = [vault.FolderTemplate { folder: r.folder.clone(), template: r.template.clone() } for r in saved.fresh]
     a.short.own = saved.short_words
     a.short.math = saved.math_words
+    a.no_days = saved.no_days
+    a.no_emoji = saved.no_emoji
+    a.no_pages = saved.no_pages
 }
 
 fn State.show_assist(mut s: State, name: str) -> bool {
     match name {
         "fresh-template" => { let _ = s.ask_fresh_rule() }
         "template-asks" => s.ask(.TemplateWords { ask: note.TemplateAsk { words: "Which boat is it about?", first: "Swallow" } })
+        "days" => s.add_op(.Type { text: " @tomorrow" })
+        "emoji" => s.add_op(.Type { text: " :hea" })
         _ => return false
     }
     true

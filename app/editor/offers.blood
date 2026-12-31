@@ -2,7 +2,7 @@
 namespace bloodsidian
 
 @derive(Copy, Eq, Show)
-pub enum Offer { Note, Slash, Tag, Template, Part, Spelling }
+pub enum Offer { Note, Slash, Tag, Template, Part, Spelling, Day, Emoji }
 
 /// What an entry of the menu does with the line. `^` stands where the cursor goes.
 priv enum Piece {
@@ -50,7 +50,7 @@ const TYPED_MAX: u64 = 40
 
 /// Where the word that starts with `sign` begins, and what follows the sign, when the cursor stands in it. The sign must be first on
 /// its line or follow a space.
-priv fn Draft.typed_after(d: Draft, sign: u8, spaces: bool) -> Option<(u64, str)> {
+fn Draft.typed_after(d: Draft, sign: u8, spaces: bool) -> Option<(u64, str)> {
     if d.has_selection() || d.in_code() { return .None }
     let src = d.text()
     let at = d.sel.caret
@@ -86,6 +86,7 @@ fn State.offer_more(mut s: State, i: u64) {
         return
     }
     s.names.on = false
+    if s.offer_quick_words(i) { return }
     if s.drafts[i].typed_after('/', true) is .Some((from, typed)) && !typed.starts_with(" ") {
         let want = std.text.lower(typed)
         // A block or a heading would break the table that the cursor is in.
@@ -170,6 +171,12 @@ fn State.put_offer(mut s: State, i: u64, hit: u64) {
     match s.names.kind {
         .Note | .Part => ()
         .Spelling => s.put_word(i, hit)
+        .Day => s.put_day(i, from, at, name)
+        .Emoji => {
+            s.drafts[i].go(from - 1, false)
+            s.drafts[i].go(at, true)
+            s.drafts[i].paste(name)
+        }
         .Tag => {
             s.drafts[i].go(from - 1, false)
             s.drafts[i].go(at, true)

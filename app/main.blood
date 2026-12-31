@@ -599,6 +599,8 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
         if s.tell_capture_failed() { CaptureKey.failed() }
         if s.tend_look(now) { w.invalidate() }
         if s.run_export() { w.invalidate() }
+        // What was copied from a web page can only be asked for here.
+        if on_mac() && args.off_screen == 0 && s.wants_page() { s.more.assist.page = copied_page() }
         if ready(mut s, sh) {
             w.invalidate()
             let keep = s.pictures()

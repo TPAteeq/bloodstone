@@ -8,6 +8,7 @@ pub extern service Native {
     fn read_pictures() -> i64 = "bloodstone_read_pictures";
     fn end_letters() -> i64 = "bloodstone_end_letters";
     fn first_weekday() -> i64 = "bloodstone_first_weekday";
+    fn copied_html(mut into: [u8]) -> i64 = "bloodstone_copied_html";
     fn copied_png(mut into: [u8]) -> i64 = "bloodstone_copied_png";
 }
 
@@ -54,6 +55,16 @@ pub fn choose_folder() -> Option<str> needs { Native } {
 }
 
 /// The copied picture. Call it on the main thread, and only on a Mac.
+/// The copied part of a web page, or nothing. It comes from anywhere, so it is only ever read.
+pub fn copied_page() -> str needs { Native } {
+    let none: Vec<u8> = []
+    let size = Native.copied_html(mut none)
+    if size <= 0 || size.to_u64() > note.HTML_MOST { return "" }
+    let buf = std.Vec.zeroed_u8(size.to_u64())
+    if Native.copied_html(mut buf) != size { return "" }
+    try { std.text.from_utf8(buf)? } catch { std.Malformed { .. } => "" }
+}
+
 pub fn mac_picture() -> Result<Option<Vec<u8>>, str> needs { Native } {
     let none: Vec<u8> = []
     let size = Native.copied_png(mut none)

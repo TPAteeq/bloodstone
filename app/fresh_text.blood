@@ -29,6 +29,12 @@ fn State.fresh_template(s: State, path: str) -> str {
     with_md(vault.template_for(s.more.assist.fresh.rules, folder) ?? vault.template_for(s.vault.by_folder, folder) ?? "")
 }
 
+/// The template and the time for a note that a link makes: a daily note is like the one that the command makes for its day.
+fn State.template_of_link(s: State, path: str) -> (str, i64) needs { std.sys.Clock } {
+    let day = s.day_of_note(path)
+    (if day is .Some(_) { s.vault.day.template.clone() } else { s.fresh_template(path) }, seconds_of(day))
+}
+
 /// The templates that the box for a new note offers. One from outside the usual folder is there as well.
 fn State.fresh_kinds(s: State, folder: str) -> Vec<str> {
     let out = s.templates()

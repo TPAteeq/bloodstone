@@ -186,7 +186,7 @@ fn op_for(key: ui.KeyIn, m: ui.Mods, mac: bool) -> Option<Op> {
                 "a" => .Some(.All)
                 "c" => .Some(.Copy)
                 "x" => if m.shift { .None } else { .Some(.Cut) }
-                "v" => .Some(.Paste)
+                "v" => .Some(if m.shift { .Write { act: .PastePlain } } else { .Paste })
                 "z" => .Some(if m.shift { .Redo } else { .Undo })
                 "y" => if m.shift { .None } else { .Some(.Redo) }
                 "b" => if m.shift { .None } else { .Some(.Wrap { sign: "**" }) }
@@ -573,6 +573,7 @@ fn State.run_op(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, Board 
         }
         .Paste => {
             let text = Board.read()
+            if s.paste_page(i, text) { return s.after_op(i, rev, false) }
             if !text.is_empty() { s.drafts[i].make_cell() }
             // Without text there may be a picture, which takes a moment to fetch.
             if text.is_empty() { s.errands.picture = .Some(ClipAsk { path: s.drafts[i].path.clone(), right: s.right }) } else if !(s.drafts[i].in_one_cell() && s.drafts[i].paste_link(text)) && !s.drafts[i].type_in_cell(text, true) { s.drafts[i].paste(text) }

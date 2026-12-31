@@ -1,0 +1,101 @@
+/// Two lists that open while writing: days in plain words after `@`, and emoji by name after `:`.
+namespace bloodsidian
+
+/// A list opens after so many letters, so that a name like `@Al` or a sign like `:)` is left alone.
+const DAY_LETTERS: u64 = 3
+const EMOJI_LETTERS: u64 = 2
+
+/// Offers one of the two. False when nothing of the kind is being typed.
+fn State.offer_quick_words(mut s: State, i: u64) -> bool {
+    let a = s.more.assist
+    if !a.no_days && s.days.today > 0 && s.drafts[i].typed_after('@', true) is .Some((from, typed)) {
+        let days = if typed.len() < DAY_LETTERS { [] } else { note.days_like(typed, s.days.today, s.week_start()) }
+        if !days.is_empty() {
+            s.offer_days(i, from, days)
+            return true
+        }
+    }
+    if a.no_emoji { return false }
+    let (from, typed) = s.drafts[i].typed_after(':', false) ?? return false
+    if typed.len() < EMOJI_LETTERS { return false }
+    let found = note.emoji_like(typed, 2 * OFFERED)
+    s.offer(i, .Emoji, from, [e.0.clone() for e in found])
+    s.names.list.labels = [("${e.0}  ${e.1}", "") for e in found]
+    !found.is_empty()
+}
+
+/// The first day in each of its forms, and then the other days. An entry says what it does with which day.
+priv fn State.offer_days(mut s: State, i: u64, from: u64, days: Vec<note.DayWords>) {
+    let (hits, labels): (Vec<str>, Vec<(str, str)>) = ([], [])
+    let task = s.drafts[i].on_task()
+    let first = days[0].day
+    let shown = note.date_text(first * 86400, "ddd D MMM YYYY")
+    if task {
+        hits.push("due $first")
+        labels.push(("${days[0].words}: 📅 due day", shown.clone()))
+    }
+    hits.push("day $first")
+    labels.push((days[0].words.clone(), shown.clone()))
+    if s.day_note(first) is .Some(_) {
+        hits.push("link $first")
+        labels.push(("${days[0].words}: link to its note", shown))
+    }
+    for d in days[1..] {
+        if hits.len() >= OFFERED { break }
+        hits.push("${if task { "due" } else { "day" }} ${d.day}")
+        labels.push((d.words.clone(), note.date_text(d.day * 86400, "ddd D MMM YYYY")))
+    }
+    s.offer(i, .Day, from, hits)
+    s.names.list.labels = labels
+}
+
+/// The daily note of a day, there or not. Nothing when its name cannot be written.
+fn State.day_note(s: State, day: i64) -> Option<str> {
+    let d = s.vault.day
+    if note.unknown_sign(d.format) is .Some(_) { return .None }
+    let name = note.date_text(day * 86400, d.format)
+    .Some(if d.folder.is_empty() { "$name.md" } else { "${d.folder}/$name.md" })
+}
+
+/// The day that a daily note at `path` would belong to, if it is within three years.
+fn State.day_of_note(s: State, path: str) -> Option<i64> {
+    let d = s.vault.day
+    if s.days.today <= 0 || note.unknown_sign(d.format) is .Some(_) || !d.folder.is_empty() && !path.starts_with("${d.folder}/") { return .None }
+    for by in 0i64..1100 { for day in [s.days.today + by, s.days.today - by] { if day > 0 && s.day_note(day) == .Some(path.clone()) { return .Some(day) } } }
+    .None
+}
+
+/// Puts the chosen day in the place of `@` and the words behind it. One step for undo.
+fn State.put_day(mut s: State, i: u64, from: u64, at: u64, pick: str) {
+    let (what, number) = (pick.split(" ")[0].clone(), pick.split(" ")[1].clone())
+    let day = try { std.num.parse_i64(number)? } catch { std.Malformed { .. } => return, std.Overflow { .. } => return }
+    if what == "due" {
+        s.drafts[i].put_due(from - 1, at, day)
+        return
+    }
+    let text = if what == "link" {
+        let path = s.day_note(day) ?? return
+        let short = std.path.file_name(without_ending(path)) ?? ""
+        // The short name only when it leads there today.
+        "[[${if s.lib.path_for(short, s.drafts[i].path) is .Some(p) && p == path { short } else { without_ending(path) }}]]"
+    } else { note.date_text(day * 86400, s.vault.date) }
+    s.drafts[i].go(from - 1, false)
+    s.drafts[i].go(at, true)
+    s.drafts[i].paste(text)
+}
+
+/// Takes `from..to` out of the task's line and gives it this due day, in the form that the task uses.
+fn Draft.put_due(mut d: Draft, from: u64, to: u64, day: i64) {
+    let src = d.doc.to_str()
+    let line = note.line_around(src, from).0
+    // The space in front goes as well, when nothing or another space follows.
+    let start = if from > line && src.byte(from - 1) == ' ' && (to >= src.len() || src.byte(to) <= 32) { from - 1 } else { from }
+    let rest = "${src[0..start]}${src[to..]}"
+    let t = note.task_at(rest, line) ?? return
+    let edits = [index.Edit { from: p.from, to: p.to, text: p.text.clone() } for p in t.set_due(.Some(day))]
+    let after = index.apply(rest, edits)
+    let end = note.line_around(src, to).1
+    d.swap(line, end, after[line..after.len() - (src.len() - end)].clone())
+    d.go(start, false)
+    if d.trail.len() > 0 { d.trail[d.trail.len() - 1].after = d.sel }
+}

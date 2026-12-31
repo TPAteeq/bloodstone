@@ -80,6 +80,16 @@ static NSData *copied_png(void) {
     return [[NSBitmapImageRep imageRepWithData:tiff] representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
 }
 
+// Main thread only: the copied part of a web page as HTML. With cap 0 it only returns the length.
+int64_t bloodstone_copied_html(uint8_t *into, size_t cap) {
+    if (![NSThread isMainThread]) return -1;
+    @autoreleasepool {
+        NSData *html = [NSPasteboard.generalPasteboard dataForType:NSPasteboardTypeHTML];
+        if (html == nil) return 0;
+        return cap == 0 ? (int64_t)html.length : put(html.bytes, html.length, into, cap);
+    }
+}
+
 int64_t bloodstone_copied_png(uint8_t *into, size_t cap) {
     if (![NSThread isMainThread]) return -1;
     @autoreleasepool {

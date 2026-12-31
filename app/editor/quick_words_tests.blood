@@ -1,0 +1,79 @@
+/// Days after `@` and emoji after `:`, through the lists that open while typing.
+namespace bloodsidian
+
+/// Types `typed` where `^` stands, takes the entry whose label starts with `pick`, and gives the text with `^` at the cursor.
+priv fn quick(text: str, typed: str, pick: str) -> str needs { std.sys.Fs, vault.Files, Ruler, Board } {
+    put("/e/.obsidian/daily-notes.json", "{\"folder\": \"Diary\"}")
+    put("/e/Diary/2027-01-02.md", "")
+    let s = desk(text.replace("^", ""))
+    s.vault = vault.read_settings("/e")
+    s.days.today = note.day_number(2027, 1, 1) ?? 0
+    turn(mut s)
+    s.pane.editing = true
+    let at = text.find("^") ?? text.len()
+    s.add_op(.Select { from: at, to: at })
+    for ch in typed.chars() { s.add_op(.Type { text: std.text.from_scalar(ch) }) }
+    turn(mut s)
+    if !s.names.on { return "nothing" }
+    let before = draft_text(s)
+    let hit = s.names.list.labels.find_index() { l => l.0.starts_with(pick) } ?? return "not offered"
+    act(mut s, .PutName { hit })
+    let (out, at) = (draft_text(s), caret(s))
+    act(mut s, .Undo)
+    if draft_text(s) != before { return "undo: ${draft_text(s)}" }
+    "${out[0..at]}^${out[at..]}"
+}
+
+test "a day in words becomes a date, a link or a due day" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        assert quick("On ^ we go", "@tomorrow", "tomorrow") == "On 2027-01-02^ we go"
+        assert quick("On ^", "@tom", "tomorrow: link") == "On [[2027-01-02]]^"
+        assert quick("On ^", "@in 3 days", "in 3 days: link") == "On [[Diary/2027-01-04]]^"
+        assert quick("- [ ] paint ^", "@next f", "next friday: 📅") == "- [ ] paint^ 📅 2027-01-08"
+        assert quick("- [ ] paint ^ 📅 2026-05-05", "@tom", "tomorrow: 📅") == "- [ ] paint^ 📅 2027-01-02"
+        assert quick("- [ ] a ^b", "@tom", "tomorrow: 📅") == "- [ ] a ^b 📅 2027-01-02"
+        assert quick("| a | b |\n|---|---|\n| ^ | y |", "@tom", "tomorrow") == "| a | b |\n|---|---|\n| 2027-01-02^ | y |"
+        for (text, typed) in [("mail^", "@tomorrow"), ("^", "@Tom"), ("^", "@to"), ("```\n^\n```", "@tomorrow"), ("^", "@tomorrow night"), ("^", "@ tomorrow")] { assert quick(text, typed, "tomorrow") == "nothing" }
+    }
+}
+
+test "emoji by name" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        assert quick("Off ^ we go", ":rock", "🚀") == "Off 🚀^ we go"
+        assert quick("^", ":+1", "👍") == "👍^"
+        for (text, typed) in [("^", ":"), ("^", ":)"), ("^", ":r"), ("at 12^", ":30"), ("note^", ":rock"), ("^", ":rock et"), ("```\n^\n```", ":rock")] { assert quick(text, typed, "🚀") == "nothing" }
+    }
+}
+
+test "both can be turned off, and Enter is Enter when nothing is offered" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = desk("")
+        s.days.today = 20000
+        turn(mut s)
+        s.pane.editing = true
+        act(mut s, .Type { text: ":rock" })
+        assert s.names.on
+        for key in [AssistKey.Emoji, .Days] { let _ = update(mut s, assist(.Turn { key }), ui.Cmds.new<Msg>()) }
+        for ch in "et @today".chars() { act(mut s, .Type { text: std.text.from_scalar(ch) }) }
+        assert !s.names.on
+        act(mut s, .Enter)
+        assert draft_text(s) == ":rocket @today\n"
+    }
+}
+
+test "a link to the note of a day makes it as the command for daily notes does" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            put("/e/.obsidian/daily-notes.json", "{\"folder\": \"Diary\", \"template\": \"Day\"}")
+            put("/e/Day.md", "# {{date}} <% tp.date.now(\"YYYY-MM-DD\", 1) %>")
+            let s = desk("One")
+            s.vault = vault.read_settings("/e")
+            round(mut s, .Noted)
+            s.days = Days { today: 20000, looked: 1_000_000_000_000 }
+            let name = note.day_text(s.days.today + 5)
+            s.jobs.push(.Grow { from: "n.md", name: "Diary/$name", spot: .None })
+            round(mut s, .Noted)
+            assert said("/e/Diary/$name.md") == "# $name ${note.day_text(s.days.today + 6)}"
+        }
+    }
+}

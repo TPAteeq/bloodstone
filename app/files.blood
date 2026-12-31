@@ -300,7 +300,7 @@ fn local_seconds() -> i64 needs { std.sys.Clock } {
 }
 
 /// The same time of the clock on another day.
-priv fn seconds_of(day: Option<i64>) -> i64 needs { std.sys.Clock } {
+fn seconds_of(day: Option<i64>) -> i64 needs { std.sys.Clock } {
     let now = local_seconds()
     match day { .Some(d) => d * 86400 + now % 86400, .None => now }
 }

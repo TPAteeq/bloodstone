@@ -162,6 +162,7 @@ fn State.more_commands(s: State, mut out: Vec<Command>) {
         out.push(command("Move the selection to a new note", "", .Ask { question: .Extract { embed: false } }))
         out.push(command("Move the selection to a new note and show it here", "", .Ask { question: .Extract { embed: true } }))
     }
+    s.write_commands(mut out)
     out.push(command("Insert a template", "", .More { act: .Templates }))
 }
 

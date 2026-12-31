@@ -94,7 +94,8 @@ fn State.grow(mut s: State, from: str, name: str, spot: Option<LinkSpot>) -> boo
             return false
         }
     }
-    let text = s.fresh_text(s.fresh_template(path), path, local_seconds(), .Some(.Grow { from: from.clone(), name: want.clone(), spot: .None })) ?? return false
+    let (template, seconds) = s.template_of_link(path)
+    let text = s.fresh_text(template, path, seconds, .Some(.Grow { from: from.clone(), name: want.clone(), spot: .None })) ?? return false
     let _ = save.Notes.folder(std.path.parent(path) ?? "")
     let outcome = save.Notes.create(path, text)
     let there = outcome is .Failed { why } && why.contains("exists")
