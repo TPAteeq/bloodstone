@@ -6,11 +6,13 @@ namespace bloodsidian
 pub enum Doing { Nothing, Typing, Erasing, Card }
 
 /// One entry for each entry in the document's own history. Edits with the same `group` are undone together.
-@derive(Copy)
 struct Trail {
     group: u64, before: ui.doc.Selection, after: ui.doc.Selection
     /// The change by an agent that this step put in or took out.
     agent: u64 = 0, puts: bool = false
+    /// Agents' texts that this step touched, where they were before it. The step alone does not tell on which side of its bytes
+    /// an empty one was.
+    spots: Vec<AgentSpot> = []
 }
 
 /// Where the text of an agent's change is now, while nobody wrote in it.
@@ -61,6 +63,9 @@ pub struct Draft {
     card: Option<CardOf> = .None
     /// The last try broke a table, so bars and signs of code are escaped now.
     careful: bool = false
+    /// While a change is tried, what it wrote so far: each edit at its place in the text as it was then.
+    trying: bool = false
+    wrote: Vec<index.Edit> = []
     defined: bool
     trail: Vec<Trail> = []
     undone: Vec<Trail> = []
@@ -124,8 +129,13 @@ fn Draft.tag(mut d: Draft, steps: u64, id: u64, puts: bool, from: u64, len: u64)
 /// The change by an agent got another number.
 fn Draft.renumber(mut d: Draft, old: u64, id: u64) {
     for p in mut d.spots { if p.id == old { p.id = id } }
-    for t in mut d.trail { if t.agent == old { t.agent = id } }
-    for t in mut d.undone { if t.agent == old { t.agent = id } }
+    for t in mut d.trail { t.renumber(old, id) }
+    for t in mut d.undone { t.renumber(old, id) }
+}
+
+priv fn Trail.renumber(mut t: Trail, old: u64, id: u64) {
+    if t.agent == old { t.agent = id }
+    for p in mut t.spots { if p.id == old { p.id = id } }
 }
 
 /// Undo or redo went over a step. One of an agent's change is remembered for the list.
@@ -164,10 +174,12 @@ fn Draft.put(mut d: Draft, from: u64, to: u64, text: str) {
     let before = d.sel
     let at = from + text.len()
     let delta = d.splice(from, to, text) ?? return
+    if d.trying { d.wrote.push(index.Edit { from, to, text: text.clone() }) }
+    let spots = [p for p in d.spots if p.from <= to && p.to >= from]
     // Places in the note go along with what really changed.
     d.follow(ui.doc.EditDelta { at: from, deleted_len: to - from, inserted_len: text.len(), rev: delta.rev })
     d.sel = ui.doc.Selection { anchor: at, caret: at }
-    d.trail.push(Trail { group: d.group, before, after: d.sel })
+    d.trail.push(Trail { group: d.group, before, after: d.sel, spots: move spots })
     d.undone = []
 }
 
@@ -197,15 +209,22 @@ pub fn Draft.undo(mut d: Draft) {
     d.doing = .Nothing
     if d.trail.is_empty() { return }
     let group = d.trail[d.trail.len() - 1].group
+    let steps: u64 = 0
+    while steps < d.trail.len() && d.trail[d.trail.len() - 1 - steps].group == group { steps += 1 }
+    // The document forgets its oldest edits. Half a step would be a text that nobody wrote.
+    if d.doc.undo_len() < steps {
+        d.trail = []
+        return
+    }
     while !d.trail.is_empty() && d.trail[d.trail.len() - 1].group == group {
-        let last = d.trail[d.trail.len() - 1]
-        let .Some(delta) = d.doc.apply(d.doc.rev(), .Undo) else {
-            // The document forgot its oldest edits.
-            d.trail = []
-            return
-        }
+        let last = d.trail[d.trail.len() - 1].clone()
+        let delta = d.doc.apply(d.doc.rev(), .Undo) ?? return
         d.trail.truncate(d.trail.len() - 1)
         d.follow(delta)
+        for p in last.spots {
+            d.spots.retain() { q => q.id != p.id }
+            d.spots.push(p)
+        }
         d.turn_over(last, !last.puts, delta)
         d.sel = last.before
         d.undone.push(last)
@@ -217,7 +236,7 @@ pub fn Draft.redo(mut d: Draft) {
     if d.undone.is_empty() { return }
     let group = d.undone[d.undone.len() - 1].group
     while !d.undone.is_empty() && d.undone[d.undone.len() - 1].group == group {
-        let next = d.undone[d.undone.len() - 1]
+        let next = d.undone[d.undone.len() - 1].clone()
         let delta = d.doc.apply(d.doc.rev(), .Redo) ?? return
         d.undone.truncate(d.undone.len() - 1)
         d.follow(delta)

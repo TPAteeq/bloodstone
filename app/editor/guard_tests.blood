@@ -206,8 +206,14 @@ test "at random nothing that is done in a table changes a cell that was not chos
                     }
                     if new[r].len() != old[r].len() && !missing && !(op is .Type { .. } | .Commit { .. }) { assert story == "count $r" }
                 }
-                if s.drafts[i].trail.len() != steps + 1 { assert story == "steps" }
-                if past == 2 { continue }
+                // Several edits of one op are one step.
+                if s.drafts[i].trail.len() <= steps || s.drafts[i].trail.any({ t => t.group != s.drafts[i].trail[s.drafts[i].trail.len() - 1].group }) && steps == 0 { assert story == "steps" }
+                if past == 2 {
+                    // Undone whole, or not at all.
+                    act(mut s, .Undo)
+                    if draft_text(s) != src && draft_text(s) != now { assert story == "half" }
+                    continue
+                }
                 act(mut s, .Undo)
                 if draft_text(s) != src || s.drafts[i].trail.len() != steps { assert story == "undo ${std.text.fmt_quoted(draft_text(s))}" }
             }
@@ -293,7 +299,7 @@ test "names, blocks, tags and right words are put in one cell" {
     }
 }
 
-test "guard: deleting a backslash between two signs of code is refused, with and without a past" {
+test "deleting a backslash between two signs of code is refused, with and without a past" {
     provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
         let src = "| A | B | C |\n|---|---|---|\n| one | \\`two | `three |"
         for past in [false, true] {
@@ -317,7 +323,7 @@ test "guard: deleting a backslash between two signs of code is refused, with and
     }
 }
 
-test "guard: a change that is too long for undo is refused whole, or done whole" {
+test "a change that is too long for undo is refused whole, or done whole" {
     provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
         let src = "| A | B |\n|---|---|\n| `x|y|z` | keep |"
         let long = std.text.repeat("a", 300)
@@ -339,7 +345,7 @@ test "guard: a change that is too long for undo is refused whole, or done whole"
     }
 }
 
-test "guard: the sign of a list in front of a table is no cell" {
+test "the sign of a list in front of a table is no cell" {
     provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
         for (first, rest) in [("- ", "  "), ("> ", "> "), ("> - ", ">   "), ("1. ", "   ")] {
             let src = "$first| A | `x|y|z` |\n$rest|---|---|\n$rest| a | keep |"
@@ -357,7 +363,7 @@ test "guard: the sign of a list in front of a table is no cell" {
     }
 }
 
-test "guard: the cursor is found in its row behind a remark over two lines" {
+test "the cursor is found in its row behind a remark over two lines" {
     provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
         let src = "Intro\n\n| A | B |\n|---|---|\n| first <!-- secret\nstill --> tail | one |\n| second | two |\n| third | three |"
         let s = desk(src)
