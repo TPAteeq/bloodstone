@@ -49,6 +49,8 @@ pub struct Saved {
     git_mine: bool = false
     /// The key for a line from other apps is on in this vault.
     capture: bool = false
+    /// Unknown words are not marked in this vault.
+    unspelled: bool = false
 }
 
 /// The only code in the app that writes. It takes a name, not a path, so it cannot reach another folder.

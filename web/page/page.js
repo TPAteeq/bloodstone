@@ -3,18 +3,22 @@ import { EV } from './abi.js'
 import { openWindow } from './window.js'
 import { FACES, fontOf, paint, setPen } from './paint.js'
 import { access } from './access.js'
+import { newsFrom, vaultOf } from './tabs.js'
 
 const KEPT = 'bloodstone-notes'
 const FIRST_NOTE = 'Home.md'
 const GROUND = '#120b0d' // `ground` in lib/theme
 const CTRL = 1, SHIFT = 2, ALT = 4 // the app hears Ctrl, and Command on a Mac, as the same key
-const NEWS = { keep: 1, link: 2, copied: 4, moved: 8, hand: 16, graph: 32, asks: 64 } // see `news` in in_browser.blood
+const NEWS = { keep: 1, link: 2, copied: 4, moved: 8, hand: 16, graph: 32, asks: 64, zooms: 128 } // see `news` in in_browser.blood
 const KEYS = {
   Tab: 9, Enter: 13, Escape: 27, Backspace: 127, ArrowUp: 0xf700, ArrowDown: 0xf701, ArrowLeft: 0xf702, ArrowRight: 0xf703,
   F2: 0xf705, Delete: 0xf728, Home: 0xf729, End: 0xf72b, PageUp: 0xf72c, PageDown: 0xf72d,
 }
 // With Ctrl these stay the browser's: reload, tabs, windows, the address, zoom.
 const BROWSERS = new Set(['r', 't', 'w', 'l', 'q', '+', '-', '='])
+
+// There Option writes signs, and Ctrl with a click is the right button.
+const MAC = /mac|iphone|ipad/i.test(navigator.userAgentData?.platform ?? navigator.platform)
 
 const $ = id => document.getElementById(id)
 const canvas = $('app'), pen = canvas.getContext('2d'), touchKeys = $('touch-keys')
@@ -23,6 +27,8 @@ const encoder = new TextEncoder(), decoder = new TextDecoder()
 
 let app = null, wasm, examples, widths, rises, frame = null
 let width = 0, height = 0, scale = 1
+// What is kept, as far as this tab knows: its text, and the notes and folders in it.
+let seen = null, known = null
 let raf = 0, timer = 0, keeping = 0, busyUntil = 0
 const tell = access($('controls'), $('reading'), (x, y) => { move(x, y); step(EV.down, 0, x * 16, y * 16); step(EV.up, 0, x * 16, y * 16); canvas.focus() })
 
@@ -96,8 +102,33 @@ function keep() {
   clearTimeout(keeping)
   keeping = 0
   if (!app) return
-  try { localStorage.setItem(KEPT, hear(0)); if ($('status').dataset.full) { delete $('status').dataset.full; $('status').textContent = '' } }
+  look()
+  if (!app) return
+  const text = hear(0)
+  try { localStorage.setItem(KEPT, text); seen = text; known = vaultOf(JSON.parse(text)); if ($('status').dataset.full) { delete $('status').dataset.full; $('status').textContent = '' } }
   catch { $('status').dataset.full = '1'; $('status').textContent = 'This browser does not keep the changes. They are lost when you leave.' }
+}
+
+/** Takes in what another tab kept since. */
+function look() {
+  if (!app) return
+  let text = null
+  try { text = localStorage.getItem(KEPT) } catch {}
+  if (text === seen) return
+  // Nothing is kept any more after a reset in another tab.
+  const theirs = text === null ? { notes: examples } : read(text)
+  if (!theirs) return
+  try {
+    const { news, mixed } = newsFrom(known, vaultOf(JSON.parse(hear(0))), vaultOf(theirs))
+    seen = text; known = vaultOf(theirs)
+    if (news) {
+      const data = encoder.encode(JSON.stringify(news))
+      if (!give(data, (e, handle, at) => e.take_notes(handle, at, data.length))) throw Error('the notes of another tab could not be read')
+    }
+    // Asking for the notes also says that they are kept, but these are not yet.
+    if (mixed) keeping ||= setTimeout(keep, 300)
+    if (news) step()
+  } catch (err) { fail(err) }
 }
 
 function resize() {
@@ -110,12 +141,13 @@ function resize() {
 
 // --- Opening.
 
-function held() {
+/** A kept vault, or nothing when the text is none. */
+function read(text) {
   try {
-    const kept = JSON.parse(localStorage.getItem(KEPT))
+    const kept = JSON.parse(text)
     if (Array.isArray(kept?.notes) && kept.notes.length) return kept
   } catch {}
-  return { notes: examples, open: FIRST_NOTE }
+  return null
 }
 
 async function open() {
@@ -127,7 +159,13 @@ async function open() {
     const wall = BigInt(Math.round(Date.now() - performance.now())) * 1000000n, zone = BigInt(-60 * new Date().getTimezoneOffset())
     return give(data, (e, handle, at) => e.open_vault(handle, wall, zone, at, data.length))
   }
-  if (!load(held()) && !load({ notes: examples, open: FIRST_NOTE })) throw Error('the notes could not be read')
+  try { seen = localStorage.getItem(KEPT) } catch { seen = null }
+  let vault = read(seen)
+  if (!vault || !load(vault)) {
+    vault = { notes: examples, open: FIRST_NOTE }
+    if (!load(vault)) throw Error('the notes could not be read')
+  }
+  known = vaultOf(vault)
   width = 0
   resize()
   if (!app) return
@@ -152,7 +190,9 @@ async function start() {
 
 // --- What the visitor does.
 
-function move(x, y) { step(EV.move, 0, x * 16, y * 16) }
+function move(x, y, mods = 0) { step(EV.move, mods, x * 16, y * 16) }
+
+const modsOf = e => ((MAC ? e.metaKey : e.ctrlKey || e.metaKey) ? CTRL : 0) | (e.shiftKey ? SHIFT : 0) | (e.altKey ? ALT : 0)
 
 const place = e => { const box = canvas.getBoundingClientRect(); return [e.clientX - box.left, e.clientY - box.top] }
 // A finger scrolls, unless the graph is open. There it moves things, as a mouse does.
@@ -164,8 +204,8 @@ canvas.addEventListener('pointerdown', e => {
   canvas.setPointerCapture(e.pointerId)
   const [x, y] = place(e)
   if (e.pointerType === 'touch' && !(frame?.news & NEWS.graph)) { finger = { x, y, scrolls: false }; return }
-  move(x, y)
-  step(EV.down, e.shiftKey ? SHIFT : 0, x * 16, y * 16)
+  move(x, y, modsOf(e))
+  step(EV.down, modsOf(e), x * 16, y * 16)
 })
 canvas.addEventListener('pointermove', e => {
   if (!e.isPrimary) return
@@ -179,28 +219,33 @@ canvas.addEventListener('pointermove', e => {
   }
   // Many moves can come between two frames. Only the last one counts.
   if (!moved) requestAnimationFrame(() => { const at = moved; moved = null; if (at) move(...at) })
-  moved = [x, y]
+  moved = [x, y, modsOf(e)]
 })
 canvas.addEventListener('pointerup', e => {
   if (e.button !== 0 || !e.isPrimary) return
   const [x, y] = place(e), tapped = finger && !finger.scrolls, scrolled = finger?.scrolls
   finger = moved = null
   if (scrolled) return
-  move(x, y)
+  move(x, y, modsOf(e))
   if (tapped) step(EV.down, 0, x * 16, y * 16)
-  step(EV.up, 0, x * 16, y * 16)
+  step(EV.up, modsOf(e), x * 16, y * 16)
   // A phone shows its keyboard only for a field of the page, and only right after a tap.
   if (tapped && (frame?.news & NEWS.asks || frame?.focus)) touchKeys.focus({ preventScroll: true })
 })
 canvas.addEventListener('pointercancel', () => { finger = moved = null; step(EV.blur) })
 canvas.addEventListener('pointerleave', e => { if (!canvas.hasPointerCapture(e.pointerId)) { moved = null; move(-1, -1) } })
 canvas.addEventListener('wheel', e => {
-  if (e.ctrlKey || e.metaKey) return
+  // A pinch on a trackpad comes as the wheel with Ctrl, in small steps. Where the app has nothing to zoom, the browser zooms the page.
+  const zoom = e.ctrlKey || e.metaKey
+  if (zoom && !(frame?.news & NEWS.zooms)) return
   e.preventDefault()
-  const unit = e.deltaMode === 1 ? 24 : e.deltaMode === 2 ? height : 1
+  const unit = e.deltaMode === 1 ? 24 : e.deltaMode === 2 ? height : e.ctrlKey && !ctrlDown ? 4 : 1
   move(...place(e))
-  step(EV.scroll, 0, -e.deltaX * unit * 16, -e.deltaY * unit * 16)
+  step(EV.scroll, zoom ? CTRL : 0, -e.deltaX * unit * 16, -e.deltaY * unit * 16)
 }, { passive: false })
+let ctrlDown = false
+for (const kind of ['keydown', 'keyup']) addEventListener(kind, e => { ctrlDown = e.ctrlKey }, true)
+addEventListener('blur', () => { ctrlDown = false })
 
 const listens = () => [canvas, touchKeys, document.body].includes(document.activeElement)
 const type = text => { for (const c of text) c === '\n' ? step(EV.key, 0, KEYS.Enter) : step(EV.text, 0, 0, c.codePointAt(0)) }
@@ -225,6 +270,11 @@ addEventListener('keydown', e => {
       // AltGr is Ctrl and Alt on Windows, and writes a sign.
       e.preventDefault()
       if (e.getModifierState('AltGraph')) type(e.key); else step(EV.key, mods, key.codePointAt(0))
+    } else if (e.altKey && !MAC && !e.getModifierState('AltGraph')) {
+      // The app has Alt with 1 and 2. The others belong to the browser and its menus.
+      if (key !== '1' && key !== '2') return
+      e.preventDefault()
+      step(EV.key, mods, key.codePointAt(0))
     } else if (e.target !== touchKeys) {
       e.preventDefault()
       type(e.key)
@@ -270,7 +320,10 @@ buttons.reset.onclick = async () => {
 
 // Whoever leaves the page takes along what was typed last.
 addEventListener('pagehide', settle)
-document.addEventListener('visibilitychange', () => { if (document.hidden) settle(); else step() })
+document.addEventListener('visibilitychange', () => { if (document.hidden) settle(); else { look(); step() } })
+// Another tab kept its notes, or threw all of them away.
+addEventListener('storage', e => { if (e.key === KEPT || e.key === null) look() })
+addEventListener('pageshow', e => { if (e.persisted) look() })
 function settle() {
   if (!app) return
   try {

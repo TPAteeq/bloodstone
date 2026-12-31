@@ -1,0 +1,63 @@
+/// Pictures that another process makes smaller. A small Python program stands in for it, so this runs on every system.
+namespace bloodsidian
+
+/// Answers with a red picture of 2 by 1 points. The app takes "bad" for damaged, and gets no picture for it.
+const TINY: str = r#"
+import struct, sys
+r = sys.stdin.buffer; w = sys.stdout.buffer
+while True:
+    h = r.read(9)
+    if len(h) < 9: break
+    b = r.read(struct.unpack("<Q", h[1:])[0])
+    out = b"" if b == b"bad" or h[:1] != b"s" else struct.pack("<4I", 2, 1, 9000, 4500) + b"\xff\0\0\xff" * 2
+    w.write((b"s" if out else b"n") + struct.pack("<I", len(out)) + out); w.flush()
+"#
+
+/// The start of a PNG that says it has this many points on each side.
+priv fn vast(side: u32) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    for x in [137u8, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82] { b.push_byte(x) }
+    for _ in 0..2 { for i in 0u32..4 { b.push_byte((side >> (24 - 8 * i) & 255).to_u8()) } }
+    for x in [8u8, 2, 0, 0, 0] { b.push_byte(x) }
+    let sum = std.hash.crc32(b.view_of()[12..29])
+    for i in 0u32..4 { b.push_byte((sum >> (24 - 8 * i) & 255).to_u8()) }
+    b.view_of().to_vec()
+}
+
+priv fn why(d: Decoded) -> str { match d.result { .Ok(r) => "${r.w}x${r.h} of ${r.full_w}x${r.full_h}", .Err(w) => w.clone() } }
+
+test "AVIF and pictures that are too large are made smaller elsewhere, and all others here" {
+    provide { std.sys.Host } {
+        let ends: std.sync.Channel<u64> = std.sync.Channel.unbounded<u64>()
+        let e = eyes.open(eyes.Reader { program: "/usr/bin/env", args: ["python3", "-c", TINY] })
+        let none = eyes.open(eyes.Reader { program: "/nowhere", args: [] })
+        provide { std.sys.MemFs, vault.Files.Disk } {
+            put("/e/a.AVIF", "any")
+            put("/e/bad.avif", "bad")
+            put("/e/bad.png", "bad")
+            put("/e/d.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"3\"/>")
+            try { std.sys.Fs.write("/e/plan.png", vast(15000))? } catch { std.sys.IoError { .. } => assert false }
+            assert why(load_any_picture("/e", "a.AVIF", mut e, ends)) == "2x1 of 9000x4500"
+            assert why(load_any_picture("/e", "plan.png", mut e, ends)) == "2x1 of 9000x4500"
+            assert why(load_any_picture("/e", "bad.avif", mut e, ends)) == "the file is damaged or too large"
+            assert why(load_any_picture("/e", "bad.png", mut e, ends)) == "the file is damaged or of an unknown kind"
+            assert why(load_any_picture("/e", "d.svg", mut e, ends)) == "4x3 of 4x3"
+            assert load_any_picture("/e", "gone.avif", mut e, ends).result is .Err(_)
+            // Where nothing can do it, the note says so.
+            assert why(load_any_picture("/e", "a.AVIF", mut none, ends)) == "only a Mac can show AVIF pictures"
+            assert why(load_any_picture("/e", "plan.png", mut none, ends)) == "it is too large, 15000 by 15000"
+        }
+        (move e).close()
+        (move none).close()
+        ends.release()
+    }
+}
+
+test "an AVIF picture is a picture everywhere, not a file for another app" {
+    provide { std.sys.MemFs, vault.Files.Disk } {
+        put("/e/N.md", "![[a.avif]]")
+        put("/e/a.avif", "any")
+        let all = vault.list_all("/e")
+        assert all.pictures == ["a.avif"] && all.others.is_empty() && has_sight("a.avif")
+    }
+}

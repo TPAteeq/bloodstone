@@ -194,6 +194,38 @@ fn Reader.mark_places(mut r: Reader, src: view str, sel: ui.doc.Selection, pics:
     r.mark_range(src, std.num.min(sel.anchor, sel.caret), std.num.max(sel.anchor, sel.caret), pics, kind, look)
 }
 
+/// Puts a line under each of these stretches of the file, in the rows on show.
+fn Reader.mark_words(mut r: Reader, src: view str, words: Vec<(u64, u64)>, pics: Pictures, kind: Type, look: theme.Theme) needs { Ruler } {
+    let on = r.list.shown()
+    for i in on.first..std.num.min(on.end, r.rows.len()) {
+        let b = r.page.note.blocks.get_view(r.rows[i].block) ?? continue
+        if r.page.note.is_embedded(b) { continue }
+        let (start, end) = (b.start, b.end)
+        let mine = [w for w in words if w.0 >= start && w.0 < end]
+        if mine.is_empty() { continue }
+        r.need_row(i, pics, kind, look)
+        for f in r.fields(i, look) {
+            let (text, places) = r.words(i, f, src)
+            let p = r.rows[i].placed.get_view(f.placed) ?? continue
+            for (from, to) in mine {
+                if places[0] > from || places[places.len() - 1] < to { continue }
+                let (a, z) = (note.find_in_text(places, from), note.find_in_text(places, to))
+                if places[a] != from || a >= z { continue }
+                let (ax, al) = p.point_of(text, a) { t, size, face => Ruler.width(t, size, face) }
+                let (zx, zl) = p.point_of(text, z) { t, size, face => Ruler.width(t, size, face) }
+                for line in al..=zl {
+                    let (one, two) = p.runs_between(line, line + 1)
+                    if one >= two { continue }
+                    let last = p.runs[two - 1]
+                    let from_x = if line == al { ax } else { p.runs[one].x }
+                    let to_x = if line == zl { zx } else { last.x + last.w }
+                    if to_x > from_x { r.flaws.push(Mark { row: i, at: ui.Rect { x: f.x + from_x, y: f.y + (line.to_f32() + 0.5) * p.line + last.size * 0.6, w: to_x - from_x, h: 2.0 } }) }
+                }
+            }
+        }
+    }
+}
+
 /// Puts a ground behind the bytes from `low` to `high`, in the rows on show.
 fn Reader.mark_range(mut r: Reader, src: view str, low: u64, high: u64, pics: Pictures, kind: Type, look: theme.Theme) needs { Ruler } {
     let on = r.list.shown()

@@ -31,7 +31,7 @@ rsync -a "$blood/pkg/ui/web" "$st/pkg/ui/"
 cp "$root/workspace.blood" "$st/workspace.blood"
 swap "$st/workspace.blood" '"pkg/ui/tokens",' '"pkg/ui/tokens", "pkg/ui/web",'
 swap "$st/app/package.blood" 'Dep { name: "ui.doc" },' 'Dep { name: "ui.doc" }, Dep { name: "ui.web" },'
-swap "$st/app/package.blood" 'symbols: ["bloodstone_*"' 'symbols: ["open_surface", "close_surface", "step_surface", "edit_surface", "read_surface_*", "set_width", "open_vault", "settle", "news", "tell", "read_said", "take_clip", "bloodstone_*"'
+swap "$st/app/package.blood" 'symbols: ["bloodstone_*"' 'symbols: ["open_surface", "close_surface", "step_surface", "edit_surface", "read_surface_*", "set_width", "open_vault", "settle", "news", "tell", "take_notes", "read_said", "take_clip", "bloodstone_*"'
 cmp -s "$root/web/in_browser.blood" "$st/app/in_browser.blood" || cp "$root/web/in_browser.blood" "$st/app/in_browser.blood"
 
 [ -n "${PAGE_ONLY:-}" ] && [ -f "$out/app.wasm" ] || (cd "$st" && BLOOD_CC="$cc" BLOOD_WASM_LD="$ld" blood build bloodsidian --emit cdylib --target wasm32-unknown-unknown --release --opt "${WEB_OPT:-z}" -o "$out/app.wasm")

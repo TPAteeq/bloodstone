@@ -1,0 +1,401 @@
+/// Spell checking while writing, with the dictionaries of the Mac. macOS checks in the background (`native/spell_mac.m`); this asks
+/// for the paragraphs on show after a short pause, keeps what it said by their text, and marks the words it does not know. So the
+/// length of a note costs nothing, and no key waits.
+namespace bloodsidian
+
+/// The same calls for every system. They belong to the main thread.
+pub extern service SpellCalls {
+    fn ask(id: u64, text: [u8]) -> i64 = "bloodstone_spell_ask";
+    fn take(mut into: [u8]) -> i64 = "bloodstone_spell_take";
+    fn guess(text: [u8], from: u64, to: u64, mut into: [u8]) -> i64 = "bloodstone_spell_guess";
+    fn word(word: [u8], what: i64) -> i64 = "bloodstone_spell_word";
+}
+
+/// The same for the rest of the app, so that a test can stand in for it.
+pub service Speller {
+    /// Asks for the unknown words of a text. The answer comes later. False when it cannot be asked.
+    fn ask(id: u64, text: str) -> bool
+    /// The oldest answer, or nothing: its number, and where each word starts and ends, in bytes.
+    fn take() -> str
+    /// Words that may be meant by the one at `from..to`, one in each line.
+    fn guess(text: str, from: u64, to: u64) -> str
+    /// Words the user taught the Mac: 0 asks whether it is one, 1 adds it, 2 takes it out. Says whether it is one now.
+    fn word(word: str, what: i64) -> bool
+}
+
+pub layer Speller.Mac: Speller needs { SpellCalls } {
+    fn ask(id: u64, text: str) -> bool { SpellCalls.ask(id, std.bytes.of_str(text).view_of()) == 0 }
+    fn take() -> str {
+        let none: Vec<u8> = []
+        let size = SpellCalls.take(mut none)
+        if size <= 0 { return "" }
+        let buf = std.Vec.zeroed_u8(size.to_u64())
+        text_of_native(buf, SpellCalls.take(mut buf)) ?? ""
+    }
+    fn guess(text: str, from: u64, to: u64) -> str {
+        let buf = std.Vec.zeroed_u8(4096)
+        text_of_native(buf, SpellCalls.guess(std.bytes.of_str(text).view_of(), from, to, mut buf)) ?? ""
+    }
+    fn word(word: str, what: i64) -> bool { SpellCalls.word(std.bytes.of_str(word).view_of(), what) == 1 }
+}
+
+/// How long nothing was typed or scrolled before anything is checked.
+const SPELL_PAUSE_NS: u64 = 350_000_000
+/// So many paragraphs are asked for at once, and an answer that did not come in this time is given up.
+const SPELL_ASKS: u64 = 8
+const SPELL_LATE_NS: u64 = 10_000_000_000
+/// A longer paragraph is not checked, and no more paragraphs are remembered.
+const SPELL_LONG: u64 = 20_000
+const SPELL_KEPT: u64 = 2000
+
+priv struct SpellAsk { id: u64, text: str, at: u64 }
+
+/// An unknown word: its place in the file, the text it stands in, and its place there.
+@derive(Eq, Show)
+pub struct Flaw { from: u64, to: u64, text: str, at: u64 }
+
+@derive(Eq, Show)
+pub enum SpellPick { Word { word: str }, Ignore, Learn, Forget }
+
+/// What the last look at the note was made of. While it is the same, so is what it found.
+@derive(Eq)
+priv struct SpellLook { path: str = "", rev: u64 = 0, caret: u64 = 0, first: u64 = 0, end: u64 = 0, made: u64 = 0 }
+
+pub struct Spelling {
+    /// This is a Mac, and notes may be changed.
+    may: bool = false
+    /// The user does not want it in this vault. This is remembered.
+    off: bool = false
+    /// The unknown words of each text that was checked.
+    known: std.Map<str, Vec<(u64, u64)>> = std.Map.new()
+    asked: Vec<SpellAsk> = []
+    next: u64 = 0
+    /// Texts on show that were not checked yet.
+    missing: Vec<str> = []
+    /// When something was last typed or scrolled.
+    since: u64 = 0
+    seen: SpellLook = SpellLook {}
+    /// Grows whenever `known` or `skip` changes.
+    made: u64 = 1
+    /// The last thing that happened was typing, so the word at the cursor is not done yet.
+    typing: bool = false
+    /// The paragraph with the cursor and its unknown words. After a key most of it is still the same.
+    near: Option<(str, Vec<(u64, u64)>)> = .None
+    flaws: Vec<Flaw> = []
+    /// Words to leave alone until the app closes.
+    skip: Vec<str> = []
+    wants: bool = false
+    /// Words for the Mac's own dictionary, and those to take out of it.
+    lessons: Vec<(str, bool)> = []
+    /// What the open list is about.
+    word: str = ""
+    to: u64 = 0
+    picks: Vec<SpellPick> = []
+}
+
+fn Spelling.works(p: Spelling) -> bool { p.may && !p.off }
+
+priv fn is_letter_byte(c: u8) -> bool { std.text.is_ascii_alnum(c) || c >= 128 || c == '\'' }
+
+/// Puts spaces over `from..to`, and over letters that touch it: they are one word with what is hidden.
+priv fn blank(mut b: Vec<u8>, from: u64, to: u64) {
+    let (a, z) = (from, std.num.min(to, b.len()))
+    while a > 0 && is_letter_byte(b[a - 1]) { a -= 1 }
+    while z < b.len() && is_letter_byte(b[z]) { z += 1 }
+    for i in a..z { if b[i] != '\n' { b[i] = ' ' } }
+}
+
+/// Whether a word is an address, a name of a file or program, or a tag, and no word of a language.
+priv fn is_no_word(w: view str) -> bool {
+    if w.starts_with("#") && w.len() > 1 && w.byte(1) != '#' { return true }
+    if w.contains("://") || w.contains("@") || w.contains("_") || w.contains("\\") || w.starts_with("www.") || w.starts_with("~/") || w.starts_with("/") { return true }
+    // A dot or a colon between two letters.
+    for i in 1..std.num.max(w.len(), 2) - 1 {
+        let c = w.byte(i)
+        if (c == '.' || c == ':') && std.text.is_ascii_alnum(w.byte(i - 1)) && std.text.is_ascii_alnum(w.byte(i + 1)) { return true }
+    }
+    false
+}
+
+/// The words of a text, with spaces in the place of everything that is not to be checked, so that all places stay as they are.
+/// `places` and `src` tell where it stands in the file.
+fn words_to_check(t: note.Text, places: Vec<u64>, src: view str) -> str {
+    let b = std.bytes.of_str(t.plain)
+    for m in t.marks {
+        let s = m.style
+        let hidden = s.code || s.math || s.sup || s.back || s.given
+        let own = match m.link {
+            .None | .Missing => false
+            // The text of a link counts, unless it is the address itself.
+            .Web { url } => t.plain[m.start..m.end] == url
+            .Note { .. } => m.start < places.len() && places[m.start] >= 2 && places[m.start] <= src.len() && src.byte(places[m.start] - 1) == '[' && src.byte(places[m.start] - 2) == '['
+        }
+        if hidden || own { blank(mut b, m.start, m.end) }
+    }
+    // Signs of HTML go as far as their bracket.
+    let i: u64 = 0
+    while i + 1 < b.len() {
+        if b[i] == '<' && (std.text.is_ascii_alnum(b[i + 1]) || b[i + 1] == '/') {
+            let k = i
+            while k < b.len() && b[k] != '>' && b[k] != '\n' { k += 1 }
+            if k < b.len() && b[k] == '>' { for n in i..=k { b[n] = ' ' } }
+            i = k
+        }
+        i += 1
+    }
+    i = 0
+    while i < b.len() {
+        if b[i] <= 32 { i += 1; continue }
+        let end = i
+        while end < b.len() && b[end] > 32 { end += 1 }
+        // Signs around a word do not belong to it.
+        let from = i
+        while from < end && (b[from] == '(' || b[from] == '[' || b[from] == '"' || b[from] == '\'') { from += 1 }
+        if from < end && is_no_word(t.plain[from..end]) { for k in from..end { b[k] = ' ' } }
+        i = end
+    }
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+/// What is known about the words of `now` from a text that was nearly the same: those that lie in the part that did not change.
+fn carried(was: (str, Vec<(u64, u64)>), now: str) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    if was.1.is_empty() { return out }
+    let (old, most) = (was.0.clone(), std.num.min(was.0.len(), now.len()))
+    let front: u64 = 0
+    while front < most && old.byte(front) == now.byte(front) { front += 1 }
+    let back: u64 = 0
+    while back < most - front && old.byte(old.len() - 1 - back) == now.byte(now.len() - 1 - back) { back += 1 }
+    if (front + back) * 2 < most { return out }
+    for (a, z) in was.1 {
+        // A word that something was typed at is a new one.
+        if z <= front && (z == now.len() || !is_letter_byte(now.byte(z))) { out.push((a, z)) }
+        else if a >= old.len() - back {
+            let (x, y) = (a + now.len() - old.len(), z + now.len() - old.len())
+            if x == 0 || !is_letter_byte(now.byte(x - 1)) { out.push((x, y)) }
+        }
+    }
+    out
+}
+
+/// Before a frame: finds the unknown words on show, and what has to be checked. Only when something changed.
+fn State.look_for_flaws(mut s: State, i: u64) {
+    if !s.spell.works() { return }
+    let on = s.pane.reader.list.shown()
+    let now = SpellLook { path: s.drafts[i].path.clone(), rev: s.drafts[i].doc.rev(), caret: s.drafts[i].sel.caret, first: on.first, end: on.end, made: s.spell.made }
+    let was = std.mem.replace(mut s.spell.seen, now.clone())
+    if now == was { return }
+    if now.path != was.path { s.spell.typing = false } else if now.rev != was.rev { s.spell.typing = true } else if now.caret != was.caret { s.spell.typing = false }
+    if now.path != was.path || now.rev != was.rev || now.first != was.first || now.end != was.end { s.spell.since = s.now }
+    s.spell.flaws = []
+    s.spell.missing = []
+    // The part of the file on show, and of a long table the rows on show.
+    let (low, high, top, bottom) = (u64.MAX, 0u64, u64.MAX, 0u64)
+    for n in on.first..std.num.min(on.end, s.pane.reader.rows.len()) {
+        let b = s.pane.reader.page.note.blocks.get_view(s.pane.reader.rows[n].block) ?? continue
+        if s.pane.reader.page.note.is_embedded(b) { continue }
+        low = std.num.min(low, b.start)
+        high = std.num.max(high, b.end)
+        if b.kind is .Table { .. } {
+            top = std.num.min(top, s.pane.reader.rows[n].line)
+            bottom = std.num.max(bottom, s.pane.reader.rows[n].line + 1)
+        }
+    }
+    let near = s.spell.near.clone()
+    let flaws: Vec<Flaw> = []
+    let missing: Vec<str> = []
+    let d = s.drafts.get_view(i) ?? return
+    let src = d.doc.text()
+    for b in d.note.blocks {
+        if b.start > high || b.end < low || b.end > src.len() || !(b.kind is .Para | .Heading { .. } | .Title | .Table { .. }) || d.note.is_embedded(b) { continue }
+        let (from, to) = match b.kind {
+            .Table { cols } => (std.num.min(if top == u64.MAX { 0 } else { top * cols }, b.cells.len()), std.num.min(std.num.max(bottom, 40) * cols, b.cells.len()))
+            _ => (0u64, 1u64)
+        }
+        for cell in from..to {
+            let t = if b.kind is .Table { .. } { b.cells[cell].clone() } else { b.text.clone() }
+            if t.plain.is_empty() || t.plain.len() > SPELL_LONG { continue }
+            let places = b.trace(src, cell)
+            let text = words_to_check(t, places, src)
+            if text.trim_view().is_empty() { continue }
+            let bad: Vec<(u64, u64)> = []
+            if s.spell.known.get_cloned(text) is .Some(k) { bad = k } else {
+                if near is .Some(n) { bad = carried(n, text) }
+                if !missing.contains(text) { missing.push(text.clone()) }
+            }
+            if b.start <= now.caret && now.caret <= b.end + 1 { s.spell.near = .Some((text.clone(), bad.clone())) }
+            for (a, z) in bad {
+                if z >= places.len() || a >= z { continue }
+                let word = text[a..z]
+                // Only where the word stands in the file letter by letter.
+                let at = places[a]
+                if at + z - a > src.len() || places[z - 1] != at + z - 1 - a || !src.is_char_boundary(at) || !src.is_char_boundary(at + z - a) || src[at..at + z - a] != word { continue }
+                if s.spell.typing && at <= now.caret && now.caret <= at + z - a { continue }
+                if s.spell.skip.contains(word.clone()) { continue }
+                flaws.push(Flaw { from: at, to: at + z - a, text: text.clone(), at: a })
+            }
+        }
+    }
+    s.spell.flaws = move flaws
+    s.spell.missing = move missing
+}
+
+/// Marks them in the rows on show.
+fn State.mark_flaws(mut s: State, i: u64) needs { Ruler } {
+    s.look_for_flaws(i)
+    if !s.spell.works() || s.spell.flaws.is_empty() { return }
+    s.pane.reader.mark_words(s.drafts[i].text(), [(f.from, f.to) for f in s.spell.flaws], s.pics, s.kind, s.look)
+}
+
+priv fn Spelling.hear(mut p: Spelling, answer: str) {
+    let nums = [try { std.num.parse_u64(w)? } catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 } for w in answer.split(" ")]
+    let i = p.asked.find_index() { a => a.id == nums[0] } ?? return
+    let text = p.asked[i].text.clone()
+    p.asked.retain() { a => a.id != nums[0] }
+    let bad: Vec<(u64, u64)> = []
+    let n: u64 = 1
+    while n + 1 < nums.len() {
+        let (a, z) = (nums[n], nums[n + 1])
+        if a < z && z <= text.len() && text.is_char_boundary(a) && text.is_char_boundary(z) { bad.push((a, z)) }
+        n += 2
+    }
+    if p.known.len() >= SPELL_KEPT { p.known = std.Map.new() }
+    p.known.insert(text, bad)
+    p.made += 1
+}
+
+/// Between two frames: takes what macOS found, asks for what is on show after a pause, and does what the user chose. True when something is new.
+fn State.tend_spelling(mut s: State) -> bool needs { Speller } {
+    if !s.spell.works() {
+        s.spell.wants = false
+        return false
+    }
+    let news = false
+    loop {
+        let answer = Speller.take()
+        if answer.is_empty() { break }
+        s.spell.hear(answer)
+        news = true
+    }
+    for (word, learn) in std.mem.take(mut s.spell.lessons) {
+        let fine = Speller.word(word, if learn { 1 } else { 2 }) == learn
+        s.notice = if !fine { "The Mac did not change its dictionary." } else if learn { "“$word” is in your Mac's own dictionary now, for all apps." } else { "“$word” is no longer in your Mac's own dictionary." }
+        if !fine { continue }
+        // Everything is asked for again.
+        s.spell.known = std.Map.new()
+        s.spell.asked = []
+        s.spell.near = .None
+        s.spell.made += 1
+        s.spell.since = 0
+        news = true
+    }
+    if s.spell.wants {
+        s.spell.wants = false
+        s.suggest()
+        news = true
+    }
+    let now = s.now
+    s.spell.asked.retain() { a => now < a.at + SPELL_LATE_NS }
+    if !s.pane.editing || s.spell.missing.is_empty() || now < s.spell.since + SPELL_PAUSE_NS { return news }
+    for text in s.spell.missing.clone() {
+        if s.spell.asked.len() >= SPELL_ASKS { break }
+        if s.spell.known.contains(text) || s.spell.asked.any({ a => a.text == text }) { continue }
+        s.spell.next += 1
+        if !Speller.ask(s.spell.next, text) { break }
+        s.spell.asked.push(SpellAsk { id: s.spell.next, text: text.clone(), at: now })
+    }
+    news
+}
+
+/// Asks the Mac about the word at the cursor, or the next unknown one on show.
+priv fn State.suggest(mut s: State) needs { Speller } {
+    let i = s.open_draft() ?? return
+    if !s.pane.editing { return }
+    let at = s.drafts[i].sel.caret
+    let rev = s.drafts[i].doc.rev()
+    let hit = s.spell.flaws.find() { f => f.from <= at && at <= f.to }
+    if hit is .None {
+        let (a, z) = s.drafts[i].word_at(at)
+        let own = s.drafts[i].text()[a..z].trim()
+        if a < z && !own.is_empty() && Speller.word(own, 0) {
+            s.add_op(.Suggest { from: a, to: z, rev, picks: [.Forget] })
+            return
+        }
+        hit = s.spell.flaws.find() { f => f.from > at }
+        if hit is .None && !s.spell.flaws.is_empty() { hit = .Some(s.spell.flaws[0].clone()) }
+    }
+    let .Some(f) = hit else {
+        s.notice = "There is no unknown word here."
+        return
+    }
+    let picks: Vec<SpellPick> = [SpellPick.Word { word: w.clone() } for w in Speller.guess(f.text, f.at, f.at + f.to - f.from).split("\n") if !w.is_empty()]
+    picks.truncate(5)
+    picks.push(.Ignore)
+    picks.push(.Learn)
+    s.add_op(.Suggest { from: f.from, to: f.to, rev, picks })
+}
+
+/// Shows the list at the word, if the note still says the same.
+fn State.offer_words(mut s: State, i: u64, from: u64, to: u64, rev: u64, picks: Vec<SpellPick>) {
+    if s.drafts[i].doc.rev() != rev || !s.pane.editing { return }
+    if s.drafts[i].has_selection() || s.drafts[i].sel.caret < from || s.drafts[i].sel.caret > to { s.drafts[i].go(to, false) }
+    s.spell.word = s.drafts[i].text()[from..to].clone()
+    s.spell.to = to
+    s.spell.picks = picks.clone()
+    s.names.kind = .Spelling
+    s.names.from = from
+    s.names.quiet = .None
+    s.names.list.chosen = 0
+    s.names.list.hits = ["$n" for n in 0..picks.len()]
+    s.names.list.labels = [match p {
+            .Word { word } => (word.clone(), "")
+            .Ignore => ("Ignore it", "until the app closes")
+            .Learn => ("Add it to your Mac's dictionary", "for all apps")
+            .Forget => ("Take it out of your Mac's dictionary", "for all apps")
+        } for p in picks]
+    s.names.on = true
+    s.hold_names(i)
+}
+
+/// Does what was chosen in the list.
+fn State.put_word(mut s: State, i: u64, hit: u64) {
+    let pick = s.spell.picks.get_cloned(hit) ?? return
+    let word = s.spell.word.clone()
+    match pick {
+        .Word { word: right } => {
+            s.drafts[i].swap(s.names.from, s.spell.to, right)
+            s.drafts[i].go(s.names.from + right.len(), false)
+        }
+        .Ignore => {
+            s.spell.skip.push(word)
+            s.spell.made += 1
+        }
+        .Learn => s.spell.lessons.push((word, true))
+        .Forget => s.spell.lessons.push((word, false))
+    }
+}
+
+fn State.turn_spelling(mut s: State) {
+    if !s.spell.may { return }
+    s.spell.off = !s.spell.off
+    s.spell.flaws = []
+    s.spell.seen = SpellLook {}
+    s.touched = true
+    s.notice = if s.spell.off { "Unknown words are not marked any more." } else { "Unknown words are marked while you write, with the dictionaries of your Mac." }
+}
+
+fn State.spell_commands(s: State, mut out: Vec<Command>) {
+    if !s.spell.may { return }
+    if s.spell.works() && s.pane.editing { out.push(command("Suggestions for this word", "Ctrl+Shift+;", .More { act: .Suggest })) }
+    out.push(command(if s.spell.off { "Mark unknown words while writing" } else { "Do not mark unknown words while writing" }, "", .More { act: .Spelling }))
+}
+
+/// A quiet row of dots under each unknown word.
+fn draw_flaws(r: Reader, row: u64, look: theme.Theme, mut v: ui.View<Msg>) {
+    let ink = ui.Color.from_rgb(look.color.removed, 0.8)
+    for m in r.flaws {
+        if m.row != row { continue }
+        let n = std.num.max(((m.at.w + 2.0) / 4.0).to_u64(), 1)
+        for k in 0..n { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: m.at.x + k.to_f32() * 4.0, y: m.at.y, w: 2.0, h: m.at.h }, fill: ink, radius: 1.0 }) }
+    }
+}

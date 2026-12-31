@@ -10,13 +10,16 @@ for (const [from, to] of [
   ['toHaveTitle(/^Job queue/)', 'toHaveTitle(/^Leases/)'],
   ["shows('No note has this name.')", "shows('No note has that name.')"],
   ['${total} matches', '${total + 1} matches'],
-  ['shows(`${held.notes.length} notes', 'shows(`${held.notes.length + 1} notes'],
+  ['shows(`${count} notes', 'shows(`${count + 1} notes'],
   ["toContain('zebra crossing')", "toContain('zebra crossings')"],
   ["shows('They live on Rottnest.'", "shows('They live on Mars.'"],
   ["shows('héron ✓'", "shows('heron ✓'"],
   ['d => d.accept()', 'd => d.dismiss()'],
   ["reading).toContainText('Loose thoughts go to Ideas.')", "reading).toContainText('Loose thoughts go to Mars.')"],
   ["{ name: /^Built on Bloodsidian/ })).toBeFocused", "{ name: /^Built on Bloodsidian/ })).not.toBeFocused"],
+  ["typed ? 'd1fzebra' : 'zebra'", "typed ? 'd1zebra' : 'fzebra'"],
+  ["d.text === 'Home' && d.y < 45", "d.text === 'Home' && d.y < 0"],
+  ['taken()).toBe(true)', 'taken()).toBe(false)'],
   ['  await expect(app.canvas).toHaveScreenshot', `  await page.evaluate(() => { CanvasRenderingContext2D.prototype.fillText = () => {}; });
   await page.setViewportSize({ width: 1281, height: 800 });
   await page.waitForTimeout(200); // or the app sees no change of size and paints nothing

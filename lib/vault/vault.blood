@@ -52,7 +52,7 @@ priv fn stem(name: str) -> str {
     name[0..i - 1].clone()
 }
 
-const PICTURES: [str; 7] = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg"]
+const PICTURES: [str; 8] = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".avif"]
 
 pub fn is_picture(path: str) -> bool {
     let low = std.text.lower(path)

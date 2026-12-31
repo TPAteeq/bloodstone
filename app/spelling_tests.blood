@@ -1,0 +1,207 @@
+/// Spell checking with a made-up dictionary, in which every word with `zz` is unknown.
+namespace bloodsidian
+
+/// Answers at once, and keeps every text it was asked about. Words with `own` were taught to it.
+layer FakeSpell(said: std.sync.Channel<str>, heard: std.sync.Channel<str>): Speller {
+    fn ask(id: u64, text: str) -> bool {
+        let _ = heard.send(text.clone())
+        let out = "$id"
+        let i: u64 = 0
+        while i < text.len() {
+            let end = i
+            while end < text.len() && text.byte(end) > 32 && text.byte(end) != '.' && text.byte(end) != ',' { end += 1 }
+            if text[i..end].contains("zz") { out.push(" $i $end") }
+            i = end + 1
+        }
+        let _ = said.send(out)
+        true
+    }
+    fn take() -> str { match said.try_recv() { .Ok(t) => t, .Err(_) => "" } }
+    fn guess(text: str, from: u64, to: u64) -> str { "${text[from..to].clone().replace("zz", "s")}\nb\nc\nd\ne\nf\ng" }
+    fn word(word: str, what: i64) -> bool { what == 1 || (what == 0 && word.contains("own")) }
+}
+
+priv fn asked(heard: std.sync.Channel<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    while heard.try_recv() is .Ok(t) { out.push(t.clone()) }
+    out
+}
+
+/// A second passes, as in the window loop.
+priv fn wait(mut s: State) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock, Speller } {
+    for _ in 0..3 {
+        s.now += 1_000_000_000
+        let _ = s.tend_spelling()
+        turn(mut s)
+    }
+}
+
+priv fn unknown(s: State) -> str { std.text.join([draft_text(s)[f.from..f.to].clone() for f in s.spell.flaws], " ") }
+
+priv fn shown_words(src: str) -> str {
+    let n = note.read(src)
+    let out: Vec<str> = []
+    for b in n.blocks {
+        if b.cells.is_empty() { out.push(words_to_check(b.text, b.trace(src, 0), src)) } else { for c in 0..b.cells.len() { out.push(words_to_check(b.cells[c], b.trace(src, c), src)) } }
+    }
+    std.text.join([w.clone() for w in std.text.join(out, " ").replace("\n", " ").split(" ") if !w.is_empty()], " ")
+}
+
+test "only words of a language are checked" {
+    assert shown_words("Plain **bold** and `code` here") == "Plain bold and here"
+    assert shown_words("A `git`ignored $$x^2$$ sum, #tag/below and # 5") == "A sum, and # 5"
+    assert shown_words("[words](https://a.example/wrng) and [[Nte]] and [[Nte|alias]] and [t](Nte.md)") == "words and and alias and t"
+    assert shown_words("See https://a.example/x, (www.b.example) or me@c.example.") == "See , ( or"
+    assert shown_words("A file_name in ~/notes or notes.md, really. End.") == "A in or really. End."
+    assert shown_words("Press <kbd>Ctrl</kbd> if 3 < 4 and grün 🌱 نص") == "Press Ctrl if 3 < 4 and grün 🌱 نص"
+    assert shown_words("| a `b` | [[N]] |\n|---|---|\n| c | #d |") == "a c"
+}
+
+test "what was known of a paragraph stays while it is written in" {
+    let was: (str, Vec<(u64, u64)>) = ("one zza two zzb", [(4, 7), (12, 15)])
+    assert carried(was, "one zza x two zzb") == [(4, 7), (14, 17)]
+    // A word that is written on is another one.
+    assert carried(was, "one zzay two zzb") == [(13, 16)]
+    assert carried(was, "one zza two zzbx") == [(4, 7)]
+    assert carried(was, "one zza xzzb") == [(4, 7)]
+    // The second half after Enter.
+    assert carried(was, "two zzb") == [(4, 7)]
+    assert carried(was, "something else") == [] && carried(was, "") == []
+    let green: (str, Vec<(u64, u64)>) = ("grün zz", [(6, 8)])
+    assert carried(green, "grün. zz") == [(7, 9)]
+}
+
+test "unknown words are marked while writing, after a pause, and only new text is asked about" {
+    let (said, heard): (std.sync.Channel<str>, std.sync.Channel<str>) = (std.sync.Channel.unbounded<str>(), std.sync.Channel.unbounded<str>())
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, FakeSpell(said, heard) } { provide { save.Notes.Disk("/e", "/b") } {
+        let s = desk("---\ntitle: zzt\n---\nOne wozzd here.\r\n\r\nTwo **fizzne** `zzcode`.\r\n\r\n```\nzzc\n```\r\n")
+        wait(mut s)
+        assert asked(heard).is_empty()
+        // Nothing before it is a Mac, nothing before someone writes.
+        s.spell.may = true
+        wait(mut s)
+        assert asked(heard).is_empty() && s.pane.reader.flaws.is_empty()
+        tell(mut s, .Begin)
+        wait(mut s)
+        assert asked(heard).len() == 2 && unknown(s) == "wozzd fizzne" && s.pane.reader.flaws.len() == 2
+        // Moving about asks nothing.
+        tell(mut s, .Edit { op: .Go { way: .End, extend: false, word: false } })
+        wait(mut s)
+        assert asked(heard).is_empty()
+        // The word at the cursor is not done yet, and the others keep their marks.
+        type_in(mut s, " and nezz")
+        assert unknown(s) == "wozzd fizzne" && asked(heard).is_empty()
+        wait(mut s)
+        assert unknown(s) == "wozzd fizzne" && asked(heard) == ["One wozzd here. and nezz"]
+        type_in(mut s, "w")
+        type_in(mut s, " ")
+        wait(mut s)
+        assert unknown(s) == "wozzd nezzw fizzne"
+        // Who comes back to it sees the mark.
+        tell(mut s, .Edit { op: .Go { way: .Left, extend: false, word: false } })
+        assert unknown(s) == "wozzd nezzw fizzne"
+        tell(mut s, .Edit { op: .Leave })
+        assert s.pane.reader.flaws.is_empty()
+    } }
+    said.release()
+    heard.release()
+}
+
+test "a long note is asked about only where it is on show" {
+    let (said, heard): (std.sync.Channel<str>, std.sync.Channel<str>) = (std.sync.Channel.unbounded<str>(), std.sync.Channel.unbounded<str>())
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, FakeSpell(said, heard) } { provide { save.Notes.Disk("/e", "/b") } {
+        let s = desk(std.text.join(["Paragraph $i has a zz$i in it." for i in 0..3000], "\n\n"))
+        s.spell.may = true
+        tell(mut s, .Begin)
+        for _ in 0..10 { wait(mut s) }
+        let n = asked(heard).len()
+        assert n > 5 && n < 80 && s.spell.flaws.len() == n
+        tell(mut s, .Edit { op: .Go { way: .Bottom, extend: false, word: false } })
+        for _ in 0..10 { wait(mut s) }
+        let more = asked(heard)
+        assert more.len() > 5 && more.len() < 80 && more.any({ t => t.contains("2999") }) && unknown(s).contains("zz2999")
+    } }
+    said.release()
+    heard.release()
+}
+
+test "the key offers words, and one step of undo takes the chosen one back" {
+    let (said, heard): (std.sync.Channel<str>, std.sync.Channel<str>) = (std.sync.Channel.unbounded<str>(), std.sync.Channel.unbounded<str>())
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, FakeSpell(said, heard) } { provide { save.Notes.Disk("/e", "/b") } {
+        let src = "Emoji 🌱 a **wozzd** نص here.\r\n\r\n\tzz\r\n\r\nLast fizz own.\r\n"
+        let s = desk(src)
+        s.spell.may = true
+        let w = ui.Scene.new<Msg>(1200.0, 800.0)
+        w.prefer(.Instant)
+        step_once(mut s, mut w, .Move { x: 1.0, y: 1.0 })
+        tell(mut s, .Edit { op: .Select { from: 2, to: 2 } })
+        wait(mut s)
+        step_once(mut s, mut w, .Move { x: 2.0, y: 1.0 })
+        // The cursor is at no unknown word, so it goes to the next one.
+        step_once(mut s, mut w, .Key { key: .Char { ch: ';' }, mods: ui.Mods { cmd: true, shift: true } })
+        wait(mut s)
+        assert s.names.on && s.names.kind is .Spelling && s.names.list.labels.len() == 7
+        assert s.names.list.labels[0].0 == "wosd" && s.names.list.labels[6].0.contains("Mac's dictionary")
+        step_once(mut s, mut w, .Move { x: 3.0, y: 1.0 })
+        step_once(mut s, mut w, .Key { key: .Enter })
+        wait(mut s)
+        assert draft_text(s) == src.replace("wozzd", "wosd") && ahead(s, 2) == "**" && !s.names.on
+        tell(mut s, .Edit { op: .Undo })
+        assert draft_text(s) == src
+        // Escape closes the list and leaves the note alone.
+        tell(mut s, .More { act: .Suggest })
+        wait(mut s)
+        step_once(mut s, mut w, .Move { x: 4.0, y: 1.0 })
+        assert s.names.on
+        step_once(mut s, mut w, .Key { key: .Escape })
+        wait(mut s)
+        assert !s.names.on && s.pane.editing && draft_text(s) == src
+        // A list that is late does nothing to a note that changed.
+        tell(mut s, .Edit { op: .Suggest { from: 0, to: 5, rev: 99999, picks: [.Ignore] } })
+        assert !s.names.on
+    } }
+    said.release()
+    heard.release()
+}
+
+priv fn rows_named(s: State) -> Vec<str> { [c.name.clone() for c in s.commands() if c.name.contains("unknown words")] }
+
+priv fn pick(mut s: State, words: str, hit: u64) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock, Speller } {
+    let at = draft_text(s).find(words) ?? 0
+    tell(mut s, .Edit { op: .Select { from: at + 1, to: at + 1 } })
+    tell(mut s, .More { act: .Suggest })
+    wait(mut s)
+    tell(mut s, .Edit { op: .PutName { hit } })
+    wait(mut s)
+}
+
+test "words can be ignored, learned and forgotten, and all of it can be turned off" {
+    let (said, heard): (std.sync.Channel<str>, std.sync.Channel<str>) = (std.sync.Channel.unbounded<str>(), std.sync.Channel.unbounded<str>())
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, FakeSpell(said, heard) } { provide { save.Notes.Disk("/e", "/b") } {
+        let s = desk("A wozzd, a wozzd and a fizz, my own.")
+        s.spell.may = true
+        tell(mut s, .Begin)
+        wait(mut s)
+        assert unknown(s) == "wozzd wozzd fizz"
+        pick(mut s, "wozzd", 5)
+        assert unknown(s) == "fizz"
+        let _ = asked(heard)
+        pick(mut s, "fizz", 6)
+        // The dictionary changed, so it is asked again.
+        assert s.notice.contains("fizz") && s.notice.contains("all apps") && asked(heard).len() == 1
+        pick(mut s, "own", 0)
+        assert s.notice.contains("own") && s.notice.contains("no longer") && draft_text(s) == "A wozzd, a wozzd and a fizz, my own."
+        assert rows_named(s) == ["Do not mark unknown words while writing"] && !s.to_save().unspelled
+        tell(mut s, .More { act: .Spelling })
+        wait(mut s)
+        assert s.pane.reader.flaws.is_empty() && rows_named(s) == ["Mark unknown words while writing"]
+        let t = desk("x")
+        t.restore(s.to_save())
+        assert t.spell.off
+        tell(mut s, .More { act: .Spelling })
+        wait(mut s)
+        assert unknown(s) == "fizz" && s.pane.reader.flaws.len() == 1
+    } }
+    said.release()
+    heard.release()
+}

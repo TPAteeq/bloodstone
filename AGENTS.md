@@ -50,6 +50,10 @@
   panel that does not make the app active. It only hands lines over: `app/quick_capture.blood` keeps every line in `captured-NAME.json` until today's note is on disk with it
   (`tend_captured`), offers what is left at the next start, and tells by the number of equal lines whether one got there. Off by default,
   kept for each vault (`Saved.capture`), never on without a window. Nothing here can test the key itself: try it by hand after changing the native part.
+- **Spelling:** `app/spelling.blood` and `app/native/spell_mac.m`. NSSpellChecker is asked on the main thread only, and checks in the background (`requestCheckingOfString`); its answer comes on a
+  thread of its own and waits behind a lock. Only paragraphs on show are asked for, 350 ms after the last key, and what was said is kept by their text (`Spelling.known`), so the length of a note costs nothing:
+  `--check --edit` times typing with and without it. `words_to_check` puts spaces over what is no language and keeps all places. While a paragraph is written in, `carried` keeps the marks of its
+  unchanged part. The list is the one for names (`Offer.Spelling`). `--show spelling|suggest` with `--edit --at` asks the real dictionaries; tests use `FakeSpell`.
 - **Code in notes:** `docs/diff-block.md` has the formats. `lib/diff_note` reads patches and gives lines stable names for S8;
   `lib/coderef` finds live code; both are drawn by `app/blocks/diff.blood`. `lib/repo` alone starts `git`, and never pushes. It is not started in a vault
   before the user has said that the repository is theirs (`State.ask_git`, `More.git_mine`): a repository can name programs that git starts.
@@ -174,6 +178,8 @@
 - **Text in pictures:** `lib/eyes` alone starts the reader: this same program with `--read-pictures` (`app/native/reading_mac.m`), which shuts itself in a sandbox, loads
   Vision or PDFKit only there, and ends when nothing is left to read. `app/sight.blood` asks for it at the first search and puts what it finds below the notes. Files come only
   through `vault.read_picture`, and only `vault.for_outside` says what another program may open.
+- **AVIF and pictures that are too large:** `app/shrink.blood` asks the same reader (kind `s`, `Eyes.shrink`) for a picture no longer than the screen needs, when `decode` cannot read it or says
+  "it is too large". The thread that decodes pictures has a reader of its own, which ends after 3 seconds of rest. Parts of drawings (`load_scene`) do not go there.
 - **Spotlight:** `app/spotlight.blood` and `app/native/spotlight_mac.m`, off by default and only inside an app bundle. `spotlight-NAME.json` in the app's state says what was handed over.
   All running copies share it: take `spot_lock` and read it anew before every change, and never forget notes before `clear` worked. After turning it off every start clears again (`owed`) until it is turned on, as late uploads cannot be seen.
   Try it only with a scratch vault, a bundle identifier of its own and `--off-screen`, and turn it off afterwards. To look, a program must be signed with the same identifier.

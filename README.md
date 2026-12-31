@@ -66,7 +66,9 @@ On one Apple silicon laptop, with the 39 demo notes:
 - Deleting a folder cannot be undone with `Cmd+Z`. It goes to `.trash` in the vault, and can be moved back from there.
 - Repeating tasks know the common rules (`every 2 weeks`, `every month on the 15th`, `every weekday`, `when done`). With any other rule the task is ticked and the app says that no next one was made. `🏁 delete` works for repeating tasks; one that does not repeat stays when it is done.
 - Bases have no map view and no `html()` or `icon()`. Their filters and formulas are changed in the file. On a board, lanes cannot be moved, cards cannot be added, and a card cannot change its folder; in a note, a board only shows. The graph sees notes only, not canvases or bases.
+- AVIF pictures, and pictures of more than 50 megapixels, are shown on a Mac only, and not when a drawing turns or cuts them. More than 250 megapixels, or files over 64 MB, are too large there as well.
 - Text in pictures is read on a Mac only. SVG drawings, scanned PDFs without text of their own, locked PDFs, and files over 64 MB are not read, and small or careless handwriting can be misread. On a canvas, **Copy text** shows only in a card that is being written in.
+- Spelling is checked on a Mac only, and not in properties or in a paragraph of more than 20,000 bytes. It does not check grammar.
 - Spotlight follows changes only while Bloodstone runs. To take a vault out of Spotlight, do it in the app before deleting the app.
 - Drawings use this app's fonts and not Excalidraw's hand-written one. Pictures and pages from the web are not loaded. Words that are
   there cannot be rewritten, new arrows do not tie to shapes, and drawings over 1 MB or 2,000 elements can only be looked at.
@@ -139,6 +141,7 @@ On one Apple silicon laptop, with the 39 demo notes:
 - A `chart` block draws the table just above it as a `bar`, `line`, `area`, `points` or `pie` chart. Change a cell and
   the chart follows.
 - `$a^2$` in text and `$$ ... $$` display formulas are typeset in TeX. Prices such as `$5` stay text.
+- Pictures can be PNG, JPEG, GIF, WebP, BMP, SVG and, on a Mac, AVIF. Large scans and plans are made smaller for the screen, and their files stay as they are.
 - Click a picture to enlarge it; hover a chart to read its numbers. Flowcharts, stepped diffs and script drawings can
   be played and dragged.
 
@@ -268,6 +271,10 @@ These are in the command palette (`Cmd+P`).
   another program starts anew, and its old name stands under the deleted notes.
 - Quick capture: `Ctrl+Alt+Cmd+N` in any app opens a small box, Enter adds the line to today's note, and you go on where you were. It is
   off until you choose **Turn on quick capture from other apps** in the command palette, needs no permission from macOS, and works while Bloodstone is open.
+- Words your Mac's dictionaries do not know get a row of dots while you write, in every language you use on the Mac: macOS finds out which one. Code,
+  addresses, tags, formulas and properties are left alone, and so is the word you are typing. `Cmd+Shift+;` offers up to five words for the one at the
+  cursor or for the next unknown one, and can ignore it or add it to the Mac's own dictionary, which counts in all apps. All of it stays on this Mac. **Do not mark
+  unknown words while writing** in the command palette turns it off.
 - `Cmd+Shift+G` opens the git panel: tick the files to commit, or put a commit into the open note. It never pushes.
 
 ### Agents in your terminal
@@ -330,6 +337,7 @@ These are in the command palette (`Cmd+P`).
 | `Tab`, `Shift+Tab`, `Enter` in a table | Next cell, previous cell, the cell below; at the end a new row |
 | `Cmd+S`, `Cmd+Alt+F` | Save now; find and replace in the open note |
 | `Cmd+;` | Add a property |
+| `Cmd+Shift+;` | While writing: words for the unknown one at the cursor, or for the next one |
 | `Cmd+Shift+V` | Next view of the open base |
 | `Cmd+Alt+[`, `Cmd+Alt+]` | Fold or unfold the section; fold or unfold everything |
 | `Cmd+Shift+Enter` | Only the note, without sidebar and tabs (`Escape` leaves) |

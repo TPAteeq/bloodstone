@@ -187,6 +187,7 @@ pub struct State {
     /// What the shared lists call this running copy of the app, once it needed a name.
     copy: str = ""
     capture_key: Capture = Capture {}
+    spell: Spelling = Spelling {}
     tools: Tools = Tools {}
     /// The picture that fills the window.
     large: Option<draw.Drawing> = .None
@@ -626,6 +627,7 @@ pub fn State.to_save(mut s: State) -> state.Saved {
         recent: [p.clone() for p in s.recent if exists.contains(p)], readings
     }
     saved.capture = s.capture_key.on
+    saved.unspelled = s.spell.off
     s.more.to_save(exists, mut saved)
     saved
 }
@@ -654,6 +656,7 @@ pub fn State.restore(mut s: State, saved: state.Saved) {
     s.recent = saved.recent.clone()
     for r in saved.readings { s.readings.insert(r.path.clone(), r.spot) }
     s.capture_key.on = saved.capture
+    s.spell.off = saved.unspelled
     s.more.restore(saved)
     s.pane.restore(saved.tabs, saved.active, s.tree)
     if !s.pane.tabs.is_empty() { s.want_active() }

@@ -1,4 +1,4 @@
-/// Text in pictures and PDFs. A second process of this program reads them (`app/native/reading_mac.m`), so the memory that
+/// Text in pictures and PDFs, and pictures that the app cannot show by itself. A second process of this program reads them (`app/native/reading_mac.m`), so the memory that
 /// takes is given back, and a file that hangs or breaks the reader does nothing to the app.
 namespace eyes
 
@@ -27,6 +27,15 @@ pub const MOST_LATE: u64 = 10
 
 /// The reader never says more than this about one file.
 const MOST_TEXT: u64 = 2_000_000
+/// No side of a picture it made smaller is longer than this.
+const MOST_SIDE: u64 = 4096
+
+/// A picture that the reader made as small as a screen needs it. `pixels` has red, green, blue and alpha for each point, and `full_w` and
+/// `full_h` are the size it has in its file.
+@derive(Eq, Show)
+pub struct Small { w: u64, h: u64, full_w: u64, full_h: u64, pixels: Vec<u8> }
+
+pub enum Shrunk { Picture { small: Small }, Unreadable, Late, NoReader, Stopped }
 
 /// The reader while it runs. It is started for the first file and must be closed.
 pub linear struct Eyes { reader: Reader, child: Option<std.sys.IoChild> }
@@ -53,26 +62,61 @@ priv fn start(r: Reader) -> Option<std.sys.IoChild> needs { std.sys.Process } {
     try { .Some(std.sys.spawn_io(c, options)?) } catch { std.sys.IoError { .. } => .None }
 }
 
-/// What came of one file, and whether the reader can go on with the next.
-priv struct Said { answer: Answer, whole: bool = false, broke: bool = false }
+/// What came back for one file.
+priv enum Heard { Data { bytes: Vec<u8> }, Unreadable, Late, NoReader, Stopped }
+
+/// The same, and whether the reader can go on with the next.
+priv struct Said { heard: Heard, whole: bool = false, broke: bool = false }
 
 /// Reads one file. With `urgent`, somebody waits for it. When `ends` closes, it stops at once.
 pub fn Eyes.read(mut e: Eyes, file: [u8], pdf: bool, urgent: bool, ends: std.sync.Channel<u64>, most_ms: u64 = MOST_MS) -> Answer needs { std.sys.Process, std.sys.Clock } {
-    let used = e.child is .Some(_)
-    let said = e.ask(file, pdf, urgent, ends, most_ms)
-    // The system may have ended a reader that rested, so the file gets a new one before it is called unreadable.
-    if said.broke && used { said = e.ask(file, pdf, urgent, ends, most_ms) }
-    said.answer
+    let kind: u8 = if pdf { if urgent { 'p' } else { 'P' } } else if urgent { 'i' } else { 'I' }
+    match e.tell(file, kind, ends, most_ms) {
+        .Data { bytes } => .Text { text: std.text.from_utf8_lossy(bytes.view_of()) }
+        .Unreadable => .Unreadable
+        .Late => .Late
+        .NoReader => .NoReader
+        .Stopped => .Stopped
+    }
 }
 
-priv fn Eyes.ask(mut e: Eyes, file: [u8], pdf: bool, urgent: bool, ends: std.sync.Channel<u64>, most_ms: u64) -> Said needs { std.sys.Process, std.sys.Clock } {
+/// Makes a picture as small as a screen needs it, also of kinds that the app cannot read by itself.
+pub fn Eyes.shrink(mut e: Eyes, file: [u8], ends: std.sync.Channel<u64>, most_ms: u64 = MOST_MS) -> Shrunk needs { std.sys.Process, std.sys.Clock } {
+    match e.tell(file, 's', ends, most_ms) {
+        .Data { bytes } => match small_of(bytes) { .Some(small) => .Picture { small }, .None => .Unreadable }
+        .Unreadable => .Unreadable
+        .Late => .Late
+        .NoReader => .NoReader
+        .Stopped => .Stopped
+    }
+}
+
+/// The reader reads files of strangers, so what it says is not believed before it fits.
+priv fn small_of(b: Vec<u8>) -> Option<Small> {
+    if b.len() < 16 { return .None }
+    let v = b.view_of()
+    let (w, h, full_w, full_h) = (number(v, 0, 4), number(v, 4, 4), number(v, 8, 4), number(v, 12, 4))
+    if w == 0 || h == 0 || w > MOST_SIDE || h > MOST_SIDE || full_w < w || full_h < h || b.len() != 16 + w * h * 4 { return .None }
+    .Some(Small { w, h, full_w, full_h, pixels: v[16..v.len].to_vec() })
+}
+
+priv fn Eyes.tell(mut e: Eyes, file: [u8], kind: u8, ends: std.sync.Channel<u64>, most_ms: u64) -> Heard needs { std.sys.Process, std.sys.Clock } {
+    let used = e.child is .Some(_)
+    let said = e.ask(file, kind, ends, most_ms)
+    // The system may have ended a reader that rested, so the file gets a new one before it is called unreadable.
+    if said.broke && used { said = e.ask(file, kind, ends, most_ms) }
+    let Said { heard, .. } = move said
+    heard
+}
+
+priv fn Eyes.ask(mut e: Eyes, file: [u8], kind: u8, ends: std.sync.Channel<u64>, most_ms: u64) -> Said needs { std.sys.Process, std.sys.Clock } {
     let was: Option<std.sys.IoChild> = .None
     std.mem.swap(mut was, mut e.child)
     let c = match move was {
         .Some(c) => move c
-        .None => match start(e.reader) { .Some(c) => move c, .None => return Said { answer: .NoReader } }
+        .None => match start(e.reader) { .Some(c) => move c, .None => return Said { heard: .NoReader } }
     }
-    let said = talk(mut c, file, pdf, urgent, ends, most_ms)
+    let said = talk(mut c, file, kind, ends, most_ms)
     // After anything but a whole answer nobody knows what it says next.
     if said.whole {
         let back: Option<std.sys.IoChild> = .Some(move c)
@@ -89,18 +133,19 @@ priv fn number(b: [u8], from: u64, n: u64) -> u64 {
 }
 
 /// Hands over the file and waits for the answer.
-priv fn talk(mut c: std.sys.IoChild, file: [u8], pdf: bool, urgent: bool, ends: std.sync.Channel<u64>, most_ms: u64) -> Said needs { std.sys.Process, std.sys.Clock } {
+priv fn talk(mut c: std.sys.IoChild, file: [u8], kind: u8, ends: std.sync.Channel<u64>, most_ms: u64) -> Said needs { std.sys.Process, std.sys.Clock } {
     let until = std.sys.Clock.now() + most_ms * 1_000_000
     let head = std.bytes.Bytes.new()
-    head.push_byte(if pdf { if urgent { 'p' } else { 'P' } } else if urgent { 'i' } else { 'I' })
+    head.push_byte(kind)
     head.push_u64_le(file.len)
     // A reader that ended says why below.
     let _ = try { c.write_all(head.view_of())? } catch { std.sys.IoError { .. } => () }
     let _ = try { c.write_all(file)? } catch { std.sys.IoError { .. } => () }
     let got = std.bytes.Bytes.new()
+    let (sign, most): (u8, u64) = if kind == 's' { ('s', 16 + MOST_SIDE * MOST_SIDE * 4) } else { ('t', MOST_TEXT) }
     loop {
-        if ends.is_closed() { return Said { answer: .Stopped } }
-        if std.sys.Clock.now() >= until { return Said { answer: .Late } }
+        if ends.is_closed() { return Said { heard: .Stopped } }
+        if std.sys.Clock.now() >= until { return Said { heard: .Late } }
         let over = false
         let n = try { c.read_stdout_within(mut got, 100_000_000)? } catch {
             std.sys.IoError { kind, .. } => {
@@ -111,16 +156,16 @@ priv fn talk(mut c: std.sys.IoChild, file: [u8], pdf: bool, urgent: bool, ends: 
         if n == 0 || over {
             let exit = try { c.wait_within(1_000_000_000)? } catch { std.sys.IoError { .. } => .None }
             // This is how it says that this system has nothing to read with.
-            if exit is .Some(.Code { code }) && (code == 3 || code == 127) { return Said { answer: .NoReader } }
-            return Said { answer: .Unreadable, broke: true }
+            if exit is .Some(.Code { code }) && (code == 3 || code == 127) { return Said { heard: .NoReader } }
+            return Said { heard: .Unreadable, broke: true }
         }
         let b = got.view_of()
         if b.len < 5 { continue }
         let len = number(b, 1, 4)
-        if len > MOST_TEXT || b.len > len + 5 { return Said { answer: .Unreadable } }
+        if len > most || b.len > len + 5 { return Said { heard: .Unreadable } }
         if b.len < len + 5 { continue }
-        if b[0] != 't' { return Said { answer: .Unreadable, whole: b[0] == 'n' } }
-        return Said { answer: .Text { text: std.text.from_utf8_lossy(b[5..b.len]) }, whole: true }
+        if b[0] != sign { return Said { heard: .Unreadable, whole: b[0] == 'n' } }
+        return Said { heard: .Data { bytes: b[5..b.len].to_vec() }, whole: true }
     }
 }
 
