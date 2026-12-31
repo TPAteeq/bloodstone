@@ -44,7 +44,11 @@ pub fn Library.outside_for(lib: Library, name: str, from: str) -> Option<str> {
 fn Library.has(lib: Library, name: str, from: str) -> bool { lib.path_for(name, from) is .Some(_) || lib.outside_for(name, from) is .Some(_) || lib.folder_for(name, from) is .Some(_) }
 
 /// A group of blocks that came from the note at `path`.
-struct Source { group: u64, path: str, part: str = "" }
+/// `text` is what that note says here, so that a click can tell what it was made on.
+struct Source { group: u64, path: str, part: str = "", text: str = "" }
+
+/// A note that is shown inside others, and the text it was read from.
+pub struct Inlaid { text: str, note: note.Note }
 
 pub struct Page { path: str = "", note: note.Note = note.Note {}, sources: Vec<Source> = [], asks: Vec<Asked> = [], ticks: Vec<TickSpot> = []
     /// The block with the cursor, and where each byte of its text stands in the file.
@@ -171,10 +175,10 @@ priv fn moved(b: note.Block, host: note.Block, first_group: u64, group: u64) -> 
 }
 
 /// Opens the frame of an embedded note, with its name as the first line. Gives its group, and the first one of the groups inside.
-priv fn open_embed(mut page: Page, host: note.Block, path: str, part: str, inner: note.Note) -> (u64, u64) {
+priv fn open_embed(mut page: Page, host: note.Block, path: str, part: str, inner: note.Note, text: str) -> (u64, u64) {
     let group = page.note.groups.len()
     page.note.groups.push(note.Group { kind: .Embed, parent: host.group, depth: host.depth })
-    page.sources.push(Source { group, path: path.clone(), part: part.clone() })
+    page.sources.push(Source { group, path: path.clone(), part: part.clone(), text: text.clone() })
     let first_group = page.note.groups.len()
     for g in inner.groups {
         let parent = match g.parent { .Some(p) => p + first_group, .None => group }
@@ -190,13 +194,13 @@ priv fn open_embed(mut page: Page, host: note.Block, path: str, part: str, inner
 }
 
 /// Puts the note that is written in in place of `host`: the bytes on show, with the block at the cursor as it is open.
-priv fn put_written(mut page: Page, host: note.Block, v: InnerView, lib: Library, mut inside: std.Map<str, note.Note>) needs { vault.Files } {
+priv fn put_written(mut page: Page, host: note.Block, v: InnerView, lib: Library, mut inside: std.Map<str, Inlaid>) needs { vault.Files } {
     let n = inside.remove(v.path) ?? return
-    let own = make_page(n, v.path, lib, v.raw, mut inside, v.live, false, v.cell, .None, true)
-    inside.insert(v.path.clone(), move n)
+    let own = make_page(n.note, v.path, lib, v.raw, mut inside, v.live, false, v.cell, .None, true)
     let first = page.note.blocks.len()
     let places: Vec<Option<u64>> = []
-    let (group, first_group) = open_embed(mut page, host, v.path, v.part, own.note)
+    let (group, first_group) = open_embed(mut page, host, v.path, v.part, own.note, n.text)
+    inside.insert(v.path.clone(), move n)
     page.inner = .Some(InnerAt { group, first, from: v.from, to: v.to })
     for a in own.asks { page.want(a) }
     for i in 0..own.note.blocks.len() {
@@ -212,10 +216,10 @@ priv fn put_written(mut page: Page, host: note.Block, v: InnerView, lib: Library
 }
 
 /// Puts the note at `path` in place of `host`.
-priv fn put_note(mut page: Page, host: note.Block, path: str, part: str, lib: Library, mut inside: std.Map<str, note.Note>, strict: bool) needs { vault.Files } {
+priv fn put_note(mut page: Page, host: note.Block, path: str, part: str, lib: Library, mut inside: std.Map<str, Inlaid>, strict: bool) needs { vault.Files } {
     if !inside.contains(path) {
         match vault.read_note(lib.root, path) {
-            .Ok(s) => { inside.insert(path.clone(), note.read(s, strict)) }
+            .Ok(s) => { inside.insert(path.clone(), Inlaid { note: note.read(s, strict), text: s }) }
             .Err(_) => {
                 let b = host.clone()
                 say_instead(mut b, "Cannot show $path here.")
@@ -224,7 +228,8 @@ priv fn put_note(mut page: Page, host: note.Block, path: str, part: str, lib: Li
             }
         }
     }
-    let inner = inside.get_view(path) ?? return
+    let told = inside.get_view(path) ?? return
+    let inner: view note.Note = told.note
     if page.note.cut is .None { page.note.cut = inner.cut }
     if !strict { page.see(path, inner) }
     let from: u64 = 0
@@ -243,7 +248,7 @@ priv fn put_note(mut page: Page, host: note.Block, path: str, part: str, lib: Li
             }
         }
     }
-    let (group, first_group) = open_embed(mut page, host, path, part, inner)
+    let (group, first_group) = open_embed(mut page, host, path, part, inner, told.text)
     if from == end && !strict {
         page.note.blocks.push(moved(note.Block { kind: .Para, start: inner.front, end: inner.front, text: note.Text { plain: "This note is empty." } }, host, first_group, group))
     }
@@ -279,7 +284,7 @@ priv fn put_note(mut page: Page, host: note.Block, path: str, part: str, lib: Li
 }
 
 /// Puts a small picture of the canvas at `path` in place of `host`, under its name.
-priv fn put_board(mut page: Page, host: note.Block, path: str, lib: Library, mut inside: std.Map<str, note.Note>, strict: bool) needs { vault.Files } {
+priv fn put_board(mut page: Page, host: note.Block, path: str, lib: Library, mut inside: std.Map<str, Inlaid>, strict: bool) needs { vault.Files } {
     let view = view_block(path, lib.root, mut inside, strict)
     if view.info.is_empty() {
         let b = host.clone()
@@ -310,7 +315,7 @@ pub struct RawPart { from: u64, to: u64, text: str }
 
 /// Reads the note in `src`, which stands at `path`, with everything it shows. `strict` is for a page that others will see.
 pub fn read_page(src: str, path: str, lib: Library, strict: bool = false) -> Page needs { vault.Files } {
-    let inside: std.Map<str, note.Note> = std.Map.new()
+    let inside: std.Map<str, Inlaid> = std.Map.new()
     let page = make_page(note.read(src, strict), path, lib, .None, mut inside, .None, strict)
     page.finish(lib)
     page
@@ -330,7 +335,7 @@ priv fn raw_block(n: note.Note, raw: RawPart, first: Option<u64>, count: u64) ->
 }
 
 /// Makes the page for a note that was read before.
-pub fn make_page(n: note.Note, path: str, lib: Library, raw: Option<RawPart>, mut inside: std.Map<str, note.Note>, live: Option<note.Live> = .None, strict: bool = false, cell: Option<CellPart> = .None, inner: Option<InnerView> = .None, shallow: bool = false) -> Page needs { vault.Files } {
+pub fn make_page(n: note.Note, path: str, lib: Library, raw: Option<RawPart>, mut inside: std.Map<str, Inlaid>, live: Option<note.Live> = .None, strict: bool = false, cell: Option<CellPart> = .None, inner: Option<InnerView> = .None, shallow: bool = false) -> Page needs { vault.Files } {
     let page = Page { path: path.clone(), note: note.Note { groups: n.groups.clone(), front: n.front, cut: n.cut } }
     if !strict { page.see(path, n) }
     let waiting = raw is .Some(_)

@@ -130,7 +130,7 @@ test "the chosen row stays in the list when steps are taken out" {
 }
 
 /// Runs a macro of these steps to its end, or until it waits for the user.
-priv fn play(mut s: State, steps: Vec<str>) needs { plugin.Home, std.sys.Clock, vault.Files, Ruler, Board, save.Notes } {
+priv fn play_macro(mut s: State, steps: Vec<str>) needs { plugin.Home, std.sys.Clock, vault.Files, Ruler, Board, save.Notes } {
     s.more.plug.own.macros = [Macro { name: "Do it", steps: steps.clone() }]
     s.act_on_plug(.RunMacro { name: "Do it" })
     settle_macro(mut s)
@@ -152,13 +152,13 @@ test "a macro ends at the step that did not do what it says" {
             put("/e/daily", "a file")
             let s = plug_desk("KEEP", ["aa"])
             s.vault.day.folder = "daily"
-            play(mut s, ["Today's note", "plugin aa: Go"])
+            play_macro(mut s, ["Today's note", "plugin aa: Go"])
             assert all_of(s) == "KEEP" && s.more.plug.going is .None && s.notice.contains("“Today's note”") && s.notice.contains("step 1 of 2")
             // It works, so the next step is done in the new note.
             s.vault.day.folder = "days"
             put("/e/t.md", "TEXT and more")
             s.vault.day.template = "t"
-            play(mut s, ["Today's note", "plugin aa: Go"])
+            play_macro(mut s, ["Today's note", "plugin aa: Go"])
             assert "${s.path().starts_with("days/")} ${all_of(s)} ${s.more.plug.going is .None} ${s.notice}" == "true  and more true "
             s.open("n.md", "", false)
             turn(mut s)
@@ -173,7 +173,7 @@ test "steps that find nothing to do, or whose question gets no, end a macro too"
             plant("aa", "\"commands\",\"change-note\"", "plugin.command('Go', () => app.edit(0, 4, ''))")
             for step in ["Go forward", "Open the closed tab again", "Insert a template"] {
                 let s = plug_desk("KEEP", ["aa"])
-                play(mut s, [step.clone(), "plugin aa: Go"])
+                play_macro(mut s, [step.clone(), "plugin aa: Go"])
                 s.quick.on = false
                 settle_macro(mut s)
                 assert "$step ${all_of(s)} ${s.more.plug.going is .None}" == "$step KEEP true"
@@ -183,7 +183,7 @@ test "steps that find nothing to do, or whose question gets no, end a macro too"
             put("/e/daily", "a file")
             let s = plug_desk("KEEP", ["aa"])
             for (name, made) in [("daily/x", false), ("other", false), ("fresh", true)] {
-                play(mut s, ["New note", "plugin aa: Go"])
+                play_macro(mut s, ["New note", "plugin aa: Go"])
                 assert s.ask.on is .Some(.New) && s.more.plug.going is .Some(_)
                 s.ask.text = name.clone()
                 tell(mut s, .AskEnter)

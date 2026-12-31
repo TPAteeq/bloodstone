@@ -403,7 +403,7 @@ priv fn State.add_picture(mut s: State, path: str, right: bool, bytes: Vec<u8>) 
         if outcome is .Done {
             s.refresh(vault.list_all(s.lib.root))
             let short = s.lib.path_for(name, path) is .Some(p) && p == at
-            s.ops.push(Wish { right, path: path.clone(), op: .Put { text: "![[${if short { name } else { at }}]]" } })
+            s.ops.push(s.wish(path, .Put { text: "![[${if short { name } else { at }}]]" }, right))
             return true
         }
         if outcome is .Failed { why } && why.contains("exists") { continue }
@@ -582,7 +582,7 @@ fn State.moved(mut s: State, from: str, to: str) {
     if s.draft_at(from) is .Some(i) { s.drafts[i].path = to.clone() }
     s.sweep.moved(from, to)
     s.inbox.moved(from, to)
-    for w in mut s.ops { if w.path == from { w.path = to.clone() } }
+    for w in mut s.ops { w.moved(from, to) }
     for e in mut s.bases.edits { if e.path == from { e.path = to.clone() } }
     s.touched = true
 }

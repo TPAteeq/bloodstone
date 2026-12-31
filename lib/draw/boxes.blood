@@ -23,12 +23,13 @@ struct Frame { key: str, title: str, parent: Option<u64> = .None, way: str = "" 
 @derive(Eq, Show)
 struct Boxes { title: str = "", way: str = "TB", nodes: Vec<Node> = [], wires: Vec<Wire> = [], frames: Vec<Frame> = [] }
 
-/// A name that a flowchart can use for a box, and that stays the same for the same thing.
+/// A name that a flowchart can use for a box. The same thing always has the same one, and no other thing has it: `_` is written
+/// twice, and what a name may not have as its number between two of them.
 fn key_for(kind: str, id: str) -> str {
     let out = "${kind}_"
     for i in 0..id.len() {
         let c = id.byte(i)
-        if c < 128 && std.text.is_ascii_alnum(c) || c == '_' { out.push_byte(c) } else { out.push("_$c") }
+        if c < 128 && std.text.is_ascii_alnum(c) { out.push_byte(c) } else { out.push(if c == '_' { "__" } else { "_${c}_" }) }
     }
     out
 }

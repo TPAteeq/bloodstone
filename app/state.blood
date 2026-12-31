@@ -227,7 +227,7 @@ pub struct State {
     /// What to do to which note, in the order it came.
     ops: Vec<Wish> = []
     /// The notes that are shown inside others, so that they are not read again after every key.
-    inside: std.Map<str, note.Note> = std.Map.new()
+    inside: std.Map<str, Inlaid> = std.Map.new()
     ask: Ask = Ask {}
     /// Whether the user knows that a late change of another program waits for a place.
     late_waits: bool = false

@@ -118,7 +118,7 @@ fn State.act_on_more(mut s: State, act: MoreAct, mut cmds: ui.Cmds<Msg>) {
             s.act_on_mind(act)
             if s.more.mind.on != was { cmds.focus(ui.Id.none()) }
         }
-        .TickIn { path, start } => s.more.embeds.ticks.push((path.clone(), start))
+        .TickIn { path, start } => s.ask_tick(path, start)
         .SlideTable { row, dx } => s.pane.reader.slide_table(row, dx)
         .Viewer { act } => {
             let was = s.more.viewer.on

@@ -60,9 +60,10 @@ fn date_in(text: str, form: str) -> Option<i64> {
         let token: str = ""
         for t in ["YYYY", "MMMM", "MMM", "SSS", "YY", "MM", "DD", "HH", "mm", "ss", "M", "D", "H", "m", "s", "X", "x"] { if token.is_empty() && left.starts_with(t) { token = t.clone() } }
         if token.is_empty() {
-            if i >= s.len() || s.byte(i) != form.byte(f) { return .None }
-            i += 1
-            f += 1
+            let end = letter_end(form, f)
+            if !s[i..].clone().starts_with(form[f..end].clone()) { return .None }
+            i += end - f
+            f = end
             continue
         }
         f += token.len()
@@ -263,11 +264,10 @@ fn time_words(t: i64, form: str) -> str {
                 '%' => out.push("%")
                 _ => ()
             }
-            i += 2
+            i = letter_end(form, i + 1)
             continue
         }
-        let next = i + 1
-        while next < form.len() && !form.is_char_boundary(next) { next += 1 }
+        let next = letter_end(form, i)
         out.push(form[i..next])
         i = next
     }
@@ -382,13 +382,10 @@ priv fn gantt(p: Plan, room: f32, k: Kit) -> Drawing {
         edge = left + w
         d.label("tick $t text", Area { x: left, y: y + 6.0, w, h: 20.0 }, words, size, .Center, muted)
     }
-    let seen: std.Map<str, u64> = std.Map.new()
+    let seen = Names {}
     for i in 0..p.jobs.len() {
         let j = p.jobs[i].clone()
-        let key = if j.id.is_empty() { j.name.clone() } else { j.id.clone() }
-        let n = (seen.get_cloned(key) ?? 0) + 1
-        seen.insert(key.clone(), n)
-        let name = if n == 1 { "task $key" } else { "task $key again $n" }
+        let name = seen.take("task ${if j.id.is_empty() { j.name.clone() } else { j.id.clone() }}")
         let a = plot.x + (j.from - from).to_f32() * x_of
         let b = plot.x + (j.to - from).to_f32() * x_of
         let bar = Area { x: a, y: ys[i] + 3.0, w: std.f32.max(b - a, 3.0), h: high - 6.0 }

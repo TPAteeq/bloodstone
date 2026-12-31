@@ -56,15 +56,16 @@ priv fn Reader.host(r: Reader, block: u64) -> Option<u64> {
     if r.page.owns(b) { return .None }
     // While an embed is written in, everything around it stands for its start or its end.
     if r.page.inner is .Some(at) { return .Some(if block <= at.first { at.from } else { at.to }) }
-    if b.group is .Some(own) && r.page.note.groups[own].kind is .Feet { return .Some(b.start) }
-    if r.page.note.is_found(b) { return .Some(b.start) }
-    for back in 0..=block {
-        let t = r.page.note.blocks.get_view(block - back) ?? break
-        if !(t.kind is .Title) { continue }
-        let .Some(g) = t.group else { continue }
-        if r.page.note.groups[g].kind is .Embed { return .Some(t.start) }
+    if r.page.written_in(b) is .None { return .Some(b.start) }
+    // The outermost note that is shown here stands in this one.
+    let outer: Option<u64> = .None
+    let at = b.group
+    while at is .Some(g) {
+        if r.page.note.groups[g].kind is .Embed { outer = .Some(g) }
+        at = r.page.note.groups[g].parent
     }
-    .Some(0)
+    let t = r.page.note.blocks.find_index() { t => t.kind is .Title && t.group == outer } ?? return .Some(0)
+    .Some(r.page.note.blocks[t].start)
 }
 
 fn Reader.need_row(mut r: Reader, at: u64, pics: Pictures, kind: Type, look: theme.Theme) needs { Ruler } {
@@ -136,7 +137,7 @@ fn Reader.point_of(mut r: Reader, at: u64, src: view str, pics: Pictures, kind: 
 }
 
 /// The byte of the file that is drawn nearest to a point in row `row`. `line` picks a line; without it `y` does.
-priv fn Reader.byte_in_row(mut r: Reader, row: u64, x: f32, y: f32, src: view str, pics: Pictures, kind: Type, look: theme.Theme) -> u64 needs { Ruler } {
+fn Reader.byte_in_row(mut r: Reader, row: u64, x: f32, y: f32, src: view str, pics: Pictures, kind: Type, look: theme.Theme) -> u64 needs { Ruler } {
     r.need_row(row, pics, kind, look)
     let block = r.rows[row].block
     if r.host(block) is .Some(h) { return h }

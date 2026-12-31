@@ -45,7 +45,7 @@ fn State.is_late(mut s: State, op: Op) -> bool {
         _ => return false
     }
     if done { s.keys.left = false }
-    s.ops.push(Wish { right: s.right, path: s.writes_in(), op: .Late { text, done } })
+    s.ops.push(s.wish_here(.Late { text, done }))
     true
 }
 
@@ -68,7 +68,7 @@ fn State.end_composing(mut s: State) {
     if !s.keys.marked { return }
     s.keys.marked = false
     s.keys.left = true
-    s.ops.push(Wish { right: s.right, path: s.writes_in(), op: .EndCompose })
+    s.ops.push(s.wish_here(.EndCompose))
 }
 
 /// Puts the unfinished letters where they stand, and remembers the place.
@@ -95,8 +95,9 @@ fn Draft.hear_late(mut d: Draft, text: str, done: bool) {
 fn Draft.carry_places(mut d: Draft, from: u64, to: u64, n: u64) {
     d.carry_hop(from, to, n)
     if d.zoom is .Some(at) { d.zoom = .Some(if at == from { at } else { behind(at, from, to, n) }) }
-    for a in mut d.aims { a = behind(a, from, to, n) }
-    if d.aim is .Some(a) { d.aim = .Some(behind(a, from, to, n)) }
+    d.aims.retain() { a => !a.firm || a.at < from || a.at >= to }
+    for a in mut d.aims { a.at = behind(a.at, from, to, n) }
+    if d.aim is .Some(a) { d.aim = .Some(Aim { at: behind(a.at, from, to, n), ..a }) }
     if d.late is .Some((a, b)) {
         let start = if a == from && to > from { a } else { behind(a, from, to, n) }
         let end = if b <= from { b } else if b >= to { b - (to - from) + n } else { from }
@@ -106,29 +107,8 @@ fn Draft.carry_places(mut d: Draft, from: u64, to: u64, n: u64) {
 
 fn behind(at: u64, from: u64, to: u64, n: u64) -> u64 { if at < from { at } else if at >= to { at - (to - from) + n } else { from + n } }
 
-/// A click means the text that was on show. So the places of clicks behind other changes are taken now, before any of it is
-/// done, and go along with the words. Says which ops have such a place.
-fn State.aim_ahead(mut s: State, ops: Vec<(str, Op)>) -> Vec<bool> needs { Ruler } {
-    let out = [false for _ in ops]
-    let i = s.pen_draft() ?? return out
-    s.drafts[i].aims = []
-    s.drafts[i].aim = .None
-    if s.pane.shown.rev != .Some(s.drafts[i].doc.rev()) { return out }
-    let changed = false
-    for n in 0..ops.len() {
-        if ops[n].0 != s.drafts[i].path { continue }
-        if changed && ops[n].1 is .Press { x, y, .. } | .Drag { x, y } {
-            let at = if s.on_letters(i, x, y) { s.drafts[i].sel.caret } else { s.byte_under(i, x, std.num.clamp(y, 0.0, s.note_view())) }
-            s.drafts[i].aims.push(at)
-            out[n] = true
-        }
-        if !(ops[n].1 is .Release | .Save | .Copy) { changed = true }
-    }
-    out
-}
-
 /// Whether a point of the view is on the unfinished letters, which cover what stands behind the cursor.
-priv fn State.on_letters(s: State, i: u64, x: f32, y: f32) -> bool {
+fn State.on_letters(s: State, i: u64, x: f32, y: f32) -> bool {
     if s.drafts[i].composing.is_empty() { return false }
     let m = s.pane.reader.caret ?? return false
     let top = ui.engine.points(s.pane.reader.top_of(m.row) - s.pane.reader.list.offset()) + m.at.y

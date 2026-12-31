@@ -147,7 +147,7 @@ fn mindmap_picture(src: str, lines: Vec<Line>, room: f32, k: Kit) -> Result<Draw
     let all: Vec<Branch> = []
     // The spaces in front of each branch above the one that is read.
     let steps: Vec<u64> = []
-    let seen: std.Map<str, u64> = std.Map.new()
+    let seen = Names {}
     for i in 1..lines.len() {
         let line = lines[i]
         // How it looks, not what it says.
@@ -164,9 +164,7 @@ fn mindmap_picture(src: str, lines: Vec<Line>, room: f32, k: Kit) -> Result<Draw
         if steps.is_empty() && !all.is_empty() { return .Err(wrong(line.at, "only one thought can be the middle, so this one needs more spaces in front")) }
         let (text, round) = thought(line.text)
         if text.is_empty() { return .Err(wrong(line.at, "this thought has no words")) }
-        let times = (seen.get_cloned(text) ?? 0) + 1
-        seen.insert(text.clone(), times)
-        all.push(Branch { key: if times == 1 { text.clone() } else { "$text again $times" }, text, deep: steps.len(), round })
+        all.push(Branch { key: seen.take(text), text, deep: steps.len(), round })
         steps.push(deep)
         if steps.len() > 40 { return .Err(wrong(line.at, "this thought stands too deep")) }
     }

@@ -1,0 +1,261 @@
+/// Which note a click or a key is for is decided when it comes, from what was on show then.
+namespace bloodsidian
+
+/// Asks for something, and leaves it waiting.
+priv fn ask_op(mut s: State, move op: Op) needs { std.sys.Fs, vault.Files } { let _ = update(mut s, .Edit { op: move op }, ui.Cmds.new<Msg>()) }
+
+/// Clicks on words of the page without doing anything yet.
+priv fn queue_tap(mut s: State, nth: u64, words: str) needs { std.sys.Fs, vault.Files, std.test.Asserts } {
+    let (x, y) = embed_spot(s, nth, words)
+    // What is out of sight is scrolled to first.
+    if y < 0.0 || y > s.note_view() - 20.0 {
+        let _ = s.pane.reader.list.scroll_by(y - 60.0)
+        let (to_x, to_y) = embed_spot(s, nth, words)
+        x = to_x
+        y = to_y
+    }
+    assert y >= 0.0 && y < s.note_view()
+    ask_op(mut s, .Press { x, y, clicks: 1, extend: false })
+    ask_op(mut s, .Release)
+}
+
+test "what is typed behind a click goes to the note that was clicked" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = inner_desk("Top\n\n![[in]]\n\nAfter\n", "Child\n")
+            act(mut s, .Go { way: .Top, extend: false, word: false })
+            act(mut s, .Begin)
+            ask_op(mut s, .Type { text: "X" })
+            queue_tap(mut s, 0, "Child")
+            ask_op(mut s, .Type { text: "Y" })
+            turn(mut s)
+            assert typed_in(s, "n.md") == "XTop\n\n![[in]]\n\nAfter\n"
+            assert typed_in(s, "in.md").contains("Y") && typed_in(s, "in.md").replace("Y", "") == "Child\n"
+        }
+    }
+}
+
+test "a click on a box of the open note ticks that one while another note is written in" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = inner_desk("- [ ] host\n\n![[in]]\n", "- [ ] child\n\nWords\n")
+            embed_tap(mut s, 0, "Words")
+            assert s.pane.inner is .Some(_)
+            act(mut s, .Tick { start: 0 })
+            assert typed_in(s, "n.md") == "- [x] host\n\n![[in]]\n" && typed_in(s, "in.md") == "- [ ] child\n\nWords\n"
+        }
+    }
+}
+
+test "a box that was on show is ticked, wherever its task stands by now" {
+    for (now, want) in [
+        ("- [ ] New\n- [ ] Old\n", "- [ ] New\n- [x] Old\n"), ("- [ ] New\n", "- [ ] New\n"), ("- [ ] Old\n- [ ] Old\n", "- [ ] Old\n- [ ] Old\n"), ("- [x] Old\n", "- [x] Old\n"), ("", "")
+    ] {
+        provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+            provide { save.Notes.Disk("/e", "/b") } {
+                let s = inner_desk("![[in]]\n", "- [ ] Old\n")
+                put("/e/in.md", now)
+                tell(mut s, .More { act: .TickIn { path: "in.md", start: 0 } })
+                turn(mut s)
+                turn(mut s)
+                assert (if s.draft_at("in.md") is .Some(_) { typed_in(s, "in.md") } else { now }) == want
+                assert s.notice.is_empty() == (now != want)
+            }
+        }
+    }
+}
+
+test "words from a shown note take their links along from where that note is" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            std.sys.Fs.make_dir_all("/e/sub")?
+            put("/e/target.md", "wrong")
+            put("/e/sub/target.md", "right")
+            put("/e/sub/in.md", "[t](./target.md)\n")
+            let s = desk("![[sub/in]]\n")
+            tell(mut s, .Noted)
+            embed_tap(mut s, 0, "t")
+            act(mut s, .All)
+            assert s.extract("n.md", "out.md", false)
+            assert std.sys.Fs.read_text("/e/out.md")?.contains("sub/target.md")
+        }
+    }
+}
+
+/// One change of a note in the model, with the cursor before and after it.
+priv struct Stroke { from: u64, old: str, new: str, before: u64, after: u64 }
+
+/// What a note must say: plain text, one cursor, and the changes that can be taken back.
+priv struct Sheaf { text: str, caret: u64 = 0, done: Vec<Stroke> = [], undone: Vec<Stroke> = [], aims: Vec<(u64, u64)> = [] }
+
+priv fn Sheaf.swap(mut m: Sheaf, from: u64, to: u64, new: str) {
+    m.text = "${m.text[0..from]}$new${m.text[to..]}"
+    for a in mut m.aims { if a.1 >= to { a.1 = a.1 - (to - from) + new.len() } else if a.1 > from { a.1 = from + new.len() } }
+}
+
+priv fn Sheaf.write(mut m: Sheaf, from: u64, to: u64, new: str, after: u64) {
+    m.done.push(Stroke { from, old: m.text[from..to].clone(), new: new.clone(), before: m.caret, after })
+    m.undone = []
+    m.swap(from, to, new)
+    m.caret = after
+}
+
+/// Another program wrote `now`. The cursor stays with what is behind or in front of the change.
+priv fn Sheaf.replaced(mut m: Sheaf, now: str) {
+    let was = m.text.clone()
+    let (same, tail, least) = (0u64, 0u64, std.num.min(was.len(), now.len()))
+    while same < least && was.byte(same) == now.byte(same) { same += 1 }
+    while tail < least - same && was.byte(was.len() - 1 - tail) == now.byte(now.len() - 1 - tail) { tail += 1 }
+    m.caret = if m.caret <= same { m.caret } else if m.caret >= was.len() - tail { now.len() - (was.len() - m.caret) } else { same }
+    m.text = now.clone()
+    m.done = []
+    m.undone = []
+}
+
+/// What was asked: a click on a line or a box, a key, or a step back or on. `at` is the line as it was on show.
+priv enum Asked2 { Click { note: u64, line: str }, Box { note: u64, line: str }, Key { text: str }, Back, On }
+
+/// The lines of a note that have a name of their own, with or without a box.
+priv fn named_lines(text: str, boxes: bool) -> Vec<str> { [l.clone() for l in text.split("\n") if l.contains("line") && l.starts_with("- [") == boxes] }
+
+priv fn times_in(text: str, line: str) -> u64 { text.split("\n").filter({ l => l == line }).len() }
+
+priv fn place_in_text(text: str, line: str) -> u64 { if text.starts_with("$line\n") { 0 } else { (text.find("\n$line\n") ?? 0) + 1 } }
+
+/// Does what was asked in the model. `was` is what the notes said when it was asked, `sides` whose wishes come first.
+priv fn play(mut notes: Vec<Sheaf>, was: Vec<str>, sides: Vec<(u64, Vec<Asked2>)>, mut pens: Vec<u64>) {
+    let n: u64 = 0
+    for (_, all) in sides {
+        for a in all {
+            n += 1
+            let (k, line) = match a { .Click { note, line } => (note, line.clone()), .Box { note, line } => (note, line.clone()), _ => continue }
+            if was[k] == notes[k].text || (times_in(was[k], line) == 1 && times_in(notes[k].text, line) == 1) { notes[k].aims.push((n, place_in_text(notes[k].text, line) + (if a is .Box { .. } { 2 } else { 0 }))) }
+        }
+    }
+    n = 0
+    for (side, all) in sides {
+        let lost = false
+        for a in all {
+            n += 1
+            let k = match a { .Click { note, .. } => note, .Box { note, .. } => note, _ => pens[side] }
+            let aim: Option<u64> = .None
+            for x in notes[k].aims { if x.0 == n { aim = .Some(x.1) } }
+            match a {
+                .Click { .. } => {
+                    lost = aim is .None
+                    if aim is .Some(at) { pens[side] = k; notes[k].caret = at }
+                }
+                .Box { .. } => if aim is .Some(at) {
+                    let caret = notes[k].caret
+                    notes[k].write(at + 1, at + 2, if notes[k].text.byte(at + 1) == ' ' { "x" } else { " " }, caret)
+                }
+                _ if lost => ()
+                .Key { text } => { let at = notes[k].caret; notes[k].write(at, at, text, at + text.len()) }
+                .Back => {
+                    let x = notes[k].done.pop() ?? continue
+                    notes[k].swap(x.from, x.from + x.new.len(), x.old)
+                    notes[k].caret = x.before
+                    notes[k].undone.push(x)
+                }
+                .On => {
+                    let x = notes[k].undone.pop() ?? continue
+                    notes[k].swap(x.from, x.from + x.old.len(), x.new)
+                    notes[k].caret = x.after
+                    notes[k].done.push(x)
+                }
+            }
+        }
+    }
+    for m in mut notes { m.aims = [] }
+}
+
+/// Asks the app for one thing on the side with the keyboard.
+priv fn ask_it(mut s: State, a: Asked2, embed: u64) needs { std.sys.Fs, vault.Files, std.test.Asserts } {
+    match a {
+        .Click { note, line } => queue_tap(mut s, if s.path() == "n.md" && note == 1 { embed } else { 99 }, line)
+        .Box { note, line } => {
+            let text = if s.path() == "n.md" && note == 1 { s.pane.reader.page.sources[0].text.clone() } else { s.pane.text.clone() }
+            let start = place_in_text(text, line)
+            for b in s.pane.reader.page.note.blocks { if b.marker is .Task { .. } && b.text.plain == line[6..] { start = b.start } }
+            if s.path() == "n.md" && note == 1 { let _ = update(mut s, .More { act: .TickIn { path: "in.md", start } }, ui.Cmds.new<Msg>()) } else { let _ = update(mut s, .Tick { start }, ui.Cmds.new<Msg>()) }
+        }
+        .Key { text } => ask_op(mut s, .Type { text: text.clone() })
+        .Back => ask_op(mut s, .Undo)
+        .On => ask_op(mut s, .Redo)
+    }
+}
+
+test "every note says what was asked of it, whatever was clicked, typed and changed elsewhere at once" (seed: u64) {
+    let r = Lots { state: seed + 77 }
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let host = "Aline one\n\n![[in]]\n\nBline two\n\n- [ ] Cline three\n- [ ] Dline four\n\n![[in]]\n\nEline five\n"
+            let inner = "Fline one\n\n- [ ] Gline two\n- [x] Hline three\n\nIline four\n\nJline five\n"
+            let s = inner_desk(host, inner)
+            s.split()
+            turn(mut s)
+            s.open("in.md", "", false)
+            turn(mut s)
+            tell(mut s, .Noted)
+            assert s.path() == "in.md" && s.other_path() == "n.md"
+            let notes: Vec<Sheaf> = [Sheaf { text: host }, Sheaf { text: inner }]
+            // Which note the cursor of each side is in: the side with `n.md` first.
+            let pens: Vec<u64> = [0, 1]
+            let words: u64 = 0
+            for round in 0u64..60 {
+                let was = [m.text.clone() for m in notes]
+                let asked: Vec<Vec<Asked2>> = [[], []]
+                let log = ""
+                let told = false
+                for step in 0..1 + r.below(6) {
+                    if r.below(3) == 0 { s.flip() }
+                    let side: u64 = if s.path() == "n.md" { 0 } else { 1 }
+                    let k: u64 = if side == 0 { r.below(2) } else { 1 }
+                    let first = round == 0 && asked[side].is_empty() || round > 0 && step == 0 && r.below(3) > 0
+                    let roll = if first { 0 } else { r.below(10) }
+                    let lines = named_lines(was[k], roll > 1)
+                    // Other programs may have taken the last box away.
+                    if lines.is_empty() { continue }
+                    let line = lines[r.below(lines.len())].clone()
+                    let a: Asked2 = if roll < 2 { .Click { note: k, line } } else if roll < 4 { .Box { note: k, line } } else if roll < 7 { words += 1; .Key { text: "w${words}wxyz" } } else if roll < 9 { .Back } else { .On }
+                    if (a is .Click { .. } | .Box { .. }) && side == 0 && k == 1 { told = true }
+                    log.push(match a { .Click { note, line } => " $side:click $note $line;", .Box { note, line } => " $side:box $note $line;", .Key { text } => " $side:$text;", .Back => " $side:undo;", .On => " $side:redo;" })
+                    ask_it(mut s, a, r.below(2))
+                    asked[side].push(move a)
+                }
+                // Another program writes while all of it still waits.
+                let change = r.below(4)
+                for (k, path) in [(0u64, "n.md"), (1u64, "in.md")] {
+                    if change != k || (k == 1 && !told) { continue }
+                    let all = notes[k].text.split("\n")
+                    let at = r.below(all.len() - 1)
+                    let free = [i for i in 0..all.len() if all[i].contains("line")]
+                    match r.below(3) {
+                        0 => { all.insert(0, "Q${round}line new\n") catch { std.NotFound { .. } => () } }
+                        1 => if free.len() > 3 { let _ = all.remove(free[r.below(free.len())]) catch { std.NotFound { .. } => "" } }
+                        _ => { all.insert(at, "\nR${round}line new\n") catch { std.NotFound { .. } => () } }
+                    }
+                    let now = std.text.join(all, "\n")
+                    put("/e/$path", now)
+                    log.push(" other $path ${std.json.encode(now)};")
+                    if k == 0 {
+                        let back = s.path() != "n.md"
+                        if back { s.flip() }
+                        let _ = s.hear_disk()
+                        if back { s.flip() }
+                    }
+                    notes[k].replaced(now)
+                }
+                let here: u64 = if s.path() == "n.md" { 0 } else { 1 }
+                play(mut notes, was, [(1 - here, asked[1 - here].clone()), (here, asked[here].clone())], mut pens)
+                turn(mut s)
+                for (k, path) in [(0u64, "n.md"), (1u64, "in.md")] {
+                    if typed_in(s, path) != notes[k].text { std.test.fail_msg("round $round, $path is ${std.json.encode(typed_in(s, path))} and not ${std.json.encode(notes[k].text)} after$log from ${std.json.encode(was[k])}") }
+                }
+                // All of it is on the disk before anything else happens.
+                assert saved_at(mut s, "n.md") == notes[0].text && saved_at(mut s, "in.md") == notes[1].text
+                s.notice = ""
+            }
+        }
+    }
+}

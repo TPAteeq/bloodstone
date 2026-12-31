@@ -20,11 +20,11 @@ const MOST_PICTURES: u64 = 4
 
 /// The rows on show, with all rows of the strips there.
 @derive(Copy)
-struct OnShow { first: u64, end: u64 }
+struct RowsShown { first: u64, end: u64 }
 
-fn Reader.on_show(r: Reader) -> OnShow {
+fn Reader.on_show(r: Reader) -> RowsShown {
     let at = r.list.shown()
-    let out = OnShow { first: at.first, end: at.end }
+    let out = RowsShown { first: at.first, end: at.end }
     if at.first < r.rows.len() && r.rows[at.first].strip.on { out.first = r.rows[at.first].strip.head }
     if at.end > 0 && at.end <= r.rows.len() && r.rows[at.end - 1].strip.on { out.end = r.rows[at.end - 1].strip.end }
     out

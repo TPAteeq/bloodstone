@@ -50,8 +50,13 @@ fn State.answers_for_others(mut s: State, asks: Vec<Asked>, most: u64 = OTHERS_N
     out
 }
 
-/// What a note says now, with what was typed.
+/// What a note says now, with what was typed. A note that is on the slides says nothing that is only for the speaker.
 priv fn State.said_by(s: State, path: str) -> str needs { vault.Files } {
+    let text = s.written_in(path)
+    if s.more.slides.watched.contains(path) { note.watched_text(text) } else { text }
+}
+
+priv fn State.written_in(s: State, path: str) -> str needs { vault.Files } {
     if s.draft_at(path) is .Some(i) {
         // One that was only read may be older than the file.
         let d: view Draft = s.drafts[i]
@@ -67,7 +72,7 @@ priv fn State.readings(s: State, end: u64, raw: bool) -> Readings needs { vault.
     let out = Readings {}
     for at in 0..std.num.min(s.lib.notes, s.bases.world.files.len()) {
         let was = s.bases.world.files[at].clone()
-        if s.queries.veiled.get_cloned(was.path) != .Some(true) { continue }
+        if s.queries.veiled.get_cloned(was.path) != .Some(true) && !s.more.slides.watched.contains(was.path) { continue }
         if std.sys.Clock.now() >= end {
             out.late = true
             break

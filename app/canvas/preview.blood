@@ -38,16 +38,16 @@ priv fn split_color(c: Option<canvas.Color>) -> (Option<u32>, Option<u64>) { mat
 
 /// The canvas at `path` as a block that can be drawn. When there is none its `info` is empty, and its text says why. For others (`strict`)
 /// private remarks are left out, and so is the text of notes on cards.
-fn view_block(path: str, root: str, mut inside: std.Map<str, note.Note>, strict: bool) -> note.Block needs { vault.Files } {
-    if inside.get_view(path) is .Some(n) && n.blocks.len() == 1 { return n.blocks[0].clone() }
+fn view_block(path: str, root: str, mut inside: std.Map<str, Inlaid>, strict: bool) -> note.Block needs { vault.Files } {
+    if inside.get_view(path) is .Some(n) && n.note.blocks.len() == 1 { return n.note.blocks[0].clone() }
     let made = try_view(path, root, mut inside, strict)
-    inside.insert(path.clone(), note.Note { blocks: [made.clone()] })
+    inside.insert(path.clone(), Inlaid { note: note.Note { blocks: [made.clone()] }, text: "" })
     made
 }
 
 priv fn say_view(why: str) -> note.Block { note.Block { kind: .Para, start: 0, end: 0, text: note.Text { plain: why.clone() } } }
 
-priv fn try_view(path: str, root: str, mut inside: std.Map<str, note.Note>, strict: bool) -> note.Block needs { vault.Files } {
+priv fn try_view(path: str, root: str, mut inside: std.Map<str, Inlaid>, strict: bool) -> note.Block needs { vault.Files } {
     let src = match vault.read_note(root, path) { .Ok(s) => s, .Err(_) => return say_view("Cannot show $path here.") }
     let b = match canvas.read(src) { .Ok(b) => move b, .Err(t) => return say_view("Cannot show this canvas: line ${t.line} is damaged. ${t.why}") }
     let d = Desk {}
@@ -69,13 +69,13 @@ priv fn try_view(path: str, root: str, mut inside: std.Map<str, note.Note>, stri
                     card.title = title_of(n.what)
                     if strict || read >= VIEW_NOTES || !(sheet_of(file) is .Note) || !file.ends_with(".md") { view.cards.push(move card); continue }
                     read += 1
-                    if !inside.contains(file) && vault.read_note(root, file) is .Ok(text) { inside.insert(file.clone(), note.read(text, strict)) }
+                    if !inside.contains(file) && vault.read_note(root, file) is .Ok(text) { inside.insert(file.clone(), Inlaid { note: note.read(text, strict), text }) }
                     if inside.get_view(file) is .Some(shown) {
                         let name = part.strip_prefix("#") ?? part
-                        let (from, to) = if name.is_empty() { (0u64, shown.blocks.len()) } else { shown.find_part(name) ?? (0, 0) }
+                        let (from, to) = if name.is_empty() { (0u64, shown.note.blocks.len()) } else { shown.note.find_part(name) ?? (0, 0) }
                         // The name of the note stands above it already.
-                        let twice = from < to && shown.blocks[from].kind is .Heading { .. } && card.title.ends_with(shown.blocks[from].text.plain)
-                        card.words = plain_start(shown, if twice { from + 1 } else { from }, to)
+                        let twice = from < to && shown.note.blocks[from].kind is .Heading { .. } && card.title.ends_with(shown.note.blocks[from].text.plain)
+                        card.words = plain_start(shown.note, if twice { from + 1 } else { from }, to)
                     }
                 }
                 _ => { card.title = title_of(n.what) }

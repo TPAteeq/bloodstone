@@ -1,0 +1,410 @@
+/// Which note a click or a key is for, and where in it. That is decided once, when it comes, from what is on show then: a wish has the
+/// embed that has the cursor when it is done, and what was seen where the pointer was. Before the first wish of a frame is done, every
+/// place that was clicked is found in its draft, and from then on it goes along with each change there. Nothing guesses later: when a
+/// note says something else by then and the place cannot be found for sure, a line says so.
+namespace bloodsidian
+
+/// What was on show where the pointer was.
+pub struct OnShow {
+    /// Tells the text that was on show from all others.
+    print: u64 = 0
+    /// Where its block begins, the lines of the block, and whether they stand only once in that text.
+    start: u64 = 0
+    /// How far that is behind the start of its line.
+    lead: u64 = 0
+    words: str = ""
+    only: bool = false
+    /// The note that says it, when that is one shown inside.
+    of: Option<Inner> = .None
+    /// The block of the page, and which of its rows it was, with the place in that row. No row below the end of the note.
+    block: u64 = 0
+    row: Option<u64> = .None
+    x: f32 = 0.0
+    down: f32 = 0.0
+}
+
+/// What to do to the note at `path`, on one side of the window whose tab shows the note at `host`.
+pub struct Wish {
+    right: bool
+    path: str
+    op: Op
+    host: str = ""
+    /// The embed with the cursor when this is done. Nothing when that is the open note.
+    pen: Option<Inner> = .None
+    seen: Option<OnShow> = .None
+}
+
+/// A place that waits in a draft for wish `nth`. A `firm` one is gone when its own letter is.
+@derive(Copy, Eq, Show)
+pub struct Aim { nth: u64, at: u64, col: Option<u64> = .None, firm: bool = false }
+
+const CLICK_AGAIN: str = "This note changed at that moment, so nothing was done with this click. Click again."
+const TASK_ELSEWHERE: str = "This task changed in the meantime, so it was left alone."
+const PART_GONE: str = "The part of the note that you wrote in is gone, so what was typed last was left out."
+
+fn print_of_text(t: view str) -> u64 {
+    let h: u64 = 0xcbf29ce484222325
+    for i in 0..t.len() { h = (h ^ t.byte(i).to_u64()).wrapping_mul(0x100000001b3) }
+    h
+}
+
+/// Where `words` stand as whole lines of `text`, when they do so only once.
+fn lone_place(text: view str, words: str) -> Option<u64> {
+    if words.trim_view().is_empty() { return .None }
+    let found: Option<u64> = .None
+    let from: u64 = 0
+    loop {
+        let at = (try { text.find_from(words, from)? } catch { std.NotFound { .. } => return found })
+        let end = at + words.len()
+        if (at == 0 || text.byte(at - 1) == '\n') && (end == text.len() || text.byte(end) == '\n' || text.byte(end) == '\r') {
+            if found is .Some(_) { return .None }
+            found = .Some(at)
+        }
+        from = note.next_line(text, at)
+        if from <= at { return found }
+    }
+}
+
+/// The lines that a block stands on.
+priv fn lines_of_block(text: view str, start: u64, end: u64) -> (u64, u64) {
+    let from = note.line_around(text, std.num.min(start, text.len())).0
+    (from, std.num.max(note.line_around(text, std.num.clamp(end, from, text.len())).1, from))
+}
+
+/// A place in `was` as a place in `now`: the same one in the same text, else the one in lines that stand once in both.
+fn same_place(was: view str, now: view str, block: (u64, u64), at: u64) -> Option<u64> {
+    if was == now { return .Some(at) }
+    for (from, to) in [block, note.line_around(was, std.num.min(at, was.len()))] {
+        if at < from || at > to { continue }
+        let words = was[from..to]
+        if lone_place(was, words) != .Some(from) { continue }
+        if lone_place(now, words) is .Some(q) { return .Some(q + at - from) }
+    }
+    .None
+}
+
+/// Whether an op is for the open note, also while a note inside it has the cursor.
+fn Op.is_for_host(op: Op) -> bool { op is .Tick { .. } | .SetProp { .. } | .AddProp { .. } | .DropProp { .. } | .KeepValues { .. } | .Rewrite { .. } | .Replace { .. } | .AddBlock { .. } | .FillBy { .. } }
+
+/// Whether two embeds have the same text on show, so that a cursor in one is a cursor in the other.
+fn is_same_pen(a: Option<Inner>, b: Option<Inner>) -> bool {
+    if a is .Some(x) && b is .Some(y) { x.path == y.path && x.part == y.part } else { a is .None && b is .None }
+}
+
+/// The embed that has the cursor when all is done that waits on this side.
+fn State.pen_ahead(s: State) -> Option<Inner> {
+    for back in 1..=s.ops.len() {
+        let w: view Wish = s.ops[s.ops.len() - back]
+        if w.right != s.right { continue }
+        if w.op is .Press { extend: false, .. } { return w.pen.clone() }
+        if w.op is .Leave { return .None }
+    }
+    s.pane.inner.clone()
+}
+
+/// The text of the note `pen` as this page shows it.
+priv fn Pane.text_of(p: Pane, pen: Option<Inner>) -> Option<str> {
+    let .Some(n) = pen else { return .Some(p.text.clone()) }
+    .Some(p.reader.page.sources[p.reader.page.source_of(n)?].text.clone())
+}
+
+/// Which source of the page shows this. After other changes the same note may be another embed of the page.
+fn Page.source_of(p: Page, n: Inner) -> Option<u64> {
+    if n.nth < p.sources.len() && p.sources[n.nth].path == n.path && p.sources[n.nth].part == n.part { return .Some(n.nth) }
+    p.sources.find_index() { x => x.path == n.path && x.part == n.part }
+}
+
+/// Which source of the page a block was written in. Nothing when that is the open note. The name of an embed stands in the note around it.
+fn Page.written_in(p: Page, b: note.Block) -> Option<u64> {
+    let at = b.group
+    if b.kind is .Title && at is .Some(g) && p.note.groups[g].kind is .Embed { at = p.note.groups[g].parent }
+    while at is .Some(g) {
+        if p.sources.find_index({ x => x.group == g }) is .Some(k) { return .Some(k) }
+        at = p.note.groups[g].parent
+    }
+    .None
+}
+
+/// A wish for the note at `path`. Everything that asks for a change makes its wish here.
+fn State.wish(s: State, path: str, op: Op, right: bool) -> Wish {
+    if s.pane.canvas.writing is .Some(_) || right != s.right { return Wish { right, path: path.clone(), op: op.clone(), host: path.clone() } }
+    let host = s.path()
+    let pen = s.pen_ahead()
+    // What comes later, such as a picture that had to be saved first, is for the note it was asked in.
+    if pen is .Some(n) && n.path != path || op.is_for_host() { pen = .None }
+    Wish { right, path: path.clone(), op: op.clone(), host: if pen is .None { path.clone() } else { host }, pen }
+}
+
+/// The wish that a click, a key or a command on this side means.
+fn State.wish_here(s: State, op: Op) -> Wish {
+    if s.pane.canvas.writing is .Some(_) || !(s.pane.sheet() is .Note) { return s.wish(s.writes_in(), op, s.right) }
+    let host = s.path()
+    if op.is_for_host() {
+        let w = s.wish(host, op, s.right)
+        if op is .Tick { start } && s.pane.reader.page.path == host { w.seen = .Some(seen_block(s.pane.text, start)) }
+        return w
+    }
+    let pen = s.pen_ahead()
+    let seen: Option<OnShow> = .None
+    if op is .Press { x, y, extend, .. } {
+        let (hit, spot) = s.look_under(x, y, extend)
+        if !extend { pen = hit }
+        seen = spot
+    } else if op is .Drag { x, y } { seen = s.look_under(x, y, true).1 }
+    Wish { right: s.right, path: if pen is .Some(n) { n.path.clone() } else { host.clone() }, op: op.clone(), host, pen, seen }
+}
+
+/// What is known of a block that begins at `start`.
+priv fn seen_block(text: str, start: u64) -> OnShow {
+    let end = std.num.min(start, text.len())
+    let (from, to) = lines_of_block(text, end, end)
+    let words = text[from..to].clone()
+    OnShow { print: print_of_text(text), start, lead: end - from, only: lone_place(text, words) == .Some(from), words }
+}
+
+/// The note that chosen text is from: the one with the cursor, which may be shown inside the open one. Its links are written for that place.
+fn State.chosen_in(s: State) -> str { if s.pane.inner is .Some(n) { n.path.clone() } else { s.path() } }
+
+/// A click on the box of a task in an embed.
+fn State.ask_tick(mut s: State, path: str, start: u64) {
+    if !s.may_edit { return }
+    for x in s.pane.reader.page.sources {
+        if x.path != path { continue }
+        let w = Wish { right: s.right, path: path.clone(), op: .Tick { start }, host: s.path(), seen: .Some(seen_block(x.text, start)) }
+        s.ops.push(w)
+        return
+    }
+}
+
+/// The embed at a point of the view, and what is seen there.
+priv fn State.look_under(s: State, x: f32, y: f32, held: bool) -> (Option<Inner>, Option<OnShow>) {
+    let r: view Reader = s.pane.reader
+    if r.rows.is_empty() { return (.None, .None) }
+    // Another note is on its way here.
+    if r.page.path != s.path() { return (.None, .Some(OnShow {})) }
+    // A pointer that is held down can leave the window.
+    let y = if held { std.num.clamp(y, 0.0, s.note_view()) } else { y }
+    let hit = r.embed_at(x, y)
+    let down = ui.engine.points(r.list.offset()) + y
+    let row = r.row_at(x, down)
+    if row >= r.rows.len() { return (.None, .Some(OnShow { print: print_of_text(s.pane.text) })) }
+    let block = r.rows[row].block
+    let b: view note.Block = r.page.note.blocks[block]
+    let first = row
+    while first > 0 && r.rows[first - 1].block == block { first -= 1 }
+    let home = r.page.written_in(b)
+    let text: view str = if home is .Some(k) { r.page.sources[k].text } else { s.pane.text }
+    let of: Option<Inner> = if home is .Some(k) { .Some(Inner { path: r.page.sources[k].path.clone(), part: r.page.sources[k].part.clone(), nth: k }) } else { .None }
+    let (from, to) = lines_of_block(text, b.start, b.end)
+    let words: str = text[from..to].clone()
+    // A pointer that moves on is asked for its place many times, and an old one is not looked for again.
+    let only = !held && lone_place(text, words) == .Some(from)
+    (hit, .Some(OnShow { print: print_of_text(text), start: b.start, lead: std.num.max(b.start, from) - from, only, words, of, block, row: .Some(row - first), x, down: down - ui.engine.points(r.top_of(row)) }))
+}
+
+/// Makes each shown note that a click is for as new as its file, before a place is looked for on any side: no place is to be found in a
+/// text that goes away. Says which of them are to be fitted to the part that is written in.
+fn State.renew_clicked(mut s: State, ops: Vec<Wish>, mut known: Vec<str>) -> Vec<str> needs { vault.Files } {
+    let out: Vec<str> = []
+    for w in ops {
+        if !(w.op is .Press { .. } | .Tick { .. }) || w.seen is .None || w.path == w.host || known.contains(w.path) { continue }
+        known.push(w.path.clone())
+        let rev: Option<u64> = match s.draft_at(w.path) { .Some(i) => .Some(s.drafts[i].doc.rev()), .None => .None }
+        let i = s.draft_for(w.path) ?? continue
+        if rev is .Some(r) && (r != s.drafts[i].doc.rev() || s.drafts[i].span is .None) { out.push(w.path.clone()) }
+    }
+    out
+}
+
+/// After that, on each side.
+fn State.fit_renewed(mut s: State, paths: Vec<str>) {
+    let n = s.pane.inner.clone() ?? return
+    if !paths.contains(n.path) { return }
+    if s.draft_at(n.path) is .Some(i) { s.fit_span(i) }
+}
+
+/// Finds the places of all clicks of this side in their drafts. `from` is the number of the first wish.
+fn State.aim_all(mut s: State, ops: Vec<Wish>, from: u64) needs { vault.Files, Ruler } {
+    let changed = false
+    for n in 0..ops.len() {
+        let w: view Wish = ops[n]
+        let i = s.draft_at(w.path) ?? continue
+        if s.drafts[i].needs_care() && w.path != w.host { continue }
+        let aim: Option<Aim> = match w.op {
+            .Tick { .. } => s.aim_tick(i, w.seen)
+            .Press { x, y, .. } | .Drag { x, y } => if w.seen is .Some(seen) { s.aim_press(i, w.pen, seen, x, y) } else if changed && s.pen_draft() == .Some(i) && s.pane.shown.rev == .Some(s.drafts[i].doc.rev()) {
+                // A card has no embeds.
+                .Some(Aim { nth: 0, at: if s.on_letters(i, x, y) { s.drafts[i].sel.caret } else { s.byte_under(i, x, std.num.clamp(y, 0.0, s.note_view())) }, col: s.column_under(x, y) })
+            } else { .None }
+            _ => .None
+        }
+        if !(w.op is .Release | .Save | .Copy) { changed = true }
+        if aim is .Some(a) { s.drafts[i].aims.push(Aim { nth: from + n, ..a }) }
+    }
+}
+
+/// The mark of the task that was seen: the place of its bracket.
+priv fn State.aim_tick(s: State, i: u64, seen: Option<OnShow>) -> Option<Aim> {
+    let w = seen?
+    let d: view Draft = s.drafts[i]
+    let start = w.start
+    if print_of_text(d.text()) != w.print {
+        if !w.only { return .None }
+        start = lone_place(d.text(), w.words)?
+    }
+    let line = note.line_around(d.text(), std.num.min(start, d.doc.len())).0
+    for b in d.note.blocks { if note.line_around(d.text(), b.start).0 == line && b.task_mark(d.text()) is .Some(at) { return .Some(Aim { nth: 0, at: at - 1, firm: true }) } }
+    .None
+}
+
+/// The place in draft `i` that was seen at a point of the page.
+priv fn State.aim_press(mut s: State, i: u64, pen: Option<Inner>, w: OnShow, x: f32, y: f32) -> Option<Aim> needs { Ruler } {
+    if is_same_pen(pen, s.pane.inner) && s.on_letters(i, x, y) { return .Some(Aim { nth: 0, at: s.drafts[i].sel.caret }) }
+    let text = s.pane.text_of(w.of)?
+    let row = w.row ?? return if w.print == print_of_text(text) { .Some(Aim { nth: 0, at: s.drafts[i].text().trim_end_view().len() }) } else { .None }
+    // The block as the page has it now.
+    let start = w.start
+    let same = print_of_text(text) == w.print
+    if !same {
+        if !w.only { return .None }
+        start = lone_place(text, w.words)? + w.lead
+    }
+    let r: view Reader = s.pane.reader
+    let home: Option<u64> = if w.of is .Some(n) { .Some(r.page.source_of(n)?) } else { .None }
+    let at: Option<u64> = .None
+    for k in row..r.rows.len() {
+        let block = r.rows[k].block
+        if r.rows[k - row].block != block || (row < k && r.rows[k - row - 1].block == block) { continue }
+        let b: view note.Block = r.page.note.blocks[block]
+        if b.start != start || r.page.written_in(b) != home { continue }
+        // Several blocks may begin at one place, such as the parts of an answer.
+        if at is .None || (same && block == w.block) { at = .Some(k) }
+    }
+    let k = at?
+    let block = r.rows[k].block
+    let own = s.pane.text_of(pen)?
+    // Measured as if the cursor was in this note already.
+    let was = s.pane.reader.page.inner
+    s.pane.reader.page.inner = .None
+    if pen is .Some(n) {
+        let g = s.pane.reader.page.sources[s.pane.reader.page.source_of(n)?].group
+        let first = s.pane.reader.page.note.blocks.find_index() { b => b.kind is .Title && b.group == .Some(g) } ?? 0
+        let (from, to) = part_span(s.drafts[i].note, s.drafts[i].doc.len(), n.part) ?? (0, 0)
+        s.pane.reader.page.inner = .Some(InnerAt { group: g, first, from, to })
+    }
+    let owned = s.pane.reader.page.owns(s.pane.reader.page.note.blocks[block])
+    let byte = s.pane.reader.byte_in_row(k, w.x, w.down, own, s.pics, s.kind, s.look)
+    let col = s.pane.reader.column_at(w.x, ui.engine.points(s.pane.reader.top_of(k)) + w.down, s.look)
+    let lines = if owned { lines_of_block(own, s.pane.reader.page.note.blocks[block].start, s.pane.reader.page.note.blocks[block].end) } else { note.line_around(own, std.num.min(byte, own.len())) }
+    s.pane.reader.page.inner = was
+    // What stands for an end of the part was taken from the draft already.
+    let place = if owned || pen is .None { same_place(own, s.drafts[i].text(), lines, byte)? } else { byte }
+    .Some(Aim { nth: 0, at: place, col })
+}
+
+/// Takes the place that waits for wish `nth`.
+fn Draft.take_aim(mut d: Draft, nth: u64) -> Option<Aim> {
+    let k = d.aims.find_index() { a => a.nth == nth }?
+    let a = d.aims[k]
+    d.aims.retain() { x => x.nth != nth }
+    .Some(a)
+}
+
+/// The part that is written in stands elsewhere after the text was replaced as a whole.
+fn State.fit_span(mut s: State, i: u64) {
+    let .Some(n) = s.pane.inner.clone() else { return }
+    if n.path != s.drafts[i].path { return }
+    s.drafts[i].span = part_span(s.drafts[i].note, s.drafts[i].doc.len(), n.part)
+    if s.drafts[i].span is .None { s.drop_inner() } else { s.drafts[i].keep_in_span() }
+}
+
+/// Gives the keys to the embed `pen`, or to the open note. False when the page does not show it any more.
+fn State.hand_pen(mut s: State, pen: Option<Inner>) -> bool needs { vault.Files, Ruler } {
+    let host = s.open_draft() ?? return pen is .None
+    let same = is_same_pen(pen, s.pane.inner) && (if pen is .Some(n) && s.pane.inner is .Some(m) { n.nth == m.nth } else { true })
+    if same { return true }
+    if s.pane.editing && s.pen_draft() is .Some(old) {
+        let at = s.drafts[old].sel.caret
+        s.drafts[old].go(at, false)
+        s.drafts[old].due_ns = 1
+        s.drafts[old].span = .None
+    }
+    s.names.on = false
+    s.pane.inner = .None
+    s.pane.reader.page.inner = .None
+    let .Some(n) = pen else { return true }
+    // The page may show an older text of one of the two than their drafts have.
+    s.sync_inside(host)
+    if s.pane.shown.revs != s.inside_revs() || s.pane.shown.rev != .Some(s.drafts[host].doc.rev()) { s.show_draft(host, true) }
+    let i = s.draft_at(n.path) ?? return false
+    let span = part_span(s.drafts[i].note, s.drafts[i].doc.len(), n.part) ?? return false
+    let nth = s.pane.reader.page.source_of(n) ?? return false
+    let g = s.pane.reader.page.sources[nth].group
+    let first = s.pane.reader.page.note.blocks.find_index() { b => b.kind is .Title && b.group == .Some(g) } ?? 0
+    s.drafts[i].span = .Some(span)
+    s.pane.inner = .Some(Inner { path: n.path.clone(), part: n.part.clone(), nth })
+    s.pane.reader.page.inner = .Some(InnerAt { group: g, first, from: span.0, to: span.1 })
+    true
+}
+
+/// Turns the task whose place waits for wish `nth`.
+fn State.run_tick(mut s: State, w: Wish, nth: u64) needs { vault.Files, Ruler, Board } {
+    let i = s.draft_at(w.path) ?? return
+    let aim = s.drafts[i].take_aim(nth)
+    let found: Option<u64> = .None
+    if aim is .Some(a) { for b in s.drafts[i].note.blocks { if b.task_mark(s.drafts[i].text()) == .Some(a.at + 1) { found = .Some(b.start) } } }
+    let .Some(start) = found else {
+        if !s.drafts[i].needs_care() { s.notice = TASK_ELSEWHERE }
+        return
+    }
+    let rev = s.drafts[i].doc.rev()
+    s.run_guarded(i, .Tick { start })
+    if s.drafts[i].doc.rev() == rev { return }
+    if s.pen_draft() == .Some(i) && s.pane.editing { s.drafts[i].keep_in_span() } else { s.changed_draft(i) }
+}
+
+/// Does `op` in a draft whose place is not open any more: its tab was closed in the same moment, or its embed is gone. What was typed
+/// still counts, in the part of the note it was typed in.
+fn State.run_apart(mut s: State, i: u64, w: Wish) needs { vault.Files, Ruler, Board } {
+    if !w.op.is_writing() { return }
+    if w.pen is .None || w.op.is_for_host() { s.run_guarded(i, w.op) } else if w.pen is .Some(n) {
+        if s.drafts[i].needs_care() { return }
+        s.drafts[i].span = part_span(s.drafts[i].note, s.drafts[i].doc.len(), n.part)
+        if s.drafts[i].span is .None {
+            s.notice = PART_GONE
+            return
+        }
+        s.run_within(i, n.part, w.op)
+        s.drafts[i].span = .None
+    }
+    s.drafts[i].due_ns = 1
+}
+
+/// The file `from` is called `to` now.
+fn Wish.moved(mut w: Wish, from: str, to: str) {
+    if w.path == from { w.path = to.clone() }
+    if w.host == from { w.host = to.clone() }
+    if w.pen.clone() is .Some(n) && n.path == from { w.pen = .Some(Inner { path: to.clone(), part: n.part.clone(), nth: n.nth }) }
+}
+
+/// The side `gone` is closed with things still to be done. Only what was typed counts, and that only where the cursor was: a click that
+/// is not done any more moved it to a place that nobody knows.
+fn State.leave_ops(mut s: State, gone: bool) {
+    let kept: Vec<Wish> = []
+    let lost = false
+    for w in std.mem.take(mut s.ops) {
+        if w.right == gone {
+            if w.op is .Press { .. } { lost = true }
+            if !w.op.is_writing() { continue }
+            if lost && w.op.is_at_cursor() {
+                s.notice = CLICK_AGAIN
+                continue
+            }
+        }
+        kept.push(Wish { right: false, ..w.clone() })
+    }
+    s.ops = move kept
+}
+
+/// Whether an op is done at the cursor, so that it means nothing when the click before it found no place.
+fn Op.is_at_cursor(op: Op) -> bool { !(op.is_for_host() || op is .Save | .Release | .Leave | .EndCompose | .Late { .. } | .Put { .. } | .Fill { .. }) }

@@ -90,7 +90,7 @@ test "states, classes and tables have their boxes and signs" {
     let e = made("erDiagram\n  A ||--o{ \"Order item\" : holds\n  A {\n    int id PK\n    string name \"the name\"\n  }\n  p[Person] }|..|| A : \"works at\"")
     for text in ["Order item", "Person", "int id PK", "string name – the name", "works at"] { assert words(e).contains(text) }
     let m = names(e)
-    assert m.contains("arrow e_A to e_Order_32item start must") && m.contains("arrow e_A to e_Order_32item end may") && m.contains("arrow e_A to e_Order_32item end many left")
+    assert m.contains("arrow e_A to e_Order_32_item start must") && m.contains("arrow e_A to e_Order_32_item end may") && m.contains("arrow e_A to e_Order_32_item end many left")
 }
 
 test "lines that are not understood stop the whole picture" {

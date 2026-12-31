@@ -17,8 +17,8 @@ pub struct InnerAt { group: u64, first: u64, from: u64, to: u64 }
 @derive(Copy, Eq)
 pub struct InnerShown { nth: u64, from: u64, to: u64, raw: Option<(u64, u64)> = .None, live: Option<Opened> = .None, cell: Option<CellOpen> = .None }
 
-/// What waits for the next frame: boxes of tasks in embeds that were clicked, as the note and the byte.
-pub struct Embeds { ticks: Vec<(str, u64)> = [], boxes: Vec<BoxClick> = [] }
+/// What waits for the next frame: boxes in table cells and in `ad-` boxes that were clicked.
+pub struct Embeds { boxes: Vec<BoxClick> = [] }
 
 const NOT_HERE: str = "This place is not shown here. Open the note to change it."
 const FOUND_BY: str = "The note finds this part by its heading or name, so that cannot be changed here. Open the note to change it."
@@ -103,7 +103,7 @@ fn State.sync_inside(mut s: State, host: u64) {
         let rev = s.drafts[i].doc.rev()
         if s.drafts[i].inside_rev == .Some(rev) && s.inside.contains(p) { continue }
         s.drafts[i].inside_rev = .Some(rev)
-        s.inside.insert(p.clone(), s.drafts[i].note.clone())
+        s.inside.insert(p.clone(), Inlaid { text: s.drafts[i].doc.to_str(), note: s.drafts[i].note.clone() })
     }
 }
 
@@ -121,11 +121,8 @@ fn State.hear_embeds(mut s: State, host: u64) needs { vault.Files } {
                 let text = theirs ?? ""
                 s.keep_outgoing(i, .Some(text.clone()))
                 s.drafts[i].replace_all(text)
-                if !within { continue }
                 // The part may stand elsewhere now, or be gone.
-                let part = if s.pane.inner is .Some(n) { n.part.clone() } else { "" }
-                s.drafts[i].span = part_span(s.drafts[i].note, s.drafts[i].doc.len(), part)
-                if s.drafts[i].span is .None { s.drop_inner() } else { s.drafts[i].keep_in_span() }
+                if within { s.fit_span(i) }
             }
             .Clashing => {
                 if within { s.drop_inner() }
@@ -189,6 +186,11 @@ priv fn Draft.back_to(mut d: Draft, steps: u64) {
 fn State.run_inner(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, Board } {
     let n = s.pane.inner.clone() ?? return s.run_guarded(i, op)
     if n.path != s.drafts[i].path || s.drafts[i].span is .None { return s.run_guarded(i, op) }
+    s.run_within(i, n.part, op)
+}
+
+/// Does `op` in a draft of which only the part `part` can be changed: what its span says.
+fn State.run_within(mut s: State, i: u64, part: str, op: Op) needs { vault.Files, Ruler, Board } {
     let (from, to) = s.drafts[i].span ?? (0, 0)
     let at = s.drafts[i].sel.caret
     if op is .Erase { back, .. } && !s.drafts[i].has_selection() && (if back { at <= from } else { at >= to }) { return }
@@ -196,7 +198,7 @@ fn State.run_inner(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, Boa
     s.drafts[i].strayed = false
     s.run_guarded(i, op)
     if s.drafts[i].doc.rev() != rev && !(op is .Undo | .Redo) {
-        let kept = n.part.is_empty() || s.drafts[i].part_stands(n.part)
+        let kept = part.is_empty() || s.drafts[i].part_stands(part)
         if s.drafts[i].strayed || !kept {
             s.drafts[i].back_to(steps)
             s.drafts[i].span = .Some(was)
@@ -214,77 +216,14 @@ priv fn Draft.part_stands(d: Draft, part: str) -> bool {
 }
 
 /// The embed at a height of the view, unless its name is there.
-priv fn Reader.embed_at(r: Reader, x: f32, y: f32) -> Option<(u64, Inner)> {
+fn Reader.embed_at(r: Reader, x: f32, y: f32) -> Option<Inner> {
     let at = r.row_at(x, ui.engine.points(r.list.offset()) + std.num.max(y, 0.0))
     let row = r.rows.get_view(at) ?? return .None
     let b = r.page.note.blocks.get_view(row.block) ?? return .None
     let g = r.page.note.embed_of(b)?
     if b.kind is .Title && b.group == .Some(g) { return .None }
     let nth = r.page.sources.find_index() { s => s.group == g }?
-    .Some((g, Inner { path: r.page.sources[nth].path.clone(), part: r.page.sources[nth].part.clone(), nth }))
-}
-
-/// The pointer went down at a point of the view: the note that is shown there gets the keys. The place in it is measured before
-/// anything opens or closes.
-fn State.choose_writer(mut s: State, x: f32, y: f32) needs { vault.Files, Ruler } {
-    if !(s.pane.sheet() is .Note) || s.pane.reader.rows.is_empty() || s.open_draft() is .None { return }
-    let hit = s.pane.reader.embed_at(x, y)
-    let want: Option<Inner> = if hit is .Some((_, n)) { .Some(n.clone()) } else { .None }
-    if want == s.pane.inner { return }
-    if want is .Some(n) {
-        let _ = s.draft_for(n.path) ?? return
-    }
-    if s.pane.editing && s.pen_draft() is .Some(old) {
-        let at = s.drafts[old].sel.caret
-        s.drafts[old].go(at, false)
-        s.drafts[old].due_ns = 1
-        s.drafts[old].span = .None
-    }
-    s.names.on = false
-    let host = s.open_draft() ?? return
-    // The page may show an older text of that note than its draft has.
-    s.sync_inside(host)
-    if s.pane.shown.revs != s.inside_revs() {
-        s.pane.inner = .None
-        s.pane.reader.page.inner = .None
-        s.show_draft(host, true)
-    }
-    s.pane.inner = .None
-    s.pane.reader.page.inner = .None
-    if hit is .Some((_, n)) {
-        let i = s.draft_at(n.path) ?? return
-        let span = part_span(s.drafts[i].note, s.drafts[i].doc.len(), n.part) ?? return
-        let g = if n.nth < s.pane.reader.page.sources.len() { s.pane.reader.page.sources[n.nth].group } else { return }
-        let first = s.pane.reader.page.note.blocks.find_index() { b => b.kind is .Title && b.group == .Some(g) } ?? 0
-        s.drafts[i].span = .Some(span)
-        s.pane.inner = .Some(n.clone())
-        s.pane.reader.page.inner = .Some(InnerAt { group: g, first, from: span.0, to: span.1 })
-    }
-    let i = s.pen_draft() ?? return
-    s.drafts[i].aim = .Some(s.byte_under(i, x, y))
-}
-
-/// Which note `op` is for, when it was asked of this side: what is typed goes to the cursor, and what was clicked in the open note
-/// or in its properties stays there.
-/// `before` is the note in an embed that had the cursor when all of it was asked.
-fn State.meant_for(s: State, path: str, op: Op, before: str) -> str {
-    let host = s.pane.reader.page.path.clone()
-    let .Some(n) = s.pane.inner else { return if path == before && !before.is_empty() && s.pane.editing { host } else { path.clone() } }
-    if path != host && path != n.path && path != before { return path.clone() }
-    if op is .Tick { .. } | .SetProp { .. } | .AddProp { .. } | .DropProp { .. } | .KeepValues { .. } | .Rewrite { .. } | .Replace { .. } | .AddBlock { .. } { path.clone() } else { n.path.clone() }
-}
-
-/// Turns the tasks in embeds whose boxes were clicked, by the way of tasks in answers.
-fn State.tick_embeds(mut s: State) needs { vault.Files } {
-    if s.more.embeds.ticks.is_empty() { return }
-    for (path, start) in std.mem.take(mut s.more.embeds.ticks) {
-        let i = s.draft_for(path) ?? continue
-        let src = s.drafts[i].text()
-        if start > src.len() { continue }
-        let (from, to) = note.line_around(src, start)
-        let raw = src[from..to].clone()
-        let _ = s.act_on_tasks(.TurnAt { path: path.clone(), raw, start: from })
-    }
+    .Some(Inner { path: r.page.sources[nth].path.clone(), part: r.page.sources[nth].part.clone(), nth })
 }
 
 // Folding.

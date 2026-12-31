@@ -207,8 +207,10 @@ On one Apple silicon laptop, with the 39 demo notes:
 
 - Click in `![[Note]]`, `![[Note#Heading]]` or `![[Note#^block]]` and write there. The words, undo and saving belong to that note;
   the note around it does not change. The arrow in the title folds it.
+  When another program changes the note in the moment of a click, the click is done where its line stands now, or a line at the bottom says that it was not.
 - `---` between empty lines begins a new slide, and what follows a paragraph that begins with `note:` is only for the speaker.
-  `F5` shows them; **Export the slides as one web page** writes a page without a script and without the speaker's words.
+  `F5` shows them; **Export the slides as one web page** writes a page without a script and without the speaker's words,
+  also not in its contents, footnotes or titles.
 - Boxes of the Admonition plugin (` ```ad-note `, with `title:` and `collapse:`) are drawn like callouts.
 - A ` ```toc ` block lists the headings (`style: number`, `min_depth:`, `max_depth:`, `title:`).
 - Links to headings also work in GitHub's form, such as `#whats-new` for "What's new?", and follow when the heading is renamed.
