@@ -1,0 +1,325 @@
+/// The panel with plugins, own keys and macros. All of it is rows: some say something, some do something.
+namespace bloodsidian
+
+/// One row. `act` is what Enter and a click do; without it the row only tells.
+pub struct PlugRow { text: str, side: str = "", act: Option<PlugAct> = .None, look: PlugLook = .Plain, buttons: Vec<(str, PlugAct)> = [] }
+
+@derive(Copy, Eq)
+pub enum PlugLook { Plain, Head, Quiet, Bad, Strong }
+
+/// The row that stands for a plugin's panel where a row of a note is meant.
+const PLUG_ROW: u64 = 1_000_000_000_000
+
+priv fn telling(text: str, look: PlugLook = .Quiet) -> PlugRow { PlugRow { text: text.clone(), look } }
+priv fn doing(text: str, move act: PlugAct, side: str = "") -> PlugRow { PlugRow { text: text.clone(), side: side.clone(), act: .Some(move act) } }
+
+fn State.plug_wide(s: State) -> f32 { std.num.min(SETTINGS_WIDE, s.width * (if s.is_slim() { 0.96 } else { 0.9 })) }
+fn State.plug_inner(s: State) -> f32 { s.plug_wide() - 2.0 * s.look.space.quick_pad }
+
+/// Text that people must be able to read whole, such as permissions, in as many rows as it needs.
+priv fn State.wrapped(s: State, text: str, look: PlugLook) -> Vec<PlugRow> {
+    let room = s.plug_inner() - 28.0
+    let size = if look is .Plain { s.look.text.hit.size } else { s.look.text.small.size }
+    let out: Vec<PlugRow> = []
+    for para in text.split("\n") {
+        let line = ""
+        for word in para.split(" ") {
+            let next = if line.is_empty() { word.clone() } else { "$line $word" }
+            if !line.is_empty() && s.kind.kit.width(next, size, .Body) > room {
+                out.push(telling(line, look))
+                line = word.clone()
+            } else { line = next }
+        }
+        out.push(telling(line, look))
+    }
+    out
+}
+
+priv fn may_said(may: Vec<plugin.May>) -> str { if may.is_empty() { "Nothing: it only answers" } else { std.text.join([m.said() for m in may], ", ") } }
+
+/// Whether a command fits what was typed: each word is somewhere in it.
+priv fn has_words(words: Vec<str>, name: str) -> bool {
+    let low = index.plain(name)
+    words.all({ w => low.contains(w) })
+}
+
+/// The rows of the page on show.
+fn State.plug_rows(s: State) -> Vec<PlugRow> {
+    let p = s.more.plug
+    let out: Vec<PlugRow> = []
+    let page = p.page.clone() ?? return out
+    let words = [w.clone() for w in index.plain(p.filter).split(" ") if !w.is_empty()]
+    match page {
+        .List => {
+            for r in p.rows {
+                let state = if !r.broken.is_empty() { "Cannot be used" } else if !r.allowed { if r.before is .None { "New: asks first" } else { "Changed: asks again" } } else if r.on { "On" } else if r.fails >= plugin.MOST_FAILS { "Off: it failed" } else { "Off" }
+                out.push(doing(if r.name == r.id { r.id.clone() } else { "${r.name}  ${r.version}" }, PlugPage.One { id: r.id.clone() }.opened(), state))
+            }
+            if p.rows.is_empty() { out.append_move(s.wrapped(if p.known { "There are no plugins yet. A plugin is a folder with a manifest.json and a main.js. docs/plugins.md says how to write one. Plugins made for Obsidian do not run here." } else { "Looking…" }, .Quiet)) }
+            out.push(telling(""))
+            out.push(doing("Add a plugin from a folder", .Add))
+            out.push(doing("Show the folder of the plugins", .Folder { id: "" }))
+            out.push(doing("Look at the folder again", .Reload))
+            out.push(doing("Your own keys", PlugPage.Keys.opened()))
+            out.push(doing("Macros", PlugPage.Macros.opened()))
+        }
+        .One { id } => {
+            let r = p.row(id) ?? return [telling("This plugin is gone.")]
+            out.push(telling(std.text.join([t.clone() for t in [if r.version.is_empty() { "" } else { "Version ${r.version}" }, if r.author.is_empty() { "" } else { "says it is by ${r.author}" }, "folder ${r.id}"] if !t.is_empty()], "  ·  ")))
+            if !r.about.is_empty() { out.append_move(s.wrapped("“${r.about}”", .Quiet)) }
+            if !r.broken.is_empty() { out.append_move(s.wrapped("It cannot be used. ${r.broken}", .Bad)) } else {
+                out.push(telling(if r.allowed { "What it may do" } else { "What it will be able to do" }, .Head))
+                if r.may.is_empty() { out.push(telling("Nothing but show a message.", .Plain)) }
+                for m in r.may {
+                    let new = r.before is .Some(b) && !b.contains(m)
+                    let sign = if new { "New: " } else { "" }
+                    out.append_move(s.wrapped("•  $sign${m.said()}", .Plain))
+                }
+                out.append_move(s.wrapped("No plugin can reach other files, the network or other programs, or change a note without undo.", .Quiet))
+                out.push(telling(""))
+                if !r.allowed {
+                    out.append_move(s.wrapped(if r.before is .None { "It has not run yet. Allow it only if you know where it comes from." } else { "Its files are not those that you allowed, so it does not run." }, .Quiet))
+                    out.push(PlugRow { text: "Allow this and turn it on", act: .Some(.Allow { id: r.id.clone(), print: r.print.clone() }), look: .Strong })
+                } else {
+                    out.push(doing(if r.on { "Turn it off" } else { "Turn it on" }, .Turn { id: r.id.clone(), on: !r.on }, if r.on { "On" } else { "Off" }))
+                    if r.on && !r.made.panel.is_empty() { out.push(doing("Show ${r.made.panel}", .Panel { id: r.id.clone() })) }
+                    for c in r.made.commands { out.push(telling("•  Command: $c")) }
+                    for e in r.made.events { out.push(telling(if e == "open" { "•  Runs when a note is opened" } else { "•  Runs when a note is saved" })) }
+                }
+                if !r.error.is_empty() {
+                    out.push(telling("Last mistake", .Head))
+                    out.append_move(s.wrapped(r.error, .Bad))
+                }
+                out.push(telling(""))
+            }
+            out.push(doing("Show its folder", .Folder { id: r.id.clone() }))
+            out.push(doing("Look at its files again", .Reload))
+            out.push(doing("Remove it", .Remove { id: r.id.clone() }))
+        }
+        .Panel { .. } => ()
+        .Keys => {
+            if words.is_empty() && !p.own.keys.is_empty() { out.push(doing("Give all commands their usual keys again", .AllUsual)) }
+            for c in s.commands() {
+                let name = c.lasting()
+                if !has_words(words, c.name) && !has_words(words, c.key) { continue }
+                let own = p.own_key(name) is .Some(_)
+                out.push(doing(c.name, PlugPage.Key { name }.opened(), if own { "${if c.key.is_empty() { "No key" } else { c.key.clone() }}  (yours)" } else { c.key.clone() }))
+            }
+            if out.is_empty() { out.push(telling("Nothing has this name.")) }
+        }
+        .Key { name } => {
+            let usual = ""
+            for c in s.plain_commands() { if c.lasting() == name { usual = c.key.clone() } }
+            if p.clash is .Some((key, other)) {
+                out.append_move(s.wrapped("${keys(key)} belongs to “$other”.", .Bad))
+                out.push(doing("Take it from there", .Take { name: name.clone(), key: key.clone() }))
+            } else {
+                out.append_move(s.wrapped(if on_mac() { "Press the new key now: one with Command, or F1 to F12." } else { "Press the new key now: one with Ctrl, or F1 to F12." }, .Plain))
+            }
+            if p.own_key(name) is .Some(_) { out.push(doing("Back to the usual key", .Usual { name: name.clone() }, if usual.is_empty() { "None" } else { usual })) }
+            if !usual.is_empty() && p.own_key(name) != .Some("") { out.push(doing("Give it no key", .Take { name: name.clone(), key: "" })) }
+            out.push(doing("Leave it as it is", .Back))
+        }
+        .Macros => {
+            for i in 0..p.own.macros.len() { out.push(doing(p.own.macros[i].name, PlugPage.Macro { at: i }.opened(), count_of(p.own.macros[i].steps.len(), "step"))) }
+            if p.own.macros.is_empty() { out.append_move(s.wrapped("A macro does several commands one after another. It gets a name in the palette, and a key if you like.", .Quiet)) }
+            out.push(doing("New macro", .NameMacro { at: .None }))
+        }
+        .Macro { at } => {
+            let m = p.own.macros.get_view(at) ?? return [telling("This macro is gone.")]
+            for i in 0..m.steps.len() { out.push(PlugRow { text: "${i + 1}.  ${step_words(s, m.steps[i])}", act: .Some(.Nothing), buttons: if i == 0 { [("✕", .DropStep { at, step: i })] } else { [("↑", .RaiseStep { at, step: i }), ("✕", .DropStep { at, step: i })] } }) }
+            if m.steps.is_empty() { out.push(telling("It does nothing yet.")) }
+            out.push(doing("Add a command at the end", PlugPage.Step { at }.opened()))
+            if !m.steps.is_empty() { out.push(doing("Run it", .RunMacro { name: m.name.clone() })) }
+            out.push(doing("Give it a key", PlugPage.Key { name: "Macro: ${m.name}" }.opened(), if p.own_key("Macro: ${m.name}") is .Some(k) { keys(k) } else { "" }))
+            out.push(doing("Another name", .NameMacro { at: .Some(at) }))
+            out.push(doing("Delete this macro", .DropMacro { at }))
+        }
+        .Step { at } => {
+            for c in s.plain_commands() { if may_be_step(c) && has_words(words, c.name) { out.push(doing(c.name, .AddStep { at, name: c.lasting() })) } }
+            if out.is_empty() { out.push(telling("Nothing has this name.")) }
+        }
+    }
+    out
+}
+
+/// A step as people know it. A plugin's command is kept by the plugin's id.
+priv fn step_words(s: State, step: str) -> str {
+    if !step.starts_with("plugin ") { return step.clone() }
+    for c in s.plain_commands() { if c.lasting() == step { return c.name.clone() } }
+    "$step (not there now)"
+}
+
+priv fn PlugPage.opened(p: PlugPage) -> PlugAct { .Open { page: p.clone() } }
+
+priv fn PlugPage.has_field(p: PlugPage) -> bool { p is .Keys | .Step { .. } }
+
+priv fn State.plug_title(s: State, page: PlugPage) -> str {
+    match page {
+        .List => "Plugins"
+        .One { id } => if s.more.plug.row(id) is .Some(r) { r.name.clone() } else { "Plugin" }
+        .Panel { id } => if s.more.plug.row(id) is .Some(r) { "${r.made.panel}  ·  plugin ${r.name}" } else { "Plugin" }
+        .Keys => "Your own keys"
+        .Key { name } => "A key for “$name”"
+        .Macros => "Macros"
+        .Macro { at } => if s.more.plug.own.macros.get_view(at) is .Some(m) { "Macro: ${m.name}" } else { "Macro" }
+        .Step { .. } => "Add a command"
+    }
+}
+
+/// How high the rows are together, at most.
+fn State.plug_view(s: State) -> f32 {
+    let line = s.look.text.hit.line
+    let field = if s.more.plug.page is .Some(p) && p.has_field() { s.look.text.field.line } else { 0.0 }
+    std.num.max(s.height * 0.86 - 2.0 * s.look.space.quick_pad - 2.0 * line - field, 3.0 * line).floor()
+}
+
+/// How many rows fit between the head and the foot.
+fn State.plug_fit(s: State) -> u64 { std.num.max((s.plug_view() / s.look.text.hit.line).to_u64(), 3) }
+
+/// Lays the panel of a plugin out again when it said something new or the window has another width.
+fn State.lay_plug(mut s: State) -> bool needs { Ruler } {
+    let .Some(.Panel { id }) = s.more.plug.page.clone() else { return false }
+    let w = s.plug_inner()
+    if s.more.plug.laid is .Some(l) && l.1 == w { return false }
+    let p = lay_parts(plug_live(id), 0, w, s.pics, s.kind, s.look)
+    s.more.plug.top = std.num.clamp(s.more.plug.top, 0.0, std.num.max(p.h - s.plug_view(), 0.0))
+    s.more.plug.laid = .Some((p, w))
+    true
+}
+
+pub fn plug_field() -> ui.Id { ui.key("root").child("plug").child("box").child("input").child("field") }
+/// The part that hears a key that is to be a command's.
+pub fn plug_ear() -> ui.Id { ui.key("root").child("plug").child("box").child("rows") }
+
+/// Where the keyboard goes now.
+fn State.plug_focus(s: State) -> ui.Id {
+    let page = s.more.plug.page.clone() ?? return ui.Id.none()
+    if page.has_field() { plug_field() } else if page is .Key { .. } && s.more.plug.clash is .None { plug_ear() } else { ui.Id.none() }
+}
+
+fn draw_plug_keys(s: State, mut v: ui.View<Msg>) {
+    let plain = ui.Mods {}
+    v.key(.Escape, plain, plug(.Back))
+    if s.more.plug.page is .Some(.Panel { .. }) {
+        for (key, dy) in [(ui.KeyIn.Down, 60.0f32), (.Up, -60.0), (.PageDown, 400.0), (.PageUp, -400.0)] { v.key(key, plain, plug(.Scroll { dy })) }
+        return
+    }
+    v.key(.Up, plain, plug(.Step { down: false }))
+    v.key(.Down, plain, plug(.Step { down: true }))
+    v.key(.Enter, plain, plug(.Enter))
+}
+
+fn draw_plug(s: State, page: PlugPage, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    let sp = look.space
+    let p = s.more.plug
+    let (w, inner) = (s.plug_wide(), s.plug_inner())
+    let size = look.text.hit
+    let small = theme.TextSize { size: look.text.small.size, line: size.line }
+    let veil = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(c.ground, 0.62)), opacity: s.risen(), transition: .Curve(gentle(look)), animate: true })
+    v.col("plug", ui.Box { h: .Fill, pad: ui.Insets { left: (s.width - w) / 2.0, top: s.height * 0.05 }, style: veil }) { mut v =>
+        draw_keys(s, mut v)
+        let box = v.style(ui.Style {
+            pad: ui.Insets.all(sp.quick_pad), radius: sp.quick_corner, bg: .Some(rgb(c.panel)), border_w: sp.rule, border: .Some(rgb(c.strong_rule))
+            enter_dy: -sp.quick_drop, transition: .Curve(gentle(look)), animate: true
+        })
+        v.col("box", ui.Box { w: .Fixed(w), style: box }) { mut v =>
+            v.stack("head", ui.Box { h: .Fixed(size.line) }) { mut v =>
+                let back = !(page is .List | .Keys | .Macros | .Panel { .. })
+                let x: f32 = if back { 48.0 } else { 12.0 }
+                let _ = v.paint_text(s.kind.kit.cut(s.plug_title(page), size.size, .Bold, inner - x - 56.0), mark_at(x, inner - x - 48.0, size, rgb(c.text), .Bold))
+                if back { draw_quiet_on("back", "‹", ui.Rect { x: 4.0, y: 4.0, w: 36.0, h: size.line - 8.0 }, false, look, mut v, plug(.Back)) }
+                draw_quiet_on("close", "✕", ui.Rect { x: inner - 40.0, y: 4.0, w: 36.0, h: size.line - 8.0 }, false, look, mut v, plug(.Close))
+            }
+            if page.has_field() {
+                let ink = v.style(ui.Style { bg: .Some(rgb(c.panel)), color: .Some(rgb(c.text)), caret_ink: .Some(rgb(c.blue)), pad: ui.Insets { left: 12.0, right: 12.0 } })
+                let field = look.text.field
+                let h = field.size * 1.5
+                v.stack("input", ui.Box { h: .Fixed(field.line), pad: ui.Insets { top: (field.line - h) / 2.0 } }) { mut v =>
+                    v.field("field", "Find a command", p.filter, ui.FieldSpec { h: .Fixed { pt: h }, font: .Some(font(.Body, field.size)), style: ink }) { move text => plug(.Filter { text }) }
+                    // The field would keep these keys, so it is told what they do here.
+                    v.on_key(.Up, ui.Mods {}, plug(.Step { down: false }))
+                    v.on_key(.Down, ui.Mods {}, plug(.Step { down: true }))
+                    v.on_key(.Enter, ui.Mods {}, plug(.Enter))
+                    v.on_key(.Escape, ui.Mods {}, plug(.Back))
+                }
+            }
+            if page is .Panel { .. } { draw_plug_parts(s, inner, mut v) } else { draw_plug_rows(s, page, inner, mut v) }
+            v.stack("foot", ui.Box { h: .Fixed(size.line) }) { mut v =>
+                let hint = if !p.said.is_empty() { p.said.clone() } else if !p.stuck.is_empty() && !(page is .List | .One { .. } | .Panel { .. }) { p.stuck.clone() } else if page is .Panel { .. } { "Escape closes it." } else if page is .Key { .. } { "Escape leaves it as it is." } else { "" }
+                let _ = v.paint_text(s.kind.kit.cut(hint, small.size, .Body, inner - 24.0), mark_at(12.0, inner - 20.0, small, rgb(c.muted), .Body))
+            }
+        }
+        v.on_input() { move e => match e.kind { .Down { .. } => .Take, .Wheel { dy, .. } => .Send(plug(if s.more.plug.page is .Some(.Panel { .. }) { .Scroll { dy } } else { .Step { down: dy > 0.0 } })), _ => .Pass } }
+    }
+    v.on_input() { move e => match e.kind { .Down { .. } => .Send(plug(.Close)), .Wheel { .. } => .Take, _ => .Pass } }
+}
+
+priv fn draw_plug_rows(s: State, page: PlugPage, inner: f32, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    let p = s.more.plug
+    let size = look.text.hit
+    let small = theme.TextSize { size: look.text.small.size, line: size.line }
+    let rows = s.plug_rows()
+    let end = std.num.min(p.first + s.plug_fit(), rows.len())
+    v.col("rows", ui.Box { h: .Fixed((end - std.num.min(p.first, end)).to_f32() * size.line) }) { mut v =>
+        for i in p.first..end {
+            let r = rows.get_view(i) ?? break
+            let live = r.act is .Some(_)
+            let strong = r.look is .Strong
+            let style = v.style(ui.Style { radius: look.space.row_corner, bg: if strong { .Some(rgb(c.blue)) } else if live && i == p.chosen { .Some(rgb(c.chosen)) } else { .None }, hover_bg: if live && !strong { .Some(rgb(c.chosen)) } else { .None } })
+            v.stack("r$i", ui.Box { h: .Fixed(size.line), style }) { mut v =>
+                if strong {
+                    let _ = v.paint_text(r.text, mark_to(0.0, inner, size, rgb(c.on_blue), .Bold, .Center))
+                    if r.act is .Some(act) { v.on_click(plug(act.clone())) }
+                    return
+                }
+                let side = s.kind.kit.cut(r.side, small.size, .Body, inner * 0.45)
+                let taken = if side.is_empty() { 0.0 } else { s.kind.kit.width(side, small.size, .Body) + 20.0 }
+                let room = inner - 28.0 - std.num.max(taken, r.buttons.len().to_f32() * 40.0)
+                let big = r.look is .Plain
+                let (face, ink): (rich.Face, u32) = match r.look { .Head => (.Bold, c.muted), .Quiet => (.Body, c.muted), .Bad => (.Body, c.removed), _ => (.Body, c.text) }
+                let now = if big { size } else { small }
+                let _ = v.paint_text(s.kind.kit.cut(r.text, now.size, face, room), mark_at(12.0, room + 8.0, now, rgb(ink), face))
+                if !side.is_empty() { let _ = v.paint_text(side, mark_to(inner - taken - 4.0, taken - 8.0, small, rgb(c.muted), .Body, .Right)) }
+                if r.act is .Some(act) { v.on_click(plug(if act is .Nothing { .Pick { row: i } } else { act.clone() })) }
+                for n in 0..r.buttons.len() {
+                    let (label, act) = r.buttons[n].clone()
+                    draw_quiet_on("b$n", label, ui.Rect { x: inner - (r.buttons.len() - n).to_f32() * 40.0, y: 4.0, w: 36.0, h: size.line - 8.0 }, false, look, mut v, plug(act))
+                }
+            }
+        }
+    }
+    if page is .Key { .. } && p.clash is .None {
+        v.on_input() { move e => match e.kind {
+            .Key { key: .Escape, .. } => .Send(plug(.Back))
+            .Key { key: .Up, .. } => .Send(plug(.Step { down: false }))
+            .Key { key: .Down, .. } => .Send(plug(.Step { down: true }))
+            .Key { key: .Enter, .. } => .Send(plug(.Enter))
+            .Key { key, .. } => .Send(plug(if key_text(key, e.mods) is .Some(text) { .Caught { key: text } } else { .Refused { why: if on_mac() { "A key needs Command, or is one of F1 to F12." } else { "A key needs Ctrl, or is one of F1 to F12." } } }))
+            _ => .Pass
+        } }
+    }
+}
+
+/// What the plugin draws, scrolled.
+priv fn draw_plug_parts(s: State, inner: f32, mut v: ui.View<Msg>) {
+    let p = s.more.plug
+    let .Some((panel, _)) = p.laid else {
+        v.stack("parts", ui.Box { h: .Fixed(s.look.text.hit.line) }) { mut v => let _ = v.paint_text("Running…", mark_at(12.0, inner - 24.0, s.look.text.hit, rgb(s.look.color.muted), .Body)) }
+        return
+    }
+    let h = std.num.min(panel.h, s.plug_view())
+    let clip = v.style(ui.Style { clip_children: true })
+    v.stack("parts", ui.Box { h: .Fixed(h), style: clip }) { mut v =>
+        let b = note.Block { kind: .Code, start: 0, end: 0 }
+        draw_panel(panel, PLUG_ROW, ui.Rect { x: 0.0, y: -p.top, w: inner, h: panel.h }, b, s, s.pane, (0.0, h), mut v)
+        if panel.h > h {
+            let long = std.num.max(h * h / panel.h, 24.0)
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: inner - 5.0, y: (h - long) * p.top / (panel.h - h), w: 3.0, h: long }, fill: rgb(s.look.color.strong_rule), radius: 1.5 })
+        }
+    }
+}

@@ -37,7 +37,7 @@ priv fn Pictures.want_script(mut p: Pictures, path: str, nth: u64, src: str) {
         }
         return
     }
-    if p.lives.len() >= LIVES { p.lives.retain() { l => l.sent || l.path == path } }
+    if p.lives.len() >= LIVES { p.lives.retain() { l => l.sent || l.path == path || l.path.starts_with("\u{0}") } }
     p.lives.push(Live { path: path.clone(), nth, src: src.clone() })
 }
 
@@ -45,7 +45,8 @@ priv fn Pictures.want_script(mut p: Pictures, path: str, nth: u64, src: str) {
 pub fn Pictures.script_jobs(mut p: Pictures) -> Vec<ScriptJob> {
     let out: Vec<ScriptJob> = []
     for l in mut p.lives {
-        if !l.stale || l.sent { continue }
+        // The panel of a plugin runs with what the plugin may do, see plug.blood.
+        if !l.stale || l.sent || l.path.starts_with("\u{0}") { continue }
         l.stale = false
         l.sent = true
         out.push(ScriptJob { path: l.path.clone(), nth: l.nth, src: l.src.clone(), values: l.values.clone() })
@@ -201,14 +202,16 @@ fn figures(all: Vec<script.Figure>, w: f32, h: f32, kind: Type, look: theme.Them
 /// Whether two parts belong close together.
 priv fn is_control(p: script.Part) -> bool { p is .Slider { .. } | .Number { .. } | .Choice { .. } | .Toggle { .. } | .Button { .. } }
 
-fn lay_panel(page: Page, block: u64, width: f32, pics: Pictures, kind: Type, look: theme.Theme) -> Panel needs { Ruler } {
-    let nth = nth_script(page.note, block)
+fn lay_panel(page: Page, block: u64, width: f32, pics: Pictures, kind: Type, look: theme.Theme) -> Panel needs { Ruler } { lay_parts(page.path, nth_script(page.note, block), width, pics, kind, look) }
+
+/// Lays out what script `nth` of the note at `path` shows, or the panel of a plugin.
+fn lay_parts(path: str, nth: u64, width: f32, pics: Pictures, kind: Type, look: theme.Theme) -> Panel needs { Ruler } {
     let out = Panel { nth }
     let pad = look.space.code_pad
     let room = std.num.max(width - 2.0 * pad, 80.0)
     let line = look.text.control.line
     let y = pad
-    let live = pics.live_at(page.path, nth)
+    let live = pics.live_at(path, nth)
     if live is .Some(at) {
         let l = pics.lives.get_view(at) ?? return out
         for i in 0..l.parts.len() {
@@ -300,6 +303,11 @@ fn lay_panel(page: Page, block: u64, width: f32, pics: Pictures, kind: Type, loo
 
 /// The live block that row `row` shows, and one of its controls.
 priv fn State.control_at(s: State, row: u64, item: u64) -> Option<(u64, u64)> {
+    if row == PLUG_ROW {
+        let .Some((p, _)) = s.more.plug.laid else { return .None }
+        let live = s.pics.live_at(s.script_home(row), 0) ?? return .None
+        return if item < p.items.len() { .Some((live, p.items[item].part)) } else { .None }
+    }
     if row >= s.pane.reader.rows.len() { return .None }
     let one: Option<Panel> = s.pane.reader.rows[row].extra.panel.clone()
     let .Some(p) = one else { return .None }
@@ -307,6 +315,9 @@ priv fn State.control_at(s: State, row: u64, item: u64) -> Option<(u64, u64)> {
     let live = s.pics.live_at(s.pane.reader.page.path, p.nth) ?? return .None
     .Some((live, p.items[item].part))
 }
+
+/// The note whose scripts are meant, or the plugin whose panel is.
+priv fn State.script_home(s: State, row: u64) -> str { if row != PLUG_ROW { s.pane.reader.page.path.clone() } else if s.more.plug.page is .Some(.Panel { id }) { plug_live(id) } else { "" } }
 
 /// Gives a control a new value, as JSON, and runs its script again.
 priv fn State.set_control(mut s: State, live: u64, part: u64, value: str) {
@@ -340,6 +351,10 @@ fn State.click_control(mut s: State, row: u64, item: u64, at: u64) {
     let (live, part) = s.control_at(row, item) ?? return
     match s.pics.lives[live].parts[part].clone() {
         .Toggle { on, .. } => s.set_control(live, part, if on { "false" } else { "true" })
+        .Button { name, .. } if row == PLUG_ROW => {
+            s.more.plug.pressed = name.clone()
+            s.pics.lives[live].stale = true
+        }
         .Button { count, .. } => s.set_control(live, part, script.number_text(count + 1.0))
         .Choice { options, value, .. } => { if at < options.len() && options[at] != value { s.set_control(live, part, std.json.encode(options[at])) } }
         .Number { low, high, step, value, .. } => {
@@ -424,7 +439,7 @@ fn Draft.keep_values(mut d: Draft, start: u64, values: Vec<script.Setting>) -> b
 // Drawing.
 
 /// A small button with a border.
-priv fn draw_push(key: str, label: str, at: ui.Rect, chosen: bool, look: theme.Theme, mut v: ui.View<Msg>, move msg: Msg) {
+fn draw_push(key: str, label: str, at: ui.Rect, chosen: bool, look: theme.Theme, mut v: ui.View<Msg>, move msg: Msg) {
     let c = look.color
     let style = v.style(ui.Style {
         radius: look.space.row_corner, bg: .Some(rgb(if chosen { c.blue } else { c.panel })), border_w: look.space.rule, border: .Some(rgb(if chosen { c.blue } else { c.strong_rule }))
@@ -457,7 +472,7 @@ priv fn draw_slider(row: u64, item: u64, at: ui.Rect, share: f32, held: bool, lo
                 .Down { button: .Left, .. } => .Send(.Slide { row, item, share: to })
                 .Move => if held { .Send(.Slide { row, item, share: to }) } else { .Pass }
                 .Up { .. } | .Cancel => if held { .Send(.SlideEnd) } else { .Pass }
-                .Wheel { dy, .. } => .Send(.ScrollNote { dy })
+                .Wheel { dy, .. } => .Send(if row == PLUG_ROW { plug(.Scroll { dy }) } else { .ScrollNote { dy } })
                 _ => .Pass
             }
         }
@@ -473,7 +488,8 @@ fn draw_panel(p: Panel, row: u64, at: ui.Rect, b: note.Block, s: State, pane: Pa
     let _ = v.paint_rect(ui.PaintRect { at, fill: rgb(c.code_ground), radius: look.space.corner })
     let ink = Pen { x: at.x + pad, y: 0.0, top: view.0, bottom: view.1, ink: c.text }
     if p.said_text is .Some(q) { paint_runs(q, note.Text { plain: p.said.clone() }, Pen { y: at.y + p.said_at, ink: c.muted, ..ink }, why_setting(look), s.kind, look, mut v) }
-    let live = s.pics.live_at(pane.reader.page.path, p.nth) ?? return
+    let home = if row == PLUG_ROW { s.script_home(row) } else { pane.reader.page.path.clone() }
+    let live = s.pics.live_at(home, p.nth) ?? return
     let l = s.pics.lives.get_view(live) ?? return
     let from = control_x(room, look)
     let size = look.text.control
@@ -512,7 +528,7 @@ fn draw_panel(p: Panel, row: u64, at: ui.Rect, b: note.Block, s: State, pane: Pa
         if y > view.1 || y + it.h < view.0 { continue }
         if it.picture is .Some(d) {
             let spot = ui.Rect { x: ink.x, y, w: d.w, h: d.h }
-            let key = PlayKey { path: pane.reader.page.path.clone(), nth: nth_code(pane.reader.page.note, pane.reader.rows[row].block), part: i + 1 }
+            let key = PlayKey { path: home.clone(), nth: if row == PLUG_ROW { 0 } else { nth_code(pane.reader.page.note, pane.reader.rows[row].block) }, part: i + 1 }
             let now = if it.frames.is_empty() { d.clone() } else {
                 let m = s.pics.moment(key, it.frames.len())
                 draw.tween(it.frames[m.from], it.frames[m.to], m.share)
@@ -550,7 +566,7 @@ fn draw_panel(p: Panel, row: u64, at: ui.Rect, b: note.Block, s: State, pane: Pa
             _ => ()
         }
     }
-    let may = s.may_edit && b.depth == 0 && b.quote == 0 && b.group is .None && l.ran && unsaved(l)
+    let may = row != PLUG_ROW && s.may_edit && b.depth == 0 && b.quote == 0 && b.group is .None && l.ran && unsaved(l)
     if may {
         let w: f32 = 118.0
         let spot = ui.Rect { x: at.x + at.w - w - 4.0, y: at.y + 4.0, w, h: 26.0 }

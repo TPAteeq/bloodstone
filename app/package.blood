@@ -25,6 +25,7 @@ Package {
         Dep { name: "repo", caps: [.Process] },
         Dep { name: "runner", caps: [.Clock, .Process] },
         Dep { name: "script", caps: [.Clock] },
+        Dep { name: "plugin", caps: [.Clock, .Fs] },
         Dep { name: "base", allow_ffi: true },
         Dep { name: "dataview", allow_ffi: true },
         Dep { name: "note" },

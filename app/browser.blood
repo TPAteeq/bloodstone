@@ -9,6 +9,8 @@ pub service Browser {
     fn open_note(app: str, folder: str, note: str)
     /// Opens a picture, PDF, sound or video in the program that the Mac has for it. `real` comes from `vault.for_outside`.
     fn open_file(real: str)
+    /// Shows a folder of the app itself in the Finder.
+    fn open_folder(folder: str)
 }
 
 pub layer Browser.Desktop: Browser needs { std.sys.Process } {
@@ -24,6 +26,9 @@ pub layer Browser.Desktop: Browser needs { std.sys.Process } {
     fn open_note(app: str, folder: str, note: str) { launch("/usr/bin/open", ["-n", app.clone(), "--args", folder.clone(), "--edit", "--note", note.clone()]) }
 
     fn open_file(real: str) { if on_mac() && real.starts_with("/") { launch("/usr/bin/open", [real.clone()]) } }
+
+    /// `-R` only points at it in the Finder, so nothing in it is ever opened, whatever its name ends in.
+    fn open_folder(folder: str) { if folder.starts_with("/") { if on_mac() { launch("/usr/bin/open", ["-R", folder.clone()]) } else { launch("setsid", ["-f", "xdg-open", folder.clone()]) } } }
 }
 
 priv fn launch(program: str, args: Vec<str>) needs { std.sys.Process } {

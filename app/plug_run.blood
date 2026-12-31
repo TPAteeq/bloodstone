@@ -1,0 +1,120 @@
+/// Plugins on a thread of their own: everything that touches their folder or runs their code. The window only sends jobs and hears answers.
+namespace bloodsidian
+
+/// One run. The window says what the plugin may see; `paths` and `typed` are empty unless it may read all notes or change them.
+pub struct PlugRun { id: str, print: str, may: Vec<plugin.May>, what: plugin.What, values: Vec<script.Setting>, pressed: str, open: Option<plugin.Open>, today: str, paths: Vec<str>, typed: Vec<(str, str)> }
+
+pub enum PlugJob {
+    List
+    Allow { id: str, print: str, may: Vec<plugin.May> }
+    Turn { id: str, on: bool }
+    Add { from: str }
+    Remove { id: str }
+    Folder { id: str }
+    /// Own keys and macros.
+    Keep { text: str }
+    Start { run: PlugRun }
+}
+
+pub enum PlugSaid {
+    /// All plugins as they are now. `show` is one to look at next, `said` what to tell.
+    List { rows: Vec<plugin.Row>, commands: str, show: str, said: str }
+    /// `was` has the text of each note that a change is suggested for. `fails` counts those in a row.
+    Ran { run: PlugRun, result: Result<plugin.Answer, str>, was: Vec<str>, fails: u64 }
+    NotKept { why: str }
+    /// A folder to show.
+    Folder { path: str }
+}
+
+/// The notes of the vault: only those in its list, never through a link, and as they are on the screen.
+priv layer VaultNotes(root: str, real: str, paths: Vec<str>, known: std.Map<str, bool>, typed: Vec<(str, str)>, seen: std.sync.Channel<(str, NoteLook)>): plugin.Notes needs { vault.Files } {
+    fn paths() -> Vec<str> { paths.clone() }
+    fn read(path: str) -> Option<str> {
+        if !known.contains(path) || !vault.is_inside(path) { return .None }
+        let text = own_text(root, real, path, typed) ?? return .None
+        let _ = seen.send((path.clone(), look_of(text)))
+        .Some(text)
+    }
+}
+
+priv fn own_text(root: str, real: str, path: str, typed: Vec<(str, str)>) -> Option<str> needs { vault.Files } {
+    let straight = try { vault.Files.resolve("$root/$path")? == "$real/$path" } catch { std.sys.IoError { .. } => false }
+    if !straight { return .None }
+    for (p, text) in typed { if p == path { return .Some(text.clone()) } }
+    match vault.read_note(root, path) { .Ok(text) => .Some(text), .Err(_) => .None }
+}
+
+/// Runs a plugin and checks what it suggests. Nothing is changed here.
+priv fn run_plug(run: PlugRun, code: str, root: str) -> Result<(plugin.Answer, Vec<str>), str> needs { std.sys.Clock, vault.Files } {
+    let real = try { vault.Files.resolve(root)? } catch { std.sys.IoError { .. } => return .Err("The vault cannot be read.") }
+    let known: std.Map<str, bool> = std.Map.new()
+    for p in run.paths { known.insert(p.clone(), true) }
+    let seen: std.sync.Channel<(str, NoteLook)> = std.sync.Channel.unbounded<(str, NoteLook)>()
+    defer seen.release()
+    let job = plugin.Job { code: code.clone(), may: run.may.clone(), what: run.what.clone(), values: run.values.clone(), pressed: run.pressed.clone(), open: run.open.clone(), today: run.today.clone() }
+    let got = provide { VaultNotes(root, real, run.paths, known, run.typed, seen) } { plugin.run(job) }
+    let a = match move got { .Ok(a) => a, .Err(t) => return .Err(t.text()) }
+    let reads: std.Map<str, NoteLook> = std.Map.new()
+    while seen.try_recv() is .Ok((path, look)) { reads.insert(path.clone(), look) }
+    let was: Vec<str> = []
+    for act in a.acts {
+        match act {
+            .Suggest { path, .. } => {
+                if !known.contains(path) { return .Err("It suggests a change of ${plugin.clean(path, 80)}, which is no note of this vault.") }
+                let now = own_text(root, real, path, run.typed) ?? return .Err("It suggests a change of ${plugin.clean(path, 80)}, which cannot be read.")
+                if reads.get_cloned(path) is .Some(look) && look != look_of(now) { return .Err("${file_title(path)} changed while it ran. Run it again.") }
+                was.push(now)
+            }
+            .Open { path } => { if !known.contains(path) { return .Err("It wants to open ${plugin.clean(path, 80)}, which is no note of this vault.") } }
+            _ => ()
+        }
+    }
+    .Ok((a, was))
+}
+
+/// Does one job. The code that runs is always what was compared with what the user allowed.
+fn do_plug(move job: PlugJob, root: str) -> PlugSaid needs { plugin.Home, std.sys.Clock, vault.Files } {
+    let (show, said) = ("", "")
+    match move job {
+        .Start { run } => {
+            let code = match plugin.Home.code(run.id, run.print) { .Ok(c) => c, .Err(why) => return all_plugs("", "$why Nothing of it ran.") }
+            return match run_plug(run, code, root) {
+                .Ok((a, was)) => {
+                    let _ = plugin.Home.went(run.id, .None)
+                    .Ran { run, result: .Ok(a), was, fails: 0 }
+                }
+                .Err(why) => {
+                    let fails = plugin.Home.went(run.id, .Some(why.clone()))
+                    .Ran { run, result: .Err(why), was: [], fails }
+                }
+            }
+        }
+        .Keep { text } => return match plugin.Home.write_commands(text) { .Ok(_) => .NotKept { why: "" }, .Err(why) => .NotKept { why } }
+        .Folder { id } => return .Folder { path: plugin.Home.folder(id) }
+        .List => ()
+        .Turn { id, on } => { if plugin.Home.turn(id, on) is .Err(why) { said = why } }
+        .Remove { id } => match plugin.Home.remove(id) { .Ok(to) => { said = "The plugin is out. Its files are in $to." }, .Err(why) => { said = why } }
+        .Add { from } => match plugin.Home.add(from) { .Ok(id) => { show = id }, .Err(why) => { said = "This plugin cannot be added. $why" } }
+        .Allow { id, print, may } => {
+            show = id.clone()
+            // Its first run only tells what it has to offer.
+            let code = match plugin.Home.code(id, print) { .Ok(c) => c, .Err(why) => return all_plugs(id, why) }
+            let first = provide { plugin.Notes.None } { plugin.run(plugin.Job { code, may, what: .Start }) }
+            match move first {
+                .Ok(a) => { if plugin.Home.allow(id, print, a.made) is .Err(why) { said = why } }
+                .Err(t) => { said = "It cannot be turned on. ${t.text()}" }
+            }
+        }
+    }
+    all_plugs(show, said)
+}
+
+priv fn all_plugs(show: str, said: str) -> PlugSaid needs { plugin.Home } { .List { rows: plugin.Home.list(), commands: plugin.Home.read_commands(), show: show.clone(), said: said.clone() } }
+
+/// Runs on its own thread until the channel closes.
+pub fn serve_plugs(jobs: std.sync.Channel<PlugJob>, said: std.sync.Channel<PlugSaid>, root: str) needs { plugin.Home, std.sys.Clock, vault.Files } {
+    loop {
+        let job = try { jobs.recv()? } catch { std.sync.ChannelClosed { .. } => return }
+        if said.send(do_plug(move job, root)) is .Err(_) { return }
+    }
+}
