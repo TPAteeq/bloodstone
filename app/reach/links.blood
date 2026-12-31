@@ -25,6 +25,8 @@ pub struct Links {
     /// What waits for an answer, and since when.
     on: Option<LinkWrite> = .None
     since: u64 = 0
+    /// How many questions there were.
+    asked: u64 = 0
     /// The user said for this vault that links may write without a question.
     trusted: bool = false
     /// The folders of the vaults that were opened here.
@@ -154,6 +156,7 @@ fn State.want_write(mut s: State, w: LinkWrite) {
     s.close_panels()
     s.more.reach.links.on = .Some(w.clone())
     s.more.reach.links.since = s.now
+    s.more.reach.links.asked += 1
     s.rose = s.now
 }
 
@@ -161,7 +164,7 @@ fn State.act_on_link(mut s: State, act: LinkAct) {
     match act {
         .Yes | .Trust => {
             let .Some(w) = s.more.reach.links.on.clone() else { return }
-            if s.now < s.more.reach.links.since + TOO_SOON_NS { return }
+            if s.now < s.more.reach.links.since + TOO_SOON_NS || !s.tell_read() { return }
             if act is .Trust {
                 s.more.reach.links.trusted = true
                 s.touched = true
@@ -201,7 +204,8 @@ fn State.link_commands(s: State, mut out: Vec<Command>) {
 /// Writes what a link asked for, and says what came of it. True when files changed.
 fn State.write_from_link(mut s: State, w: LinkWrite) -> bool needs { save.Notes, vault.Files, std.sys.Clock } {
     let said = if w.add { s.add_from_link(w) } else { s.make_from_link(w) }
-    if w.call > 0 { s.more.reach.cli = CliTurn { call: w.call, done: .Some(said.clone()) } }
+    // Another call may have its turn already.
+    if w.call > 0 && s.more.reach.cli.call == w.call { s.more.reach.cli.done = .Some(said.clone()) }
     match said {
         .Ok(path) => {
             s.notice = keys(if w.text.is_empty() && w.add { "" } else if w.add { "Added to ${file_title(path)}. Ctrl+Z takes it back." } else { "${file_title(path)} is a new note. Ctrl+Z takes it back.${if w.cut { " The page's text was too long for a link, so its end is missing." } else { "" }}" })
@@ -222,7 +226,7 @@ priv fn State.add_from_link(mut s: State, w: LinkWrite) -> Result<str, str> need
         path = at
         if w.text.is_empty() {
             if s.path() != path { s.open(path, "", !s.pane.tabs.is_empty()) }
-            if new { s.may_go_back(Swept { made: [Made { path: path.clone(), print: .Some(print_all(s.says(path) ?? "")) }] }) }
+            if new { s.may_go_back(Swept { made: [Made { path: path.clone(), print: print_all(s.says(path) ?? "") }] }) }
             return .Ok(path)
         }
     }
@@ -253,7 +257,7 @@ priv fn State.make_from_link(mut s: State, w: LinkWrite) -> Result<str, str> nee
         s.refresh(vault.list_all(s.lib.root))
         s.show_in_tree(at)
         s.open(at, "", !s.pane.tabs.is_empty())
-        s.may_go_back(Swept { made: [Made { path: at.clone(), print: .Some(print_all(w.text)) }] })
+        s.may_go_back(Swept { made: [Made { path: at.clone(), print: print_all(w.text) }] })
         return .Ok(at)
     }
     .Err("There are too many notes of this name.")
@@ -273,16 +277,16 @@ fn draw_link_keys(mut v: ui.View<Msg>) {
     v.key(.Enter, ui.Mods { cmd: true }, linking(.Yes))
 }
 
-fn draw_link_ask(s: State, w: LinkWrite, mut v: ui.View<Msg>) {
+fn link_tell(w: LinkWrite) -> Tell {
     let name = if w.path.is_empty() { "today's note" } else { file_title(w.path) }
     let folder = std.path.parent(w.path) ?? ""
     let lines: Vec<str> = [if w.add { if w.text.is_empty() { "A link from another program asks for today's note, which is not there yet." } else { "A link from another program wants to add this at the end of $name." } } else { "A link from another program wants to make the note $name${if folder.is_empty() { "" } else { " in $folder" }}." }]
     if w.cut { lines.push("The page's text was too long for a link, so its end is missing.") }
     lines.push(keys("If you did not ask for this, close it. Ctrl+Enter writes it, Escape does not."))
-    draw_tell("link", s, Tell {
-        title: if w.add { if w.text.is_empty() { "Make today's note?" } else { "Add to $name?" } } else { "Make this note?" }, lines, code: w.text.clone(), away: linking(.No)
-        buttons: [TellButton { label: if w.add && !w.text.is_empty() { "Add it" } else { "Make it" }, on: true, msg: linking(.Yes) }, TellButton { label: "No", msg: linking(.No) }, TellButton { label: "Always write from links in this vault", msg: linking(.Trust) }]
-    }, mut v)
+    Tell {
+        title: if w.add { if w.text.is_empty() { "Make today's note?" } else { "Add to $name?" } } else { "Make this note?" }, lines, away: linking(.No)
+        buttons: [TellButton { label: if w.add && !w.text.is_empty() { "Add it" } else { "Make it" }, on: true, yes: true, msg: linking(.Yes) }, TellButton { label: "No", msg: linking(.No) }, TellButton { label: "Always write from links in this vault", yes: true, msg: linking(.Trust) }]
+    }
 }
 
 /// For a picture.

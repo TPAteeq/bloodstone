@@ -24,8 +24,9 @@ pub struct Importing {
     done: Swept = Swept {}
     failed: u64 = 0
     first: str = ""
-    /// Paths that a book of this import has already.
-    used: Vec<str> = []
+    /// The notes of the vault that are about a book, by its id, and how many notes were looked at for that.
+    books: std.Map<str, str> = std.Map.new()
+    looked: u64 = 0
 }
 
 const BRING_NS: u64 = 6_000_000
@@ -76,6 +77,7 @@ fn read_import(at: str) -> Result<Import, str> needs { std.sys.Fs } {
     match end {
         "enex" => {
             let plan = imports.read_enex(text)
+            if !plan.trouble.is_empty() { return .Err(plan.trouble) }
             if plan.notes.is_empty() { return .Err("There are no notes in this file.") }
             .Ok(Import { name: "Evernote", plan: move plan })
         }
@@ -128,6 +130,7 @@ priv fn read_folder(root: str) -> Result<Import, str> needs { std.sys.Fs } {
     leaves.sort_by_key({ l => l.path.clone() })
     if !leaves.any({ l => l.text is .Some(_) }) { return .Err(if zips > 0 { "There is another packed file in this folder. Unpack that one too, and choose the folder with the pages." } else { "There are no pages of Notion in this folder. Export them as Markdown & CSV." }) }
     let plan = imports.read_notion(leaves)
+    if !plan.trouble.is_empty() { return .Err(plan.trouble) }
     .Ok(Import { name: "Notion", root: root.clone(), plan: move plan })
 }
 
@@ -146,7 +149,7 @@ fn State.act_on_import(mut s: State, act: ImportAct) {
         }
         .Pick => { if s.more.reach.imports.on && !s.more.reach.imports.reading { s.more.reach.imports.picks = true } }
         .Yes => {
-            if !s.more.reach.imports.on || s.more.reach.imports.it is .None || s.sweep.work is .Some(_) { return }
+            if !s.more.reach.imports.on || s.more.reach.imports.it is .None || s.sweep.work is .Some(_) || !s.tell_read() { return }
             s.more.reach.imports.on = false
             s.more.reach.imports.at = .Some(0)
         }
@@ -186,6 +189,10 @@ fn State.tend_import(mut s: State, room: u64) -> bool needs { save.Notes, vault.
     let until = std.sys.Clock.now() + room
     loop {
         let at = s.more.reach.imports.at ?? break
+        if s.look_for_books() {
+            if std.sys.Clock.now() >= until { break }
+            continue
+        }
         if !s.bring(at) {
             s.end_import()
             return true
@@ -195,6 +202,20 @@ fn State.tend_import(mut s: State, room: u64) -> bool needs { save.Notes, vault.
     }
     let all = match s.more.reach.imports.it { .Some(i) => i.plan.notes.len() + i.plan.files.len() + i.books.len(), .None => 0 }
     s.notice = "Importing ${s.more.reach.imports.at ?? 0} of $all…"
+    true
+}
+
+/// Looks at the next note, whether it is about a book. Its name and place say nothing: the user may have changed both, and another note may
+/// have the title. False when all were seen, or when no books come.
+priv fn State.look_for_books(mut s: State) -> bool needs { vault.Files } {
+    let has = match s.more.reach.imports.it { .Some(i) => !i.books.is_empty(), .None => false }
+    let at = s.more.reach.imports.looked
+    if !has || at >= s.lib.index.paths.len() { return false }
+    s.more.reach.imports.looked = at + 1
+    let path = s.lib.index.paths[at].clone()
+    if !(sheet_of(path) is .Note) { return true }
+    let id = imports.book_id_in(s.says(path) ?? return true)
+    if !id.is_empty() && !s.more.reach.imports.books.contains(id) { s.more.reach.imports.books.insert(id, path) }
     true
 }
 
@@ -220,7 +241,8 @@ priv fn State.bring(mut s: State, at: u64) -> bool needs { save.Notes, vault.Fil
     let path = "$into/${if note is .Some(n) { n.path.clone() } else if file is .Some(f) { f.path.clone() } else { "" }}"
     let _ = save.Notes.folder(std.path.parent(path) ?? "")
     if note is .Some(n) {
-        s.made_one(path, save.Notes.create(path, n.text), .Some(print_all(n.text)))
+        let text = n.written(into)
+        s.made_one(path, save.Notes.create(path, text), print_all(text))
         return true
     }
     let bytes: Option<Vec<u8>> = match file {
@@ -231,7 +253,7 @@ priv fn State.bring(mut s: State, at: u64) -> bool needs { save.Notes, vault.Fil
         .None => .None
     }
     match bytes {
-        .Some(b) => s.made_one(path, save.Notes.attachment(path, b.view_of()), .None)
+        .Some(b) => s.made_one(path, save.Notes.attachment(path, b.view_of()), print_bytes(b.view_of()))
         .None => { s.more.reach.imports.failed += 1 }
     }
     true
@@ -247,7 +269,7 @@ priv fn bytes_beside(root: str, path: str) -> Option<Vec<u8>> needs { std.sys.Fs
     } catch { std.sys.IoError { .. } => .None }
 }
 
-priv fn State.made_one(mut s: State, path: str, outcome: save.Outcome, print: Option<(u64, u32)>) {
+priv fn State.made_one(mut s: State, path: str, outcome: save.Outcome, print: (u64, u32)) {
     if !outcome.is_done() {
         s.more.reach.imports.failed += 1
         return
@@ -257,13 +279,7 @@ priv fn State.made_one(mut s: State, path: str, outcome: save.Outcome, print: Op
 }
 
 priv fn State.bring_book(mut s: State, b: imports.Book) needs { save.Notes, vault.Files } {
-    let name = b.file()
-    // Two books can have one title.
-    if s.more.reach.imports.used.contains(std.text.lower(name)) { name = "${reach.name_of("${b.title} - ${b.author}")}.md" }
-    s.more.reach.imports.used.push(std.text.lower(name))
-    let path = s.as_on_disk("$BOOKS/$name")
-    let _ = save.Notes.folder(BOOKS)
-    if s.tree.find(path) is .Some(_) {
+    if s.more.reach.imports.books.get_cloned(b.id()) is .Some(path) {
         let has = s.says(path) ?? {
             s.more.reach.imports.failed += 1
             return
@@ -280,7 +296,17 @@ priv fn State.bring_book(mut s: State, b: imports.Book) needs { save.Notes, vaul
         return
     }
     let text = b.write()
-    s.made_one(path, save.Notes.create(path, text), .Some(print_all(text)))
+    let _ = save.Notes.folder(BOOKS)
+    for name in b.files() {
+        let path = s.as_on_disk("$BOOKS/$name")
+        if s.tree.find(path) is .Some(_) { continue }
+        let outcome = save.Notes.create(path, text)
+        // Another book of this import, or one that came a moment ago.
+        if outcome is .Failed { why } && why.contains("exists") { continue }
+        s.made_one(path, outcome, print_all(text))
+        return
+    }
+    s.more.reach.imports.failed += 1
 }
 
 priv fn State.end_import(mut s: State) needs { vault.Files } {
@@ -305,10 +331,9 @@ priv fn State.end_import(mut s: State) needs { vault.Files } {
     s.notice = keys("${std.text.join(parts, ", ")}.$lost Ctrl+Z takes it back.")
 }
 
-fn draw_import(s: State, mut v: ui.View<Msg>) {
-    let m = s.more.reach.imports
+fn import_tell(m: Importing) -> Tell {
     let no = TellButton { label: "Close", msg: importing(.No) }
-    let t = if m.it is .Some(it) { import_question(it, m.into) } else {
+    if m.it is .Some(it) { import_question(it, m.into) } else {
         Tell {
             title: "Import notes"
             lines: if m.reading { ["Looking inside…"] } else if !m.trouble.is_empty() { [m.trouble.clone()] } else {
@@ -323,26 +348,29 @@ fn draw_import(s: State, mut v: ui.View<Msg>) {
             away: importing(.No)
         }
     }
-    draw_tell("import", s, t, mut v)
 }
 
 priv fn import_question(it: Import, into: str) -> Tell {
     let lines: Vec<str> = []
-    let code = ""
     if it.books.is_empty() {
         let p = it.plan
         lines.push("${count_of(p.notes.len(), "note")} and ${count_of(p.files.len(), "attachment")} go into the new folder “$into”.")
         for l in p.said { lines.push(l.clone()) }
-        code = std.text.join([n.path.clone() for n in p.notes[0..std.num.min(p.notes.len(), 200)]], "\n")
-        if p.notes.len() > 200 { code.push("\n…") }
     } else {
         let marks: u64 = 0
         for b in it.books { marks += b.marks.len() }
         lines.push("${count_of(it.books.len(), "book")} with ${count_of(marks, "mark")} go into the folder “$into”, one note for each book.")
-        lines.push("A book that has a note there gets only the marks that are missing at its end.")
-        code = std.text.join(["${b.file()}: ${count_of(b.marks.len(), "mark")}" for b in it.books[0..std.num.min(it.books.len(), 200)]], "\n")
+        lines.push("A book that came before gets only the marks that are missing, at the end of its note, wherever that is now.")
     }
-    Tell { title: "Import this from ${it.name}?", lines, code, buttons: [TellButton { label: "Import", on: true, msg: importing(.Yes) }, TellButton { label: "No", msg: importing(.No) }], away: importing(.No) }
+    Tell { title: "Import this from ${it.name}?", lines, buttons: [TellButton { label: "Import", on: true, yes: true, msg: importing(.Yes) }, TellButton { label: "No", msg: importing(.No) }], away: importing(.No) }
+}
+
+/// Everything that would be made, one name in a line.
+fn import_names(it: Import, into: str) -> str {
+    let out: Vec<str> = ["$into/${n.path}" for n in it.plan.notes]
+    for f in it.plan.files { out.push("$into/${f.path}") }
+    for b in it.books { out.push("${b.title}${if b.author.is_empty() { "" } else { " (${b.author})" }}: ${count_of(b.marks.len(), "mark")}") }
+    std.text.join(out, "\n")
 }
 
 /// For a picture. Nothing is read.

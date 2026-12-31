@@ -73,3 +73,23 @@ test "commits by themselves: off at first, in time, and they stop when one fails
         }
     }
 }
+
+test "a pull keeps a version of every note that it replaces, and pulls nothing when that fails" {
+    provide { std.sys.Host, vault.Files.Disk } {
+        let root = "/tmp/bloodstone-keep-${std.perf.now_ns()}"
+        std.sys.Fs.make_dir_all(root)?
+        let c = std.sys.command("sh")
+        for a in ["-c", "set -e; me='git config user.name T; git config user.email t@example.com; git config commit.gpgsign false'; git init -q --bare -b main far.git; git init -q -b main a; cd a; eval \"$$me\"; mkdir notes; echo old > notes/n.md; echo x > plain.txt; git add .; git commit -qm one; git remote add origin ../far.git; git push -qu origin main; cd ..; git clone -q far.git b; cd b; eval \"$$me\"; cd ../a; echo new > notes/n.md; echo y > plain.txt; git commit -qam two; git push -q; echo blocked > ../blocked"] { std.sys.arg(mut c, a) }
+        std.sys.in_dir(mut c, root)
+        let _ = std.sys.run_bytes(c, 100000)?
+        let .Ok(to) = repo.way("$root/b") else { assert false; return }
+        // Something is where the copies go.
+        let bad = provide { save.Notes.Disk("$root/b", "$root/blocked") } { sync_all("$root/b", to) }
+        assert bad is .Err(why) && why.contains("no copy of") && on_disk("$root/b/notes/n.md") == .Some("old\n")
+        let good = provide { save.Notes.Disk("$root/b", "$root/keep") } { sync_all("$root/b", to) }
+        assert good == .Ok(repo.Synced { came: 1, went: 0 }) && on_disk("$root/b/notes/n.md") == .Some("new\n") && on_disk("$root/b/plain.txt") == .Some("y\n")
+        let kept = save.versions("$root/keep", "notes/n.md")
+        assert kept.len() == 1 && save.version_text("$root/keep", "notes/n.md", kept[0].name) == .Ok("old\n")
+        std.sys.Fs.remove_tree(root)?
+    }
+}

@@ -229,6 +229,7 @@ fn cli_wrote(done: Result<str, str>, json: bool) -> CliSaid {
 
 /// Writes without the app.
 fn State.cli_writes(mut s: State, w: LinkWrite) -> Result<str, str> needs { save.Notes, vault.Files, std.sys.Clock } {
+    s.more.reach.cli = CliTurn { call: 1 }
     let _ = s.write_from_link(LinkWrite { call: 1, ..w.clone() })
     s.more.reach.cli.done.clone() ?? .Err(s.notice.clone())
 }
@@ -240,9 +241,24 @@ priv struct CliWrite { root: str, path: str, text: str, add: bool, only: bool }
 @derive(std.Json)
 priv struct CliShow { root: str, link: str }
 
+/// The app was asked and said nothing, so nobody knows.
+const SILENT_APP: str = "Bloodstone did not answer. Look whether the text is there before you try again."
+
+/// So long the open app may try to save. The caller waits a little longer.
+const CLI_WAITS_NS: u64 = 9_000_000_000
+
 fn is_from_cli(method: str) -> bool { method == "cli_write" || method == "cli_show" || method == "cli_vault" }
 
 priv fn elsewhere() -> Result<str, bridge.Trouble> { .Err(bridge.Trouble { code: bridge.NO_METHOD, message: "Another vault is open." }) }
+
+/// What to say when the text is in the open app, and the file does not have it.
+priv fn State.not_on_disk(s: State, path: str) -> str {
+    let why = match s.draft_at(path) {
+        .Some(i) => if s.drafts[i].clash is .Some(_) { " Another program changed the note, and Bloodstone asks which version stays." } else if s.drafts[i].trouble.is_empty() { "" } else { " Saving failed: ${s.drafts[i].trouble}." }
+        .None => ""
+    }
+    "The text is in $path in the open window, but not on the disk.$why Look there before you try again, or it may be written twice."
+}
 
 /// Answers the command line. Nothing while the note is on its way to the disk; then it is asked again.
 fn State.answer_cli(mut s: State, c: bridge.Call, late: bool) -> Option<bridge.Reply> {
@@ -256,8 +272,9 @@ fn State.answer_cli(mut s: State, c: bridge.Call, late: bool) -> Option<bridge.R
         } else if s.more.reach.cli.call == c.id && s.more.reach.cli.done is .Some(done) {
             match done {
                 .Ok(path) => {
-                    if !late && s.waits_for(path) { return .None }
-                    .Ok(std.json.encode(SaidPath { path: path.clone() }))
+                    let waits = s.waits_for(path)
+                    if waits && !late { return .None }
+                    if waits || !s.is_settled(path) { .Err(bridge.Trouble { code: bridge.REFUSED, message: s.not_on_disk(path) }) } else { .Ok(std.json.encode(SaidPath { path: path.clone() })) }
                 }
                 .Err(why) => .Err(bridge.Trouble { code: bridge.REFUSED, message: why.clone() })
             }
@@ -361,7 +378,7 @@ priv fn do_cli(c: CliAsk, root: str) -> CliSaid needs { vault.Files, std.sys.Fs,
         match bridge.ask(at, "cli_write", std.json.encode(CliWrite { root: root.clone(), path: w.path.clone(), text: w.text.clone(), add: w.add, only: w.only }), 12000) {
             .Ok(json) => return cli_wrote(try { .Ok(std.json.decode<SaidPath>(json)?.path) } catch { std.json.Bad { .. } => .Err("Bloodstone's answer cannot be read.") }, c.json)
             // Not open, or with another vault, or an older one that does not know this.
-            .Err(t) => if t.code != bridge.CLOSED && t.code != bridge.NO_METHOD { return CliSaid { code: 3u8, err: t.message } }
+            .Err(t) => if t.code != bridge.CLOSED && t.code != bridge.NO_METHOD { return CliSaid { code: 3u8, err: if t.message == bridge.SILENT { SILENT_APP.clone() } else { t.message } } }
         }
     }
     let keep = state_folder(root) ?? return CliSaid { code: 3u8, err: "There is no place for backups, so nothing was written." }

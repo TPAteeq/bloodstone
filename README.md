@@ -96,7 +96,7 @@ On one Apple silicon laptop, with the 39 demo notes:
 - In the light look, letters on a half-transparent dark box in a Mermaid diagram can be hard to read.
 - The browser version uses the keys of the Linux app, also on a Mac.
 - While writing, embeds, formulas, diagrams, queries and the lines around code open as plain Markdown, and the page can shift there.
-- Imports: Notion's zip must be unpacked first, and its export must be *Markdown & CSV*. Evernote's locked parts stay there. A book's mark that you deleted comes back at the next import.
+- Imports: Notion's zip must be unpacked first, and its export must be *Markdown & CSV*. Evernote's locked parts stay there. A book's mark that you deleted comes back at the next import, and a note without its `book-id` is no longer known. A file that would become a very great many or very long notes is refused.
 - References have one plain form, not the styles of journals. Sources inside code or bold words get no link.
 - The panel that asks `claude` or `codex` keeps its talk only until the app is closed. Codex can also read files outside the vault, and the question before the first use says so.
 - A link that starts the app opens the last vault too, when it is for another one. Links with `path=` are refused.
@@ -327,22 +327,23 @@ These are in the command palette (`Cmd+P`).
   unknown words while writing** in the command palette turns it off.
 - `Cmd+Shift+G` opens the git panel: tick the files to commit, or put a commit into the open note. Committing pushes nothing.
   *Pull and push* works only when you click it, and names the remote and the branch before the first time. It goes forward or joins cleanly; it
-  never forces and never settles a conflict: then nothing changes and you are told. It never asks for a password. In the settings, the vault
+  never forces and never settles a conflict: then nothing changes and you are told. The same happens when a file would come in where you have one that git does not track, even an ignored one,
+  and when the remote dropped commits that it had. A note that a pull replaces keeps a version. It never asks for a password. In the settings, the vault
   can be committed by itself every 10, 30 or 60 minutes when something changed. That is off at first, and never pushes.
 
 ### Join it with other programs
 
 - **Links:** `bloodstone://` links from Raycast, Alfred, Shortcuts or a bookmark open a vault, note, heading, block, search or today's note, and make
-  notes or add text to them. What a link would write is shown first, and nothing is written until you say yes; the settings can trust links for one vault.
+  notes or add text to them. All that a link would write is shown first, and nothing is written until you have seen its end and say yes; the settings can trust links for one vault.
   Only vaults you opened before are opened. **Copy link to this note** is in the command palette. `obsidian://open` links inside your notes open here.
   See [docs/links.md](docs/links.md).
 - **Save web pages:** **Copy the bookmarklet** in the palette gives a bookmark that sends a page's title, address and the text you chose into a new note in
   `Clippings`, with the properties of Obsidian's Web Clipper. Text that is too long for a link is cut, and the note says so.
 - **In the terminal:** `bloodstone search|open|new|append|today|tasks|links|tags|read`, with `--json`, with or without a window. See [docs/cli.md](docs/cli.md).
 - **Ask about your notes:** the palette opens a panel that asks your own installed `claude` or `codex` about the open note or all notes. It can only read, and
-  a change it proposes waits in the review list. Before the first question in a vault it tells you that notes go to that program's company, and asks.
+  a change it proposes waits in the review list until you accept it, also in the open note. Before the first question in a vault it tells you that notes go to that program's company, and asks.
 - **Import** (palette): an unpacked Notion export, an Evernote `.enex`, a Kindle's `My Clippings.txt` or a Readwise CSV. You see what would be made and where,
-  everything goes into a new folder, and `Cmd+Z` takes it back. Books get one note each in `Books`, and importing again adds only what is new.
+  everything goes into a new folder, and `Cmd+Z` takes it back. Books get one note each in `Books`, and importing again adds only what is new, wherever you moved the note: it is known by its property `book-id`.
 - **Sources:** put a `.bib` file or a CSL JSON file (`references.json`, `library.json`, `citations.json`, `bibliography.json` or `NAME.csl.json`), as Zotero exports them, anywhere in the vault.
   `[@` then offers its sources, resting on one shows it, a click makes a note for it, and pages that are read or exported end with the references.
 

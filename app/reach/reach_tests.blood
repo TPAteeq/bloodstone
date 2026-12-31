@@ -28,6 +28,12 @@ fn reach_key(mut s: State, mut w: ui.Scene<Msg>, key: ui.KeyIn, mods: ui.Mods = 
     reach_step(mut s, mut w)
 }
 
+/// Goes through all of the text in the open box.
+fn reach_end(mut s: State) {
+    s.lay_tell()
+    s.more.reach.told.roll(100000.0)
+}
+
 /// Clicks on what lies at `path` in the window, such as `link box foot b0 on`. False when it is not there.
 fn reach_click(mut s: State, mut w: ui.Scene<Msg>, path: str) -> bool needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
     let id = ui.key("root")

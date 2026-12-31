@@ -38,6 +38,7 @@ pbpaste | bloodstone append Inbox -
 bloodstone tasks --json | jq -r '.[] | select(.due != "") | .text'
 ```
 
-While the app has the vault open, it writes for the command line, so nothing that you are typing is lost, and Undo works. Otherwise the
+While the app has the vault open, it writes for the command line, so nothing that you are typing is lost, and Undo works. The command
+ends well only when the text is on the disk. If not, it says why and ends with 3. When the app does not have the vault open, the
 program writes the note itself, in the same careful way, and keeps the old text among the versions. To open a folder that has the
 name of a command, write `./search`.

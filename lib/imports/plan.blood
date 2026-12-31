@@ -1,8 +1,14 @@
 namespace imports
 
-/// A note to make, and one to add to. Paths start in the folder that the import gets.
+/// A note to make. Its path starts in the folder that the import gets. In `text`, a NUL stands for that folder wherever a link or a base names
+/// something of the import by its path: the vault may have its own `Tasks` or `Attachments`.
 @derive(Eq, Show)
 pub struct NewNote { path: str, text: str }
+
+const HERE: str = "\u{0}"
+
+/// The text of the note when the import goes to the folder `into`.
+pub fn NewNote.written(n: NewNote, into: str) -> str { if n.text.contains(HERE) { n.text.replace(HERE, into) } else { n.text.clone() } }
 
 /// Something that comes with the notes: a file beside them, or bytes that were packed as base64.
 @derive(Eq, Show)
@@ -16,15 +22,41 @@ pub struct Plan {
     files: Vec<NewFile> = []
     /// What the user should know before they say yes.
     said: Vec<str> = []
+    /// Why nothing of it may be imported, or empty.
+    trouble: str = ""
+    size: u64 = 0
+}
+
+/// What an import may become. A file of a few letters could ask for much more.
+const MOST_NOTES: u64 = 100_000
+const MOST_OUT: u64 = 600_000_000
+
+/// How long the notes of a source of `len` bytes may get together.
+fn room_for(len: u64) -> u64 { std.num.min(len * 20 + 20_000_000, MOST_OUT) }
+
+/// Adds a note. False when that is more than there is room for.
+fn Plan.put(mut p: Plan, move n: NewNote, room: u64) -> bool {
+    p.size += n.path.len() + n.text.len()
+    if p.size > room || p.notes.len() >= MOST_NOTES {
+        p.trouble = "This file would become far too many or far too long notes. It may be damaged, or made to do harm."
+        p.notes = []
+        p.files = []
+        return false
+    }
+    p.notes.push(move n)
+    true
 }
 
 /// A file of an export. `text` is there for notes and tables only.
 pub struct Leaf { path: str, text: Option<str> = .None }
 
 /// Where `what` is in `s` from `at` on, or the end.
-fn seek(s: str, what: str, at: u64) -> u64 {
-    if at >= s.len() { return s.len() }
-    (s[at..].find(what) ?? return s.len()) + at
+fn seek(s: str, what: str, at: u64) -> u64 { seek_to(s, what, at, s.len()) }
+
+/// The same without a look behind `end`.
+fn seek_to(s: str, what: str, at: u64, end: u64) -> u64 {
+    if at >= end { return end }
+    (s[at..end].find(what) ?? return end) + at
 }
 
 /// The files that may come along: those that lib/save knows as attachments. Nothing that a computer could run.
@@ -49,18 +81,28 @@ fn stem_of(path: str) -> str {
     if end.is_empty() { name } else { name[0..name.len() - end.len() - 1].clone() }
 }
 
+/// The paths of an import, and for each that was wanted again the number to go on with.
+struct Taken { all: std.Set<str> = std.Set.new(), next: std.Map<str, u64> = std.Map.new() }
+
 /// A path that nothing else in the import has, whatever the size of its letters.
-fn free_path(want: str, mut taken: std.Set<str>) -> str {
+fn free_path(want: str, mut taken: Taken) -> str {
     let end = ending_of(want)
     let bare = if end.is_empty() { want.clone() } else { want[0..want.len() - end.len() - 1].clone() }
-    for n in 1..100000 {
+    let low = std.text.lower(want)
+    for n in (taken.next.get_cloned(low) ?? 1)..std.u64.MAX {
         let at = if n == 1 { want.clone() } else if end.is_empty() { "$bare $n" } else { "$bare $n.$end" }
-        if taken.insert(std.text.lower(at)) { return at }
+        if taken.all.insert(std.text.lower(at)) {
+            taken.next.insert(low, n + 1)
+            return at
+        }
     }
     want.clone()
 }
 
-/// Rows of a table with commas, as spreadsheets write it. A quote that never ends stops at `most` rows.
+/// More cells than this are no table that a person made.
+const MOST_CELLS: u64 = 4_000_000
+
+/// Rows of a table with commas, as spreadsheets write it. It stops at `most` rows, and a table with too many cells has none.
 pub fn read_csv(src: str, most: u64) -> Vec<Vec<str>> {
     let rows: Vec<Vec<str>> = []
     let row: Vec<str> = []
@@ -68,6 +110,7 @@ pub fn read_csv(src: str, most: u64) -> Vec<Vec<str>> {
     let i: u64 = if src.starts_with("\u{feff}") { 3 } else { 0 }
     let from = i
     let inside = false
+    let cells: u64 = 0
     while i < src.len() {
         let b = src.byte(i)
         if inside {
@@ -87,6 +130,8 @@ pub fn read_csv(src: str, most: u64) -> Vec<Vec<str>> {
             cell.push(src[from..i])
             if b == '\n' && cell.ends_with("\r") { cell = cell[0..cell.len() - 1].clone() }
             row.push(std.mem.replace(mut cell, ""))
+            cells += 1
+            if cells > MOST_CELLS { return [] }
             from = i + 1
             if b == '\n' {
                 if row.len() > 1 || !row[0].is_empty() { rows.push(std.mem.take(mut row)) } else { row = [] }

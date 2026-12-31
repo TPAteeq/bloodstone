@@ -78,14 +78,14 @@ const GIT_ROWS: u64 = 10
 const MOST_PATCH: u64 = 100000
 
 /// Runs on its own thread.
-pub fn serve_git(jobs: std.sync.Channel<GitJob>, said: std.sync.Channel<GitSaid>) needs { std.sys.Process } {
+pub fn serve_git(jobs: std.sync.Channel<GitJob>, said: std.sync.Channel<GitSaid>) needs { std.sys.Process, std.sys.Fs, save.Notes, vault.Files } {
     loop {
         let job = try { jobs.recv()? } catch { std.sync.ChannelClosed { .. } => return }
         if said.send(do_git(job)) is .Err(_) { return }
     }
 }
 
-fn do_git(job: GitJob) -> GitSaid needs { std.sys.Process } {
+fn do_git(job: GitJob) -> GitSaid needs { std.sys.Process, std.sys.Fs, save.Notes, vault.Files } {
     match job {
         .Status { root } => match repo.status(root) { .Ok(items) => .Status { items }, .Err(why) => .Trouble { why } }
         .Commit { root, items, message } => match repo.commit(root, items, message) { .Ok(id) => .Done { id }, .Err(why) => .Trouble { why } }
@@ -93,7 +93,7 @@ fn do_git(job: GitJob) -> GitSaid needs { std.sys.Process } {
         .Files { root, id } => match repo.files(root, id) { .Ok(list) => .Files { id: id.clone(), list }, .Err(why) => .Trouble { why } }
         .Patch { root, id, file } => match repo.patch(root, id, file) { .Ok(text) => .Patch { id: id.clone(), file: file.clone(), text }, .Err(why) => .Trouble { why } }
         .Way { root } => match repo.way(root) { .Ok(way) => .Way { way }, .Err(why) => .NotSynced { why } }
-        .Sync { root, way } => match repo.pull_push(root, way) { .Ok(done) => .Synced { done }, .Err(why) => .NotSynced { why } }
+        .Sync { root, way } => match sync_all(root, way) { .Ok(done) => .Synced { done }, .Err(why) => .NotSynced { why } }
         .CommitAll { root, message } => match repo.commit_all(root, message) { .Ok(id) => .CommittedAll { id }, .Err(why) => .NotCommitted { why } }
     }
 }

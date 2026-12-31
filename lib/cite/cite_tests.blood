@@ -23,5 +23,6 @@ test "where a text cites" {
 }
 
 test "an address that is not safe is no link" {
+    assert read_bib("@misc{a, title={\\v{s}\\v{S}\\\"o\\H{o}\\.I}}")[0].title == "šŠöőİ"
     assert (Source { key: "a", url: "javascript:x" }).link() == "" && (Source { key: "a", url: "https://x.org/a b" }).link() == "" && (Source { key: "a", url: "https://x.org" }).link() == "https://x.org"
 }

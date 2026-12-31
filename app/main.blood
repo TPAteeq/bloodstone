@@ -78,6 +78,13 @@ priv fn hear_agent(mut s: State, name: str, sh: ui.Window, c: bridge.Call, late:
     }
 }
 
+/// The same for the program that the user asked in the panel.
+priv fn hear_asked(mut s: State, name: str, sh: ui.Window, c: bridge.Call, late: bool) -> Option<bridge.Reply> needs { ui.WindowHost, vault.Files, state.Shelf, Turns, std.sys.Clock } {
+    provide { Ruler.Window(sh.host_handle()), Board.Window(sh.host_handle()) } {
+        match s.answer_asked(name, c.method, c.params, late) { .Some(answer) => .Some(bridge.Reply { id: c.id, answer }), .None => .None }
+    }
+}
+
 const AGENT_WAITS_NS: u64 = 2_000_000_000
 
 /// Runs on its own thread. Without a socket the app works, only agents cannot reach it.
@@ -98,6 +105,7 @@ fn sized(args: Args, saved: state.Saved) -> state.Saved {
 /// Brings up a box for a picture.
 priv fn show_box(mut s: State, name: str) needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, vault.Files } {
     if name == "references" {
+        s.more.reach.cites.wanted = true
         if s.cite_job() is .Some(job) { s.hear_cites(read_sources(job)) }
         return
     }
@@ -398,6 +406,7 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
         cite_jobs: std.sync.Channel.unbounded<CiteJob>(), cited: std.sync.Channel.unbounded<Vec<cite.Source>>()
         asks: std.sync.Channel.unbounded<AskJob>(), ask_ends: std.sync.Channel.unbounded<u64>(), asked: std.sync.Channel.unbounded<AskSaid>()
         ask_runs: std.sync.Channel.unbounded<runner.Job>(), ask_news: std.sync.Channel.unbounded<runner.News>()
+        ask_calls: std.sync.Channel.unbounded<bridge.Call>(), ask_replies: std.sync.Channel.unbounded<bridge.Reply>()
         runs: std.sync.Channel.unbounded<runner.Job>(), stops: std.sync.Channel.unbounded<u64>(), news: std.sync.Channel.unbounded<runner.News>()
         webs: std.sync.Channel.unbounded<GraphJob>(), placed: std.sync.Channel.unbounded<GraphDone>()
         maps: std.sync.Channel.unbounded<graphify.Job>(), map_ends: std.sync.Channel.unbounded<u64>(), mapped: std.sync.Channel.unbounded<graphify.News>()
@@ -421,7 +430,7 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
         let hand = fork { runner.serve(line.runs, line.stops, line.news) }
         let bringer = fork { serve_imports(line.brings, line.brought) }
         let citer = fork { serve_cites(line.cite_jobs, line.cited) }
-        let asker = fork { serve_asks(line.asks, line.ask_runs, line.ask_news, line.asked, around) }
+        let asker = fork { serve_asks(line.asks, line.ask_runs, line.ask_news, line.asked, line.ask_calls, line.ask_replies, around) }
         let speaker = fork { runner.serve(line.ask_runs, line.ask_ends, line.ask_news) }
         let mapper = fork { place_graphs(line.webs, line.placed) }
         let guide = fork { graphify.serve(line.maps, line.map_ends, line.mapped) }
@@ -457,6 +466,7 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
         hand.join_ok()
         speaker.join_ok()
         line.ask_news.close()
+        line.ask_replies.close()
         asker.join_ok()
         citer.join_ok()
         bringer.join_ok()
@@ -500,6 +510,8 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
     line.asked.release()
     line.ask_runs.release()
     line.ask_news.release()
+    line.ask_calls.release()
+    line.ask_replies.release()
     line.runs.release()
     line.stops.release()
     line.news.release()
@@ -537,6 +549,8 @@ priv struct Workers {
     asked: std.sync.Channel<AskSaid>
     ask_runs: std.sync.Channel<runner.Job>
     ask_news: std.sync.Channel<runner.News>
+    ask_calls: std.sync.Channel<bridge.Call>
+    ask_replies: std.sync.Channel<bridge.Reply>
     runs: std.sync.Channel<runner.Job>
     stops: std.sync.Channel<u64>
     news: std.sync.Channel<runner.News>
@@ -577,6 +591,7 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
     let owed: ui.engine.FrameKind = .Idle
     // What agents asked, and when.
     let asked: Vec<(bridge.Call, u64)> = []
+    let held: Vec<(bridge.Call, u64)> = []
     while open && !w.quit {
         if args.off_screen > 0 && std.perf.now_ns() - from > args.off_screen * 1_000_000_000 { break }
         s.resize(w.slab.v.vw, w.slab.v.vh)
@@ -670,10 +685,17 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
         while calls.try_recv() is .Ok(c) { asked.push((c.clone(), now)) }
         for a in std.mem.take(mut asked) {
             // Another window may have the list of changes. Then the agent waits a little, and the window does not.
-            if asked.is_empty() && hear_agent(mut s, name, sh, a.0, now > a.1 + AGENT_WAITS_NS) is .Some(r) {
+            if asked.is_empty() && hear_agent(mut s, name, sh, a.0, now > a.1 + if is_from_cli(a.0.method) { CLI_WAITS_NS } else { AGENT_WAITS_NS }) is .Some(r) {
                 let _ = replies.send(move r)
                 w.invalidate()
             } else { asked.push((a.0.clone(), a.1)) }
+        }
+        while line.ask_calls.try_recv() is .Ok(c) { held.push((c.clone(), now)) }
+        for a in std.mem.take(mut held) {
+            if held.is_empty() && hear_asked(mut s, name, sh, a.0, now > a.1 + AGENT_WAITS_NS) is .Some(r) {
+                let _ = line.ask_replies.send(move r)
+                w.invalidate()
+            } else { held.push((a.0.clone(), a.1)) }
         }
         // Only without a window, so that it cannot be started on a vault by mistake.
         if args.torture && args.off_screen > 0 {

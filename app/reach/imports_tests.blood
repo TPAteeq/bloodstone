@@ -7,6 +7,7 @@ priv fn bring_all(mut s: State, from: str) -> str needs { save.Notes, vault.File
     s.act_on_import(.Open)
     let it = match read_import(from) { .Ok(i) => i, .Err(why) => return why }
     s.hear_import(.Found { it: move it })
+    reach_end(mut s)
     s.act_on_import(.Yes)
     for _ in 0..1000 { if !s.tend_import(0) { break } }
     s.notice.clone()
@@ -82,6 +83,79 @@ test "what cannot be imported says why, and the panel asks before it writes" {
             s.hear_import(.Found { it: Import { name: "Evernote", plan: imports.Plan { notes: [imports.NewNote { path: "A.md", text: "a\n" }] } } })
             reach_step(mut s, mut w)
             assert reach_click(mut s, mut w, "import box foot b0 on") && s.tend_import(0) && on_disk("/e/Evernote/A.md") == .Some("a\n")
+        }
+    }
+}
+
+/// Enough steps for whatever Undo has to do.
+priv fn undo_all(mut s: State) needs { save.Notes, vault.Files, std.sys.Clock } {
+    let _ = s.undo_sweep()
+    for _ in 0..100 { if !s.run_work() { break } }
+}
+
+test "books of one title each keep their note, also when it was renamed or moved" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = desk("One\n")
+            let head = "Highlight,Book Title,Book Author\n"
+            // The user's own note has the first name that comes to mind.
+            put("/e/Books/Sea.md", "My own words about the sea.\n")
+            s.refresh(vault.list_all("/e"))
+            put("/in/a.csv", "${head}Waves,Sea,Ann\n")
+            assert bring_all(mut s, "/in/a.csv").contains("1 new file")
+            assert (on_disk("/e/Books/Sea - Ann.md") ?? "").contains("Waves")
+            put("/in/a.csv", "${head}Waves,Sea,Ann\nWind,Sea,Bob\n")
+            assert bring_all(mut s, "/in/a.csv").contains("1 new file")
+            // Bob's alone, later.
+            put("/in/a.csv", "${head}Storm,Sea,Bob\n")
+            assert bring_all(mut s, "/in/a.csv").contains("got something new")
+            assert (on_disk("/e/Books/Sea - Bob.md") ?? "").contains("Storm") && !(on_disk("/e/Books/Sea - Ann.md") ?? "").contains("Storm")
+            // Another name, another folder, another title.
+            let bob = on_disk("/e/Books/Sea - Bob.md") ?? ""
+            put("/e/Read/Old sea.md", bob.replace("title: \"Sea\"", "title: \"Old sea\""))
+            assert save.Notes.trash("Books/Sea - Bob.md").is_done()
+            s.forget("Books/Sea - Bob.md")
+            s.refresh(vault.list_all("/e"))
+            put("/in/a.csv", "${head}Calm,Sea,Bob\n")
+            assert bring_all(mut s, "/in/a.csv").contains("got something new")
+            assert (on_disk("/e/Read/Old sea.md") ?? "").contains("Calm") && on_disk("/e/Books/Sea - Bob.md") is .None && on_disk("/e/Books/Sea.md") == .Some("My own words about the sea.\n")
+        }
+    }
+}
+
+test "a base from an import shows its own folder, and links lead to its own pages" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = desk("One\n")
+            put("/e/Tasks/Private.md", "own\n")
+            put("/e/Home/a.png", "own")
+            s.refresh(vault.list_all("/e"))
+            put("/in/Tasks.csv", "Name,Status\nImported,todo\n")
+            put("/in/Home $PAGE_ID.md", "# Home\n\n![](Home/a.png)\n")
+            put("/in/Home/a.png", "png")
+            let _ = bring_all(mut s, "/in")
+            assert on_disk("/e/Notion/Tasks/Imported.md") is .Some(_)
+            assert (on_disk("/e/Notion/Tasks.base") ?? "").contains("file.inFolder(\"Notion/Tasks\")")
+            assert (on_disk("/e/Notion/Home.md") ?? "").contains("![[Notion/Home/a.png]]")
+        }
+    }
+}
+
+test "Undo leaves a picture alone that is another one now" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            for now in ["own picture", "pnG", "png"] {
+                let s = desk("One\n")
+                put("/in/Home.md", "# Home\n")
+                put("/in/photo.png", "png")
+                put("/in/other.png", "")
+                let _ = bring_all(mut s, "/in")
+                let into = made_last(s)[0].path.split("/")[0].clone()
+                put("/e/$into/photo.png", now)
+                undo_all(mut s)
+                assert on_disk("/e/$into/photo.png") == if now == "png" { .None } else { .Some(now.clone()) }
+                assert on_disk("/e/$into/Home.md") is .None && on_disk("/e/$into/other.png") is .None
+            }
         }
     }
 }

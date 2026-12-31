@@ -78,6 +78,18 @@ priv fn State.start_sync(mut s: State, way: repo.Way) {
     s.ask_git(.Sync { root: s.lib.root.clone(), way: way.clone() })
 }
 
+/// Pulls and pushes, on the thread for git. What a pull replaces gets a version among those that Bloodstone keeps first, so that it is found
+/// again without git.
+fn sync_all(root: str, way: repo.Way) -> Result<repo.Synced, str> needs { std.sys.Process, std.sys.Fs, save.Notes, vault.Files } {
+    let pull = match repo.look(root, way) { .Ok(p) => p, .Err(why) => return .Err(why) }
+    for path in pull.replaces {
+        if !save.is_plain(path) && !save.is_plain_base(path) { continue }
+        let text = match vault.read_note(root, path) { .Ok(t) => t, .Err(_) => continue }
+        if save.Notes.keep(path, text) is .Failed { why } { return .Err("no copy of ${file_title(path)} could be kept, so nothing was pulled: $why") }
+    }
+    repo.finish(root, way, pull)
+}
+
 /// Takes in what git said about these. False when it was about something else.
 fn State.hear_sync(mut s: State, said: GitSaid) -> bool {
     match said {

@@ -1,0 +1,57 @@
+/// Lists of sources that somebody made to do harm, or that broke on their way.
+namespace cite
+
+/// Cuts, repeats and shuffles pieces of `src`. The same seed gives the same text.
+priv fn shaken(src: str, seed: u64) -> str {
+    let n = seed.wrapping_mul(0x9e3779b97f4a7c15) | 1
+    let out = ""
+    for _ in 0..12 {
+        n = n ^ (n << 13)
+        n = n ^ (n >> 7)
+        n = n ^ (n << 17)
+        let a = src.floor_char_boundary(n % (src.len() + 1))
+        let b = src.floor_char_boundary(std.num.min(a + (n >> 32) % 60, src.len()))
+        for _ in 0..if n % 5 == 0 { 9u64 } else { 1 } { out.push(src[a..b]) }
+    }
+    out
+}
+
+priv fn length_of(all: Vec<Source>) -> u64 {
+    let n: u64 = 0
+    for s in all {
+        n += s.reference().len() + s.short().len() + s.about.len()
+        for c in cited_in("[@${s.key}] [${s.title}]") { n += c.to - c.from }
+    }
+    n
+}
+
+test "a short list that doubles its own words stays short" {
+    let src = "@string{a=\"x\"}${"@string{a=a#a}".repeat(40)}@book{k, title=a, publisher={P}}"
+    let all = read_bib(src)
+    assert all.len() == 1 && all[0].publisher == "P" && length_of(all) < 200000
+    // One long word in very many places.
+    let many = "@string{a=\"${"x".repeat(15000)}\"}"
+    for i in 0..20000 { many.push("@book{k$i,title=a}") }
+    assert length_of(read_bib(many)) < 40_000_000
+}
+
+test "lists cut, repeated and shuffled end, and never grow much" {
+    let bib = "@string{ed = \"The Press\"}\n@article{field2020sea,\n title = {The {Sea} \\& a {\\'e}toile, 10--12 é🐢 \\\\},\n author = {Field, Ann and Bo van Moss and {The Society} and others},\n doi={10.1/x\\_y}}\n@book(m1, title = \"Quoted {\\\"}x\", publisher = ed # \" London\" # ed, date = {2019-04-01}, editor = {G{\\\"o}del, Kurt})\n"
+    let csl = "[{\"id\":\"moss21\",\"type\":\"book\",\"title\":\"Stone é🐢\",\"author\":[{\"family\":\"Moss\",\"given\":\"Bo\"},{\"literal\":\"WHO\"}],\"issued\":{\"date-parts\":[[2021,3]]},\"volume\":2},{\"citation-key\":\"b\",\"type\":\"x\"}]"
+    for seed in 1..1500 {
+        let (a, b) = (shaken(bib, seed), shaken(csl, seed))
+        assert length_of(read_bib(a)) <= 20000 && length_of(read_csl(b)) <= 20000 && length_of(read_csl("[$b")) <= 20000
+    }
+}
+
+test "deep nests in lists end" {
+    for n in [1000u64, 200000] {
+        for open in ["{", "[", "[{\"a\":", "{\"issued\":", "@a{b,c={", "\"", "\\", "@", "\\\"{"] {
+            let deep = open.repeat(n)
+            let _ = read_bib("@book{k, title = {$deep")
+            let _ = read_csl("[{\"id\":\"a\",\"type\":\"b\",\"author\":$deep")
+            let _ = read_csl("[{\"id\":\"a\",\"type\":\"b\",\"author\":$deep}]")
+            let _ = cited_in("[$deep")
+        }
+    }
+}

@@ -1,17 +1,27 @@
 /// Files that the app made for the user from something else, and how they go away again.
 namespace bloodsidian
 
-/// A new file, and what tells whether it still says what it said then. Without a print it is not text, and is not compared.
+/// A new file, and what tells whether it still says what it said then.
 @derive(Eq, Show)
-pub struct Made { path: str, print: Option<(u64, u32)> = .None }
+pub struct Made { path: str, print: (u64, u32) }
+
+/// The same as `print_all`, for a file of any kind.
+fn print_bytes(all: [u8]) -> (u64, u32) {
+    let h: u32 = 0x811c9dc5
+    for i in 0..all.len() { h = (h ^ all[i].to_u32()).wrapping_mul(0x01000193) }
+    (all.len(), if h == 0 { 1 } else { h })
+}
+
+/// What the file at `path` says now, or nothing when that is not known or not on disk yet.
+priv fn State.print_now(s: State, path: str, most: u64) -> Option<(u64, u32)> needs { vault.Files } {
+    if !s.is_settled(path) { return .None }
+    if s.draft_at(path) is .Some(_) { return .Some(print_all(s.says(path)?)) }
+    try { .Some(print_bytes(vault.Files.read_small(vault.real_inside(s.lib.root, path)?, most)?.view_of())) } catch { std.sys.IoError { .. } => .None }
+}
 
 /// Moves a new file to the folder .trash. False when it changed since or cannot be moved.
 fn State.unmake(mut s: State, m: Made) -> bool needs { save.Notes, vault.Files } {
-    if m.print is .Some(p) {
-        if !s.is_settled(m.path) { return false }
-        let now = s.says(m.path) ?? return false
-        if print_all(now) != p { return false }
-    }
+    if s.print_now(m.path, m.print.0 + 1) != .Some(m.print) { return false }
     if !save.Notes.trash(m.path).is_done() { return false }
     s.forget(m.path)
     true

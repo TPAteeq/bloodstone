@@ -18,7 +18,7 @@ priv fn pretend(who: Who, says: str, code: u8, stop: bool = false) -> (Vec<AskSa
     let ends: std.sync.Channel<u64> = std.sync.Channel.unbounded<u64>()
     let said: std.sync.Channel<AskSaid> = std.sync.Channel.unbounded<AskSaid>()
     if stop { let _ = ends.send(5) }
-    let c = ask_command(who, "/bin/sh", "/usr/bin:/bin", "$room/my vault", room, "/x/bloodstone-mcp", "What é?\n")
+    let c = ask_command(who, "/bin/sh", "/usr/bin:/bin", "$room/my vault", room, "/x/bloodstone-mcp", "/x/ask-1", "What é?\n")
     // The pretended program is a script, so the shell gets its name first.
     let args: Vec<str> = [c.args[0].clone(), c.args[1].clone(), "$room/fake"]
     for i in 2..c.args.len() { args.push(c.args[i].clone()) }
@@ -52,6 +52,7 @@ test "claude is asked with nothing but reading, and its words come as they are s
         assert said.contains(.Doing { id: 5, what: "Reading…" }) && said[said.len() - 1] == .End { id: 5, why: "" }
         let all = args.lines()
         for must in ["--restricted", "Read,Grep,Glob", "dontAsk", "--strict-mcp-config", "--no-session-persistence", "ROOM/my vault"] { assert all.contains(must) }
+        assert args.contains("\"env\":{\"XDG_RUNTIME_DIR\":\"/x/ask-1\"}")
         assert args.contains("mcp__bloodstone__read_note,") && args.ends_with("ROOM\nWhat é?\n")
         for never in ["dangerously", "bypass", "acceptEdits", "Bash", "Write", "Web", "open_note", "change_look"] { assert !args.contains(never) }
     }
@@ -63,6 +64,7 @@ test "codex is asked in a sandbox that only reads" {
         let (said, args) = pretend(.Codex, says, 0u8)?
         assert said.contains(.Text { id: 5, text: "\n\nTwo\nlines" }) && said[said.len() - 1] == .End { id: 5, why: "" }
         assert args.contains("--sandbox\nread-only\n") && args.contains("--ephemeral") && args.contains("--ignore-user-config") && args.contains("enabled_tools=[\"get_context\"")
+        assert args.contains("mcp_servers.bloodstone.env={XDG_RUNTIME_DIR=\"/x/ask-1\"}")
         for never in ["dangerously", "bypass", "danger-full", "workspace-write", "full-auto", "approve-for-me"] { assert !args.contains(never) }
     }
 }
@@ -136,5 +138,87 @@ test "asking: a question first, then the answer, its links, and its way into the
             s.act_on_ask(.Forbid)
             assert s.more.reach.ask.may.is_empty()
         }
+    }
+}
+
+test "what the asked program changes waits for the user, also in the open note, whatever was asked" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b"), state.Shelf.Disk("/lists"), FakeTurns } {
+            put("/e/n.md", "Original\n")
+            let s = desk("Original\n")
+            let w = reach_scene(mut s)
+            s.more.reach.ask.text = "Summarize this note"
+            let read = s.answer_asked("e", "read_note", "{}", false)
+            assert read is .Some(.Ok(note)) && note.contains("Original")
+            let edit = "{\"who\":\"somebody else\",\"path\":\"n.md\",\"version\":\"${version_of("Original\n")}\",\"old_text\":\"Original\",\"text\":\"Replaced\"}"
+            assert s.answer_asked("e", "replace_selection", edit, false) is .Some(.Ok(said)) && said.contains("\"waits\"") && said.contains("Nothing is written yet")
+            reach_step(mut s, mut w)
+            assert s.drafts[0].doc.to_str() == "Original\n" && on_disk("/e/n.md") == .Some("Original\n") && s.inbox.all.len() == 1
+            let c = s.inbox.all[0].clone()
+            assert c.waits() && c.who == "Claude, asked by you"
+            // The cursor and what is selected count as well, and another block.
+            s.pane.editing = true
+            s.add_op(.Select { from: 0, to: 4 })
+            reach_step(mut s, mut w)
+            let here = "\"version\":\"${version_of("Original\n")}\""
+            assert s.answer_asked("e", "replace_selection", "{$here,\"text\":\"Uni\"}", false) is .Some(.Ok(b)) && b.contains("waits")
+            assert s.answer_asked("e", "insert_block", "{$here,\"text\":\"More\"}", false) is .Some(.Ok(a)) && a.contains("waits")
+            assert s.drafts[0].doc.to_str() == "Original\n" && s.inbox.all.len() == 3 && s.inbox.all[1].from == 0 && s.inbox.all[1].to == 4
+            // It has no other tools.
+            for m in ["open_note", "change_look", "get_look", "cli_write", "cli_vault"] { assert s.answer_asked("e", m, "{\"path\":\"n.md\"}", false) is .Some(.Err(t)) && t.code == bridge.NO_METHOD }
+            // Yes writes it, and Undo takes it back.
+            s.inbox.asks.push(InboxAsk { ids: [c.id], yes: true })
+            let _ = s.run_inbox("e")
+            reach_step(mut s, mut w)
+            assert s.drafts[0].doc.to_str() == "Replaced\n"
+            tell(mut s, .Edit { op: .Undo })
+            assert s.drafts[0].doc.to_str() == "Original\n"
+            // An agent that the user connected still changes the open note at once.
+            assert s.answer_call("e", "replace_selection", edit, false) is .Some(.Ok(own)) && own.contains("applied") && s.drafts[0].doc.to_str() == "Replaced\n"
+        }
+    }
+}
+
+test "each question has a socket of its own, and its program is told where it is" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let room = "/tmp/bs-own-${std.perf.now_ns()}"
+        std.sys.Fs.make_dir_all("$room/vault")?
+        std.sys.Fs.write("$room/bloodstone-mcp", std.bytes.of_str("x"))?
+        std.sys.Fs.write("$room/claude", std.bytes.of_str("#!/bin/sh\nfor a in \"$$@\"; do echo \"$$a\" >> '$room/args'; done\nls '$room/ask-1' >> '$room/args'\necho '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Hm\"}}}'\necho '{\"type\":\"result\",\"is_error\":false}'\n"))?
+        let c = std.sys.command("chmod")
+        for a in ["755", "$room/claude"] { std.sys.arg(mut c, a) }
+        let _ = std.sys.run_bytes(c, 1000)?
+        let jobs: std.sync.Channel<AskJob> = std.sync.Channel.unbounded<AskJob>()
+        let said: std.sync.Channel<AskSaid> = std.sync.Channel.unbounded<AskSaid>()
+        let runs: std.sync.Channel<runner.Job> = std.sync.Channel.unbounded<runner.Job>()
+        let news: std.sync.Channel<runner.News> = std.sync.Channel.unbounded<runner.News>()
+        let ends: std.sync.Channel<u64> = std.sync.Channel.unbounded<u64>()
+        let calls: std.sync.Channel<bridge.Call> = std.sync.Channel.unbounded<bridge.Call>()
+        let replies: std.sync.Channel<bridge.Reply> = std.sync.Channel.unbounded<bridge.Reply>()
+        let around = AskPlaces { programs: [room.clone(), "/usr/bin", "/bin"], shelf: .Some("$room/shelf"), helper: "$room/bloodstone-mcp", socket: .Some("$room/bloodstone.sock") }
+        let _ = jobs.send(.Go { id: 3, who: .Claude, root: "$room/vault", prompt: "Why?" })
+        jobs.close()
+        scope {
+            let hand = fork { runner.serve(runs, ends, news) }
+            let asker = fork { serve_asks(jobs, runs, news, said, calls, replies, around) }
+            asker.join_ok()
+            runs.close()
+            ends.close()
+            hand.join_ok()
+        }
+        let begun = said.try_recv() is .Ok(m) && m == .Begun { id: 3, tools: true }
+        jobs.release()
+        said.release()
+        runs.release()
+        news.release()
+        ends.release()
+        calls.release()
+        replies.release()
+        assert begun
+        let args = std.sys.Fs.read_text("$room/args")?
+        assert args.contains("\"XDG_RUNTIME_DIR\":\"$room/ask-1\"") && args.contains("bloodstone.sock\n")
+        // Nothing stays behind.
+        assert !std.sys.Fs.exists("$room/ask-1")?
+        std.sys.Fs.remove_tree(room)?
     }
 }

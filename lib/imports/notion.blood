@@ -13,7 +13,7 @@ fn split_id(name: str) -> (str, str) {
 priv struct Base { path: str, folder: str, title: str, cols: Vec<str>, rows: Vec<Vec<str>> }
 
 /// Where each part of the export goes. A folder is named like the page it belongs to.
-priv struct Places { of: std.Map<str, str>, by_id: std.Map<str, str>, folders: std.Map<str, str>, taken: std.Set<str> }
+priv struct Places { of: std.Map<str, str>, by_id: std.Map<str, str>, folders: std.Map<str, str>, taken: Taken }
 
 priv fn Places.folder(mut p: Places, was: str) -> str {
     if was.is_empty() || was == "." { return "" }
@@ -28,9 +28,18 @@ priv fn Places.folder(mut p: Places, was: str) -> str {
 
 pub fn read_notion(leaves: Vec<Leaf>) -> Plan {
     let plan = Plan {}
-    let p = Places { of: std.Map.new(), by_id: std.Map.new(), folders: std.Map.new(), taken: std.Set.new() }
+    let p = Places { of: std.Map.new(), by_id: std.Map.new(), folders: std.Map.new(), taken: Taken {} }
     let bases: Vec<Base> = []
-    let left: u64 = 0
+    let (left, large, len): (u64, u64, u64) = (0, 0, 0)
+    // What there is, so that nothing has to be looked for among all others again and again.
+    let (paths, homes): (std.Set<str>, std.Set<str>) = (std.Set.new(), std.Set.new())
+    for l in leaves {
+        paths.insert(l.path.clone())
+        let up = std.path.parent(l.path) ?? ""
+        while !up.is_empty() && up != "." && up != "/" && homes.insert(up.clone()) { up = std.path.parent(up) ?? "" }
+        if l.text is .Some(t) { len += t.len() }
+    }
+    let room = room_for(len)
     // First all names, so that a link can lead to a page that comes later.
     for l in leaves {
         let end = ending_of(l.path)
@@ -45,13 +54,16 @@ pub fn read_notion(leaves: Vec<Leaf>) -> Plan {
             // `… _all.csv` has every row, and its neighbour only those of one view.
             let whole = l.path.ends_with("_all.csv")
             let (bare, _) = split_id(if whole { stem_of(l.path)[0..stem_of(l.path).len() - 4].clone() } else { stem_of(l.path) })
-            if !whole && leaves.any({ o => o.path == "${l.path[0..l.path.len() - 4]}_all.csv" }) { continue }
+            if !whole && paths.contains("${l.path[0..l.path.len() - 4]}_all.csv") { continue }
             let rows = read_csv(text, 50000)
-            if rows.is_empty() { continue }
+            if rows.is_empty() || rows[0].len() > 1000 {
+                if text.len() > 1000 { large += 1 }
+                continue
+            }
             let was = "${if whole { l.path[0..l.path.len() - 8].clone() } else { l.path[0..l.path.len() - 4].clone() }}"
             // The pages lie in a folder with the name of the table, with its id or without.
             let old = "${if l.path.contains("/") { "${std.path.parent(l.path) ?? ""}/" } else { "" }}$bare"
-            let home = if leaves.any({ o => o.path.starts_with("$was/") }) { was } else { old }
+            let home = if homes.contains(was) { was } else { old }
             bases.push(Base { path: l.path.clone(), folder: p.folder(home), title: bare, cols: rows[0].clone(), rows: [r.clone() for r in rows[1..]] })
         } else if is_harmless(l.path) {
             let at = free_path("$lead${reach.name_of(name)}.$end", mut p.taken)
@@ -60,11 +72,13 @@ pub fn read_notion(leaves: Vec<Leaf>) -> Plan {
         } else { left += 1 }
     }
     let seen: std.Set<str> = std.Set.new()
+    let base_in: std.Map<str, u64> = std.Map.new()
+    for i in 0..bases.len() { if !base_in.contains(bases[i].folder) { base_in.insert(bases[i].folder.clone(), i) } }
     for l in leaves {
         if ending_of(l.path) != "md" { continue }
         let .Some(text) = l.text else { continue }
         let .Some(at) = p.of.get_cloned(l.path) else { continue }
-        let body = text.replace("\r\n", "\n")
+        let body = text.replace("\r\n", "\n").replace(HERE, "")
         let title = split_id(stem_of(l.path)).0
         // The name of the note is its title. A name cannot hold every sign, so what is different stays as another name.
         let lines = body.split("\n")
@@ -76,19 +90,18 @@ pub fn read_notion(leaves: Vec<Leaf>) -> Plan {
             if head != stem_of(at) { front.push("aliases:\n  - ${reach.quoted(head)}") }
         }
         let folder = std.path.parent(at) ?? ""
-        for b in bases {
-            if b.folder != folder { continue }
+        if base_in.get_cloned(folder) is .Some(n) {
+            let b = bases[n]
             while first < lines.len() && lines[first].trim_view().is_empty() { first += 1 }
             while first < lines.len() && prop_in(lines[first], b.cols) is .Some((key, value)) {
                 front.push(prop_line(key, value))
                 first += 1
             }
             seen.insert("${b.path}\u{0}${if head.is_empty() { title } else { head }}")
-            break
         }
         while first < lines.len() && lines[first].trim_view().is_empty() { first += 1 }
-        let rest = relinked(std.text.join([x.clone() for x in lines[first..]], "\n"), std.path.parent(l.path) ?? "", p)
-        plan.notes.push(NewNote { path: at, text: "${if front.is_empty() { "" } else { "---\n${std.text.join(front, "\n")}\n---\n" }}${rest.trim_end()}\n" })
+        let rest = relinked(std.text.join([x.clone() for x in lines[first..]], "\n"), std.path.parent(l.path) ?? "", p, room)
+        if !plan.put(NewNote { path: at, text: "${if front.is_empty() { "" } else { "---\n${std.text.join(front, "\n")}\n---\n" }}${rest.trim_end()}\n" }, room) { return plan }
     }
     for b in bases {
         // Rows without a page of their own still hold values.
@@ -98,10 +111,11 @@ pub fn read_notion(leaves: Vec<Leaf>) -> Plan {
             let at = free_path("${if b.folder.is_empty() { "" } else { "${b.folder}/" }}${reach.name_of(title)}.md", mut p.taken)
             let front: Vec<str> = []
             for i in 1..std.num.min(r.len(), b.cols.len()) { if !r[i].trim_view().is_empty() { front.push(prop_line(b.cols[i], r[i])) } }
-            plan.notes.push(NewNote { path: at, text: if front.is_empty() { "" } else { "---\n${std.text.join(front, "\n")}\n---\n" } })
+            if !plan.put(NewNote { path: at, text: if front.is_empty() { "" } else { "---\n${std.text.join(front, "\n")}\n---\n" } }, room) { return plan }
         }
-        plan.notes.push(NewNote { path: free_path("${if b.folder.is_empty() { reach.name_of(b.title) } else { b.folder.clone() }}.base", mut p.taken), text: base_of(b) })
+        if !plan.put(NewNote { path: free_path("${if b.folder.is_empty() { reach.name_of(b.title) } else { b.folder.clone() }}.base", mut p.taken), text: base_of(b) }, room) { return plan }
     }
+    if large > 0 { plan.said.push("$large tables are too large or empty, and stay where they are.") }
     if left > 0 { plan.said.push("$left files of other kinds stay where they are.") }
     plan
 }
@@ -132,7 +146,7 @@ priv fn prop_line(col: str, value: str) -> str {
 }
 
 priv fn base_of(b: Base) -> str {
-    let out = "filters:\n  and:\n    - ${single("file.inFolder(${std.json.encode(b.folder)})")}\n    - ${single("file.ext == \"md\"")}\nviews:\n  - type: table\n    name: ${reach.quoted(if b.title.is_empty() { "Table" } else { b.title.clone() })}\n    order:\n      - file.name\n"
+    let out = "filters:\n  and:\n    - ${single("file.inFolder(\"$HERE${if b.folder.is_empty() { "" } else { "/" }}${std.json.encode(b.folder)[1..]})")}\n    - ${single("file.ext == \"md\"")}\nviews:\n  - type: table\n    name: ${reach.quoted(if b.title.is_empty() { "Table" } else { b.title.clone() })}\n    order:\n      - file.name\n"
     for i in 1..b.cols.len() { if !b.cols[i].trim_view().is_empty() { out.push("      - ${reach.quoted("note.${key_of(b.cols[i])}")}\n") } }
     out
 }
@@ -140,21 +154,23 @@ priv fn base_of(b: Base) -> str {
 priv fn single(text: str) -> str { "'${text.replace("'", "''")}'" }
 
 /// Links to other parts of the export lead to their new names. Code is left alone, and so are links to the web.
-fn relinked(text: str, folder: str, p: Places) -> str {
+fn relinked(text: str, folder: str, p: Places, room: u64) -> str {
     let out = ""
     let code = false
     for line in reach.tamed(text).split("\n") {
+        // More than this is refused as a whole.
+        if out.len() > room { break }
         if line.trim().starts_with("```") { code = !code }
-        out.push(if code || !line.contains("](") { line.clone() } else { relinked_line(line, folder, p) })
+        out.push(if code || !line.contains("](") { line.clone() } else { relinked_line(line, folder, p, room) })
         out.push("\n")
     }
     if out.is_empty() { out } else { out[0..out.len() - 1].clone() }
 }
 
-priv fn relinked_line(line: str, folder: str, p: Places) -> str {
+priv fn relinked_line(line: str, folder: str, p: Places, room: u64) -> str {
     let out = ""
     let i: u64 = 0
-    while i < line.len() {
+    while i < line.len() && out.len() <= room {
         let open = seek(line, "[", i)
         let mid = seek(line, "](", open)
         if mid == line.len() {
@@ -177,7 +193,7 @@ priv fn relinked_line(line: str, folder: str, p: Places) -> str {
                 // Notion shows the address itself where a file has no words.
                 let words = label.replace("|", "-").trim()
                 let name = if to.ends_with(".md") { to[0..to.len() - 3].clone() } else { to.clone() }
-                if picture { "![[$name]]" } else if words.is_empty() || words == stem_of(to) { "[[$name|${stem_of(to)}]]" } else { "[[$name|$words]]" }
+                if picture { "![[$HERE/$name]]" } else if words.is_empty() || words == stem_of(to) { "[[$HERE/$name|${stem_of(to)}]]" } else { "[[$HERE/$name|$words]]" }
             }
             .None => line[if picture { near - 1 } else { near }..end + 1].clone()
         })

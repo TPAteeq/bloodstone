@@ -136,6 +136,7 @@ priv fn State.agent_changes(mut s: State, params: str, adds: bool) -> Result<str
     if !s.is_own_file(s.path()) { return refused("The open note is a link to another file, or is not in the list of notes, so agents cannot change it.") }
     if trouble_with(s.drafts[i], params) is .Some(t) { return .Err(t) }
     let (from, to, text) = match planned(s.drafts[i], params, adds, s.pane.editing) { .Ok(p) => p, .Err(t) => return .Err(t) }
+    if !s.inbox.hold.is_empty() { return s.agent_waits(s.path(), s.drafts[i].doc.to_str(), from, to, text, params) }
     s.agent_writes(i, from, to, text, arg(params, "who") ?? "An agent")
 }
 
@@ -182,8 +183,15 @@ priv fn State.agent_proposes(mut s: State, path: str, params: str, adds: bool) -
     let d = Draft.new(path, was)
     if trouble_with(d, params) is .Some(t) { return .Err(t) }
     let (from, to, text) = match planned(d, params, adds, false) { .Ok(p) => p, .Err(t) => return .Err(t) }
-    match s.inbox.add(AgentChange { id: 0, path: path.clone(), who: arg(params, "who") ?? "An agent", how: "waits", was, from, to, text }) {
-        .Ok(id) => .Ok("{\"change\":$id,\"state\":\"waits\",\"told\":\"Nothing is written yet: this note is not on the user's screen, so the change waits until the user accepts or rejects it. list_changes tells what became of it.\"}")
+    s.agent_waits(path, was, from, to, text, params)
+}
+
+priv fn State.agent_waits(mut s: State, path: str, was: str, from: u64, to: u64, text: str, params: str) -> Result<str, bridge.Trouble> {
+    let held = !s.inbox.hold.is_empty()
+    let who = if held { s.inbox.hold.clone() } else { arg(params, "who") ?? "An agent" }
+    let why = if held { "every change you make" } else { "this note is not on the user's screen, so the change" }
+    match s.inbox.add(AgentChange { id: 0, path: path.clone(), who, how: "waits", was: was.clone(), from, to, text: text.clone() }) {
+        .Ok(id) => .Ok("{\"change\":$id,\"state\":\"waits\",\"told\":\"Nothing is written yet: $why waits until the user accepts or rejects it. list_changes tells what became of it.\"}")
         .Err(why) => refused(why)
     }
 }
