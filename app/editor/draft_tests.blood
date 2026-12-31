@@ -119,6 +119,26 @@ test "Tab moves list items in and out" {
     assert after_tab("x|", true) == "x|"
 }
 
+test "Tab and Shift Tab keep an existing subitem at its level" {
+    for src in ["1. A\n   - B|", "> 1. A\n>    - B|", "- A\n  - B|"] {
+        let d = at_bar(src)
+        d.indent(false)
+        d.indent(true)
+        assert bars(d) == src
+    }
+}
+
+test "Tab uses the width of the preceding number inside and outside quotes" {
+    for q in ["", "> ", "> > "] {
+        for (a, b, step) in [("9", "10", "   "), ("10", "11", "    ")] {
+            let src = "$q$a. A\n$q$b. B|"
+            let nested = after_tab(src, false)
+            assert nested == "$q$a. A\n$q$step$b. B|"
+            assert after_tab(nested, true) == src
+        }
+    }
+}
+
 test "a tick changes one letter" {
     let d = at_bar("- [ ] a\n- [x] b|")
     d.tick(0)

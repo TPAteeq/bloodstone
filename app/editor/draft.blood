@@ -7,7 +7,7 @@ pub enum Doing { Nothing, Typing, Erasing, Card }
 
 /// One entry for each entry in the document's own history. Edits with the same `group` are undone together.
 @derive(Copy)
-priv struct Trail { group: u64, before: ui.doc.Selection, after: ui.doc.Selection }
+priv struct Trail { group: u64, before: ui.doc.Selection, after: ui.doc.Selection, indent: u64 = 0 }
 
 /// Another program changed the note while it was being written. `theirs` is nothing when the note is gone.
 @derive(Eq, Show)
@@ -468,13 +468,27 @@ priv fn Draft.shift_lines(mut d: Draft, back: bool) {
     let steps = d.trail.len()
     let line = note.line_around(d.doc.text(), low)
     let item = sign_of(d.doc.text()[line.0..line.1])
-    let step = if item.end - item.quote == 3 { "   " } else { "  " }
+    let step = " ".repeat(step_in(d.doc.text(), line.0, item))
     let out = if back && item.end > item.quote { step_out(d.doc.text(), line.0, item.quote) } else { step.len() }
+    // A further Tab under the same parent need not have made a new Markdown level.
+    if back && steps > 0 {
+        let last = d.trail[steps - 1]
+        if last.indent > 0 && last.after.anchor == was.anchor && last.after.caret == was.caret { out = last.indent }
+    }
     let at = line.0
     let (a, b) = (was.anchor, was.caret)
     let stop = high
     loop {
         let (from, to) = note.line_around(d.doc.text(), at)
+        // Leave the quote signs and their spaces in front of the indentation.
+        let i = from
+        while i < to && (d.doc.text().byte(i) == ' ' || d.doc.text().byte(i) == '>') {
+            if d.doc.text().byte(i) == '>' {
+                from = i + 1
+                if from < to && d.doc.text().byte(from) == ' ' { from += 1 }
+            }
+            i += 1
+        }
         if back {
             let n: u64 = 0
             if from < to && d.doc.text().byte(from) == '\t' { n = std.num.max(tabs_in(d.doc.text()[from..to], out), 1) } else {
@@ -497,7 +511,30 @@ priv fn Draft.shift_lines(mut d: Draft, back: bool) {
         at = next
     }
     d.sel = ui.doc.Selection { anchor: a, caret: b }
-    if d.trail.len() > steps { d.trail[d.trail.len() - 1].after = d.sel }
+    if d.trail.len() > steps {
+        d.trail[d.trail.len() - 1].after = d.sel
+        if !back { d.trail[d.trail.len() - 1].indent = step.len() }
+    }
+}
+
+/// A child starts under the words after the previous marker. A task box is part of the words.
+priv fn step_in(src: view str, line: u64, item: Sign) -> u64 {
+    let sign = item.clone()
+    let at = line
+    let start = line
+    for _ in 0..400 {
+        if at == 0 { break }
+        let (from, to) = note.line_around(src, at - 1)
+        let above = sign_of(src[from..to])
+        if above.end > above.quote && above.quote == item.quote {
+            sign = above
+            start = from
+            break
+        }
+        if above.quote < item.quote || (above.end == above.quote && from < to && above.quote == 0) { break }
+        at = from
+    }
+    if sign.end > sign.quote && std.text.is_ascii_digit(src.byte(start + sign.quote)) { sign.end - sign.quote } else { 2 }
 }
 
 /// How far the item in the line at `line`, `deep` letters in, moves to stand beside the one that it belongs to.
