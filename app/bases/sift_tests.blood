@@ -1,0 +1,122 @@
+/// Filters without YAML, and new notes from a base.
+namespace bloodsidian
+
+priv const SIFTED: str = "# mine\nfilters:\n  and:\n    - '!file.name.contains(\"Sh\")' # not these\nviews:\n  - type: table\n    name: All\n    order: [file.name, size]\n"
+
+priv fn sift_in(mut s: State, act: SiftAct) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    do_base(mut s, sift(act))
+    let _ = s.run_data()
+}
+
+priv fn sift_rows_said(s: State) -> str {
+    std.text.join([match r { .Head { all } => if all { "[all]" } else { "[view]" }, .Filter { row, said, .. } => "${if row.on { "" } else { "off " }}$said", .Offer { said, .. } => "+$said" } for r in s.data.sift.rows], " | ")
+}
+
+priv fn sift_state(src: str) -> State needs { std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    let s = base_shelf()
+    put("/v/Shelf.base", src)
+    put("/v/D.md", "---\nauthor:\n  name: Ann \"A\"\ntags: [x]\n---\n")
+    s.refresh(vault.list_all("/v"))
+    s.open("Shelf.base", "", false)
+    settle_base(mut s)
+    s
+}
+
+test "filters are turned off, added and taken away with keys and clicks" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            let s = sift_state(SIFTED)
+            assert names(s, 0) == "A B C D"
+            let w = ui.Scene.new<Msg>(1200.0, 800.0)
+            w.prefer(.Instant)
+            sift_in(mut s, .Open)
+            assert sift_rows_said(s) == "[all] | All of these | Name does not contain Sh | [view]"
+            // The first row can be chosen with the keys, and Enter turns the filter off.
+            step_once(mut s, mut w, .Move { x: 1.0, y: 1.0 })
+            step_once(mut s, mut w, .Key { key: .Down })
+            step_once(mut s, mut w, .Key { key: .Enter })
+            settle_base(mut s)
+            let _ = s.run_data()
+            assert file_text("/v/Shelf.base") == SIFTED.replace("- '!file", "# off: '!file") .replace("and:\n", "and: []\n")
+            assert names(s, 0) == "A B C D Shelf Show"
+            sift_in(mut s, .Type { text: "size 3" })
+            assert sift_rows_said(s) == "+size is 3"
+            step_once(mut s, mut w, .Move { x: 2.0, y: 1.0 })
+            step_once(mut s, mut w, .Key { key: .Enter, mods: ui.Mods { cmd: true } })
+            settle_base(mut s)
+            let _ = s.run_data()
+            assert names(s, 0) == "A" && s.data.sift.text.is_empty() && file_text("/v/Shelf.base").contains("    - size == 3\n")
+            // The cross at the end of its row.
+            let at = s.data.sift.rows.find_index({ r => r is .Filter { said, .. } && said == "size is 3" }) ?? 99
+            sift_in(mut s, .Drop { row: .Some(at) })
+            assert names(s, 0) == "A B C D Shelf Show"
+            for _ in 0..3 { do_base(mut s, .Base { block: .None, act: .Undo }) }
+            assert file_text("/v/Shelf.base") == SIFTED && names(s, 0) == "A B C D"
+            step_once(mut s, mut w, .Key { key: .Escape })
+            assert !s.has_panel()
+        }
+    }
+}
+
+test "what is offered finds the notes that have it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            for (typed, want) in [("tag #x", "D"), ("folder in", "C Show"), ("author ann", "D"), ("done yes", "B"), ("size > 5", "B"), ("due before", "")] {
+                let s = sift_state("views:\n  - type: table\n    name: All\n  - type: list\n    name: Two\n")
+                // The clock of the test stands at 1970, so nothing is before today.
+                sift_in(mut s, .Open)
+                sift_in(mut s, .Type { text: typed.clone() })
+                assert s.data.sift.rows.len() > 0
+                sift_in(mut s, .Enter { row: .Some(0), all: false })
+                assert s.notice.is_empty() && names(s, 0) == want
+                // The other view is as before.
+                do_base(mut s, .Base { block: .None, act: .NextView })
+                let _ = s.run_data()
+                assert s.data.on is .None && names(s, 0) == "A B C D Shelf Show"
+            }
+        }
+    }
+}
+
+test "a new note has the template and passes the filters" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            put("/v/T/Seed.md", "---\nkind: none\n---\n# {{title}}\n")
+            let s = sift_state("newItemFolder: In\nnewItemTemplate: T/Seed\nfilters:\n  and:\n    - kind == \"Root\"\n    - file.hasTag(\"seed\")\nviews:\n  - type: table\n    name: All\n")
+            let w = ui.Scene.new<Msg>(1200.0, 800.0)
+            w.prefer(.Instant)
+            let _ = update(mut s, setup(.Fresh { lane: .None, day: .None }), ui.Cmds.new<Msg>())
+            assert s.ask.on is .Some(.FreshRow) && s.ask.text == "In/" && s.fresh_hint() == "Enter makes the note with kind: Root, #seed."
+            let _ = update(mut s, .AskType { text: "In/Beet" }, ui.Cmds.new<Msg>())
+            step_once(mut s, mut w, .Move { x: 1.0, y: 1.0 })
+            step_once(mut s, mut w, .Key { key: .Enter })
+            settle_base(mut s)
+            assert file_text("/v/In/Beet.md") == "---\nkind: Root\ntags:\n  - seed\n---\n# Beet\n" && s.path() == "In/Beet.md"
+            s.open("Shelf.base", "", false)
+            settle_base(mut s)
+            assert names(s, 0) == "Beet"
+            // A name that is taken is said, and nothing is written over.
+            let _ = update(mut s, setup(.Fresh { lane: .None, day: .None }), ui.Cmds.new<Msg>())
+            let _ = update(mut s, .AskType { text: "In/Beet" }, ui.Cmds.new<Msg>())
+            let _ = update(mut s, .AskEnter, ui.Cmds.new<Msg>())
+            assert s.ask.trouble.contains("already")
+        }
+    }
+}
+
+test "a calendar and a board are added to a base, and shown" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            let s = sift_state("views:\n  - type: table\n    name: All\n")
+            do_base(mut s, setup(.AddView { kind: "calendar" }))
+            settle_base(mut s)
+            assert file_text("/v/Shelf.base") == "views:\n  - type: table\n    name: All\n  - type: calendar\n    name: \"Calendar\"\n    startDate: due\n    order:\n      - file.name\n"
+            assert s.bases.sheets[0].look() is .Some(v) && v.look is .Month
+            do_base(mut s, setup(.AddView { kind: "kanban" }))
+            settle_base(mut s)
+            assert s.bases.sheets[0].look() is .Some(b) && b.look is .Board && b.group is .Some(g) && g.id == "note.done"
+            for _ in 0..2 { do_base(mut s, .Base { block: .None, act: .Undo }) }
+            assert file_text("/v/Shelf.base") == "views:\n  - type: table\n    name: All\n"
+        }
+    }
+}

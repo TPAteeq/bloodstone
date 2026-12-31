@@ -1,0 +1,119 @@
+/// Planning, learning and seeing connections: helpers that each live in a file of their own, with one message and one panel between them.
+namespace bloodsidian
+
+@derive(Eq, Show)
+pub enum DataAct {
+    /// Closes the open panel.
+    Close
+    /// The filters of the open base.
+    Sift { act: SiftAct }
+    /// A setting of the view on show, a new view, and new notes from a base.
+    Setup { act: SetupAct }
+}
+
+@derive(Copy, Eq, Show)
+pub enum DataPanel { Sift }
+
+pub struct Data {
+    /// The panel on show.
+    on: Option<DataPanel> = .None
+    sift: Sift = Sift {}
+    /// What the note will get whose name is being typed.
+    fresh: Option<FreshPlan> = .None
+}
+
+fn data(act: DataAct) -> Msg { .Data { act: act.clone() } }
+
+fn State.act_on_data(mut s: State, act: DataAct, mut cmds: ui.Cmds<Msg>) {
+    let field: Option<ui.Id> = match act {
+        .Close => {
+            s.close_data()
+            .Some(if s.pane.editing { s.note_field() } else { ui.Id.none() })
+        }
+        .Sift { act: what } => s.act_on_sift(what)
+        .Setup { act: what } => s.act_on_setup(what)
+    }
+    if field is .Some(id) { cmds.focus(id) }
+}
+
+/// Shows one of these panels, and nothing else.
+fn State.open_data(mut s: State, p: DataPanel) {
+    s.close_panels()
+    s.rose = s.now
+    s.data.on = .Some(p)
+}
+
+fn State.close_data(mut s: State) { s.data.on = .None }
+
+/// Brings them up to date before a frame. True when there is something new to draw.
+fn State.run_data(mut s: State) -> bool {
+    s.list_sift()
+    false
+}
+
+/// The keys of the open panel. False when none is open.
+fn draw_data_keys(s: State, mut v: ui.View<Msg>) -> bool {
+    let p = s.data.on ?? return false
+    v.key(.Escape, ui.Mods {}, data(.Close))
+    match p { .Sift => sift_keys(mut v) }
+    true
+}
+
+fn draw_data(s: State, mut v: ui.View<Msg>) {
+    let p = s.data.on ?? return
+    match p { .Sift => draw_sift(s, s.data.sift, mut v) }
+}
+
+/// Their rows in the palette.
+fn State.data_commands(s: State, mut out: Vec<Command>) { s.setup_commands(mut out) }
+
+/// Draws one of them for a picture: `--show NAME`. False when the name is not known here.
+fn State.show_data(mut s: State, name: str) -> bool {
+    match name {
+        "filters" => { let _ = s.act_on_sift(.Open) }
+        "filter-offers" => {
+            let _ = s.act_on_sift(.Open)
+            s.list_sift()
+            let _ = s.act_on_sift(.Type { text: "ro" })
+        }
+        _ => return false
+    }
+    s.now += 1_000_000_000
+    true
+}
+
+/// The box of a panel over the window, `wide` at most, with what `inner` puts into it.
+fn data_box(s: State, key: str, wide: f32, mut v: ui.View<Msg>, inner: (mut ui.View<Msg>) -> ()) {
+    let look = s.look
+    let c = look.color
+    let sp = look.space
+    let w = std.num.min(wide, s.width * 0.94)
+    let veil = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(c.ground, 0.62)), opacity: s.risen(), transition: .Curve(gentle(look)), animate: true })
+    v.col(key, ui.Box { h: .Fill, pad: ui.Insets { left: (s.width - w) / 2.0, top: s.height * 0.07 }, style: veil }) { mut v =>
+        draw_keys(s, mut v)
+        let box = v.style(ui.Style {
+            pad: ui.Insets.all(sp.quick_pad), radius: sp.quick_corner, bg: .Some(rgb(c.panel)), border_w: sp.rule, border: .Some(rgb(c.strong_rule))
+            enter_dy: -sp.quick_drop, transition: .Curve(gentle(look)), animate: true
+        })
+        v.col("box", ui.Box { w: .Fixed(w), style: box }) { mut v =>
+            inner(mut v)
+            v.on_input() { move e => match e.kind { .Down { .. } => .Take, _ => .Pass } }
+        }
+    }
+    v.on_input() { move e => match e.kind { .Down { .. } => .Send(data(.Close)), .Wheel { .. } => .Take, _ => .Pass } }
+}
+
+/// How wide the inside of such a box is.
+fn State.data_inner(s: State, wide: f32) -> f32 { std.num.min(wide, s.width * 0.94) - 2.0 * s.look.space.quick_pad }
+
+/// A place that can be clicked, with words in it. It lights up under the pointer.
+fn data_button(s: State, key: str, words: str, at: ui.Rect, ink: u32, act: Msg, mut v: ui.View<Msg>) {
+    let c = s.look.color
+    let round = v.style(ui.Style { radius: s.look.space.row_corner, hover_bg: .Some(ui.Color.from_rgb(c.strong_rule, 0.35)) })
+    v.stack(key, around(at)) { mut v =>
+        v.stack("on", within(at, round)) { mut v =>
+            put_text(words, ui.Rect { x: 0.0, y: 0.0, w: at.w, h: at.h }, s.look.text.small.size, ink, .Body, .Center, mut v)
+            v.on_click(act.clone())
+        }
+    }
+}

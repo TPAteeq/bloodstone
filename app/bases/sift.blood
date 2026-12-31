@@ -1,0 +1,364 @@
+/// The filters of a base as a list: each can be turned off and on, taken away or joined differently, and new ones are offered from what the
+/// notes hold. Each change goes into the `.base` file through a draft, as one step that can be taken back.
+namespace bloodsidian
+
+@derive(Eq, Show)
+pub enum SiftRow {
+    /// What stands above the filters of the whole base, or of the view.
+    Head { all: bool }
+    Filter { all: bool, row: base.FilterRow, said: str }
+    /// A filter that could be added.
+    Offer { text: str, said: str }
+}
+
+pub struct Sift {
+    path: str = ""
+    view: u64 = 0
+    text: str = ""
+    rows: Vec<SiftRow> = []
+    chosen: u64 = 0
+    top: u64 = 0
+    /// Everything that can be offered: the filter, how it is said, and that in small letters.
+    offers: Vec<(str, str, str)> = []
+    formulas: Vec<str> = []
+    src: str = ""
+    rev: u64 = 0
+}
+
+@derive(Eq, Show)
+pub enum SiftAct {
+    Open
+    Type { text: str }
+    Step { down: bool }
+    Scroll { dy: f32 }
+    /// Turns a filter off or on, or adds what is offered: to this view, or with `all` to all of them.
+    Enter { row: Option<u64>, all: bool }
+    Drop { row: Option<u64> }
+}
+
+priv const SIFT_WIDE: f32 = 620.0
+
+/// How many values of one property are offered.
+priv const VALUES: u64 = 60
+
+priv fn sift_field() -> ui.Id { ui.key("root").child("filters").child("box").child("input").child("field") }
+
+fn sift(act: SiftAct) -> Msg { data(.Sift { act: act.clone() }) }
+
+fn State.act_on_sift(mut s: State, act: SiftAct) -> Option<ui.Id> {
+    if act is .Open {
+        if !s.may_edit || !(s.pane.sheet() is .Base) { return .None }
+        let i = s.sheet_of(.None) ?? return .None
+        let q = s.bases.sheets.get_view(i) ?? return .None
+        if !q.trouble.is_empty() {
+            s.notice = "The filters cannot be changed here: ${q.trouble}."
+            return .None
+        }
+        let (path, view) = (q.path.clone(), q.view)
+        s.open_data(.Sift)
+        s.data.sift = Sift { path, view }
+        s.list_sift()
+        return .Some(sift_field())
+    }
+    if s.data.on != .Some(.Sift) { return .None }
+    let n = s.data.sift.rows.len()
+    match act {
+        .Type { text } => {
+            s.data.sift.text = text.clone()
+            s.data.sift.chosen = 0
+            s.data.sift.top = 0
+            s.fill_sift()
+        }
+        .Step { down } => {
+            let at = s.data.sift.chosen
+            // The heads are stepped over.
+            while if down { at + 1 < n } else { at > 0 } {
+                at = if down { at + 1 } else { at - 1 }
+                if !(s.data.sift.rows[at] is .Head { .. }) {
+                    s.data.sift.chosen = at
+                    break
+                }
+            }
+            s.show_sifted()
+        }
+        .Scroll { dy } => {
+            let last = n - std.num.min(s.sift_rows(), n)
+            let by = std.num.max((std.f32.abs(dy) / 30.0).to_u64(), 1)
+            s.data.sift.top = if dy > 0.0 { std.num.min(s.data.sift.top + by, last) } else { s.data.sift.top - std.num.min(by, s.data.sift.top) }
+        }
+        .Enter { row, all } => {
+            let r = s.sifted(row) ?? return .None
+            match r {
+                .Head { .. } => {}
+                .Offer { text, .. } => {
+                    s.wish_filter(all, .Add { text: text.clone() })
+                    s.data.sift.text = ""
+                }
+                .Filter { all: whole, row: f, .. } => {
+                    if !f.may {
+                        s.notice = "This filter is written in a way that cannot be changed here. Change it in the file."
+                        return .None
+                    }
+                    if f.word.is_empty() { s.wish_filter(whole, .Turn { line: f.line }) } else {
+                        let next: str = match f.word { "and" => "or", "or" => "not", _ => "and" }
+                        s.wish_filter(whole, .Join { line: f.line, word: next })
+                    }
+                }
+            }
+        }
+        .Drop { row } => {
+            if !s.data.sift.text.is_empty() { return .None }
+            let r = s.sifted(row) ?? return .None
+            if r is .Filter { all: whole, row: f, .. } { s.wish_filter(whole, .Drop { line: f.line }) }
+        }
+        .Open => {}
+    }
+    .None
+}
+
+/// The row that something is done to. While a change is on its way there is none: the lines are about to be other ones.
+priv fn State.sifted(mut s: State, row: Option<u64>) -> Option<SiftRow> {
+    if !s.bases.wishes.is_empty() { return .None }
+    if row is .Some(r) { s.data.sift.chosen = r }
+    s.data.sift.rows.get_cloned(s.data.sift.chosen)
+}
+
+priv fn State.wish_filter(mut s: State, all: bool, change: base.FilterChange) {
+    let k = s.data.sift
+    s.bases.wishes.push(ColumnWish { path: k.path.clone(), view: k.view, src: k.src.clone(), order: .None, sort: .None, more: .Some(.Filter { all, change: change.clone() }) })
+}
+
+/// Makes the list again when the base, the view or the notes changed. It closes when its base is gone from the tab.
+fn State.list_sift(mut s: State) {
+    if s.data.on != .Some(.Sift) { return }
+    let i = s.sheet_of(.None)
+    let there = if i is .Some(at) { s.path() == s.data.sift.path && s.bases.sheets[at].trouble.is_empty() && s.bases.sheets[at].view == s.data.sift.view } else { false }
+    let at = if there { i ?? return } else {
+        s.close_data()
+        return
+    }
+    let fresh = s.data.sift.src != s.bases.sheets[at].src
+    if fresh {
+        s.data.sift.src = s.bases.sheets[at].src.clone()
+        s.data.sift.formulas = s.bases.sheets[at].base.formulas.names.clone()
+    }
+    let known = s.data.sift.rev == s.bases.rev
+    if !known {
+        s.data.sift.rev = s.bases.rev
+        s.data.sift.offers = offers_of(s.bases.world)
+    }
+    if fresh || !known { s.fill_sift() }
+}
+
+/// The name of a property in a filter.
+priv fn own_name(name: str) -> str {
+    let plain = !name.is_empty() && !std.text.is_ascii_digit(name.byte(0))
+    for i in 0..name.len() { if !(std.text.is_ascii_alnum(name.byte(i)) || name.byte(i) == '_' || name.byte(i) == '.') { plain = false } }
+    // These words mean something else at the start of a filter.
+    let first = name[0..name.find(".") ?? name.len()].clone()
+    let taken = match first { "file" | "note" | "formula" | "this" | "true" | "false" | "null" | "value" | "values" | "index" | "acc" => true, _ => false }
+    if plain && !taken { name.clone() } else { "note[${in_quotes(name)}]" }
+}
+
+priv fn in_quotes(text: str) -> str { "\"${text.replace("\\", "\\\\").replace("\"", "\\\"")}\"" }
+
+/// What can be asked for with one click: the values, tags and folders that the notes have, the most common ones first.
+priv fn offers_of(w: base.World) -> Vec<(str, str, str)> {
+    let count: std.Map<str, u64> = std.Map.new()
+    let kinds: std.Map<str, u64> = std.Map.new()
+    let names: Vec<str> = []
+    let said: std.Map<str, (str, str)> = std.Map.new()
+    for f in w.files {
+        for t in f.tags { bump(mut count, "\u{1}$t") }
+        let folder = std.path.parent(f.path) ?? ""
+        if !folder.is_empty() { bump(mut count, "\u{2}$folder") }
+        for (name, v) in f.props {
+            let all: Vec<(str, base.Value)> = [(name.clone(), v.clone())]
+            for inner in base.names_within(name, v) { all.push((inner.clone(), f.nested(inner))) }
+            for (own, one) in all {
+                if !kinds.contains(own) { names.push(own.clone()) }
+                bump(mut kinds, own)
+                if one is .List { all: items } { for item in items { offer_value(w, own, item, true, mut count, mut said) } } else { offer_value(w, own, one, false, mut count, mut said) }
+            }
+        }
+    }
+    let out: Vec<(str, str, str)> = []
+    names.sort_by() { a, b => base.by_name(a, b) }
+    let by_name: std.Map<str, Vec<(u64, str)>> = std.Map.new()
+    let marks: Vec<(u64, str)> = []
+    for key in count.keys() {
+        let n = count.get_cloned(key) ?? 0
+        if key.starts_with("\u{1}") || key.starts_with("\u{2}") { marks.push((n, key.clone())); continue }
+        let own = key[0..key.find("\u{3}") ?? 0].clone()
+        let list = by_name.get_cloned(own) ?? []
+        list.push((n, key.clone()))
+        by_name.insert(own, list)
+    }
+    marks.sort_by() { a, b => if a.0 != b.0 { if a.0 > b.0 { .Less } else { .Greater } } else { std.text.cmp(a.1, b.1) } }
+    for (_, key) in marks {
+        let rest = key[1..].clone()
+        if key.starts_with("\u{1}") { out.push(offer("file.hasTag(${in_quotes(rest[1..].clone())})", "has the tag $rest")) } else { out.push(offer("file.inFolder(${in_quotes(rest)})", "in the folder $rest")) }
+    }
+    for own in names {
+        let field = own_name(own)
+        let list = by_name.get_cloned(own) ?? []
+        list.sort_by() { a, b => if a.0 != b.0 { if a.0 > b.0 { .Less } else { .Greater } } else { std.text.cmp(a.1, b.1) } }
+        for i in 0..std.num.min(list.len(), VALUES) { if said.get_cloned(list[i].1) is .Some((text, words)) { out.push(offer(text, words)) } }
+        out.push(offer("!$field.isEmpty()", "$own is not empty"))
+        out.push(offer("$field.isEmpty()", "$own is empty"))
+    }
+    out
+}
+
+priv fn offer(text: str, said: str) -> (str, str, str) { (text.clone(), said.clone(), std.text.lower(said)) }
+
+priv fn bump(mut m: std.Map<str, u64>, key: str) { m.insert(key.clone(), (m.get_cloned(key) ?? 0) + 1) }
+
+priv fn offer_value(w: base.World, own: str, v: base.Value, listed: bool, mut count: std.Map<str, u64>, mut said: std.Map<str, (str, str)>) {
+    let field = own_name(own)
+    let words = w.cell_text(v)
+    if words.is_empty() || words.len() > 80 { return }
+    let value: str = match v {
+        .Text { text } => in_quotes(text)
+        .Num { .. } => words.clone()
+        .Yes { on } => if on { "true" } else { "false" }
+        .Link { to, .. } => "link(${in_quotes(to)})"
+        .Date { .. } => {
+            for (key, text, how) in [("\u{4}", "$field >= today()", "$own is today or later"), ("\u{5}", "$field < today()", "$own is before today")] {
+                bump(mut count, "$own\u{3}$key")
+                said.insert("$own\u{3}$key", (text.clone(), how.clone()))
+            }
+            return
+        }
+        _ => return
+    }
+    let key = "$own\u{3}$words"
+    bump(mut count, key)
+    if !said.contains(key) { said.insert(key, (if listed { "$field.contains($value)" } else { "$field == $value" }, "$own ${if listed { "contains" } else { "is" }} ${match v { .Yes { on } => if on { "yes" } else { "no" }, _ => words }}")) }
+}
+
+/// The rows for what is typed now.
+priv fn State.fill_sift(mut s: State) {
+    let k = s.data.sift
+    let rows: Vec<SiftRow> = []
+    let typed = k.text.trim()
+    if typed.is_empty() {
+        let views = s.bases.sheets.get_view(s.sheet_of(.None) ?? return) ?? return
+        for all in [true, false] {
+            let own = base.filter_rows(k.src, if all { .None } else { .Some(k.view) })
+            if own.is_empty() && all && views.base.views.len() < 2 { continue }
+            rows.push(.Head { all })
+            for r in own { rows.push(.Filter { all, row: r.clone(), said: if r.word.is_empty() { base.filter_said(r.text, k.formulas) } else { group_said(r.word) } }) }
+        }
+    } else {
+        // Someone who knows how a filter is written gets it first.
+        if (typed.contains("=") || typed.contains("<") || typed.contains(">") || typed.contains("(") || typed.starts_with("!")) && base.read_expr(typed, k.formulas, false) is .Ok(_) { rows.push(.Offer { text: typed.clone(), said: base.filter_said(typed, k.formulas) }) }
+        let words = [one.clone() for one in std.text.lower(typed).split(" ") if !one.is_empty()]
+        for (text, said, low) in k.offers {
+            if rows.len() >= 300 { break }
+            if words.all({ one => low.contains(one) }) { rows.push(.Offer { text: text.clone(), said: said.clone() }) }
+        }
+    }
+    let at = k.chosen
+    if at >= rows.len() { at = if rows.is_empty() { 0 } else { rows.len() - 1 } }
+    while at + 1 < rows.len() && rows[at] is .Head { .. } { at += 1 }
+    s.data.sift.rows = move rows
+    s.data.sift.chosen = at
+    s.show_sifted()
+}
+
+priv fn group_said(word: str) -> str { match word { "and" => "All of these", "or" => "Any of these", _ => "None of these" } }
+
+priv fn State.sift_line(s: State) -> f32 { if s.is_slim() { 44.0 } else { 32.0 } }
+
+priv fn State.sift_rows(s: State) -> u64 {
+    let room = s.height * 0.8 - s.look.text.field.line - 2.0 * s.look.text.small.line - 2.0 * s.look.space.quick_pad
+    std.num.max((std.num.max(room, 0.0) / s.sift_line()).to_u64(), 3)
+}
+
+priv fn State.show_sifted(mut s: State) {
+    let shown = s.sift_rows()
+    let at = s.data.sift.chosen
+    if at < s.data.sift.top { s.data.sift.top = at }
+    if at >= s.data.sift.top + shown { s.data.sift.top = at + 1 - shown }
+    // The head above the first row is seen as well.
+    if at <= 1 { s.data.sift.top = 0 }
+}
+
+priv fn sift_key_list() -> Vec<(ui.KeyIn, ui.Mods, SiftAct)> {
+    let cmd = ui.Mods { cmd: true }
+    [(.Up, ui.Mods {}, .Step { down: false }), (.Down, ui.Mods {}, .Step { down: true }), (.Enter, ui.Mods {}, .Enter { row: .None, all: false }), (.Enter, cmd, .Enter { row: .None, all: true }), (.Backspace, cmd, .Drop { row: .None })]
+}
+
+fn sift_keys(mut v: ui.View<Msg>) {
+    for (key, mods, act) in sift_key_list() { v.key(key, mods, sift(act.clone())) }
+    v.key(.Char { ch: 'z' }, ui.Mods { cmd: true }, .Base { block: .None, act: .Undo })
+}
+
+fn draw_sift(s: State, k: Sift, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    let inner = s.data_inner(SIFT_WIDE)
+    data_box(s, "filters", SIFT_WIDE, mut v) { mut v =>
+        let ink = v.style(ui.Style { bg: .Some(rgb(c.panel)), color: .Some(rgb(c.text)), caret_ink: .Some(rgb(c.blue)), pad: ui.Insets { left: 12.0, right: 12.0 } })
+        let size = look.text.field
+        let h = size.size * 1.5
+        v.stack("input", ui.Box { h: .Fixed(size.line), pad: ui.Insets { top: (size.line - h) / 2.0 } }) { mut v =>
+            v.field("field", if s.is_slim() { "Add a filter" } else { "Add a filter: a property, #tag or folder" }, k.text, ui.FieldSpec { h: .Fixed { pt: h }, font: .Some(font(.Body, size.size)), style: ink }) { move text => sift(.Type { text }) }
+            for (key, mods, act) in sift_key_list() {
+                // Without words there is nothing in the field that this key could delete.
+                if act is .Drop { .. } && !k.text.is_empty() { continue }
+                v.on_key(key, mods, sift(act.clone()))
+            }
+            v.on_key(.Escape, ui.Mods {}, data(.Close))
+        }
+        for i in k.top..std.num.min(k.top + s.sift_rows(), k.rows.len()) { draw_sift_row(s, k, i, inner, mut v) }
+        let small = look.text.small
+        v.stack("foot", ui.Box { h: .Fixed(small.line) }) { mut v =>
+            let hint = if k.rows.is_empty() { "Nothing like this is in the notes. A filter such as days > 50 works too." } else if s.is_slim() { "Saved in ${file_title(k.path)}." } else if k.text.trim().is_empty() { keys("Enter turns a filter off or on, Ctrl+Backspace takes it away.") } else { keys("Enter adds it to this view, Ctrl+Enter to all views.") }
+            let _ = v.paint_text(s.kind.kit.cut(hint, small.size, .Body, inner - 24.0), mark_at(12.0, inner - 20.0, small, rgb(c.muted), .Body))
+        }
+        v.on_input() { move e => match e.kind { .Wheel { dy, .. } => .Send(sift(.Scroll { dy })), _ => .Pass } }
+    }
+}
+
+priv fn draw_sift_row(s: State, k: Sift, i: u64, w: f32, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    let line = s.sift_line()
+    let size = look.text.hit.size
+    let hot = i == k.chosen
+    let style = v.style(ui.Style { radius: look.space.row_corner, bg: if hot { .Some(rgb(c.chosen)) } else { .None }, hover_bg: .Some(rgb(c.chosen)) })
+    match k.rows[i] {
+        .Head { all } => v.stack("r$i", ui.Box { h: .Fixed(line) }) { mut v =>
+            let last = i + 1 >= k.rows.len() || k.rows[i + 1] is .Head { .. }
+            put_text(if all { "All views" } else { "This view" }, ui.Rect { x: 12.0, y: 4.0, w: 90.0, h: line - 4.0 }, look.text.small.size, c.text, .Bold, .Left, mut v)
+            if last { put_text("no filters", ui.Rect { x: 104.0, y: 4.0, w: w - 116.0, h: line - 4.0 }, look.text.small.size, c.muted, .Body, .Left, mut v) }
+        }
+        .Offer { text, said } => v.stack("r$i", ui.Box { h: .Fixed(line), style }) { mut v =>
+            put_text("+", ui.Rect { x: 12.0, y: 0.0, w: 16.0, h: line }, size, c.blue, .Bold, .Center, mut v)
+            let room = w - 52.0
+            let words = s.kind.kit.cut(said, size, .Body, room)
+            put_text(words, ui.Rect { x: 40.0, y: 0.0, w: room, h: line }, size, c.text, .Body, .Left, mut v)
+            let x = 40.0 + width_of(words, size, s) + 16.0
+            // Beside it stands how the base has it.
+            if !s.is_slim() && said != text && w - x > 100.0 { put_text(s.kind.kit.cut(text, look.text.small.size, .Code, w - x - 10.0), ui.Rect { x, y: 0.0, w: w - x - 8.0, h: line }, look.text.small.size, c.strong_rule, .Code, .Right, mut v) }
+            v.on_click(sift(.Enter { row: .Some(i), all: false }))
+        }
+        .Filter { row, said, .. } => v.stack("r$i", ui.Box { h: .Fixed(line), style }) { mut v =>
+            v.on_click(sift(.Enter { row: .Some(i), all: false }))
+            let x = 13.0 + std.num.min(row.deep, 8).to_f32() * 20.0
+            let group = !row.word.is_empty()
+            let side: f32 = 15.0
+            if !group {
+                let tick = ui.Rect { x, y: ((line - side) / 2.0).floor(), w: side, h: side }
+                let _ = v.paint_rect(ui.PaintRect { at: tick, radius: look.space.row_corner * 0.7, border_w: 1.5, fill: if row.on && row.may { rgb(c.blue) } else { ui.Color.clear() }, border_color: rgb(if row.on && row.may { c.blue } else { c.strong_rule }) })
+                if row.on { let _ = v.paint_text("✓", ui.PaintText { at: tick, color: rgb(if row.may { c.on_blue } else { c.muted }), font: ui.Font.aligned(side * 0.85, slot(.Bold), .Center) }) }
+            }
+            let left = if group { x } else { x + 27.0 }
+            let room = w - left - 48.0
+            put_text(s.kind.kit.cut(said, size, if group { .Bold } else { .Body }, room), ui.Rect { x: left, y: 0.0, w: room, h: line }, if group { look.text.small.size } else { size }, if row.on { if group { c.link } else { c.text } } else { c.muted }, if group { .Bold } else { .Body }, .Left, mut v)
+            if row.may { data_button(s, "drop", "×", ui.Rect { x: w - 38.0, y: 2.0, w: 32.0, h: line - 4.0 }, c.muted, sift(.Drop { row: .Some(i) }), mut v) }
+        }
+    }
+}

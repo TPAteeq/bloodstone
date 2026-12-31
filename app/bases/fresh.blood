@@ -1,0 +1,86 @@
+/// New notes from a base: with the template of the base, and with everything that its filters, a lane or a day ask for.
+namespace bloodsidian
+
+/// What the note will get. `seen` is the base and view that should show it.
+pub struct FreshPlan { path: str, view: u64, props: Vec<(str, base.Value)>, tags: Vec<str>, stay: bool }
+
+/// Asks for a name. The folder stands in the field already.
+fn State.ask_fresh(mut s: State, i: u64, lane: Option<u64>, day: Option<i64>) -> Option<ui.Id> {
+    let q = s.bases.sheets.get_view(i) ?? return .None
+    let v = q.look() ?? return .None
+    if !q.trouble.is_empty() || v.trouble is .Some(_) { return .None }
+    let w = s.bases.world
+    let wants = w.wants(q.base, v)
+    let props: Vec<(str, base.Value)> = []
+    if lane is .Some(l) {
+        let part = q.table.parts.get_cloned(l) ?? base.Value.Nothing
+        let band = if v.across is .Some(_) && !q.table.bands.is_empty() { q.table.bands.get_cloned(l / (q.table.parts.len() / q.table.bands.len())) ?? base.Value.Nothing } else { base.Value.Nothing }
+        for (c, value) in [(v.group.clone(), part), (v.across.clone(), band)] {
+            let by = c ?? continue
+            if value is .Nothing { continue }
+            if !by.id.starts_with("note.") || base.lane_word(value) is .None && !(value is .List { .. }) {
+                s.notice = "This lane comes from ${by.name}, which cannot be written into a note, so the new note may stand in another lane."
+                continue
+            }
+            let own = by.id[5..].clone()
+            props.push((own.clone(), if v.split && w.is_listed(own) && !(value is .List { .. }) { .List { all: [value.clone()] } } else { value.clone() }))
+        }
+    }
+    if day is .Some(d) && v.start is .Some(c) && c.id.starts_with("note.") { props.push((c.id[5..].clone(), .Date { at: d * DAY_MS, timed: false })) }
+    // What the filters want counts only where nothing else was said.
+    for (name, value) in wants.props { if !props.any({ p => std.text.lower(p.0) == std.text.lower(name) }) { props.push((name.clone(), value.clone())) } }
+    let folder = if !q.base.folder.is_empty() { q.base.folder.clone() } else { wants.folder ?? (std.path.parent(q.path) ?? "") }
+    while folder.ends_with("/") { folder = folder[0..folder.len() - 1].clone() }
+    let plan = FreshPlan { path: q.path.clone(), view: q.view, props, tags: wants.tags, stay: lane is .Some(_) || day is .Some(_) }
+    let template = q.base.template.clone()
+    s.ask(.FreshRow)
+    s.ask.kinds = s.templates()
+    s.ask.kind = 0
+    if !template.is_empty() {
+        let full = if std.text.lower(template).ends_with(".md") { template.clone() } else { "$template.md" }
+        if s.ask.kinds.is_empty() { s.ask.kinds.push("") }
+        if s.ask.kinds.find_index({ k => k == full }) is .Some(at) { s.ask.kind = at } else {
+            s.ask.kinds.push(full)
+            s.ask.kind = s.ask.kinds.len() - 1
+        }
+    }
+    s.ask.text = if folder.is_empty() { "" } else { "$folder/" }
+    s.ask.was = s.ask.text.clone()
+    s.data.fresh = .Some(plan)
+    .Some(ask_field())
+}
+
+fn State.fresh_hint(s: State) -> str {
+    let p = s.data.fresh.clone() ?? return ""
+    let said = ["$name: ${s.bases.world.cell_text(v)}" for (name, v) in p.props]
+    for t in p.tags { said.push("#$t") }
+    if said.is_empty() { "Enter makes the note." } else { "Enter makes the note with ${std.text.join(said, ", ")}." }
+}
+
+/// Makes the note. True when it is there.
+fn State.make_fresh(mut s: State, typed: str, template: str) -> bool needs { save.Notes, vault.Files, std.sys.Clock } {
+    let p = s.data.fresh.clone() ?? return false
+    s.data.fresh = .None
+    let path = s.as_on_disk(typed)
+    let src = s.text_from(template, path)
+    let text = match base.with_wants(src, p.props, p.tags) {
+        .Ok(t) => t
+        .Err(why) => {
+            s.notice = "Not everything could be filled in: $why."
+            src
+        }
+    }
+    let _ = save.Notes.folder(std.path.parent(path) ?? "")
+    let outcome = save.Notes.create(path, text)
+    if !(outcome is .Done) {
+        s.say_failed("Cannot make this note", outcome)
+        return false
+    }
+    s.refresh(vault.list_all(s.lib.root))
+    s.show_in_tree(path)
+    if !p.stay {
+        s.open(path, "", false)
+        s.add_op(.Begin)
+    }
+    true
+}

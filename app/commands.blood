@@ -46,6 +46,7 @@ pub fn State.commands(s: State) -> Vec<Command> {
     out.append_move(s.vault_commands())
     if s.pane.sheet() is .Base { out.push(command("Next view of this base", "Ctrl+Shift+V", .Base { block: .None, act: .NextView })) }
     s.more_commands(mut out)
+    s.data_commands(mut out)
     if !s.may_edit { return out }
     out.push(command("New note", "Ctrl+N", .Ask { question: .New }))
     out.append_move(s.folder_commands())

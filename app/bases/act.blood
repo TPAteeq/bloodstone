@@ -136,6 +136,9 @@ priv fn State.show_view(mut s: State, i: u64, at: u64) {
     s.bases.sheets[i].age(.Table)
 }
 
+/// Shows a view that was just made, once the base was read again.
+fn State.wish_view(mut s: State, path: str, name: str) { for q in mut s.bases.sheets { if q.path == path && q.id.is_empty() { q.next = name.clone() } } }
+
 /// A link to a base named one of its views.
 fn State.choose_view(mut s: State, path: str, name: str) {
     if s.bases.sheet_at(s.right, path, "") is .None { s.bases.sheets.push(Sheet { right: s.right, path: path.clone(), id: "", wish: name.clone(), list: empty_list() }) }
@@ -157,6 +160,10 @@ fn State.click_cell(mut s: State, i: u64, row: u64, col: u64) -> Option<ui.Id> {
     let file = s.bases.sheets[i].table.rows[row].file
     if file >= s.lib.notes || file >= s.bases.world.files.len() { return .None }
     let path = s.bases.world.files[file].path.clone()
+    if s.bases.world.files[file].is_nested(name) {
+        s.notice = "$name is a part of another property of ${file_title(path)}. Change it in the note."
+        return .None
+    }
     if s.bases.sheets[i].table.rows[row].cells[col] is .Yes { on } {
         s.bases.edits.push(CellEdit { path, name, was: .Some(if on { "true" } else { "false" }), text: if on { "false" } else { "true" } })
         return .None

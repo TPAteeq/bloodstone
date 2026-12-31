@@ -37,7 +37,7 @@ pub enum ColumnsAct {
 }
 
 /// What a view should show or be sorted by. `was` is what the list said when it was asked for.
-pub struct ColumnWish { path: str, view: u64, src: str, order: Option<Vec<str>>, sort: Option<Vec<(str, bool)>> }
+pub struct ColumnWish { path: str, view: u64, src: str, order: Option<Vec<str>>, sort: Option<Vec<(str, bool)>>, more: Option<BaseWish> = .None }
 
 priv fn columns_field() -> ui.Id { ui.key("root").child("columns").child("box").child("input").child("field") }
 
@@ -181,6 +181,15 @@ fn State.list_columns(mut s: State) {
             seen.insert(low, true)
             props.push(name.clone())
         }
+        for (name, v) in f.props {
+            for inner in base.names_within(name, v) {
+                let low = std.text.lower(inner)
+                if !seen.contains(low) {
+                    seen.insert(low, true)
+                    props.push(inner.clone())
+                }
+            }
+        }
     }
     props.sort()
     s.bases.columns.src = s.bases.sheets[at].src.clone()
@@ -214,7 +223,7 @@ fn State.run_columns(mut s: State) -> bool needs { vault.Files } {
             s.reread_bases()
             continue
         }
-        let out = if w.order is .Some(ids) { base.with_order(src, w.view, ids) } else if w.sort is .Some(by) { base.with_sort(src, w.view, by) } else { continue }
+        let out = if w.more is .Some(m) { m.write(src, w.view) } else if w.order is .Some(ids) { base.with_order(src, w.view, ids) } else if w.sort is .Some(by) { base.with_sort(src, w.view, by) } else { continue }
         match out {
             .Err(why) => { s.notice = why.clone() }
             .Ok(text) => {
@@ -227,6 +236,7 @@ fn State.run_columns(mut s: State) -> bool needs { vault.Files } {
                 s.renamed = .None
                 s.bases.keep_step(BaseStep { all: [way_back(w.path, src, text)] })
                 s.reread_bases()
+                if w.more is .Some(.View { name, .. }) { s.wish_view(w.path, name) }
             }
         }
     }

@@ -25,6 +25,9 @@ pub enum Question {
     Number { path: str, nth: u64, name: str }
     /// A new value for a property of another note, from a base.
     Cell { path: str, name: str }
+    /// A name for a note that a base asks for, and how many cards a lane may have.
+    FreshRow
+    LaneLimit { lane: str }
     /// Whether to run a code block.
     Run { wanted: Wanted }
     /// A line for today's note.
@@ -65,6 +68,8 @@ pub struct Ask {
 pub enum FileJob {
     /// `template` is a note, or empty.
     Create { path: str, template: str }
+    /// The same for a note from a base, with what `Data.fresh` has for it.
+    Fresh { path: str, template: str }
     /// With `undo`, a renaming is taken back.
     Rename { from: str, to: str, undo: Vec<Followed> }
     Heading { path: str, start: u64, was: str, to: str }
@@ -115,7 +120,7 @@ fn State.ask(mut s: State, q: Question) {
             .Heading { was, .. } => was.clone()
             .Folder { ask } => ask.first_text()
             .Extract { .. } => s.extract_name()
-            .Delete { .. } | .NewProperty | .Spotlight => ""
+            .Delete { .. } | .NewProperty | .Spotlight | .FreshRow | .LaneLimit { .. } => ""
             .Number { .. } | .Run { .. } | .Cell { .. } | .Capture | .MergeInto { .. } | .Throw { .. } | .DrawWords { .. } => ""
             .Lane { was, cards, .. } => if cards is .None { was.clone() } else { "" }
             .Property { at, .. } => match s.pane.reader.props.get_view(at) { .Some(p) => p.value.shown(), .None => "" }
@@ -244,6 +249,7 @@ fn State.answer(mut s: State) -> bool {
         }
         return true
     }
+    if q is .LaneLimit { lane } { return s.answer_limit(lane) }
     if q is .Run { wanted } {
         s.agree_to_run(wanted)
         return true
@@ -271,6 +277,7 @@ fn State.answer(mut s: State) -> bool {
             match q {
                 .Rename { path } => { if path != to { s.jobs.push(.Rename { from: path.clone(), to, undo: [] }) } }
                 .Extract { embed } => s.jobs.push(.Extract { path: s.path(), to, embed })
+                .FreshRow => s.jobs.push(.Fresh { path: to, template: s.ask.kinds.get_cloned(s.ask.kind) ?? "" })
                 _ => s.jobs.push(.Create { path: to, template: s.ask.kinds.get_cloned(s.ask.kind) ?? "" })
             }
             true
@@ -399,6 +406,7 @@ pub fn State.run_jobs(mut s: State) -> bool needs { save.Notes, vault.Files, std
                     s.add_op(.Begin)
                 } else { s.say_failed("Cannot make this note", outcome) }
             }
+            .Fresh { path, template } => { if s.make_fresh(path, template) { changed = true } }
             .Rename { from, to, undo } => { if s.rename_note(from, to, undo) { changed = true } }
             .Heading { path, start, was, to } => {
                 s.rename_heading(path, start, was, to)
@@ -641,6 +649,8 @@ pub fn draw_ask(s: State, q: Question, mut v: ui.View<Msg>) {
     })
     let (title, hint) = match q {
         .New => ("New note", if s.ask.kinds.is_empty() { "Enter makes the note. A folder in front, such as Projects/Name, puts it there." } else { "Enter makes the note. The arrow keys choose a template." })
+        .FreshRow => ("New note in this base", s.fresh_hint())
+        .LaneLimit { lane } => ("How many cards should $lane have at most?", "Enter saves the number in the base. Without a number there is no limit.")
         .NewCanvas => ("New canvas", "Enter makes it. A folder in front, such as Projects/Name, puts it there.")
         .NewDrawing => ("New drawing", "Enter makes it. A folder in front, such as Projects/Name, puts it there.")
         .DrawWords { .. } => ("Words for the drawing", "Enter puts them there.")

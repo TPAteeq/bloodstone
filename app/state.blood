@@ -137,6 +137,8 @@ pub enum Msg {
     Side { right: bool }
     /// Folding, stars and the other helpers in `more.blood`.
     More { act: MoreAct }
+    /// Planning, learning and connections, in `data.blood`.
+    Data { act: DataAct }
     /// The line between the sides was dragged to `x`.
     Divide { x: f32 }
 }
@@ -227,6 +229,7 @@ pub struct State {
     /// The names on offer while a link is typed.
     names: Names = Names {}
     more: More = More {}
+    data: Data = Data {}
     sight: Sight = Sight {}
     spot: Spotlight = Spotlight {}
     git: Git = Git {}
@@ -722,7 +725,7 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
     if s.is_for_notes(msg) { return cmds }
     match move msg {
         // A question waits for its answer, and lies over everything else.
-        .QuickOpen | .NewTab | .Commands | .FindOpen | .Look { act: .Open } | .More { act: .Settings { act: .Open } } | .Tasks { act: .Open } | .Inbox { act: .Open } | .Git { act: .Open } | .Graph { act: .Open } | .Sweep { act: .Open { .. } } if s.ask.on is .Some(_) => {}
+        .QuickOpen | .NewTab | .Commands | .FindOpen | .Look { act: .Open } | .More { act: .Settings { act: .Open } } | .Tasks { act: .Open } | .Inbox { act: .Open } | .Git { act: .Open } | .Graph { act: .Open } | .Sweep { act: .Open { .. } } | .Data { .. } if s.ask.on is .Some(_) => {}
         // In a base, the keys that move a note move its rows.
         .ScrollNote { dy } if s.pane.sheet() is .Base => return take(mut s, .Base { block: .None, act: .Scroll { dx: 0.0, dy } }, move cmds)
         .Page { by } if s.pane.sheet() is .Base => return take(mut s, .Base { block: .None, act: .Page { by } }, move cmds)
@@ -1067,6 +1070,7 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .Side { right } => s.turn_to(right)
         .Divide { x } => s.divide(x)
         .More { act } => s.act_on_more(act, mut cmds)
+        .Data { act } => s.act_on_data(act, mut cmds)
     }
     cmds
 }
@@ -1142,6 +1146,7 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
         column_keys(mut v)
         return
     }
+    if draw_data_keys(s, mut v) { return }
     if s.tasks.on {
         v.key(.Escape, plain, .Tasks { act: .Close })
         v.key(.Up, plain, .Tasks { act: .Step { down: false } })
@@ -1389,6 +1394,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         if s.find.on { draw_find(s, s.find, mut v) }
         if s.tasks.on { draw_tasks(s, s.tasks, mut v) }
         if s.bases.columns.on { draw_columns(s, s.bases.columns, mut v) }
+        draw_data(s, mut v)
         if s.git.on { draw_git(s, s.git, mut v) }
         if s.more.past.on { draw_past(s, s.more.past, mut v) }
         if s.inbox.on { draw_inbox(s, s.inbox, mut v) }

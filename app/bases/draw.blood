@@ -162,6 +162,14 @@ priv fn draw_views(s: State, q: Sheet, block: Option<u64>, x: f32, y: f32, mut v
         put_text("Columns", at, size.size, c.link, .Body, .Center, mut v)
         put_spot("columns", at, block, .Columns { act: .Open }, 0.16, s, mut v)
         wide += label + 6.0
+        // On a phone these are in the palette only.
+        if q.room > 560.0 {
+            for (key, words, msg) in [("filters", "Filters", sift(.Open)), ("fresh", "New", setup(.Fresh { lane: .None, day: .None }))] {
+                let w = width_of(words, size.size, s) + 18.0
+                data_button(s, key, words, ui.Rect { x: x + q.room - wide - w, y: y + 4.0, w, h: size.line - 8.0 }, c.link, msg, mut v)
+                wide += w + 6.0
+            }
+        }
     }
     let widths: Vec<f32> = [width_of(w.name, size.size, s) + 40.0 for w in views]
     // The sign for more views needs some room as well.

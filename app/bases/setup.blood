@@ -1,0 +1,178 @@
+/// What the palette changes in a base: how a board looks, and new views.
+namespace bloodsidian
+
+/// A change of a base's file that is no column.
+@derive(Eq, Show)
+pub enum BaseWish {
+    Filter { all: bool, change: base.FilterChange }
+    /// A setting of the view, as YAML in one line, or none any more.
+    Word { key: str, text: Option<str> }
+    /// A new view, which is then on show.
+    View { kind: str, name: str, lines: Vec<str> }
+}
+
+@derive(Eq, Show)
+pub enum SetupAct {
+    Word { key: str, text: Option<str> }
+    AddView { kind: str }
+    /// Asks how many cards a lane of the board should have at most.
+    Limit { lane: str }
+    /// A new note that belongs in the view, or in one of its lanes, or on a day.
+    Fresh { lane: Option<u64>, day: Option<i64> }
+}
+
+fn setup(act: SetupAct) -> Msg { data(.Setup { act: act.clone() }) }
+
+fn BaseWish.write(w: BaseWish, src: str, view: u64) -> Result<str, str> {
+    match w {
+        .Filter { all, change } => base.with_filter(src, if all { .None } else { .Some(view) }, change)
+        .Word { key, text } => base.with_word(src, view, key, text)
+        .View { kind, lines, .. } => base.with_view(src, kind, lines)
+    }
+}
+
+fn State.act_on_setup(mut s: State, act: SetupAct) -> Option<ui.Id> {
+    if !s.may_edit || !(s.pane.sheet() is .Base) { return .None }
+    let i = s.sheet_of(.None) ?? return .None
+    let q = s.bases.sheets.get_view(i) ?? return .None
+    let v = q.look() ?? return .None
+    match act {
+        .Word { key, text } => s.wish_base(i, .Word { key: key.clone(), text: text.clone() })
+        .AddView { kind } => {
+            let name = q.free_name(if kind == "calendar" { "Calendar" } else { "Board" })
+            let lines: Vec<str> = ["name: ${base.word_for(name)}"]
+            if kind == "calendar" { lines.push("startDate: ${base.id_for("note.${s.date_property(q) ?? "date"}")}") } else {
+                let own = s.lane_property(q) ?? {
+                    s.notice = "No property of these notes has only a few values, so there is nothing to make lanes of."
+                    return .None
+                }
+                lines.append_move(["groupBy:", "  property: ${base.id_for("note.$own")}", "  direction: ASC"])
+            }
+            lines.append_move(["order:", "  - file.name"])
+            s.wish_base(i, .View { kind: kind.clone(), name, lines })
+        }
+        .Limit { lane } => {
+            let now = v.limit_of(lane)
+            s.ask(.LaneLimit { lane: lane.clone() })
+            s.ask.text = if now is .Some(n) { "$n" } else { "" }
+            return .Some(ask_field())
+        }
+        .Fresh { lane, day } => return s.ask_fresh(i, lane, day)
+    }
+    .None
+}
+
+/// The answer: a number, or nothing for no limit. True when it fits.
+fn State.answer_limit(mut s: State, lane: str) -> bool {
+    let i = s.sheet_of(.None) ?? return true
+    let q = s.bases.sheets.get_view(i) ?? return true
+    let v = q.look() ?? return true
+    let typed = s.ask.text.trim()
+    let most: Option<u64> = if typed.is_empty() { .None } else {
+        let n = base.number_of(typed) ?? 0.0
+        if n < 1.0 || n >= 10000.0 || std.f64.floor(n) != n {
+            s.ask.trouble = "Type a number such as 3, or nothing for no limit."
+            return false
+        }
+        .Some(n.to_u64())
+    }
+    let all = [(name.clone(), n) for (name, n) in v.mosts if name != lane]
+    // One number for all lanes stays with the others.
+    if v.most is .Some(n) { for l in q.kan.lanes { if l.name != lane && !all.any({ p => p.0 == l.name }) { all.push((l.name.clone(), n)) } } }
+    if most is .Some(n) { all.push((lane.clone(), n)) }
+    let text: Option<str> = if all.is_empty() { .None } else { .Some("{${std.text.join(["${base.word_for(name)}: $n" for (name, n) in all], ", ")}}") }
+    s.wish_base(i, .Word { key: "laneLimit", text })
+    true
+}
+
+priv fn State.wish_base(mut s: State, i: u64, wish: BaseWish) {
+    let q = s.bases.sheets.get_view(i) ?? return
+    s.bases.wishes.push(ColumnWish { path: q.path.clone(), view: q.view, src: q.src.clone(), order: .None, sort: .None, more: .Some(wish.clone()) })
+}
+
+priv fn Sheet.free_name(q: Sheet, name: str) -> str {
+    for n in 1u64..100 {
+        let one = if n == 1 { name.clone() } else { "$name $n" }
+        if !q.base.views.any({ v => v.name == one }) { return one }
+    }
+    name.clone()
+}
+
+/// The properties of the notes on show, with how many have each, how many different values there are, and how many of them are dates.
+priv fn State.props_on_show(s: State, q: Sheet) -> Vec<(str, u64, u64, u64)> {
+    let out: Vec<(str, u64, u64, u64)> = []
+    let at: std.Map<str, u64> = std.Map.new()
+    let seen: std.Map<str, bool> = std.Map.new()
+    let w = s.bases.world
+    let once: std.Map<u64, bool> = std.Map.new()
+    for r in q.table.rows {
+        if once.contains(r.file) { continue }
+        once.insert(r.file, true)
+        for (name, v) in w.files[r.file].props {
+            if v.is_empty() { continue }
+            let k = at.get_cloned(name) ?? out.len()
+            if k == out.len() {
+                at.insert(name.clone(), k)
+                out.push((name.clone(), 0, 0, 0))
+            }
+            out[k].1 += 1
+            if v is .Date { .. } { out[k].3 += 1 }
+            let key = "$name\u{1}${w.cell_text(v)}"
+            if !seen.contains(key) {
+                seen.insert(key, true)
+                out[k].2 += 1
+            }
+        }
+    }
+    out
+}
+
+/// The property that most of these notes have a date in.
+priv fn State.date_property(s: State, q: Sheet) -> Option<str> {
+    let best: Option<(str, u64)> = .None
+    for (name, _, _, dates) in s.props_on_show(q) { if dates > 0 && (best is .None || best is .Some((_, n)) && dates > n) { best = .Some((name.clone(), dates)) } }
+    if best is .Some((name, _)) { .Some(name.clone()) } else { .None }
+}
+
+/// The property that makes the best lanes: many notes have it, and it has few values.
+priv fn State.lane_property(s: State, q: Sheet) -> Option<str> {
+    let best: Option<(str, u64)> = .None
+    for (name, n, kinds, dates) in s.props_on_show(q) {
+        if dates > 0 || kinds > 12 || (kinds == n && n > 3) { continue }
+        if best is .None || best is .Some((_, most)) && n > most { best = .Some((name.clone(), n)) }
+    }
+    if best is .Some((name, _)) { .Some(name.clone()) } else { .None }
+}
+
+fn State.setup_commands(s: State, mut out: Vec<Command>) {
+    if !s.may_edit || !(s.pane.sheet() is .Base) { return }
+    let q = s.bases.sheets.get_view(s.sheet_of(.None) ?? return) ?? return
+    out.push(command("Filters of this base", "", sift(.Open)))
+    out.push(command("New note in this base", "", setup(.Fresh { lane: .None, day: .None })))
+    out.push(command("Add a calendar to this base", "", setup(.AddView { kind: "calendar" })))
+    out.push(command("Add a board to this base", "", setup(.AddView { kind: "kanban" })))
+    let v = q.look() ?? return
+    if v.trouble is .Some(_) { return }
+    if v.group is .Some(g) { out.push(command(if v.split { "Base: a note stands in one group only" } else { "Base: a note stands in the group of each item of ${g.name}" }, "", setup(.Word { key: "splitLists", text: if v.split { .None } else { .Some("true") } }))) }
+    if v.look is .Month {
+        for (name, _, _, dates) in s.props_on_show(q) {
+            if dates == 0 { continue }
+            if v.start is .Some(c) && c.id != "note.$name" { out.push(command("Calendar: show the notes by $name", "", setup(.Word { key: "startDate", text: .Some(base.id_for("note.$name")) }))) }
+            if v.start is .Some(c) && c.id != "note.$name" && !(v.end is .Some(e) && e.id == "note.$name") { out.push(command("Calendar: let the notes last until $name", "", setup(.Word { key: "endDate", text: .Some(base.id_for("note.$name")) }))) }
+        }
+        if v.end is .Some(_) { out.push(command("Calendar: each note on one day only", "", setup(.Word { key: "endDate", text: .None }))) }
+    }
+    if !(v.look is .Board) { return }
+    out.push(command(if v.coloured { "Board: lanes without colours" } else { "Board: a colour for each lane" }, "", setup(.Word { key: "laneColors", text: if v.coloured { .None } else { .Some("true") } })))
+    for (name, _, kinds, _) in s.props_on_show(q) {
+        if kinds > 12 || v.is_grouped_by("note.$name") || (v.across is .Some(c) && c.id == "note.$name") { continue }
+        out.push(command("Board: cut the lanes across by $name", "", setup(.Word { key: "swimlaneBy", text: .Some(base.id_for("note.$name")) })))
+    }
+    if v.across is .Some(_) { out.push(command("Board: do not cut the lanes across", "", setup(.Word { key: "swimlaneBy", text: .None }))) }
+    let seen: Vec<str> = []
+    for l in q.kan.lanes {
+        if seen.contains(l.name) { continue }
+        seen.push(l.name.clone())
+        out.push(command("Board: limit the cards in the lane ${l.name}", "", setup(.Limit { lane: l.name.clone() })))
+    }
+}

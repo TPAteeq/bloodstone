@@ -50,6 +50,7 @@ fn ready(mut s: State, sh: ui.Window) -> bool needs { ui.WindowHost, vault.Files
         }
         if s.run_days() { loaded = true }
         if s.run_bases() { loaded = true }
+        if s.run_data() { loaded = true }
         if s.run_sketches() { loaded = true }
         if s.run_queries() { loaded = true }
         s.count_note()
@@ -90,7 +91,7 @@ fn sized(args: Args, saved: state.Saved) -> state.Saved {
 
 /// Brings up a box for a picture.
 priv fn show_box(mut s: State, name: str) needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, vault.Files } {
-    if s.show_base(name) || s.show_sketch(name) || s.show_more(name) || s.show_folders(name) || s.show_inbox(name) { return }
+    if s.show_base(name) || s.show_sketch(name) || s.show_more(name) || s.show_data(name) || s.show_folders(name) || s.show_inbox(name) { return }
     if name.starts_with("versions") || name == "deleted" { return s.show_past(name) }
     match name {
         "replace" | "tag" | "tagnames" | "key" => {

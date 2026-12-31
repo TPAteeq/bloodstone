@@ -16,6 +16,8 @@ pub struct Sheet {
     find: str = ""
     /// The view that a link asked for before the base was read.
     wish: str = ""
+    /// A view that is about to be there.
+    next: str = ""
     folded: Vec<str> = []
     /// All rows of an embedded base were asked for.
     all: bool = false
@@ -440,7 +442,8 @@ priv fn Sheet.read(mut q: Sheet, src: Result<str, str>, view: str) {
                 }
             }
             q.sort = .None
-            let want = if fresh { view.clone() } else { was }
+            let want = if fresh { view.clone() } else if !q.next.is_empty() { q.next.clone() } else { was }
+            q.next = ""
             q.view = q.base.views.find_index() { v => v.name == want } ?? 0
             if fresh && !view.is_empty() && !q.base.views.is_empty() && q.base.views[q.view].name != view { q.trouble = "This base has no view called $view." }
         }

@@ -6,12 +6,12 @@ priv fn piled(s: State) -> str {
     let out: Vec<str> = []
     for (name, on) in [
         ("graph", s.graph.on), ("looks", s.looks.on), ("settings", s.more.settings.on), ("drawer", s.drawer), ("around", s.around.over), ("quick", s.quick.on), ("find", s.find.on), ("tasks", s.tasks.on)
-        ("columns", s.bases.columns.on), ("git", s.git.on), ("past", s.more.past.on), ("inbox", s.inbox.on), ("menu", s.tidying.menu is .Some(_)), ("ask", s.ask.on is .Some(_)), ("large", s.large is .Some(_))
+        ("columns", s.bases.columns.on), ("data", s.data.on is .Some(_)), ("git", s.git.on), ("past", s.more.past.on), ("inbox", s.inbox.on), ("menu", s.tidying.menu is .Some(_)), ("ask", s.ask.on is .Some(_)), ("large", s.large is .Some(_))
     ] { if on { out.push(name.clone()) } }
     std.text.join(out, " ")
 }
 
-const PANELS: u64 = 16
+const PANELS: u64 = 17
 
 priv fn open_panel(mut s: State, mut w: ui.Scene<Msg>, n: u64) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
     let msg: Msg = match n {
@@ -29,6 +29,7 @@ priv fn open_panel(mut s: State, mut w: ui.Scene<Msg>, n: u64) needs { vault.Fil
         11 => .Around { act: .Show { tab: .Links } }
         14 => inbox(.Open)
         15 => settings(.Open)
+        16 => sift(.Open)
         13 => .Folder { act: .Open { path: "", x: 5.0, y: 5.0 } }
         _ => .Noted
     }
