@@ -128,10 +128,10 @@ priv fn lost_at(act: str, whole: bool, plain: bool) -> Vec<str> needs { std.sys.
         let (v, b, log) = ("$top/v", "$top/b", "$top/log")
         for d in ["$v/.trash", b.clone(), log.clone()] { std.sys.Fs.make_dir_all(d)? }
         put("$log/count", "")?
-        if act != "create" { put("$v/n.md", "base")? }
-        let goal = "$v/${match act { "write" | "create" => "n.md", "rename" => "m.md", _ => ".trash/n.md" }}"
-        if plain { provide { Plain } { provide { Stranger(log, goal, at, whole, act != "write") } { do_one(act, v, b) } } }
-        else { provide { Stranger(log, goal, at, whole, act != "write") } { do_one(act, v, b) } }
+        if act != "create" && act != "first" { put("$v/${if act == "sidebar" { SIDEBAR } else { "n.md" }}", "base")? }
+        let goal = "$v/${match act { "write" | "create" => "n.md", "rename" => "m.md", "sidebar" | "first" => SIDEBAR, _ => ".trash/n.md" }}"
+        if plain { provide { Plain } { provide { Stranger(log, goal, at, whole, act != "write" && act != "sidebar") } { do_one(act, v, b) } } }
+        else { provide { Stranger(log, goal, at, whole, act != "write" && act != "sidebar") } { do_one(act, v, b) } }
         let step = says_now("$log/struck")
         if says_now("$log/count").len() < at { break }
         if step == "(gone)" { continue }
@@ -148,6 +148,8 @@ priv fn do_one(act: str, v: str, b: str) needs { std.sys.Fs, std.sys.Clock } {
             "write" => Notes.write("n.md", "base", "mine!", false)
             "create" => Notes.create("n.md", "mine!")
             "rename" => Notes.rename("n.md", "m.md")
+            "sidebar" => Notes.sidebar("base", "mine!")
+            "first" => Notes.sidebar("", "mine!")
             _ => Notes.trash("n.md")
         }
     }
@@ -461,5 +463,56 @@ test "a save keeps the tags, the permissions and the day a note was made" {
             assert told("/usr/bin/xattr", ["-p", "com.apple.metadata:_kMDItemUserTags", note.clone()])? == "Red"
             clear(at)
         }
+    }
+}
+
+test "what another program writes into the sidebar's file at any step is still there afterwards" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        assert lost_at("sidebar", false, false)? == [] && lost_at("sidebar", true, false)? == [] && lost_at("sidebar", false, true)? == []
+        assert lost_at("first", false, false)? == [] && lost_at("first", true, false)? == []
+        // A disk that can neither swap nor link has the same small gaps as for notes.
+        assert lost_at("sidebar", true, true)? == ["after stat /v/$SIDEBAR", "rename to /v/$SIDEBAR"]
+        assert lost_at("first", true, true)? == ["after exists /v/$SIDEBAR", "rename to /v/$SIDEBAR"]
+    }
+}
+
+/// Adds lines to the sidebar's file, each to what is there at that moment. The number of those that it was told are written.
+priv fn add_lines(root: str, who: str) -> u64 needs { std.sys.Fs, std.sys.Clock } {
+    let sure: u64 = 0
+    provide { Notes.Disk(root, "$root-b") } {
+        for i in 0..60 {
+            for _ in 0..200 {
+                let was = says_now("$root/$SIDEBAR")
+                if was == "(gone)" { was = "" }
+                let done = Notes.sidebar(was, "$was$who$i.\n")
+                if done.is_done() {
+                    sure += 1
+                    break
+                }
+                // On a busy Mac a turn may be long in coming.
+                if done is .Failed { why } && !why.contains("another window") { return sure }
+            }
+        }
+    }
+    sure
+}
+
+test "two windows that write the sidebar's file at once lose no line" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let base = std.sys.Fs.resolve(std.sys.Env.var_non_empty("TMPDIR") ?? "/tmp")?
+        let (process, number) = std.sys.Fs.temp_seed("s")
+        let root = "$base/bloodstone-sidebar-$process-$number"
+        std.sys.Fs.make_dir_all(root)?
+        defer { try { std.sys.Fs.remove_tree(root)? } catch { std.sys.IoError { .. } => () } }
+        scope {
+            let a = fork { add_lines(root, "a") }
+            let b = fork { add_lines(root, "b") }
+            let c = fork { add_lines(root, "c") }
+            let sure = [a.join_ok(), b.join_ok(), c.join_ok()]
+            assert sure == [60, 60, 60]
+        }
+        let now = says_now("$root/$SIDEBAR")
+        for who in ["a", "b", "c"] { for i in 0..60 { assert now.contains("$who$i.\n") } }
+        assert std.sys.Fs.list(root)?.len() == 1
     }
 }
