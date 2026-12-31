@@ -57,13 +57,21 @@ priv fn sort_into_cells(at: Vec<Pt>, mut cells: Vec<Cell>) {
 priv fn quarter(c: Cell, p: Pt) -> u64 { (if p.x >= c.x + c.size / 2.0 { 1u64 } else { 0u64 }) + (if p.y >= c.y + c.size / 2.0 { 2u64 } else { 0u64 }) }
 
 /// Where each of `count` notes goes. `ties` are pairs of linked notes.
-pub fn place_graph(count: u64, ties: Vec<(u64, u64)>) -> Vec<Pt> {
+pub fn place_graph(count: u64, ties: Vec<(u64, u64)>) -> Vec<Pt> { place_around(count, ties, []) }
+
+/// The same with notes that stay where they were put. The others find their places around them.
+pub fn place_around(count: u64, ties: Vec<(u64, u64)>, pins: Vec<(u64, Pt)>) -> Vec<Pt> {
     let at: Vec<Pt> = []
     // They start on a spiral, like the seeds of a sunflower: evenly, and never at the same place.
     for i in 0..count {
         let n = i.to_f32()
         let r = APART * 0.7 * std.f32.sqrt(n + 0.5)
         at.push(Pt { x: r * std.f32.cos(n * 2.3999632), y: r * std.f32.sin(n * 2.3999632) })
+    }
+    let fixed: Vec<bool> = [false for _ in at]
+    for (i, p) in pins {
+        at[i] = p
+        fixed[i] = true
     }
     if count < 2 { return at }
     let degree: Vec<f32> = [0.0 for _ in at]
@@ -115,6 +123,7 @@ pub fn place_graph(count: u64, ties: Vec<(u64, u64)>) -> Vec<Pt> {
             push[b].y -= dy * f
         }
         for i in 0..count {
+            if fixed[i] { continue }
             let long = std.f32.sqrt(push[i].x * push[i].x + push[i].y * push[i].y)
             if long < 0.0001 { continue }
             let go = std.num.min(long * 0.08, step) / long
