@@ -63,6 +63,8 @@ On one Apple silicon laptop, with the 39 demo notes:
 - On USB sticks and other disks formatted as ExFAT or FAT, do not let two programs change the same note at the same moment: one of the two changes can be lost.
 - Deleting a folder cannot be undone with `Cmd+Z`. It goes to `.trash` in the vault, and can be moved back from there.
 - Repeating tasks know the common rules (`every 2 weeks`, `every month on the 15th`, `every weekday`, `when done`). With any other rule the task is ticked and the app says that no next one was made.
+- Deleting several notes at once cannot be undone with `Cmd+Z` either: they are in `.trash`. Moving several can, all at once.
+- `Alt+click` and `Shift+click` choose rows with a pointer, and `Shift+Up` and `Shift+Down` without one; single rows cannot be added with the keyboard.
 - Bases have no map view and no `html()` or `icon()`. Their filters and formulas are changed in the file. The graph sees notes only, not canvases or bases.
 - Text in pictures is read on a Mac only. SVG drawings, scanned PDFs without text of their own, locked PDFs, and files over 64 MB are not read, and small or careless handwriting can be misread. On a canvas, **Copy text** shows only in a card that is being written in.
 - Spotlight follows changes only while Bloodstone runs. To take a vault out of Spotlight, do it in the app before deleting the app.
@@ -101,6 +103,7 @@ On one Apple silicon laptop, with the 39 demo notes:
   A task with 🔁 leaves its next one above it, with its dates moved on, wherever it was ticked. `Cmd+N` in the list adds a task to today's note,
   `Cmd+D` picks its day in a small month, and `Cmd+Up` and `Cmd+Down` change its priority.
 - **A calendar** under the tree: days with a note have a dot, a click opens or makes the day's note, and a week number the week's.
+  Weeks start on this Mac's own first weekday, or on Monday or Sunday as you choose in the settings. Names of weekly notes keep following their format.
 - **Boards**: a note with `kanban-plugin: board`, as the Kanban plugin writes it, is lanes with cards. Drag, tick, add and reword them, with
   all their lines; add, rename, move and delete lanes. The rest of the file stays as it is. `Cmd+Shift+K` switches to Markdown and back.
 ![A board, with the calendar under the notes](docs/images/board.png)
@@ -174,6 +177,8 @@ text("In", years, "years")
 - **Show my notes in Spotlight** (command palette, off until you turn it on) puts one vault's notes into this Mac's own search. A click there
   opens the note. **Take my notes out of Spotlight** removes them.
 - `Cmd+O` opens a note by part of its name, or of another name from its `aliases`.
+- Obsidian's **Excluded files** are followed: such notes come last in quick open and after `[[`, and are left out of the search, `query` blocks, the graph
+  and places that only name a note. Links to them and the tree stay as they are, and a search with `path:` still finds them.
 - `Cmd+F` finds words in the open note, and `Cmd+H` finds and replaces.
 - `Cmd+Shift+H` replaces words in all notes. Every change is shown first and can be left out, and `Cmd+Z` takes all of them back.
 - The same panel renames or merges a tag, with the tags below it, and renames a property. Code, links and addresses stay as they are.
@@ -229,6 +234,8 @@ These are in the command palette (`Cmd+P`).
   and `Escape` start and stop keyboard writing. Clicking twice or three times chooses a word or a line, and dragging goes on by words or lines.
 - Folders are made, renamed, moved and thrown away in the file tree: right-click one, use its three dots, or the plus above the tree.
   A note or folder can be dragged onto a folder, and all links follow. A new note with `Logs/2026/` in front of its name gets those folders.
+  `Shift+click` chooses a range and `Alt+click` adds or takes out one. All of them can then be dragged, moved to a folder or deleted (right-click one of them),
+  with one question and, for a move, one `Cmd+Z` that brings all of them and their links back.
   What was just made or moved is marked in the tree. Every opened note is, when "Auto-reveal current file" is on in Obsidian.
 - Undo and redo, bold and italic, list indentation, find and replace, property editing, `[[` note-name completion with aliases and
   pasted pictures. After `[[Note#` the note's headings are offered, and after `[[Note#^` its named blocks.
@@ -269,8 +276,11 @@ These are in the command palette (`Cmd+P`).
 
 ### Make it yours
 
+- `Cmd+,` opens the settings: colours, text size, line width, the sidebar's side, the first day of the week, movement, and what is on or off. They apply
+  at once. What Obsidian's own settings decide is listed there to read, with the file it comes from.
 - Colours, sizes and layout live in `~/.config/bloodstone/look.json` as named settings, and apply as soon as the file
   is saved. `lib/theme/settings.blood` lists every setting.
+  Comments (`//` and `/* */`), the order and settings of a newer version stay when the app changes the file.
 - Unreadable looks and damaged files are refused; the last good look stays. `--plain-look` starts without the file.
 - `Cmd+Shift+L` lists look changes, `Cmd+Alt+Z` undoes the last one and `Cmd+Alt+0` restores the default look.
 - Motion is short, interruptible and can be turned off completely with `Cmd+Shift+M` or `--no-motion`.
@@ -285,6 +295,7 @@ These are in the command palette (`Cmd+P`).
 | `Ctrl+Tab`, `Ctrl+Shift+Tab`, `Cmd+1` to `Cmd+8`, `Cmd+9` | Next tab, previous tab, a tab by its number, the last tab |
 | `Cmd+W`, `Cmd+Shift+T` | Close the tab; open the closed tab again |
 | `Cmd+click` | Open a link or note in a new tab |
+| `Shift+click`, `Alt+click`, `Shift+Up`, `Shift+Down` | In the tree: choose a range, one more or one less, up or down; then `Delete`, or `Escape` for none |
 | `Cmd+\` | Show or hide the sidebar, like the button beside the tabs |
 | `Cmd+Shift+O`, `Cmd+Shift+B` | Show or hide the list of sections; links to this note, places that only name it, and links from it |
 | Pointer on a link | Shows the note it leads to (while writing, with `Cmd`); a link to a missing note makes it |
@@ -321,9 +332,10 @@ These are in the command palette (`Cmd+P`).
 | `Cmd+Shift+G` | Git panel: commit ticked files or insert a commit (never pushes) |
 | `F5` | Show a note step by step; arrow keys go on and back |
 | `Cmd+Shift+M` | Turn all movement off or on |
-| `Cmd+,` or `Cmd+Shift+L`, `Cmd+Alt+Z`, `Cmd+Alt+0` | List look changes, undo the last look change, restore the default look |
+| `Cmd+,` | Settings; there `Up` and `Down` choose, `Left`, `Right`, `Enter` and `Space` change |
+| `Cmd+Shift+L`, `Cmd+Alt+Z`, `Cmd+Alt+0` | List look changes, undo the last look change, restore the default look |
 
-The keys follow Obsidian's defaults on a Mac where both apps can do the same thing. The looks (Blood, dark and light) are in the command palette.
+The keys follow Obsidian's defaults on a Mac where both apps can do the same thing. The looks (Blood, dark and light) are in the settings and the command palette.
 
 ## Development
 
