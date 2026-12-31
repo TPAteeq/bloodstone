@@ -324,3 +324,41 @@ test "a click on a task's box changes one letter" {
         assert draft_text(s) == NOTE.replace("[ ]", "[x]") && !s.pane.editing
     }
 }
+
+priv fn write_again(action: str) needs { std.sys.Fs, std.sys.Clock, vault.Files, Ruler, Board, save.Notes } {
+    let s = desk("one two")
+    let w = ui.Scene.new<Msg>(1200.0, 800.0)
+    w.prefer(.Instant)
+    step_once(mut s, mut w, .Move { x: 1.0, y: 1.0 })
+    let (x, y) = spot_of(mut s, "two")
+    let at = (s.side_width() + s.look.space.side + x + 1.0, s.look.space.tabs + y)
+    step_once(mut s, mut w, .Down { x: at.0, y: at.1 })
+    step_once(mut s, mut w, .Up { x: at.0, y: at.1 })
+    assert s.pane.editing && caret(s) == 4
+    if action == "tasks" {
+        step_once(mut s, mut w, .Key { key: .Char { ch: 'x' }, mods: ui.Mods { cmd: true, shift: true } })
+        assert s.tasks.on
+        step_once(mut s, mut w, .Key { key: .Escape })
+    } else if action == "back" {
+        step_once(mut s, mut w, .Key { key: .Left, mods: ui.Mods { cmd: on_mac(), opt: true } })
+    } else {
+        step_once(mut s, mut w, .Key { key: .Char { ch: 'o' }, mods: ui.Mods { cmd: true } })
+        step_once(mut s, mut w, .Commit { text: "n" })
+        assert s.quick.hits[0] == "n.md"
+        step_once(mut s, mut w, .Key { key: .Enter })
+    }
+    step_once(mut s, mut w, .Commit { text: "and " })
+    assert draft_text(s) == "one and two"
+}
+
+test "typing resumes after Tasks closes" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, save.Notes.Disk("/e", "/b") } { write_again("tasks") }
+}
+
+test "typing resumes after Back with no history" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, save.Notes.Disk("/e", "/b") } { write_again("back") }
+}
+
+test "typing resumes after choosing the open note" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, save.Notes.Disk("/e", "/b") } { write_again("quick") }
+}

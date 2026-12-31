@@ -355,6 +355,7 @@ fn State.keep_reading(mut s: State) -> Place {
 
 /// Opens a note, in a new tab if `tab`. `part` is a heading or `^name`; without one, reading goes on where it stopped.
 pub fn State.open(mut s: State, path: str, part: str, tab: bool) {
+    if !tab && !s.pane.tabs.is_empty() && s.path() == path && part.is_empty() { return }
     let here = s.keep_reading()
     s.stop_writing()
     s.touched = true
@@ -366,7 +367,6 @@ pub fn State.open(mut s: State, path: str, part: str, tab: bool) {
         s.pane.active += 1
         try { s.pane.tabs.insert(s.pane.active, Tab { path: path.clone() })? } catch { std.NotFound { .. } => return }
     } else {
-        if here.path == path && part.is_empty() { return }
         s.pane.tabs[s.pane.active].leave(move here)
         s.pane.tabs[s.pane.active].path = path.clone()
     }
@@ -382,8 +382,8 @@ fn State.want_active(mut s: State) {
 priv fn State.travel(mut s: State, back: bool) {
     if s.pane.tabs.is_empty() { return }
     let here = s.keep_reading()
-    s.stop_writing()
     let .Some(to) = s.pane.tabs[s.pane.active].travel(move here, back) else { return }
+    s.stop_writing()
     s.pane.tabs[s.pane.active].path = to.path.clone()
     s.touched = true
     s.over = false
@@ -918,7 +918,7 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .QuickPick { hit } => {
             if !s.quick.commands {
                 s.pick(hit)
-                if s.ask.on is .Some(_) { cmds.focus(ui.Id.none()) }
+                if s.ask.on is .Some(_) { cmds.focus(ui.Id.none()) } else if s.pane.editing { cmds.focus(s.note_field()) }
             } else if s.command_for(hit) is .Some(what) {
                 s.quick.on = false
                 if s.pane.editing { cmds.focus(s.note_field()) }

@@ -97,7 +97,6 @@ fn State.act_on_tasks(mut s: State, act: TasksAct) -> bool {
     match act {
         .Open => {
             s.close_panels()
-            s.stop_writing()
             s.tasks.on = true
             s.tasks.adding = false
             s.tasks.pick = .None
