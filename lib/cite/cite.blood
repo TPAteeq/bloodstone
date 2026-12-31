@@ -1,0 +1,87 @@
+namespace cite
+
+/// One book, article or page. `year` is as it is written there.
+@derive(Eq, Show)
+pub struct Source { key: str, kind: str = "", title: str = "", authors: Vec<Name> = [], year: str = "", within: str = "", publisher: str = "", volume: str = "", issue: str = "", pages: str = "", doi: str = "", url: str = "", about: str = "" }
+
+@derive(Eq, Show)
+pub struct Name { family: str, given: str = "" }
+
+pub const MOST_SOURCES: u64 = 50000
+
+/// Field, Field and Moss, or Field et al., and the year.
+pub fn Source.short(s: Source) -> str {
+    let who = if s.authors.is_empty() { s.key.clone() } else if s.authors.len() == 1 { s.authors[0].family.clone() } else if s.authors.len() == 2 { "${s.authors[0].family} and ${s.authors[1].family}" } else { "${s.authors[0].family} et al." }
+    if s.year.is_empty() { who } else { "$who ${s.year}" }
+}
+
+/// Signs that Markdown would take for its own.
+priv fn plain(text: str) -> str {
+    let out = text.clone()
+    for sign in ["\\", "*", "_", "[", "]", "`", "<", "$$", "#", "%"] { if out.contains(sign) { out = out.replace(sign, "\\$sign") } }
+    out
+}
+
+/// The line in a list of references, as Markdown.
+pub fn Source.reference(s: Source) -> str {
+    let names = [if a.given.is_empty() { a.family.clone() } else { "${a.family}, ${a.given}" } for a in s.authors]
+    let who = if names.len() > 7 { "${std.text.join([n.clone() for n in names[0..6]], "; ")}; …" } else { std.text.join(names, "; ") }
+    let out = plain(if who.is_empty() { s.key.clone() } else { who })
+    if !s.year.is_empty() { out.push(" (${plain(s.year)})") }
+    out.push(".")
+    if !s.title.is_empty() { out.push(if s.within.is_empty() { " *${plain(s.title)}*." } else { " ${plain(s.title)}." }) }
+    if !s.within.is_empty() {
+        out.push(" *${plain(s.within)}*")
+        if !s.volume.is_empty() { out.push(" ${plain(s.volume)}") }
+        if !s.issue.is_empty() { out.push("(${plain(s.issue)})") }
+        if !s.pages.is_empty() { out.push(", ${plain(s.pages)}") }
+        out.push(".")
+    }
+    if !s.publisher.is_empty() { out.push(" ${plain(s.publisher)}.") }
+    let link = s.link()
+    if !link.is_empty() { out.push(" <$link>") }
+    out
+}
+
+/// Its web address, if it has a safe one.
+pub fn Source.link(s: Source) -> str {
+    let url = if !s.doi.is_empty() { if s.doi.starts_with("http") { s.doi.clone() } else { "https://doi.org/${s.doi}" } } else { s.url.clone() }
+    if !url.starts_with("https://") && !url.starts_with("http://") { return "" }
+    for bad in [" ", "<", ">", "\n", "\"", "\\"] { if url.contains(bad) { return "" } }
+    url
+}
+
+pub fn is_key_letter(b: u8) -> bool {
+    std.text.is_ascii_digit(b) || (b | 32 >= 0x61u8 && b | 32 <= 0x7Au8) || b >= 128 || b == '_' || b == ':' || b == '.' || b == '-' || b == '/' || b == '+' || b == '&' || b == '#' || b == '%' || b == '$' || b == '?' || b == '~'
+}
+
+/// A place where a source is named: the bytes of `@key` in a text.
+@derive(Copy, Eq, Show)
+pub struct Cited { from: u64, to: u64 }
+
+/// Every `@key` between `[` and `]`, as in `[see @one, p. 3; -@two]`.
+pub fn cited_in(text: str) -> Vec<Cited> {
+    let out: Vec<Cited> = []
+    let open: Option<u64> = .None
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == '[' { open = .Some(i) } else if b == ']' || b == '\n' { open = .None } else if b == '@' && open is .Some(o) {
+            // Not in an address: there stands a letter before it.
+            let before = text.byte(i - 1)
+            if i - 1 == o || before == ' ' || before == '-' || before == ';' {
+                let to = i + 1
+                while to < text.len() && is_key_letter(text.byte(to)) { to += 1 }
+                // A sentence can end right after a key.
+                while to > i + 1 && (text.byte(to - 1) == '.' || text.byte(to - 1) == ':' || text.byte(to - 1) == '?') { to -= 1 }
+                if to > i + 1 {
+                    out.push(Cited { from: i, to })
+                    i = to
+                    continue
+                }
+            }
+        }
+        i += 1
+    }
+    out
+}

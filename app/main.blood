@@ -384,6 +384,7 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
         sights: std.sync.Channel.unbounded<SightAsk>(), sight_ends: std.sync.Channel.unbounded<u64>(), sighted: std.sync.Channel.unbounded<SightSaid>()
         spots: std.sync.Channel.unbounded<SpotAsk>(), spotted: std.sync.Channel.unbounded<SpotSaid>()
         brings: std.sync.Channel.unbounded<str>(), brought: std.sync.Channel.unbounded<ImportSaid>()
+        cite_jobs: std.sync.Channel.unbounded<CiteJob>(), cited: std.sync.Channel.unbounded<Vec<cite.Source>>()
         asks: std.sync.Channel.unbounded<AskJob>(), ask_ends: std.sync.Channel.unbounded<u64>(), asked: std.sync.Channel.unbounded<AskSaid>()
         ask_runs: std.sync.Channel.unbounded<runner.Job>(), ask_news: std.sync.Channel.unbounded<runner.News>()
         runs: std.sync.Channel.unbounded<runner.Job>(), stops: std.sync.Channel.unbounded<u64>(), news: std.sync.Channel.unbounded<runner.News>()
@@ -405,6 +406,7 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
         let player = fork { run_scripts(scripts, shown) }
         let hand = fork { runner.serve(line.runs, line.stops, line.news) }
         let bringer = fork { serve_imports(line.brings, line.brought) }
+        let citer = fork { serve_cites(line.cite_jobs, line.cited) }
         let asker = fork { serve_asks(line.asks, line.ask_runs, line.ask_news, line.asked, around) }
         let speaker = fork { runner.serve(line.ask_runs, line.ask_ends, line.ask_news) }
         let mapper = fork { place_graphs(line.webs, line.placed) }
@@ -421,6 +423,7 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
         line.spots.close()
         line.ask_ends.close()
         line.asks.close()
+        line.cite_jobs.close()
         line.brings.close()
         line.ask_runs.close()
         line.stops.close()
@@ -439,6 +442,7 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
         speaker.join_ok()
         line.ask_news.close()
         asker.join_ok()
+        citer.join_ok()
         bringer.join_ok()
         clerk.join_ok()
         keeper.join_ok()
@@ -471,6 +475,8 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
     line.spots.release()
     line.spotted.release()
     line.asks.release()
+    line.cite_jobs.release()
+    line.cited.release()
     line.brings.release()
     line.brought.release()
     line.ask_ends.release()
@@ -505,6 +511,8 @@ priv struct Workers {
     spotted: std.sync.Channel<SpotSaid>
     brings: std.sync.Channel<str>
     brought: std.sync.Channel<ImportSaid>
+    cite_jobs: std.sync.Channel<CiteJob>
+    cited: std.sync.Channel<Vec<cite.Source>>
     asks: std.sync.Channel<AskJob>
     ask_ends: std.sync.Channel<u64>
     asked: std.sync.Channel<AskSaid>
@@ -563,6 +571,7 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
             let paths = burst.take()
             for path in paths { if vault.is_picture(path) { s.pics.drop_changed(path, mut sh) } }
             s.heard(paths)
+            s.cites_heard(paths)
             refreshes += 1
             s.refresh(vault.list_all(args.root))
             w.invalidate()
@@ -583,6 +592,11 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
         }
         while line.brought.try_recv() is .Ok(a) {
             s.hear_import(move a)
+            w.invalidate()
+        }
+        if s.cite_job() is .Some(job) { let _ = line.cite_jobs.send(move job) }
+        while line.cited.try_recv() is .Ok(a) {
+            s.hear_cites(move a)
             w.invalidate()
         }
         while line.asked.try_recv() is .Ok(a) {

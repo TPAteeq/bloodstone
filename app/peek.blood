@@ -64,7 +64,7 @@ fn State.act_on_peek(mut s: State, act: PeekAct) {
             let Some((link, from)) = s.link_at(row, cell, mark) else { return }
             let .Note { target } = link else { return }
             let t = index.split_target(target)
-            let .Some(path) = s.lib.path_for(t.name, from) else { return }
+            let .Some(path) = s.lib.path_or_source(t.name, from) else { return }
             if vault.is_picture(path) { return }
             if s.peek.on && s.peek.path == path && s.peek.part == t.part {
                 s.peek.gone = .None
@@ -87,6 +87,7 @@ fn State.act_on_peek(mut s: State, act: PeekAct) {
         .Open { tab } => {
             let (path, part) = (s.peek.path.clone(), s.peek.part.clone())
             s.close_peek()
+            if s.ask_cite(path) { return }
             s.open(path, part, tab)
         }
         .Close => { s.close_peek() }
@@ -147,7 +148,7 @@ fn State.make_peek(mut s: State) needs { vault.Files, Ruler } {
     let path = s.peek.path.clone()
     // What was typed and is not saved yet is shown as well.
     let drawn = sheet_of(path) is .Sketch
-    let found: Result<str, vault.ReadError> = if drawn { .Ok("![[$path]]") } else if s.draft_at(path) is .Some(i) { .Ok(s.drafts[i].doc.to_str()) } else { vault.read_note(s.lib.root, path) }
+    let found: Result<str, vault.ReadError> = if s.lib.source(path) is .Some(one) { .Ok(source_card(one)) } else if drawn { .Ok("![[$path]]") } else if s.draft_at(path) is .Some(i) { .Ok(s.drafts[i].doc.to_str()) } else { vault.read_note(s.lib.root, path) }
     let w = std.num.min(sp.peek, s.width - 2.0 * PEEK_EDGE)
     let inner = w - 2.0 * sp.side_slim
     let reader = match found { .Ok(src) => Reader.open(read_page(src, path, s.lib), sp.peek_high, s.look), .Err(why) => Reader.say(cannot_show(why)) }

@@ -1,0 +1,334 @@
+/// Sources: a list in the vault, `.bib` or CSL JSON, gives names after `[@`, a card on hover, and the references under a note.
+namespace bloodsidian
+
+@derive(Eq, Show)
+pub enum CiteAct { Show { key: str }, Here, Note, Web, No }
+
+pub struct CiteJob { root: str, files: Vec<str> }
+
+pub struct Citing {
+    /// The files are to be looked for again, or read again.
+    check: bool = true
+    again: bool = false
+    files: Vec<str> = []
+    /// The source that is shown in a box.
+    on: Option<str> = .None
+}
+
+const MOST_LISTS: u64 = 20
+const MOST_LIST: u64 = 40_000_000
+
+fn citing(move act: CiteAct) -> Msg { reaching(.Cite { act }) }
+
+/// Whether a file is a list of sources by its name. Other JSON is left alone.
+fn is_source_list(path: str) -> bool {
+    let name = std.text.lower(std.path.file_name(path) ?? path)
+    name.ends_with(".bib") || name.ends_with(".csl.json") || name == "references.json" || name == "bibliography.json" || name == "library.json" || name == "my library.json" || name == "citations.json"
+}
+
+/// What a source is called in a link, and its note.
+fn cite_name(key: str) -> str { "@${reach.name_of(key)}" }
+
+fn Library.source(l: Library, name: str) -> Option<cite.Source> { if l.cites.len() == 0 || !name.starts_with("@") { .None } else { l.cites.get_cloned(name) } }
+
+/// The note that a link leads to, or the name of a source that has none yet.
+fn Library.path_or_source(l: Library, name: str, from: str) -> Option<str> {
+    if l.path_for(name, from) is .Some(p) { return .Some(p) }
+    if l.source(name) is .Some(_) { .Some(name.clone()) } else { .None }
+}
+
+// Reading the lists, on a thread of its own.
+
+fn serve_cites(jobs: std.sync.Channel<CiteJob>, said: std.sync.Channel<Vec<cite.Source>>) needs { std.sys.Fs } {
+    loop {
+        let job = try { jobs.recv()? } catch { std.sync.ChannelClosed { .. } => return }
+        let _ = said.send(read_sources(job))
+    }
+}
+
+fn read_sources(job: CiteJob) -> Vec<cite.Source> needs { std.sys.Fs } {
+    let out: Vec<cite.Source> = []
+    for f in job.files {
+        let text = match read_whole("${job.root}/$f", MOST_LIST) { .Ok(t) => t, .Err(_) => continue }
+        for s in if std.text.lower(f).ends_with(".bib") { cite.read_bib(text) } else { cite.read_csl(text) } { out.push(s.clone()) }
+    }
+    out
+}
+
+/// What to read now, if anything. A vault without such a file costs one look at its list of files.
+fn State.cite_job(mut s: State) -> Option<CiteJob> {
+    if !s.more.reach.cites.check { return .None }
+    s.more.reach.cites.check = false
+    let files = [p.clone() for p in s.lib.hidden if is_source_list(p)]
+    files.truncate(MOST_LISTS)
+    let again = std.mem.replace(mut s.more.reach.cites.again, false)
+    if files == s.more.reach.cites.files && !again { return .None }
+    s.more.reach.cites.files = files.clone()
+    .Some(CiteJob { root: s.lib.root.clone(), files: move files })
+}
+
+/// A list changed on disk.
+fn State.cites_heard(mut s: State, paths: Vec<str>) {
+    if paths.any({ p => p.is_empty() || is_source_list(p) }) {
+        s.more.reach.cites.check = true
+        s.more.reach.cites.again = true
+    }
+}
+
+fn State.hear_cites(mut s: State, move all: Vec<cite.Source>) needs { vault.Files } {
+    let map: std.Map<str, cite.Source> = std.Map.new()
+    for one in all {
+        let name = cite_name(one.key)
+        if !map.contains(name) { map.insert(name, one.clone()) }
+    }
+    s.lib.cites = move map
+    s.recite()
+    if s.other is .Some(_) {
+        s.flip()
+        s.recite()
+        s.flip()
+    }
+}
+
+/// Draws the open note again when it names sources.
+priv fn State.recite(mut s: State) needs { vault.Files } {
+    let path = s.pane.reader.page.path.clone()
+    if path.is_empty() || s.pane.wanted is .Some(_) || !(sheet_of(path) is .Note) { return }
+    if !(s.says(path) ?? "").contains("[") { return }
+    let moved = s.pane.reader.list.offset() > 0
+    let spot = s.pane.reader.spot()
+    if s.draft_at(path) is .Some(i) { s.show_draft(i, true) } else {
+        let src = match vault.read_note(s.lib.root, path) { .Ok(t) => t, .Err(_) => return }
+        s.pane.reader.change(read_page(src, path, s.lib), s.note_view(), s.look)
+        s.pane.reader.page.path = path
+    }
+    if moved && !s.pane.editing { s.pane.reader.goal = .Some(spot.find_in(s.pane.reader.prints)) }
+}
+
+// In a page.
+
+/// Makes links of the sources that a text names. Words that have a look or a link already stay as they are.
+priv fn mark_text(mut t: note.Text, lib: Library) {
+    if !t.plain.contains("@") { return }
+    let more = false
+    for c in cite.cited_in(t.plain) {
+        let name = cite_name(t.plain[c.from + 1..c.to])
+        if !lib.cites.contains(name) || t.marks.any({ m => m.start < c.to && m.end > c.from }) { continue }
+        t.marks.push(note.Inline { start: c.from, end: c.to, link: .Note { target: name } })
+        more = true
+    }
+    if more { t.marks.sort_by_key({ m => m.start }) }
+}
+
+/// The block with the cursor stays as it is written.
+fn Page.mark_cites(mut p: Page, lib: Library) {
+    if lib.cites.len() == 0 { return }
+    let live: Option<u64> = match p.live { .Some(l) => .Some(l.0), .None => .None }
+    let i: u64 = 0
+    for b in mut p.note.blocks {
+        if live != .Some(i) && !(b.kind is .Raw { .. } | .Code | .Html) {
+            mark_text(mut b.text, lib)
+            for c in mut b.cells { mark_text(mut c, lib) }
+        }
+        i += 1
+    }
+}
+
+priv fn note_cited(t: note.Text, lib: Library, mut names: Vec<str>) {
+    for m in t.marks { if m.link is .Note { target } && target.starts_with("@") && lib.cites.contains(target) && !names.contains(target) { names.push(target.clone()) } }
+}
+
+/// The last things of a page that is read: its footnotes, and then the sources that it names, in their order.
+fn Page.finish(mut p: Page, lib: Library) {
+    p.feet_last()
+    if lib.cites.len() == 0 { return }
+    let names: Vec<str> = []
+    for b in p.note.blocks {
+        note_cited(b.text, lib, mut names)
+        for c in b.cells { note_cited(c, lib, mut names) }
+    }
+    if names.is_empty() { return }
+    let src = "**References**\n"
+    for n in names { if lib.cites.get_cloned(n) is .Some(one) { src.push("\n${one.reference()}\n") } }
+    let end = if p.note.blocks.is_empty() { 0 } else { p.note.blocks[p.note.blocks.len() - 1].end }
+    for b in note.read(src).blocks {
+        let own = b.clone()
+        // They stand nowhere in the file.
+        own.start = end
+        own.end = end
+        check_links(mut own.text, p.path, lib)
+        p.note.blocks.push(move own)
+    }
+}
+
+/// The marks before `mark` that only the app made, for those who count the marks of the text itself.
+fn made_marks(t: note.Text, mark: u64) -> u64 {
+    let n: u64 = 0
+    for i in 0..std.num.min(mark, t.marks.len()) { if t.marks[i].link is .Note { target } && target.starts_with("@") && t.plain[t.marks[i].start..t.marks[i].end].starts_with("@") { n += 1 } }
+    n
+}
+
+/// The words of the card for a source, as a note.
+fn source_card(one: cite.Source) -> str {
+    let out = "${one.reference()}\n"
+    if !one.about.is_empty() { out.push("\n${tame_words(reach.cut_at(one.about, 1200))}\n") }
+    out
+}
+
+priv fn tame_words(text: str) -> str {
+    let out = text.clone()
+    for sign in ["\\", "*", "_", "[", "`", "<", "$$", "#", "%", "|"] { if out.contains(sign) { out = out.replace(sign, "\\$sign") } }
+    out
+}
+
+/// A new note for a source, with the properties that Obsidian's plugins for citations fill as well.
+fn source_note(one: cite.Source) -> str {
+    let out = "---\ntitle: ${reach.quoted(one.title)}\ncitekey: ${reach.quoted(one.key)}\n"
+    if !one.authors.is_empty() {
+        out.push("authors:\n")
+        for a in one.authors { out.push("  - ${reach.quoted(if a.given.is_empty() { a.family.clone() } else { "${a.given} ${a.family}" })}\n") }
+    }
+    let year = one.year.trim()
+    if !year.is_empty() { out.push("year: ${if year.len() == 4 && (try { std.num.parse_u64(year)? > 0 } catch { _ => false }) { year } else { reach.quoted(year) }}\n") }
+    if !one.within.is_empty() { out.push("publication: ${reach.quoted(one.within)}\n") }
+    let link = one.link()
+    if !link.is_empty() { out.push("url: ${reach.quoted(link)}\n") }
+    if !one.about.is_empty() { return "$out---\n## Abstract\n\n${reach.tamed(tame_words(one.about))}\n" }
+    "$out---\n"
+}
+
+// Asking for one.
+
+fn State.cite_commands(s: State, mut out: Vec<Command>) {
+    if s.lib.cites.len() == 0 || s.source_here() is .None { return }
+    out.push(command("Show the source at the cursor", "", citing(.Here)))
+}
+
+/// The source that the cursor stands in.
+priv fn State.source_here(s: State) -> Option<str> {
+    if !s.pane.editing { return .None }
+    let i = s.open_draft()?
+    let at = s.drafts[i].sel.caret
+    let (from, to) = note.line_around(s.drafts[i].text(), at)
+    let line = s.drafts[i].text()[from..to].clone()
+    for c in cite.cited_in(line) {
+        if at < from + c.from || at > from + c.to { continue }
+        let name = cite_name(line[c.from + 1..c.to])
+        if s.lib.cites.contains(name) { return .Some(name) }
+    }
+    .None
+}
+
+/// A click on a source that has no note yet. False when it is none.
+fn State.ask_cite(mut s: State, name: str) -> bool {
+    if s.lib.source(name) is .None { return false }
+    s.close_panels()
+    s.more.reach.cites.on = .Some(name.clone())
+    true
+}
+
+fn State.act_on_cite(mut s: State, act: CiteAct) {
+    match act {
+        .Show { key } => { let _ = s.ask_cite(key) }
+        .Here => {
+            let name = s.source_here() ?? return
+            if s.lib.path_for(name, s.path()) is .Some(path) { s.open(path, "", true) } else { let _ = s.ask_cite(name) }
+        }
+        .Note => {
+            let name = s.more.reach.cites.on.clone() ?? return
+            s.more.reach.cites.on = .None
+            let one = s.lib.source(name) ?? return
+            if !s.may_edit { return }
+            let home = s.new_place()
+            let path = "${if home.is_empty() { "" } else { "$home/" }}$name.md"
+            s.jobs.push(.Vault { job: .FromLink { what: LinkWrite { path, text: source_note(one), add: false, only: true } } })
+        }
+        .Web => {
+            let name = s.more.reach.cites.on.clone() ?? return
+            let one = s.lib.source(name) ?? return
+            s.more.reach.cites.on = .None
+            s.errands.url = one.link()
+        }
+        .No => { s.more.reach.cites.on = .None }
+    }
+}
+
+fn draw_cite(s: State, name: str, mut v: ui.View<Msg>) {
+    let .Some(one) = s.lib.source(name) else { return }
+    let lines: Vec<str> = [if one.title.is_empty() { one.key.clone() } else { one.title.clone() }]
+    if !one.within.is_empty() { lines.push(one.within.clone()) }
+    if !one.publisher.is_empty() { lines.push(one.publisher.clone()) }
+    let link = one.link()
+    if !link.is_empty() { lines.push(reach.cut_at(link, 200)) }
+    if !one.about.is_empty() { lines.push(reach.cut_at(one.about, 500)) }
+    let buttons: Vec<TellButton> = []
+    if s.may_edit { buttons.push(TellButton { label: "New note for this source", on: true, msg: citing(.Note) }) }
+    if !link.is_empty() { buttons.push(TellButton { label: "Open its web page", msg: citing(.Web) }) }
+    buttons.push(TellButton { label: "Close", msg: citing(.No) })
+    draw_tell("cite", s, Tell { title: one.short(), lines, buttons, away: citing(.No) }, mut v)
+}
+
+// While writing.
+
+/// Where the key at the cursor starts: just after `[@`, or after `; @` in the same brackets.
+priv fn Draft.cite_start(d: Draft) -> Option<u64> {
+    if d.has_selection() || d.in_code() { return .None }
+    let src = d.text()
+    let at = d.sel.caret
+    let (line, _) = note.line_around(src, at)
+    let i = at
+    while i > line && cite.is_key_letter(src.byte(i - 1)) { i -= 1 }
+    if i <= line + 1 || src.byte(i - 1) != '@' { return .None }
+    let before = src.byte(i - 2)
+    if before != '[' && before != ' ' && before != ';' && before != '-' { return .None }
+    let j = i - 1
+    while j > line {
+        if src.byte(j - 1) == ']' { return .None }
+        if src.byte(j - 1) == '[' { return .Some(i) }
+        j -= 1
+    }
+    .None
+}
+
+/// Offers sources. True when the cursor is where one is named.
+fn State.offer_cites(mut s: State, i: u64) -> bool {
+    if s.lib.cites.len() == 0 { return false }
+    let from = s.drafts[i].cite_start() ?? return false
+    s.names.on = false
+    let want = std.text.lower(s.drafts[i].text()[from..s.drafts[i].sel.caret])
+    // Those whose key or first name starts so come first.
+    let (first, rest): (Vec<(str, str, str)>, Vec<(str, str, str)>) = ([], [])
+    for one in s.lib.cites.values() {
+        let who = if one.authors.is_empty() { "" } else { std.text.lower(one.authors[0].family) }
+        let at_start = want.is_empty() || std.text.lower(one.key).starts_with(want) || who.starts_with(want)
+        if !at_start && !std.text.lower(one.key).contains(want) && !std.text.lower(one.title).contains(want) { continue }
+        let row = (one.key.clone(), if one.title.is_empty() { one.key.clone() } else { one.title.clone() }, one.short())
+        if at_start { first.push(row) } else { rest.push(row) }
+    }
+    first.sort_by_key({ r => r.0.clone() })
+    rest.sort_by_key({ r => r.0.clone() })
+    for r in rest { first.push(r.clone()) }
+    first.truncate(HITS)
+    s.offer(i, .Cite, from, [r.0.clone() for r in first])
+    s.names.list.labels = [(r.1.clone(), r.2.clone()) for r in first]
+    s.names.list.chosen = 0
+    true
+}
+
+/// Writes the key, and closes the brackets when nothing does.
+fn State.put_cite(mut s: State, i: u64, key: str) {
+    let (from, at) = (s.names.from, s.drafts[i].sel.caret)
+    let (_, end) = note.line_around(s.drafts[i].text(), at)
+    let rest = s.drafts[i].text()[at..end].clone()
+    let shut = rest.find("]") ?? rest.len()
+    let closed = shut < rest.len() && shut <= (rest.find("[") ?? rest.len())
+    s.drafts[i].swap(from, at, if closed { key } else { "$key]" })
+    s.drafts[i].go(from + key.len() + if closed { 0 } else { 1 }, false)
+}
+
+/// For a picture.
+fn State.show_cite(mut s: State) {
+    let one = cite.Source { key: "field2020", title: "Tomatoes in cold places", authors: [cite.Name { family: "Field", given: "Ann" }, cite.Name { family: "Moss", given: "Bo" }], year: "2020", within: "Journal of Gardens", doi: "10.1000/182", about: "How to bring tomatoes to ripeness where summer is short." }
+    s.lib.cites.insert("@field2020", move one)
+    let _ = s.ask_cite("@field2020")
+}

@@ -1,0 +1,103 @@
+namespace bloodsidian
+
+priv const LIST: str = "@article{field2020, title={Cold tomatoes}, author={Field, Ann and Moss, Bo}, year={2020}, journal={Gardens}, doi={10.1000/182}, abstract={How *cold* works}}\n@book{moss:21, title={Stone}, author={Moss, Bo}, year={2021}}\n"
+
+/// A vault with one note and a list of sources, which was read.
+priv fn cite_desk(text: str) -> State needs { std.sys.Fs, vault.Files } {
+    put("/e/lib/My.bib", LIST)
+    put("/e/data.json", "[1]")
+    let s = desk(text)
+    s.refresh(vault.list_all("/e"))
+    if s.cite_job() is .Some(job) {
+        assert job.files == ["lib/My.bib"]
+        s.hear_cites(read_sources(job))
+    }
+    assert s.lib.cites.len() == 2 && s.cite_job() is .None
+    s
+}
+
+priv fn block_words(s: State) -> str { std.text.join([b.text.plain.clone() for b in s.pane.reader.page.note.blocks], "|") }
+
+/// Types at the end, and gives the note with `^` at the cursor after the first offer was taken.
+priv fn cite_typed(text: str, typed: str) -> str needs { std.sys.Fs, vault.Files, Ruler, Board } {
+    let s = cite_desk(text)
+    turn(mut s)
+    s.pane.editing = true
+    let at = s.drafts[0].text().len()
+    s.add_op(.Select { from: at, to: at })
+    for ch in typed.chars() { s.add_op(.Type { text: std.text.from_scalar(ch) }) }
+    turn(mut s)
+    if !s.names.on || !(s.names.kind is .Cite) { return "nothing offered" }
+    s.add_op(.PutName { hit: 0 })
+    turn(mut s)
+    let (out, caret) = (s.drafts[0].doc.to_str(), s.drafts[0].sel.caret)
+    "${out[0..caret]}^${out[caret..]}"
+}
+
+test "sources are offered after [@, by key, name and title" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        assert cite_typed("One ", "[@fie") == "One [@field2020]^" || cite_typed("One ", "[@fie") == "One [@field2020^]"
+        assert cite_typed("See @field2020 and ", "[@ston").contains("[@moss:21]")
+        assert cite_typed("[@field2020; ", "@mo").contains("[@field2020; @moss:21]")
+        assert cite_typed("me", "@fie") == "nothing offered" && cite_typed("One ", "[@zzz") == "nothing offered" && cite_typed("```\n[", "@fie") == "nothing offered"
+    }
+}
+
+test "a page that is read ends with its references, the file does not, and while writing they are away" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let src = "Cold [see @moss:21, p. 3; @field2020] and [@none] and `[@field2020]` me@x.org\n"
+            let s = cite_desk(src)
+            let w = reach_scene(mut s)
+            let words = block_words(s)
+            assert words.ends_with("|References|Moss, Bo (2021). Stone.|Field, Ann; Moss, Bo (2020). Cold tomatoes. Gardens. https://doi.org/10.1000/182")
+            let targets = [m.link.clone() for m in s.pane.reader.page.note.blocks[0].text.marks if m.link is .Note { .. }]
+            assert targets == [note.Link.Note { target: cite_name("moss:21") }, note.Link.Note { target: "@field2020" }]
+            assert cite_name("moss:21") == "@moss 21"
+            let html = s.web_page()
+            assert html.contains("References") && html.contains("https://doi.org/10.1000/182") && html.count("Cold tomatoes") == 1
+            assert on_disk("/e/n.md") == .Some(src)
+            s.pane.editing = true
+            s.add_op(.Select { from: 0, to: 0 })
+            reach_step(mut s, mut w)
+            assert !block_words(s).contains("References")
+        }
+    }
+}
+
+test "a private remark names no source in a page for others" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = cite_desk("One %%[@field2020]%% two\n")
+            let w = reach_scene(mut s)
+            reach_step(mut s, mut w)
+            assert !s.web_page().contains("Cold tomatoes")
+        }
+    }
+}
+
+test "a source has a card, a box, and a new note that its name then opens" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = cite_desk("Cold [@field2020] and [[Gone]]\n")
+            let w = reach_scene(mut s)
+            let at = Spot { x: 40.0, y: 60.0, w: 60.0, h: 20.0 }
+            let row = s.pane.reader.rows.find_index({ r => r.block == 0 }) ?? 0
+            let mark = s.pane.reader.page.note.blocks[0].text.marks.find_index({ m => m.link is .Note { .. } }) ?? 99
+            s.act_on_peek(.Rest { row, cell: 0, mark, at, held: false })
+            s.now += 2_000_000_000
+            let _ = s.run_peek()
+            assert s.peek.on && std.text.join([b.text.plain.clone() for b in s.peek.pane.reader.page.note.blocks], "|").contains("|How *cold* works")
+            s.act_on_peek(.Open { tab: false })
+            reach_step(mut s, mut w)
+            assert s.more.reach.cites.on == .Some("@field2020") && s.pane.tabs.len() == 1
+            assert reach_click(mut s, mut w, "cite box foot b0 on")
+            let made = on_disk("/e/@field2020.md") ?? ""
+            assert made.starts_with("---\ntitle: \"Cold tomatoes\"\ncitekey: \"field2020\"\nauthors:\n  - \"Ann Field\"\n  - \"Bo Moss\"\nyear: 2020\npublication: \"Gardens\"\n")
+            assert s.path() == "@field2020.md" && s.lib.path_for("@field2020", "n.md") == .Some("@field2020.md") && s.lib.cites.len() == 2
+            // The mark of the app does not count for a link that leads nowhere.
+            let t = note.Text { plain: "a @x b", marks: [note.Inline { start: 2, end: 4, link: .Note { target: "@x" } }, note.Inline { start: 5, end: 6, link: .Missing }] }
+            assert made_marks(t, 1) == 1 && made_marks(t, 0) == 0
+        }
+    }
+}

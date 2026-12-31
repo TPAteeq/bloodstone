@@ -2,7 +2,7 @@
 namespace bloodsidian
 
 @derive(Copy, Eq, Show)
-pub enum Offer { Note, Slash, Tag, Template, Part, Spelling }
+pub enum Offer { Note, Slash, Tag, Template, Part, Spelling, Cite }
 
 /// What an entry of the menu does with the line. `^` stands where the cursor goes.
 priv enum Piece {
@@ -170,6 +170,7 @@ fn State.put_offer(mut s: State, i: u64, hit: u64) {
     match s.names.kind {
         .Note | .Part => ()
         .Spelling => s.put_word(i, hit)
+        .Cite => s.put_cite(i, name)
         .Tag => {
             s.drafts[i].go(from - 1, false)
             s.drafts[i].go(at, true)

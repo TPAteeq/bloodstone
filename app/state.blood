@@ -456,7 +456,10 @@ priv fn State.follow_link(mut s: State, row: u64, cell: u64, mark: u64, tab: boo
         .Web { url } => { s.errands.url = url }
         .Note { target } => {
             let t = index.split_target(target)
-            let .Some(path) = s.lib.path_for(t.name, from) else { return s.want_outside(t.name, from) }
+            let .Some(path) = s.lib.path_for(t.name, from) else {
+                if !s.ask_cite(t.name) { s.want_outside(t.name, from) }
+                return
+            }
             if !vault.is_picture(path) { s.open(path, t.part, tab) }
         }
         .Missing => s.want_missing(row, cell, mark)
@@ -539,7 +542,9 @@ pub fn State.refresh(mut s: State, move all: vault.Listing) needs { vault.Files 
     let at = if s.tree.cursor < s.tree.rows.len() { s.tree.entries[s.tree.rows[s.tree.cursor]].path.clone() } else { "" }
     let hint = hint_for(s.lib.root, all)
     let answers = s.lib.answers.clone()
-    s.lib = Library { answers, ..Library.new(s.lib.root, all) }
+    let cites = std.mem.replace(mut s.lib.cites, std.Map.new())
+    s.more.reach.cites.check = true
+    s.lib = Library { answers, cites: move cites, ..Library.new(s.lib.root, all) }
     s.inside = std.Map.new()
     s.find.check = true
     s.calendar.stale = true
