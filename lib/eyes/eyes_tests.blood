@@ -15,7 +15,10 @@ while True:
     if b == b"lie": w.write(b"t\xff\xff\xff\xff"); w.flush(); time.sleep(60)
     if b == b"more": w.write(b"t\x01\0\0\0abc"); w.flush(); time.sleep(60)
     if b == b"half": w.write(b"t\x05\0\0\0ab"); w.flush(); os._exit(0)
-    if b == b"bad": say(b"n", b"")
+    if h[:1] == b"s":
+        n = struct.unpack("<4I", b[:16]) if len(b) >= 16 else (0, 0, 0, 0)
+        say(b"t" if b[16:] == b"text" else b"s", b[:16] + b"\x07" * (n[0] * n[1] * 4 if len(b) == 16 else 3))
+    elif b == b"bad": say(b"n", b"")
     elif b == b"odd": say(b"t", b"a\xff\xc3")
     elif b == b"who": say(b"t", str(os.getpid()).encode())
     elif b[:3] == b"big": say(b"t", b"x" * len(b))
@@ -62,6 +65,34 @@ test "a file that breaks or holds up the reader costs only itself" {
         assert ask(mut e, "none", ends) == "no reader"
         ends.close()
         assert ask(mut e, "bean", ends) == "stopped"
+        (move e).close()
+        ends.release()
+    }
+}
+
+priv fn sizes(all: Vec<u32>) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    for n in all { for i in 0u32..4 { b.push_byte((n >> (8 * i) & 255).to_u8()) } }
+    b
+}
+
+test "a smaller picture comes back whole, and nothing else is taken for one" {
+    provide { std.sys.Host } {
+        let ends: std.sync.Channel<u64> = std.sync.Channel.unbounded<u64>()
+        let e = open(fake())
+        // As large as a screen: more than any text may be.
+        let big = e.shrink(sizes([1600, 1000, 16000, 10000]).view_of(), ends)
+        assert big is .Picture { small } && small.w == 1600 && small.full_h == 10000 && small.pixels.len() == 6_400_000 && small.pixels[6_399_999] == 7
+        // No points, too many, more than the file has, and points that are missing or an answer of another kind.
+        assert e.shrink(sizes([0, 5, 9, 9]).view_of(), ends) is .Unreadable
+        assert e.shrink(sizes([4097, 1, 9000, 9000]).view_of(), ends) is .Unreadable
+        assert e.shrink(sizes([4, 4, 3, 4]).view_of(), ends) is .Unreadable
+        for tail in ["short", "text"] {
+            let b = sizes([2, 2, 4, 4])
+            for c in std.bytes.of_str(tail) { b.push_byte(c) }
+            assert e.shrink(b.view_of(), ends) is .Unreadable
+        }
+        assert ask(mut e, "bean", ends) == "I BEAN"
         (move e).close()
         ends.release()
     }

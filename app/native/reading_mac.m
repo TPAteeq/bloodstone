@@ -2,8 +2,9 @@
 // (`--read-pictures`), so that the memory they need is given back, and a damaged file can stop only that process.
 // Both frameworks are loaded when the first file comes, never by the app itself.
 //
-// In: one byte for the kind ('I' a picture, 'P' a PDF, small letters: at once), 8 bytes with the length, and the file.
-// Out: one byte ('t' text, 'n' it cannot be read), 4 bytes with the length, and the text. Numbers start with the low byte.
+// In: one byte for the kind ('I' a picture, 'P' a PDF, small letters: at once, 's' a picture to be made smaller), 8 bytes with the length, and the file.
+// Out: one byte ('t' text, 's' a picture, 'n' it cannot be read), 4 bytes with the length, and the text. Numbers start with the low byte.
+// A picture is four numbers of 4 bytes, its width and height and those of the file, and then red, green, blue and alpha of every point.
 #import <Foundation/Foundation.h>
 #import <ImageIO/ImageIO.h>
 #import <PDFKit/PDFKit.h>
@@ -14,6 +15,8 @@
 #include <unistd.h>
 
 enum { MOST_BYTES = 64 * 1024 * 1024, MOST_PIXELS = 50 * 1000 * 1000, LONGEST = 4096, PICTURE_TEXT = 20000, PDF_TEXT = 300000, PDF_PAGES = 500 };
+// The longest side of a picture for the screen is LONGEST in app/pictures.blood. Scanned plans have up to some 200 megapixels.
+enum { SCREEN = 2400, MOST_SCANNED = 250 * 1000 * 1000 };
 
 static bool take(void *into, size_t n) {
     uint8_t *at = into;
@@ -82,6 +85,44 @@ static NSString *picture_text(NSData *file) {
     return out;
 }
 
+static void number(uint8_t *at, size_t n) { for (int i = 0; i < 4; i++) at[i] = n >> (8 * i) & 255; }
+
+// A picture as large as a screen needs it, turned the way the camera was held. ImageIO reads a JPEG at a smaller size at once.
+static NSData *small_picture(NSData *file) {
+    CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)file, (__bridge CFDictionaryRef)@{ (id)kCGImageSourceShouldCache: @NO });
+    if (source == NULL) return nil;
+    NSMutableData *out = nil;
+    NSDictionary *facts = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source, 0, NULL));
+    double w = [facts[(id)kCGImagePropertyPixelWidth] doubleValue], h = [facts[(id)kCGImagePropertyPixelHeight] doubleValue];
+    CGImageRef image = NULL;
+    if (w >= 1 && h >= 1 && w * h <= MOST_SCANNED)
+        image = CGImageSourceCreateThumbnailAtIndex(source, 0, (__bridge CFDictionaryRef)@{ (id)kCGImageSourceCreateThumbnailFromImageAlways: @YES, (id)kCGImageSourceCreateThumbnailWithTransform: @YES, (id)kCGImageSourceShouldCache: @NO, (id)kCGImageSourceThumbnailMaxPixelSize: @(MIN(MAX(w, h), SCREEN)) });
+    CFRelease(source);
+    if (image == NULL) return nil;
+    size_t iw = CGImageGetWidth(image), ih = CGImageGetHeight(image);
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    if (iw >= 1 && ih >= 1 && iw <= SCREEN && ih <= SCREEN) out = [NSMutableData dataWithLength:16 + iw * ih * 4];
+    uint8_t *at = out.mutableBytes;
+    CGContextRef into = at == NULL ? NULL : CGBitmapContextCreate(at + 16, iw, ih, 8, iw * 4, space, kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(space);
+    if (into != NULL) {
+        CGContextDrawImage(into, CGRectMake(0, 0, iw, ih), image);
+        CGContextRelease(into);
+        // The app wants colours that alpha is not in yet. Of an AVIF file that was cut off, ImageIO makes a picture without a single visible point.
+        uint8_t seen = 0;
+        for (uint8_t *p = at + 16, *end = p + iw * ih * 4; p < end; p += 4) {
+            seen |= p[3];
+            if (p[3] != 0 && p[3] != 255) for (int i = 0; i < 3; i++) p[i] = MIN(255, (p[i] * 255 + p[3] / 2) / p[3]);
+        }
+        if (seen == 0) { CGImageRelease(image); return nil; }
+        bool turned = (w > h) != (iw > ih) && iw != ih;
+        number(at, iw); number(at + 4, ih);
+        number(at + 8, (size_t)(turned ? h : w)); number(at + 12, (size_t)(turned ? w : h));
+    } else out = nil;
+    CGImageRelease(image);
+    return out;
+}
+
 // A line with a form feed stands between two pages.
 static NSString *pdf_text(NSData *file) {
     PDFDocument *doc = [[NSClassFromString(@"PDFDocument") alloc] initWithData:file];
@@ -115,13 +156,19 @@ int64_t bloodstone_read_pictures(void) {
         if (!take(head, sizeof head)) return 0;
         uint64_t n = 0;
         for (int i = 8; i > 0; i--) n = n << 8 | head[i];
-        bool now = head[0] == 'i' || head[0] == 'p', pdf = head[0] == 'P' || head[0] == 'p';
+        bool small = head[0] == 's', now = small || head[0] == 'i' || head[0] == 'p', pdf = head[0] == 'P' || head[0] == 'p';
         if ((!now && !pdf && head[0] != 'I') || n > MOST_BYTES) return 2;
         NSMutableData *file = [NSMutableData dataWithLength:(NSUInteger)n];
         if (file == nil || !take(file.mutableBytes, (size_t)n)) return 2;
         // Work that nobody waits for leaves the fast processors and the disk to others.
         if (now == quiet) setpriority(PRIO_DARWIN_PROCESS, 0, now ? 0 : PRIO_DARWIN_BG);
         quiet = !now;
+        if (small) {
+            NSData *picture = nil;
+            @try { picture = small_picture(file); } @catch (NSException *e) { (void)e; }
+            if (!give(picture == nil ? 'n' : 's', picture)) return 0;
+            continue;
+        }
         NSString *text = nil;
         @try {
             if (dlopen(pdf ? "/System/Library/Frameworks/PDFKit.framework/PDFKit" : "/System/Library/Frameworks/Vision.framework/Vision", RTLD_LAZY) == NULL) return 3;
