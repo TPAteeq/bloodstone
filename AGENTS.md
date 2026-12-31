@@ -36,9 +36,12 @@
   drawn returns a `Trouble` with a line number, never a half picture. `--show large|told` draws an enlarged picture or a
   chart's numbers; `just open-all` counts what is drawn per kind.
   Mermaid: `sequence`, `gantt`, `states` (read) with `boxes` (state, class and table diagrams laid out by `flow`), and `tree` (mind maps, timelines).
-- **Notes in notes:** `app/embeds.blood`. `Pane.inner` is the shown note that has the cursor; its text is that note's own draft, and
-  `meant_for` says which draft an edit is for. `--show embed` puts the cursor in the first one.
+  Names come from `Names.take` in `lib/draw/names.blood`, one per shape. Numbers of a reader are checked (`count_in`), and text is cut at letters only.
+- **Notes in notes:** `app/embeds.blood`. `Pane.inner` is the shown note that has the cursor; its text is that note's own draft.
+  `app/editor/aimed.blood` decides once which note a click or key is for, when it comes (`State.wish_here`, `State.wish`): never push a bare `Wish`,
+  and never look for the note again later. A place that cannot be found for sure is refused with a line. A tool that takes chosen text asks `State.chosen_in` which note it is from. `--show embed` puts the cursor in the first one.
 - **Slides and the map:** `lib/note/slides.blood` says where slides end, `app/slides.blood` and `app/mind.blood` draw over the whole window.
+  What others may see is made from `note.watched_text`, before anything reads the note: never skip the speaker's words later.
   `--show slides|slides-next|speech|mind|mind-folded|export-slides|save-mind`; the last two write a file, so set `BLOODSTONE_EXPORTS`.
 - **Stand-ins:** `app/blocks/given_blocks.blood` puts blocks in the place of `ad-` and `toc` code, in a group `Found` like a query's answer,
   so that they take no cursor and no ticks. `app/blocks/captions.blood` reads what stands behind the `|` of a picture.
@@ -139,7 +142,7 @@
   `app/editor/chosen_bar.blood` is the bar over chosen words; `--at WORD --show chosen` draws it.
   `app/editor/compose.blood` turns the Mac's input method on for notes and has the Ctrl keys.
   Letters of the keyboard are `.Commit`, and `State.keys` says whether they belong to letters that were put in a note already
-  (`Draft.late`): never guess that from the text or the time. A click behind other ops is measured first (`aim_ahead`).
+  (`Draft.late`): never guess that from the text or the time. All clicks of a frame are measured before its first op (`State.aim_all`).
   `app/editor/model_tests.blood` writes at random and compares with plain text.
 - **Folders:** `app/folders.blood` (`State.tidying`) has the tree's menu, dragging and questions; `lib/save/save.blood` alone moves folders
   or puts them in the trash, never through a link. `index.Move.folder` keeps the links. `--show newfolder|deletefolder|treemenu` draws them.
