@@ -45,7 +45,8 @@ const MIND_HEAD: f32 = 44.0
 /// The headings and list items of a note, below its name.
 fn thoughts_of(n: note.Note, title: str) -> Vec<Thought> {
     let out: Vec<Thought> = [Thought { text: title.clone(), deep: 0, start: 0, end: 0, key: title.clone() }]
-    let seen: std.Map<str, u64> = std.Map.new()
+    let names = draw.Names {}
+    let _ = names.take(title)
     // The levels of the headings above.
     let above: Vec<u32> = []
     for b in n.blocks {
@@ -70,10 +71,8 @@ fn thoughts_of(n: note.Note, title: str) -> Vec<Thought> {
             }
         }
         let words = b.text.plain.split("\n")[0].trim()
-        let times = (seen.get_cloned(words) ?? 0) + 1
-        seen.insert(words.clone(), times)
         deep = std.num.min(deep, out[out.len() - 1].deep + 1)
-        out.push(Thought { text: words, deep, start: b.start, end: b.end, key: if times == 1 { words.clone() } else { "$words again $times" } })
+        out.push(Thought { text: words, deep, start: b.start, end: b.end, key: names.take(words) })
     }
     out
 }

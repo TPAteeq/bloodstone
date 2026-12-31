@@ -27,6 +27,13 @@ priv fn Boxes.state(mut b: Boxes, id: str, frame: Option<u64>, ends: bool) -> st
     key
 }
 
+/// The frame with this key. One that is opened again goes on.
+priv fn Boxes.frame_of(mut b: Boxes, key: str, title: str, parent: Option<u64>) -> u64 {
+    if b.frames.find_index({ f => f.key == key }) is .Some(i) { return i }
+    b.frames.push(Frame { key: key.clone(), title: title.clone(), parent })
+    b.frames.len() - 1
+}
+
 priv fn Boxes.describe(mut b: Boxes, key: str, words: str, first: bool) {
     let lines = label_lines(words)
     for f in mut b.frames { if f.key == key { f.title = lines[0].clone(); return } }
@@ -128,8 +135,7 @@ fn read_states(lines: Vec<Line>) -> Result<Boxes, Trouble> {
                 for n in b.nodes { if n.key == key { title = n.lines[0].clone() } }
                 if name is .Some(given) { title = given.clone() }
                 b.nodes.retain() { n => n.key != key }
-                b.frames.push(Frame { key: key.clone(), title: title.clone(), parent: frame })
-                open.push((b.frames.len() - 1, line.at, false))
+                open.push((b.frame_of(key, title, frame), line.at, false))
                 if open.len() > 7 { return .Err(wrong(line.at, "states stand too deep in each other")) }
                 continue
             }
@@ -263,8 +269,7 @@ fn read_classes(lines: Vec<Line>) -> Result<Boxes, Trouble> {
         if word == "namespace" {
             let name = if rest.ends_with("{") { rest[0..rest.len() - 1].trim() } else { rest }
             if space is .Some(_) || name.is_empty() { return .Err(wrong(line.at, "a namespace needs a name, and stands in no other one")) }
-            b.frames.push(Frame { key: key_for("n", name), title: name })
-            space = .Some((b.frames.len() - 1, line.at))
+            space = .Some((b.frame_of(key_for("n", name), name, .None), line.at))
             continue
         }
         if word == "class" {

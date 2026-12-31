@@ -1,0 +1,43 @@
+/// Names that only one thing has, and numbers that stay small enough to count with.
+namespace draw
+
+/// Gives each thing a name of its own. The first with some words is called like them, and the next ones `words again 2` and so on.
+pub struct Names { used: std.Map<str, u64> = std.Map.new() }
+
+pub fn Names.take(mut n: Names, words: str) -> str {
+    let times = n.used.get_cloned(words) ?? 0
+    let name = words.clone()
+    // Something else may really be called `words again 2`.
+    while n.used.get_cloned(name) is .Some(_) {
+        times = std.num.max(times, 1) + 1
+        name = "$words again $times"
+    }
+    n.used.insert(name.clone(), 1)
+    n.used.insert(words.clone(), std.num.max(times, 1))
+    name
+}
+
+/// Each shape by a name of its own, also where the words of one thing look like the name of a part of another.
+fn Drawing.named(move d: Drawing) -> Drawing {
+    let names = Names {}
+    for s in mut d.shapes { s.name = names.take(s.name) }
+    d
+}
+
+/// A whole number that is written with digits only and is not above `most`.
+fn count_in(text: str, most: u64) -> Option<u64> {
+    let n: u64 = 0
+    if text.is_empty() || text.len() > 15 { return .None }
+    for i in 0..text.len() {
+        if text.byte(i) < '0' || text.byte(i) > '9' { return .None }
+        n = n * 10 + (text.byte(i) - '0').to_u64()
+    }
+    if n > most { .None } else { .Some(n) }
+}
+
+/// Where the letter that begins at `i` ends.
+fn letter_end(s: view str, i: u64) -> u64 {
+    let end = i + 1
+    while end < s.len() && !s.is_char_boundary(end) { end += 1 }
+    end
+}

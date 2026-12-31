@@ -300,14 +300,17 @@ pub fn mermaid_picture(src: str, room: f32, k: Kit) -> Result<Drawing, Trouble> 
         "xychart-beta" | "xychart" => match read_xy(lines) { .Ok(c) => chart(c, room, k), .Err(t) => .Err(t) }
         "pie" => match read_pie(lines) { .Ok(c) => chart(c, room, k), .Err(t) => .Err(t) }
         "quadrantChart" => match read_quadrants(lines) { .Ok(q) => .Ok(quadrants(q, room, k)), .Err(t) => .Err(t) }
-        "stateDiagram-v2" | "stateDiagram" => match read_states(lines) { .Ok(b) => b.picture(room, k), .Err(t) => .Err(t) }
-        "classDiagram" | "classDiagram-v2" => match read_classes(lines) { .Ok(b) => b.picture(room, k), .Err(t) => .Err(t) }
-        "erDiagram" => match read_tables(lines) { .Ok(b) => b.picture(room, k), .Err(t) => .Err(t) }
-        "mindmap" => mindmap_picture(src, lines, room, k)
-        "timeline" => timeline_picture(lines, room, k)
-        "gantt" => gantt_picture(lines, room, k)
-        "sequenceDiagram" => sequence_picture(lines, room, k)
+        "stateDiagram-v2" | "stateDiagram" => match read_states(lines) { .Ok(b) => once(b.picture(room, k)), .Err(t) => .Err(t) }
+        "classDiagram" | "classDiagram-v2" => match read_classes(lines) { .Ok(b) => once(b.picture(room, k)), .Err(t) => .Err(t) }
+        "erDiagram" => match read_tables(lines) { .Ok(b) => once(b.picture(room, k)), .Err(t) => .Err(t) }
+        "mindmap" => once(mindmap_picture(src, lines, room, k))
+        "timeline" => once(timeline_picture(lines, room, k))
+        "gantt" => once(gantt_picture(lines, room, k))
+        "sequenceDiagram" => once(sequence_picture(lines, room, k))
         "flowchart" | "graph" | "flowchart-elk" => flowchart(src, room, k)
         _ => .Err(Trouble { line: lines[0].at, why: "Diagrams of the type “$kind” cannot be drawn yet." })
     }
 }
+
+/// A picture whose shapes each have a name of their own.
+priv fn once(move p: Result<Drawing, Trouble>) -> Result<Drawing, Trouble> { match move p { .Ok(d) => .Ok(d.named()), .Err(t) => .Err(t) } }

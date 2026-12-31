@@ -1,0 +1,102 @@
+/// Diagrams with odd letters, huge numbers and names that look like others.
+namespace draw
+
+/// The first name that two shapes have, or nothing.
+priv fn twice(d: Drawing) -> str {
+    let seen: std.Map<str, bool> = std.Map.new()
+    for s in d.shapes {
+        if seen.get_cloned(s.name) is .Some(_) { return s.name.clone() }
+        seen.insert(s.name.clone(), true)
+    }
+    ""
+}
+
+test "a date may be written with letters of any length" {
+    let d = made("gantt\ndateFormat YYYY年MM月DD日\nA : 2027年01月01日, 1d")
+    assert names(d).contains("task A")
+    assert date_in("2027年01月02日", "YYYY年MM月DD日") == .Some(day_number(2027, 1, 2) * 86400)
+    // The first byte of these letters is the same, the letter is not.
+    assert date_in("2027年01朊02日", "YYYY年MM月DD日") is .None && date_in("2027年", "YYYY年MM月DD日") is .None
+    assert why("gantt\ndateFormat YYYY年MM月DD日\nA : 2027年01朊01日, 1d").starts_with("Line 3:")
+    assert date_in("1é Mar 2027", "Dé MMM YYYY") == .Some(day_number(2027, 3, 1) * 86400)
+    assert made("gantt\naxisFormat %é%d年%\nA : 2027-01-01, 1d").w > 0.0
+    assert time_words(0, "%é%d年%") == "01年%"
+}
+
+test "huge numbers are named, not added up" {
+    assert why("sequenceDiagram\nautonumber 9223372036854775808 9223372036854775808\nA->>B: hello").starts_with("Line 2:")
+    for bad in ["-1", "1e300", "1 -5", "99999999999999999999999", "1.5", "x", "1 nan"] { assert why("sequenceDiagram\nautonumber $bad\nA->>B: hello").starts_with("Line 2:") }
+    let d = made("sequenceDiagram\nautonumber 999999999 999999999\nA->>B: a\nB->>A: b\nA->>B: c")
+    assert words(d).contains("999999999") && words(d).contains("2999999997")
+    let e = made("sequenceDiagram\nautonumber 10 5\nA->>B: a\nautonumber off\nB->>A: b\nautonumber\nA->>B: c")
+    assert words(e).contains("10") && words(e).contains("1") && !words(e).contains("15")
+}
+
+test "two things never share a name" {
+    let e = made("erDiagram\n\"A-B\" ||--|| A_45B : relates")
+    assert words(e).contains("A-B") && words(e).contains("A_45B") && twice(e) == ""
+    assert key_for("e", "A-B") != key_for("e", "A_45B") && key_for("e", "A-B") != key_for("e", "A_45_B") && key_for("e", "a_") != key_for("e", "a__") && key_for("e", "\u{1}23") != key_for("e", "\u{12}3")
+    for src in [
+        "stateDiagram-v2\nA-B --> A_45B\nA_45B --> A_45_B\nA_45_B --> A-B",
+        "classDiagram\nclass `A-B`\nclass A_45B\nclass A_45_B\n`A-B` <|-- A_45B",
+        "stateDiagram-v2\nstate A {\nB --> C\n--\nD --> E\n}\nstate A_part_2 {\nF\n}\nA_part_1 --> A",
+        "classDiagram\nnamespace N {\nclass A\n}\nnamespace N {\nclass B\n}",
+        "stateDiagram-v2\nstate A {\nB\n}\nstate A {\nC\n}",
+        "mindmap\n  a\n    x\n    x\n    x again 2\n    x text\n    x text 0\n    x stem",
+        "mindmap\n  a\n    x again 2\n    x\n    x\n    x",
+        "timeline\n  2002 : a : b\n  2002 : c\n  2002 what 0 : d\n  2002 again 2 : e",
+        "gantt\nA : 2027-01-01, 1d\nA : 1d\nA again 2 : 1d\nA text : 1d",
+        "sequenceDiagram\nA->>B: x\nA below->>B: x\nA text 0->>B: x\nA to B->>C: x\nA->>B to C: x\nA->>B: x\nA->>B: x\nA->>B: x"
+    ] { assert twice(made(src)) == "" }
+    assert words(made("stateDiagram-v2\nA-B --> A_45B")).contains("A-B")
+}
+
+/// For each kind, lines that it knows. They are cut and shuffled below.
+priv fn kinds() -> Vec<(str, Vec<str>)> {
+    [
+        ("sequenceDiagram", ["autonumber 5 7", "autonumber off", "participant A as Al", "actor B", "A->>+B: Hi", "B-->>-A: Yo", "loop often", "alt x", "else y", "end", "Note over A,B: words", "Note right of B: words", "rect rgb(1, 2, 300)", "box rgba(1,2,3,0.5) Team", "create participant C", "destroy C", "activate A", "deactivate A", "title T", "par a", "and b"]),
+        ("gantt", ["dateFormat YYYY-MM-DD", "dateFormat DD MMM YYYY HH:mm", "dateFormat X", "dateFormat x", "axisFormat %d/%m %Y %j", "tickInterval 2week", "tickInterval 1month", "excludes weekends, 2027-01-05", "includes 2027-01-09", "section S", "A : a, 2027-01-01, 3d", "B : crit, done, b, after a, 2w", "C : milestone, 2027-02-01, 0d", "D : until a", "E : 5M", "F : vert, 2027-01-03, 1y", "inclusiveEndDates", "title T"]),
+        ("stateDiagram-v2", ["[*] --> A", "A --> B : go", "B --> [*]", "state \"Long one\" as C", "state D {", "--", "}", "state f <<fork>>", "state g <<choice>>", "note right of A : words", "note left of B", "end note", "direction LR", "A : words", "A:::looks --> B"]),
+        ("classDiagram", ["class A~T~ {", "+int id", "+run() void", "<<interface>>", "}", "A <|-- B : is", "A \"1\" *-- \"0..5\" C : has", "A ..> B", "A --o B", "namespace N {", "note for A \"words\"", "note \"words\"", "class `odd one`[\"Name\"]", "direction RL", "A : +x", "<<enum>> A"]),
+        ("erDiagram", ["A ||--o{ B : has", "\"A b\" }|..|| p[Person] : \"works at\"", "A {", "int id PK \"words\"", "}", "direction TB", "B }o--o| A : x", "title T"]),
+        ("mindmap", ["  root((Middle))", "    A", "    B[words]", "      C(round)", "\tD))bang((", "      E{{six}}", "    ::icon(x)", "    F:::looks"]),
+        ("timeline", ["title T", "section S", "2002 : a : b", "     : c", "2003", "10:30 : d", ": e"])
+    ]
+}
+
+/// `src` cut at some letters, with something odd put between.
+priv fn shaken(src: str, seed: u64, step: u64) -> str {
+    let odd: Vec<str> = ["é", "年", "🔥", "\u{301}", "\u{200d}", "9223372036854775808", "99999999999999999999999999", "-1", "1e308", "0", "0.5", "\"", ":", "-", "_", "[", "]", "(", ")", "{", "}", "%", "#", "#35;", ";", "~", "<", ">", "*", " ", "\t", "\n", ",", "|", "`", "<br>", "nan"]
+    let n = seed.wrapping_add(step.wrapping_mul(0x9e3779b97f4a7c15u64))
+    let next = n
+    let out: str = ""
+    let at: u64 = 0
+    while at < src.len() {
+        next = (next ^ (next >> 29)).wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        let roll = (next >> 33) % 40
+        let end = at + 1
+        while end < src.len() && !src.is_char_boundary(end) { end += 1 }
+        if roll < 3 { out.push(odd[(next >> 40) % odd.len()]) }
+        if roll != 3 { out.push(src[at..end]) }
+        at = end
+    }
+    out
+}
+
+test "no diagram stops the app, whatever is in it" (seed: u64) {
+    let n = seed
+    for step in 0u64..60 {
+        for (kind, known) in kinds() {
+            let src: str = ""
+            for _ in 0..7 {
+                n = n.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+                src.push("${known[(n >> 33) % known.len()]}\n")
+            }
+            for text in [src.clone(), shaken(src, n, step), shaken(shaken(src, n, step), n, step + 1)] {
+                if mermaid_picture("$kind\n$text", 700.0, kit()) is .Ok(d) {
+                    assert twice(d) == "" && std.f32.is_finite(d.w) && std.f32.is_finite(d.h)
+                }
+            }
+        }
+    }
+}

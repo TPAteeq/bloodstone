@@ -25,6 +25,9 @@ priv struct Talk { title: str = "", actors: Vec<Actor> = [], steps: Vec<Step> = 
 const MOST_ACTORS: u64 = 60
 const COLOR_NAMES: [str; 14] = ["transparent", "aqua", "purple", "lightblue", "lightgreen", "lightyellow", "pink", "gray", "grey", "red", "green", "blue", "yellow", "orange"]
 const MOST_STEPS: u64 = 1500
+/// The numbers of the messages stay whole numbers when this is added for each step.
+const MOST_COUNT: u64 = 999999999
+const COUNT_HELP: str = "`autonumber` needs whole numbers up to 999999999"
 
 priv fn Talk.who(mut t: Talk, id: str, group: Option<u64>) -> u64 {
     if t.actors.find_index({ a => a.id == id }) is .Some(i) { return i }
@@ -112,9 +115,10 @@ priv fn read_talk(lines: Vec<Line>) -> Result<Talk, Trouble> {
             "destroy" => { let who = t.who(rest, group); t.steps.push(.Gone { who }) }
             "autonumber" => {
                 let parts = [p.clone() for p in rest.split(" ") if !p.is_empty()]
-                nth = if rest == "off" { .None } else {
-                    let first = (number(parts.get_cloned(0) ?? "1") ?? 1.0).to_u64()
-                    .Some((first, (number(parts.get_cloned(1) ?? "1") ?? 1.0).to_u64()))
+                nth = .None
+                if rest != "off" {
+                    let first = count_in(parts.get_cloned(0) ?? "1", MOST_COUNT) ?? return .Err(wrong(line.at, COUNT_HELP))
+                    nth = .Some((first, count_in(parts.get_cloned(1) ?? "1", MOST_COUNT) ?? return .Err(wrong(line.at, COUNT_HELP))))
                 }
             }
             "title" | "title:" => t.title = signs_in(rest)
