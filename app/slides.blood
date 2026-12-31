@@ -31,6 +31,8 @@ pub struct Slides {
     /// The slides still have to be made.
     fresh: bool = false
     exports: bool = false
+    /// The notes on the page that is made for others, while the queries on it are answered.
+    watched: Vec<str> = []
 }
 
 /// How much of the window's height the words for the speaker get.
@@ -86,29 +88,55 @@ fn State.act_on_slides(mut s: State, act: SlidesAct) {
     }
 }
 
-/// Makes the slides from what the note says now.
+/// A note that is shown inside one with slides, without its own words for the speaker.
+fn watched_note(src: str, strict: bool) -> Inlaid {
+    let text = note.watched_text(src)
+    Inlaid { note: note.read(text, strict), text }
+}
+
+/// Makes the slides from what the note says now. What is on them is made of a text without the words for the speaker.
 priv fn State.make_slides(mut s: State) needs { vault.Files } {
     let path = s.path()
     let src = s.source_of(path) ?? (match vault.read_note(s.lib.root, path) { .Ok(t) => t, .Err(_) => "" })
-    let page = make_page(note.read(src), path, s.lib, .None, mut s.inside)
-    for x in page.note.slides() {
-        s.more.slides.pages.push(page.part_of(x.from, x.speech))
-        let said: Vec<str> = []
-        for i in x.speech..x.to {
-            let words = page.note.blocks[i].text.plain.clone()
-            if i == x.speech { words = words[5..].trim() }
-            if !words.is_empty() { said.push(if page.note.blocks[i].marker is .None { words } else { "• $words" }) }
+    let told = note.read(src, true).speeches(src)
+    let shown = note.read(note.watched_text(src))
+    let inside: std.Map<str, Inlaid> = std.Map.new()
+    let _ = make_page(shown, path, s.lib, .None, mut inside)
+    for p in inside.keys() { if vault.read_note(s.lib.root, p) is .Ok(text) { inside.insert(p.clone(), watched_note(text, false)) } }
+    let page = make_page(shown, path, s.lib, .None, mut inside)
+    // The blocks where each slide begins, to find the one that is being read.
+    let starts: Vec<u64> = []
+    let (from, cuts) = (0u64, 0u64)
+    for i in 0..=page.note.blocks.len() {
+        if i < page.note.blocks.len() && !page.note.blocks[i].cuts_slides() { continue }
+        let said = ""
+        for t in told { if t.cuts == cuts { said = said_in(src[t.from..t.to].clone()) } }
+        if i > from || !said.is_empty() {
+            s.more.slides.pages.push(page.part_of(from, i))
+            s.more.slides.said.push(said)
+            starts.push(if from < page.note.blocks.len() { page.note.blocks[from].start } else { src.len() })
         }
-        s.more.slides.said.push(std.text.join(said, "\n"))
+        from = i + 1
+        cuts += 1
     }
     // It begins where the note is being read.
     let top = s.pane.reader.list.shown().first
     s.more.slides.at = std.num.min(s.more.slides.at, std.num.max(s.more.slides.pages.len(), 1) - 1)
     if top > 0 && top < s.pane.reader.rows.len() {
-        let block = s.pane.reader.rows[top].block
-        let all = page.note.slides()
-        for i in 0..all.len() { if all[i].from <= block { s.more.slides.at = i } }
+        let b = s.pane.reader.page.note.blocks[s.pane.reader.rows[top].block].clone()
+        if !s.pane.reader.page.note.is_embedded(b) { for i in 0..starts.len() { if starts[i] <= b.start { s.more.slides.at = i } } }
     }
+}
+
+/// The words for the speaker as plain lines.
+priv fn said_in(text: str) -> str {
+    let out: Vec<str> = []
+    for b in note.read(text).blocks {
+        let words = b.text.plain.clone()
+        if out.is_empty() && words.contains(":") { words = words[(words.find(":") ?? 0) + 1..].trim() }
+        if !words.is_empty() { out.push(if b.marker is .None { words } else { "• $words" }) }
+    }
+    std.text.join(out, "\n")
 }
 
 /// Lays the slide on show out as large as it fits. True when there is something new to draw.

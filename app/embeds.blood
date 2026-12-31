@@ -103,7 +103,7 @@ fn State.sync_inside(mut s: State, host: u64) {
         let rev = s.drafts[i].doc.rev()
         if s.drafts[i].inside_rev == .Some(rev) && s.inside.contains(p) { continue }
         s.drafts[i].inside_rev = .Some(rev)
-        s.inside.insert(p.clone(), s.drafts[i].note.clone())
+        s.inside.insert(p.clone(), Inlaid { text: s.drafts[i].doc.to_str(), note: s.drafts[i].note.clone() })
     }
 }
 

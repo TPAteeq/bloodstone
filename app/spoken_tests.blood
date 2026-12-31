@@ -1,0 +1,83 @@
+/// What is written for the speaker, or as a private remark, is nowhere in what others get.
+namespace bloodsidian
+
+/// The slides of this note as others get them. `inside` is what `other.md` says.
+priv fn slides_page(text: str, inside: str = "") -> str needs { std.sys.Fs, vault.Files, Ruler, Board, std.sys.Clock, save.Notes, export.Outbox } {
+    let s = desk(text)
+    if !inside.is_empty() { put("/e/other.md", inside) }
+    std.sys.Fs.make_dir_all("/out") catch { std.sys.IoError { .. } => () }
+    tell(mut s, .Noted)
+    tell(mut s, .More { act: .Slides { act: .Export } })
+    assert s.run_export() && s.notice.starts_with("Saved as n slides.html")
+    std.sys.Fs.read_text("/out/n slides.html") catch { _ => "no page" }
+}
+
+test "a table of contents does not name what is only for the speaker" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b"), export.Outbox.Disk("/out") } {
+            let page = slides_page("```toc\n```\n\n# Public\n\nnote: speaker only\n\n## SECRET\n\n---\n\n# Next\n")
+            assert page.contains("Public") && page.contains("Next") && page.count("<section>") == 2 && !page.contains("SECRET") && !page.contains("speaker only")
+        }
+    }
+}
+
+/// One secret in each place that is not on show, with words around it that are.
+fn hidden_places() -> Vec<str> { [
+    "Seen %%SECRET%% one", "Seen\n\n%%\nSECRET\n\n# SECRET\n%%", "Seen <!-- SECRET --> two", "Seen\n\n<!--\n## SECRET\n-->"
+    "Seen\n\nnote: SECRET", "Seen\n\nNote: SECRET\n\n## SECRET\n\n- SECRET\n\n> [!info] SECRET\n> SECRET\n\n| SECRET |\n|---|\n| SECRET |\n\n```mermaid\ngraph TD\nSECRET\n```\n\n```\nSECRET\n```\n\n![SECRET](other.png)\n\n[[other|SECRET]] ^SECRET"
+    "Seen\nnote: SECRET\nSECRET", "Seen<br>note: SECRET", "Seen\n\nnote: a[^1] SECRET\n\n[^1]: SECRET", "Seen[^2]\n\nnote: a[^1] SECRET\n\n[^1]: SECRET\n\n[^2]: Known\n\nSECRET"
+    "Seen\n\nnote: say %% SECRET\n\n---\n\nSECRET %% end", "Seen\n\nnote: say <!-- SECRET\n\n---\n\nSECRET --> end", "Seen\n\nnote: say %%SECRET"
+    "> [!info] Seen %%SECRET%%\n> a %%SECRET%%", "| Seen |\n|---|\n| a %%SECRET%% |", "# Seen %%SECRET%%", "[[other|Seen %%SECRET%%]]", "[Seen %%SECRET%%](other.md)"
+    "```mermaid\ngraph TD\nA[Seen]\n%% SECRET\n```", "```mermaid\nsequenceDiagram\nA->>B: Seen\n%% SECRET\n```", "Seen\n\n```ad-note\ntitle: Seen %%SECRET%%\n%%SECRET%%\n```", "Seen ^[a %%SECRET%%]"
+    "Seen\n\nnote: SECRET\n\n[SECRET]: https://a.org/SECRET \"SECRET\"", "Seen\n\n```query\nneedle\n```\n\nnote: needle SECRET"
+    "Seen\n\n```dataview\nTASK\n```\n\nnote: a\n\n- [ ] SECRET", "Seen `= this.word`\n\nnote: a\n\nword:: SECRET", "Seen\r\n\r\nnote: SECRET\r\n\r\n## SECRET\r\n"
+] }
+
+test "a secret word in a hidden place is nowhere in the exported file" {
+    let bad: Vec<str> = []
+    for place in hidden_places() {
+        let hidden = place.clone()
+        // At the top, with more behind it, and in a note that is shown inside.
+        for (src, inside) in [("```toc\n```\n\n$hidden\n", ""), ("---\nSECRET: SECRET\n---\n```toc\n```\n\n$hidden\n\n---\n\n# Next\n\nLast\n", ""), ("First\n\n![[other]]\n\n---\n\nLast\n", hidden.clone())] {
+            provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+                provide { save.Notes.Disk("/e", "/b"), export.Outbox.Disk("/out") } {
+                    let page = slides_page(src, inside)
+                    if page.contains("SECRET") || !page.contains("Seen") { bad.push("$src | $inside") }
+                }
+            }
+        }
+    }
+    assert bad == []
+}
+
+test "what the slides call stays when it is written among the speaker's words" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b"), export.Outbox.Disk("/out") } {
+            let page = slides_page("Seen[^1] and [this][site]\n\nnote: SECRET[^3]\n\n[^1]: Known[^2]\n\n    More of it\n\n[^2]: Deeper\n\n[^3]: SECRET\n\n[site]: https://a.org/x\n\n[else]: https://SECRET.org\n\n---\n\n# Next\n")
+            assert page.contains("Known") && page.contains("More of it") && page.contains("Deeper") && page.contains("https://a.org/x") && !page.contains("SECRET") && page.count("<section>") == 2
+            // The same note as a plain page says all of it.
+            let s = desk("Seen\n\nnote: SAID\n")
+            tell(mut s, .Noted)
+            assert s.page_for_others().html.contains("SAID")
+        }
+    }
+}
+
+test "slides and the map in the app leave out what is said, and keep it for the speaker" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b"), export.Outbox.Disk("/out") } {
+            let s = desk("```toc\n```\n\n# One\nnote: SAID *so*\n\n## HERE\n\n---\n\nnote: ALONE\n\n---\n\n# Two\n\n![[other]]\n")
+            put("/e/other.md", "Deep\n\nnote: INNER\n")
+            tell(mut s, .Noted)
+            tell(mut s, .More { act: .Slides { act: .Open } })
+            let _ = s.run_slides()
+            let shown = ""
+            for p in s.more.slides.pages { for b in p.note.blocks { shown.push("${b.text.plain}/") } }
+            assert s.more.slides.pages.len() == 3 && s.more.slides.said == ["SAID so\nHERE", "ALONE", ""] && shown.contains("Two") && shown.contains("Deep")
+            for word in ["SAID", "HERE", "ALONE", "INNER"] { assert !shown.contains(word) }
+            tell(mut s, .More { act: .Slides { act: .Close } })
+            tell(mut s, .More { act: .Mind { act: .Open } })
+            assert [t.text.clone() for t in s.more.mind.all] == ["n", "One", "Two"]
+        }
+    }
+}

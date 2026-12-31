@@ -49,7 +49,12 @@ fn thoughts_of(n: note.Note, title: str) -> Vec<Thought> {
     let _ = names.take(title)
     // The levels of the headings above.
     let above: Vec<u32> = []
-    for b in n.blocks {
+    // In a note with slides, what is only for the speaker is not in a picture for others.
+    let slides = n.slides()
+    if slides.len() < 2 { slides = [] }
+    for i in 0..n.blocks.len() {
+        let b: view note.Block = n.blocks[i]
+        if slides.any({ x => i >= x.speech && i < x.to }) { continue }
         if n.is_embedded(b) || b.is_veiled() || b.is_foot() || b.text.plain.trim_view().is_empty() || out.len() >= MOST_THOUGHTS { continue }
         let deep: u64 = 0
         match b.kind {

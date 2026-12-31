@@ -33,24 +33,32 @@ struct ForOthers { html: str, cut: bool, leaked: bool, late: bool }
 fn State.page_for_others(mut s: State, most: u64 = OTHERS_NS, raw: bool = false) -> ForOthers needs { vault.Files, std.sys.Clock } {
     let path = s.pane.reader.page.path.clone()
     let src = s.source_of(path) ?? (match vault.read_note(s.lib.root, path) { .Ok(t) => t, .Err(_) => "" })
+    let inside: std.Map<str, Inlaid> = std.Map.new()
+    let unsure = false
+    if s.more.slides.exports {
+        // Taken out once and here, before anything reads the notes.
+        unsure = note.read(src, true).cut is .Some(_)
+        src = note.watched_text(src)
+        s.more.slides.watched = [path.clone()]
+        unsure = s.watch_inside(note.read(src, true), path, mut inside) || unsure
+    }
     let own = note.read(src, true)
-    let inside: std.Map<str, note.Note> = std.Map.new()
     let page = make_page(own, path, s.lib, .None, mut inside, .None, true)
     page.feet_last()
     let answers = s.answers_for_others(page.asks, most, raw)
     if !page.asks.is_empty() { page = s.page_with(own, path, mut answers.own, mut inside) }
     let other_src = own.disguised(src)
     let same = other_src == src && page.asks.is_empty()
-    let others: std.Map<str, note.Note> = std.Map.new()
+    let others: std.Map<str, Inlaid> = std.Map.new()
+    s.more.slides.watched = []
     for (p, n) in inside.entries() {
-        let text = match vault.read_note(s.lib.root, p) { .Ok(t) => t, .Err(_) => "" }
-        let changed = n.disguised(text)
-        if changed != text { same = false }
-        others.insert(p.clone(), note.read(changed, true))
+        let changed = n.note.disguised(n.text)
+        if changed != n.text { same = false }
+        others.insert(p.clone(), Inlaid { note: note.read(changed, true), text: changed })
     }
     let art = s.art_for(page.note)
     let html = export.page(page.note, file_title(path), art, s.page_look(), s.more.slides.exports)
-    let out = ForOthers { html, cut: page.note.cut is .Some(_) || answers.cut, leaked: false, late: answers.late }
+    let out = ForOthers { html, cut: unsure || page.note.cut is .Some(_) || answers.cut, leaked: false, late: answers.late }
     if same { return out }
     let twin = s.page_with(note.read(other_src, true), path, mut answers.other, mut others)
     let twin_art = s.art_for(twin.note)
@@ -62,8 +70,22 @@ fn State.page_for_others(mut s: State, most: u64 = OTHERS_NS, raw: bool = false)
     out
 }
 
+/// Reads all notes that are shown inside this one as those get them who watch the slides. True when a remark in one has no clear end.
+priv fn State.watch_inside(mut s: State, n: note.Note, path: str, mut inside: std.Map<str, Inlaid>) -> bool needs { vault.Files } {
+    let unsure = false
+    let all: std.Map<str, Inlaid> = std.Map.new()
+    let _ = make_page(n, path, s.lib, .None, mut all, .None, true)
+    for p in all.keys() {
+        let text = match vault.read_note(s.lib.root, p) { .Ok(t) => t, .Err(_) => "" }
+        if note.read(text, true).cut is .Some(_) { unsure = true }
+        inside.insert(p.clone(), watched_note(text, true))
+        s.more.slides.watched.push(p.clone())
+    }
+    unsure
+}
+
 /// The page with these answers in the place of those that the app shows.
-priv fn State.page_with(mut s: State, n: note.Note, path: str, mut answers: std.Map<str, dataview.Answer>, mut inside: std.Map<str, note.Note>) -> Page needs { vault.Files } {
+priv fn State.page_with(mut s: State, n: note.Note, path: str, mut answers: std.Map<str, dataview.Answer>, mut inside: std.Map<str, Inlaid>) -> Page needs { vault.Files } {
     std.mem.swap(mut s.lib.answers, mut answers)
     let page = make_page(n, path, s.lib, .None, mut inside, .None, true)
     page.feet_last()

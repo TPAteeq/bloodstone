@@ -247,12 +247,12 @@ priv fn slug_of(target: str) -> str {
     out
 }
 
-/// The page. `n` is the note as it is shown, with other notes in their places.
+/// The page. `n` is the note as it is shown, with other notes in their places. With `slides` it is cut where slides end; what is only for
+/// the speaker must be gone before the note was read, see `note.watched_text`.
 pub fn page(n: note.Note, title: str, art: Art, look: theme.Theme, slides: bool = false) -> str {
     let m = Maker {}
     m.put("<!doctype html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta name=\"generator\" content=\"Bloodstone\">\n<title>${escaped(title)}</title>\n<style>\n${style(look)}${if slides { SLIDES } else { "" }}</style>\n</head>\n<body>\n<main>\n")
     if slides { m.put("<section><div>\n") }
-    let speech = false
     let used: std.Map<str, bool> = std.Map.new()
     m.ids = heading_ids(n, mut used)
     m.headings = n.headings()
@@ -260,16 +260,10 @@ pub fn page(n: note.Note, title: str, art: Art, look: theme.Theme, slides: bool 
     for i in 0..n.blocks.len() {
         let b = n.blocks[i].clone()
         if b.is_veiled() { continue }
-        if slides {
-            // What is written for the speaker stays with the speaker.
-            if b.is_speech() { speech = true }
-            if b.cuts_slides() {
-                while !m.open.is_empty() { m.close(n) }
-                m.put("</div></section>\n<section><div>\n")
-                speech = false
-                continue
-            }
-            if speech { continue }
+        if slides && b.cuts_slides() {
+            while !m.open.is_empty() { m.close(n) }
+            m.put("</div></section>\n<section><div>\n")
+            continue
         }
         m.inside = n.embed_of(b)
         let id = if b.is_foot() && !(b.marker is .None) { slug_of("#^${b.id}") } else { "" }
