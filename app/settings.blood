@@ -77,11 +77,12 @@ fn State.setting_rows(s: State) -> Vec<SetRow> {
     let order: Option<u64> = .None
     for i in 0..ORDERS.len() { if ORDERS[i].0 == s.tools.order { order = .Some(i) } }
     if !s.in_page { out.push(one_of(.Order, "Order of notes", [name.clone() for (_, name) in ORDERS], order, "How the sidebar is sorted.")) }
-    s.way_rows(mut out)
     if s.spell.may || s.capture_key.may || s.spot.may { out.push(heading("On this Mac")) }
     if s.spell.may { out.push(turned(.Spelling, "Spell check", !s.spell.off, "Marks unknown words while you write, with this Mac's dictionaries.")) }
     if s.capture_key.may { out.push(turned(.Capture, "Quick capture", s.capture_key.on, "$CAPTURE_KEY in any app adds a line to today's note.")) }
     if s.spot.may { out.push(turned(.Spotlight, "Notes in Spotlight", s.spot.on, "Asks before it puts anything there.")) }
+    out.push(heading("Finding notes"))
+    s.way_rows(mut out)
     let v = s.vault
     out.push(heading("From Obsidian, to read only"))
     out.push(read_only_row("Daily notes", diary_words(v.day), "daily-notes.json"))
