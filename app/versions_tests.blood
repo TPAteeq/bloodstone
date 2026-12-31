@@ -347,10 +347,17 @@ test "a change too large for undo says so before, and never promises one" {
     provide { std.sys.Host } { provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
         provide { save.Notes.Disk("/e", "/b") } {
             let (old, now) = ("a long line of words, once more\n", "one more line of other words\n")
-            for _ in 0..19 {
+            // Paragraphs of 4 KB: 16 MB in a single one would take most of a minute to break into lines.
+            for i in 0..19 {
                 old = "$old$old"
                 now = "$now$now"
+                if i == 6 {
+                    old = "${old[0..old.len() - 2]}\n\n"
+                    now = "${now[0..now.len() - 2]}\n\n"
+                }
             }
+            // Exactly as much as undo keeps.
+            assert old.len() == UNDO.bytes
             assert undo_holds("same", "same") && undo_holds("", old) && !undo_holds(now, old) && undo_holds("$old!", old)
             put("/b/n.md/20260101-080000-0.md", old)
             let s = desk(now)
