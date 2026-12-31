@@ -67,6 +67,7 @@ pub struct Saved {
     no_pages: bool = false
     /// There is no handle beside lines.
     no_grip: bool = false
+    vim: bool = false
 }
 
 /// The only code in the app that writes. It takes a name, not a path, so it cannot reach another folder.

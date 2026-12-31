@@ -4,7 +4,7 @@ namespace bloodsidian
 
 /// Whether letters go to a note, and not to a field of the window.
 fn State.takes_letters(s: State) -> bool {
-    s.may_edit && s.pane.editing && !s.has_panel() && !s.here.on && !s.drawer && !s.around.over && s.clash_in(s.pane) is .None && s.pane.reader.caret is .Some(_)
+    s.may_edit && s.pane.editing && !s.has_panel() && !s.here.on && !s.drawer && !s.around.over && s.clash_in(s.pane) is .None && s.pane.reader.caret is .Some(_) && !s.vim_waits()
 }
 
 /// Where the cursor is in the window.
@@ -56,7 +56,7 @@ fn State.heard_as(mut s: State, op: Op) -> Op {
         .Compose { text } => { s.keys.marked = !text.is_empty() }
         .Commit { text } => {
             s.keys.marked = false
-            return .Type { text: text.clone() }
+            return if s.has_vim() { .Write { act: .VimText { text: text.clone() } } } else { .Type { text: text.clone() } }
         }
         _ => ()
     }

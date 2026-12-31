@@ -391,7 +391,7 @@ priv fn draw_glow(r: Reader, row: u64, look: theme.Theme, mut v: ui.View<Msg>) {
     for m in r.near { if m.row == row { let _ = v.paint_rect(ui.PaintRect { at: m.at, fill: ui.Color.from_rgb(look.color.selection, 0.5) }) } }
     for m in r.glow { if m.row == row { let _ = v.paint_rect(ui.PaintRect { at: m.at, fill: rgb(look.color.selection) }) } }
     if !r.flaws.is_empty() { draw_flaws(r, row, look, mut v) }
-    if r.caret is .Some(m) && m.row == row { let _ = v.paint_rect(ui.PaintRect { at: m.at, fill: rgb(look.color.blue) }) }
+    if r.caret is .Some(m) && m.row == row { let _ = v.paint_rect(ui.PaintRect { at: m.at, fill: ui.Color.from_rgb(look.color.blue, if m.at.w > 4.0 { 0.45 } else { 1.0 }) }) }
 }
 
 /// The bars beside what agents wrote. They stand left of the text, where the rows themselves cannot draw.

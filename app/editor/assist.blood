@@ -21,7 +21,7 @@ pub enum AssistAct {
 
 /// The switches of these helpers.
 @derive(Copy, Eq, Show)
-pub enum AssistKey { ShortWords, MathWords, Days, Emoji, Pages, Grip }
+pub enum AssistKey { ShortWords, MathWords, Days, Emoji, Pages, Grip, Vim }
 
 /// What they do to a note, at the cursor.
 @derive(Eq, Show)
@@ -32,6 +32,9 @@ pub enum WriteAct {
     Line { act: LineAct }
     /// Puts a colour behind the chosen words, or takes it away.
     Color { hex: str }
+    /// Letters and keys while Vim's keys are on.
+    VimText { text: str }
+    VimKey { key: str }
     Carry { from: u64, to: u64, goal: u64, rev: u64 }
 }
 
@@ -46,6 +49,7 @@ pub struct Assist {
     page: str = ""
     widths: Widths = Widths {}
     grip: LineGrip = LineGrip {}
+    vim: Vim = Vim {}
 }
 
 fn State.assist(mut s: State, act: AssistAct, mut cmds: ui.Cmds<Msg>) {
@@ -80,6 +84,8 @@ fn State.write_act(mut s: State, i: u64, act: WriteAct) needs { vault.Files, Rul
             if !s.drafts[i].type_in_cell(text, true) { s.drafts[i].paste(text) }
         }
         .Line { act } => s.line_act(i, act)
+        // `vim_op` has done these.
+        .VimText { .. } | .VimKey { .. } => {}
         .Carry { from, to, goal, rev } => {
             let why = s.drafts[i].carry_lines(from, to, goal, rev)
             if !why.is_empty() { s.notice = why }
@@ -116,6 +122,7 @@ fn State.assist_rows(s: State) -> Vec<AssistRow> {
         assist_row(.Emoji, "Emoji after :", !a.no_emoji, "A colon and two letters, such as :ro, offer emoji by name.")
         assist_row(.Pages, "Paste web pages as Markdown", !a.no_pages, "Headings, lists, links and tables stay. ${keys("Ctrl+Shift+V")} pastes plain text.")
         assist_row(.Grip, "Handle for dragging", !a.grip.off, "Beside the line under the pointer. Drag it to move a paragraph, a list item or a section. A click shows only that.")
+        assist_row(.Vim, "Vim keys", a.vim.on, "Normal, insert and visual mode, as in Vim. The corner says which one is on.")
     ]
 }
 
@@ -134,6 +141,10 @@ fn State.turn_assist(mut s: State, key: AssistKey) {
         .Emoji => { s.more.assist.no_emoji = !s.more.assist.no_emoji }
         .Pages => { s.more.assist.no_pages = !s.more.assist.no_pages }
         .Grip => { s.more.assist.grip.off = !s.more.assist.grip.off }
+        .Vim => {
+            s.more.assist.vim.on = !s.more.assist.vim.on
+            s.more.assist.vim.rest()
+        }
     }
     s.touched = true
 }
@@ -164,6 +175,7 @@ fn Assist.to_save(a: Assist, mut saved: state.Saved) {
     saved.no_emoji = a.no_emoji
     saved.no_pages = a.no_pages
     saved.no_grip = a.grip.off
+    saved.vim = a.vim.on
 }
 
 fn Assist.restore(mut a: Assist, saved: state.Saved) {
@@ -174,6 +186,7 @@ fn Assist.restore(mut a: Assist, saved: state.Saved) {
     a.no_emoji = saved.no_emoji
     a.no_pages = saved.no_pages
     a.grip.off = saved.no_grip
+    a.vim.on = saved.vim
 }
 
 fn State.show_assist(mut s: State, name: str) -> bool {
@@ -182,6 +195,7 @@ fn State.show_assist(mut s: State, name: str) -> bool {
         "template-asks" => s.ask(.TemplateWords { ask: note.TemplateAsk { words: "Which boat is it about?", first: "Swallow" } })
         "days" => s.add_op(.Type { text: " @tomorrow" })
         "emoji" => s.add_op(.Type { text: " :hea" })
+        "vim" => { s.more.assist.vim.on = true }
         _ => return false
     }
     true

@@ -199,6 +199,7 @@ priv fn Draft.keep_try(mut d: Draft, move was: BeforeTry) {
 
 /// Does `op`, and makes sure of the tables it starts in: what it comes to is worked out and read before the document changes.
 fn State.run_guarded(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, Board } {
+    if s.vim_op(i, op) { return }
     let .Some(f) = s.fence(i, op) else {
         s.run_op(i, op)
         return

@@ -61,6 +61,11 @@ pub struct Vim {
     /// Where insert mode began, how long the text was then, and how often to put what is typed.
     began: Option<(u64, u64)> = .None
     times: u64 = 1
+    /// The note these keys were typed in, the choice as it was last shown, and the first step for undo of what is typed.
+    path: str = ""
+    shown: Option<(u64, u64)> = .None
+    group: u64 = 0
+    closes: bool = false
 }
 
 const VIM_FAR: u64 = 0xffff_ffff
@@ -846,7 +851,7 @@ priv fn Vim.change(mut v: Vim, s: str, at: u64, c: VimCommand, range: Option<(u6
 }
 
 /// The choice of visual mode, with the letter under each end.
-priv fn Vim.choice(v: Vim, s: str) -> VimDo {
+fn Vim.choice(v: Vim, s: str) -> VimDo {
     let (from, to, _) = v.range(s)
     .Choose { from, to, back: v.head < v.anchor }
 }

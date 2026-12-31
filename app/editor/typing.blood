@@ -143,6 +143,7 @@ fn note_input(s: State, p: Pane, e: ui.InputEvent, gap: f32) -> ui.Reply<Msg> {
 }
 
 fn key_op(s: State, key: ui.KeyIn, m: ui.Mods) -> Option<Op> {
+    if s.vim_key(key, m) is .Some(op) && (key is .Escape || name_op(s, key, m) is .None) { return .Some(op.clone()) }
     if name_op(s, key, m) is .Some(op) { .Some(op.clone()) } else { op_for(key, m, on_mac()) }
 }
 
@@ -405,6 +406,7 @@ priv fn State.run_side(mut s: State, move ops: Vec<(str, Op)>) needs { vault.Fil
     s.drafts[i].settle()
     s.lay_draft(i)
     if follow { s.follow_caret(i) }
+    s.close_for_vim()
 }
 
 /// Shows the draft as it is now, with its rows laid out. When only the cursor moved to another piece, it stays at
@@ -453,6 +455,7 @@ fn State.mark_draft(mut s: State) needs { Ruler } {
     }
     let i = s.open_draft() ?? return
     s.pane.reader.mark_places(s.drafts[i].text(), s.drafts[i].sel, s.pics, s.kind, s.look)
+    s.widen_caret(i)
     s.pane.reader.flaws = []
     s.mark_flaws(i)
     s.mark_here()
@@ -670,7 +673,7 @@ priv fn State.after_op(mut s: State, i: u64, rev: u64, offers: bool) needs { vau
 /// Says why something was not done, when there is a reason worth telling.
 priv fn State.say_why(mut s: State, why: str) { if !why.is_empty() { s.notice = why.clone() } }
 
-priv fn State.go(mut s: State, i: u64, way: Way, extend: bool, word: bool) needs { vault.Files, Ruler } {
+fn State.go(mut s: State, i: u64, way: Way, extend: bool, word: bool) needs { vault.Files, Ruler } {
     let at = s.drafts[i].sel.caret
     match way {
         .Left | .Right => {

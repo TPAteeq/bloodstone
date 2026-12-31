@@ -76,10 +76,11 @@ fn Count.text(c: Count) -> str {
 
 /// The count, small in the corner under the note.
 fn draw_count(s: State, mut v: ui.View<Msg>) {
-    if s.more.uncounted || s.more.focus || s.is_slim() || !s.pane.reader.message.is_empty() || !s.message().is_empty() || s.path().is_empty() || !(s.pane.sheet() is .Note) || s.on_board(s.pane) { return }
+    let sign = s.vim_sign()
+    if sign.is_empty() && (s.more.uncounted || s.more.focus || s.is_slim()) || !s.pane.reader.message.is_empty() || !s.message().is_empty() || s.path().is_empty() || !(s.pane.sheet() is .Note) || s.on_board(s.pane) { return }
     let look = s.look
     let size = look.text.small
-    let text = s.more.count.text()
+    let text = if s.more.uncounted || s.is_slim() { sign } else if sign.is_empty() { s.more.count.text() } else { "$sign    ${s.more.count.text()}" }
     let w = rich.plain_width(text, .Body, s.kind.kit.adv) * size.size + 20.0
     let (left, room) = s.pane_box(s.right)
     let line: f32 = 24.0
