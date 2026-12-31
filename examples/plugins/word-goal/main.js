@@ -2,7 +2,7 @@
 const wordsOf = (text) => (text.match(/[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*/gu) || []).length;
 
 plugin.panel('Word goal', () => {
-  const goal = slider('Goal', { min: 100, max: 5000, step: 100, value: 1000, unit: ' words' });
+  const goal = slider('Goal', { min: 100, max: 5000, step: 100, value: 1000 });
   const note = app.note();
   if (note === null) return text('Open a note first.');
 
