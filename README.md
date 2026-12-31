@@ -23,6 +23,7 @@ in this repository. This port adds:
 - tasks from all notes, a calendar with daily and weekly notes, and boards you can drag cards on
 - Obsidian's bases as tables, cards, lists, boards and calendars, and canvases you can edit
 - flashcards that come again at the right time, and related notes, found on this Mac alone
+- the day as a column to plan in, a timer for tasks, and habits drawn from your daily notes
 - Excalidraw drawings, in tabs and in notes, with simple editing
 - Dataview and Tasks queries, answered in the note without the plugins
 - a graph grouped by [Graphify](https://github.com/Graphify-Labs/graphify) when it is installed, and by the app's own links when not
@@ -70,6 +71,11 @@ On one Apple silicon laptop, with the 39 demo notes:
 - Deleting several notes at once cannot be undone with `Cmd+Z` either: they are in `.trash`. Moving several can, all at once.
 - `Alt+click` and `Shift+click` choose rows with a pointer, and `Shift+Up` and `Shift+Down` without one; single rows cannot be added with the keyboard.
 - Bases have no map view, no timeline and no `html()` or `icon()`. Their formulas are changed in the file, and rows are files, never tasks. On a board, lanes cannot be moved, and a card cannot change its folder; in a note, boards and calendars only show. Values within a property (`author.name`) can be shown, sorted and filtered by, but are changed in the note. The graph sees notes only, not canvases or bases.
+- The plan of the day shows one day. Its steps are 15 minutes, a task over midnight ends at midnight, and it writes nothing into calendars. It reads times at the start of a list item only.
+- The timer writes `[spent:: 25m]`, which Dataview reads. It does not write the `timeEntries` of the plugin TaskNotes. When the note's line was changed so much that it is not found, the time is told and not written.
+- A `tracker` block reads daily notes only, by their names. Blocks written for the plugin Tracker are not drawn.
+- The slider of the graph goes by the day a file was made on this disk. After copying, cloning or syncing a vault that can be one day for all notes. In a narrow window the filter and colours of the graph count, but cannot be changed. Places of moved dots are kept in the graph of all notes, not in the one around a note.
+- A canvas in a note is a still picture: one inside a note that is itself shown in another note is only a name. Obsidian shows folded groups open. Tags in canvases count in the list of tags, but canvases are not in the graph.
 - AVIF pictures, and pictures of more than 50 megapixels, are shown on a Mac only, and not when a drawing turns or cuts them. More than 250 megapixels, or files over 64 MB, are too large there as well.
 - Text in pictures is read on a Mac only. SVG drawings, scanned PDFs without text of their own, locked PDFs, and files over 64 MB are not read, and small or careless handwriting can be misread. On a canvas, **Copy text** shows only in a card that is being written in.
 - Spelling is checked on a Mac only, and not in properties or in a paragraph of more than 20,000 bytes. It does not check grammar.
@@ -113,6 +119,24 @@ On one Apple silicon laptop, with the 39 demo notes:
   `Cmd+D` picks its day in a small month, and `Cmd+Up` and `Cmd+Down` change its priority.
 - **A calendar** under the tree: days with a note have a dot, a click opens or makes the day's note, and a week number the week's.
   Weeks start on this Mac's own first weekday, or on Monday or Sunday as you choose in the settings. Names of weekly notes keep following their format.
+- **Plan the day** ("Show or hide the plan of the day" in the palette): today's tasks stand at their hours beside the note, with a line for now. They are lines of the daily note such as `- [ ] 09:00 - 10:00 Write`, as the plugin Day Planner has them.
+  Drag one to move it, drag its lower end to make it longer, and drag a task without a time into the day. Only the times in that line change, and `Cmd+Z` takes one step back.
+- **A timer for a task** ("Start a timer for this task" in the palette, or `Cmd+Shift+Enter` in the list of tasks): a small sign in the corner counts, also after a restart. Stopping adds the time to the task as `[spent:: 25m]`. A round of 25 minutes (15 or 50 in the settings)
+  asks in the corner when it is over. There is no sound and no notification.
+- **Habits and numbers**: a `tracker` block draws what your daily notes say. It takes these lines:
+
+  ```text
+  property: sleep      a number, a yes or no, or a text such as 7.5 h
+  tag: #run            days whose note has the tag, or one below it
+  task: Read           days on which a task that begins with this word is ticked
+  show: year           a square for each day; or line, or streak
+  title: Hours         optional, like the next three
+  goal: 8              a line at 8, or the least that a day needs to count
+  days: 90             how far back, up to 731
+  year: 2026           a whole year instead
+  ```
+
+  One of the first three is needed, and a line can show several of them.
 - **Boards**: a note with `kanban-plugin: board`, as the Kanban plugin writes it, is lanes with cards. Drag, tick, add and reword them, with
   all their lines; add, rename, move and delete lanes. The rest of the file stays as it is. `Cmd+Shift+K` switches to Markdown and back.
 ![A board, with the calendar under the notes](docs/images/board.png)
@@ -234,6 +258,9 @@ These are in the command palette (`Cmd+P`).
   it, the graph shows the links and colours notes by folder.
 - Click a community to see it alone, press `/` to find a note in the graph, and `H` to show headings too. The card tells what a
   note is linked to, and how.
+- **Show only** (`F` in the graph) takes the same words and signs as the search: `beans`, `tag:work`, `path:"Projects"`, `[status:open]`. "Give these a colour" keeps the search as a colour. Nothing moves while you type.
+- `T` shows tags as squares, with `#work/plan` tied to `#work`; a click finds their notes. `O` shows a slider over the days on which notes were made; `,` and `.` go a month back or on.
+- Drag a dot to move it. It stays there, also after a restart, and the others find their places around it when the graph is opened again. The open note is white or black with a ring.
 - If you made a map with the `/graphify` skill (`graphify-out/` in the vault), its ideas show as squares and the links it
   only supposes as dashed lines.
 - Links are kept up to date when notes are renamed or moved.
@@ -253,6 +280,9 @@ These are in the command palette (`Cmd+P`).
   to see everything. From afar, cards show only their titles.
 - Double-click the ground for a new card and a card to write in it, with the same live Markdown as in notes. Drag from a dot on
   a card's side to another card to join them, or to nothing for a new card. A group takes its cards along.
+- `Alt+arrows` walk from card to card, and `Cmd+arrows` put a new card on that side of the chosen one, joined to it. The palette lines up chosen cards or makes their gaps equal.
+- A group folds to its name with `F`, or with its button. The file gets `"collapsed": true` for that, as the plugin Advanced Canvas has it; Obsidian alone shows the group as before. A card that is dropped into a folded group opens it.
+- `![[plan.canvas]]` shows a picture of the canvas in a note, with the words of its cards. The name above it opens it.
 - Links in cards open, and tasks in them can be ticked. A click on the name of a PDF, sound or video opens it in its own app. Search in all notes and the links to a note find canvases as well.
 - Only what you change is written: fields that Bloodstone does not know, and the order of the file, stay as they are.
 
@@ -340,14 +370,14 @@ These are in the command palette (`Cmd+P`).
 | `Cmd+Shift+P` | Show or hide properties at the top of notes |
 | `Cmd+Shift+\`, `Alt+1`, `Alt+2` | Open a second side; go to the left or right side |
 | `Cmd+F`, `Cmd+Shift+F` | Find in the open note; search all notes |
-| `Cmd+Shift+X` | Tasks of all notes; there `Cmd+Enter` or `Cmd+L` ticks one, `Cmd+N` adds one, `Cmd+D` sets the day, `Cmd+Up` and `Cmd+Down` the priority, and `Cmd+Z` takes it back |
+| `Cmd+Shift+X` | Tasks of all notes; there `Cmd+Enter` or `Cmd+L` ticks one, `Cmd+N` adds one, `Cmd+D` sets the day, `Cmd+Up` and `Cmd+Down` the priority, `Cmd+Shift+Enter` starts or stops its timer, and `Cmd+Z` takes a change back |
 | `Cmd+Shift+K` | Switch between board and Markdown |
 | `Shift+Enter` | In a card of a board: another line |
 | `Enter`, `Cmd+Enter`, `Cmd+Up`, `Cmd+Down` | In the columns of a base: show or hide, sort, move |
 | `Enter`, `Cmd+Enter`, `Cmd+Backspace` | In the filters of a base: turn off or on, or add; add to all views; take away |
 | `Page Up`, `Page Down` | In the calendar of a base: the month or week before or after |
 | `Space`, `1` to `4`, `O`, `Cmd+Z` | In flashcards: show the answer, say how well you knew it, open the note, take the last answer back |
-| `Cmd+G` | Graph of all notes; `Tab` shows only nearby notes, `/` finds one, `H` shows headings |
+| `Cmd+G` | Graph of all notes; `Tab` shows only nearby notes, `/` finds one, `H` shows headings, `F` filters, `T` shows tags, `O` a slider over time, and `,` and `.` move it |
 | `Cmd+Shift+H` | Replace in all notes, or rename a tag or property |
 | `Cmd+Shift+N` | Add a line to today's note |
 | `Ctrl+Alt+Cmd+N` | The same from any other app, once it is turned on in the command palette |
@@ -355,6 +385,7 @@ These are in the command palette (`Cmd+P`).
 | `0`, `+`, `-`, arrows | In a drawing: show all, zoom, move the view |
 | `V`, `P`, `R`, `O`, `A`, `T`, `Delete`, `Escape` | While a drawing is edited: choose, pen, box, ellipse, arrow, words, delete, stop |
 | `0`, `+`, `-`, arrows, `Enter`, `Delete` | On a canvas: show all, zoom, move the chosen card, edit it, delete it |
+| `Alt+arrows`, `Cmd+arrows`, `F` | On a canvas: go to the next card, add one beside it, fold a chosen group |
 | `Cmd+D`, `Cmd+Shift+D` | Today's note (while not writing); this week's note |
 | `Cmd+E`, `Escape` | Start and stop writing with the keyboard |
 | `Cmd+Z`, `Cmd+Y` | Undo, redo (also takes back an agent's change) |
