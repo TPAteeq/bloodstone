@@ -22,7 +22,11 @@ test "days are read and counted" {
     let first = read_day("2026-12-01") ?? 0
     assert day_text(month_beside(first, 1)) == "2027-01-01" && day_text(month_beside(first, -12)) == "2025-12-01"
     // The first of December 2026 is a Tuesday.
-    assert weeks_of(first, true).len() == 5 && day_text(weeks_of(first, true)[0]) == "2026-11-30" && day_text(weeks_of(first, false)[0]) == "2026-11-29"
+    assert weeks_of(first, 1).len() == 5 && day_text(weeks_of(first, 1)[0]) == "2026-11-30" && day_text(weeks_of(first, 0)[0]) == "2026-11-29" && day_text(weeks_of(first, 6)[0]) == "2026-11-28"
+    // A row belongs to the week that most of its days are in, and to its own week when both start on the same day.
+    for row in weeks_of(first, 1) { assert named_week(row, true) == row && named_week(row, false) == row - 1 }
+    for row in weeks_of(first, 0) { assert named_week(row, false) == row && named_week(row, true) == row + 1 }
+    for row in weeks_of(first, 6) { assert named_week(row, false) == row + 1 && named_week(row, true) == row + 2 }
     assert is_iso("GGGG-[W]WW") && !is_iso("gggg-[W]ww")
 }
 

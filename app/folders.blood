@@ -3,7 +3,15 @@ namespace bloodsidian
 
 /// What the box asks about a folder. For the disk, `New` has the path to make.
 @derive(Eq, Show)
-pub enum FolderAsk { New { at: str }, Rename { path: str }, Delete { path: str } }
+pub enum FolderAsk {
+    New { at: str }
+    Rename { path: str }
+    Delete { path: str }
+    /// Several at once. `GoOn` is the next part of a move that is under way.
+    MoveAll { paths: Vec<str>, into: str }
+    DeleteAll { paths: Vec<str> }
+    GoOn
+}
 
 @derive(Eq, Show)
 pub enum FolderAct {
@@ -20,12 +28,13 @@ pub enum FolderAct {
     Drag { x: f32, y: f32, top: f32, from: f32, to: f32 }
     Drop
     LetGo
+    Several { act: SeveralAct }
 }
 
 @derive(Eq, Show)
-enum MenuPick { NewNote, NewFolder, NewCanvas, Tab, Rename, Delete }
+enum MenuPick { NewNote, NewFolder, NewCanvas, Tab, Rename, Delete, MoveAll, DeleteAll }
 
-pub struct TreeMenu { path: str, folder: bool, x: f32, y: f32, chosen: Option<u64> = .None }
+pub struct TreeMenu { path: str, folder: bool, x: f32, y: f32, chosen: Option<u64> = .None, many: u64 = 0 }
 
 /// What the pointer holds. `into` is the folder it would go to, and empty for the vault itself.
 pub struct Carried { path: str, x: f32, y: f32, moves: bool = false, into: Option<str> = .None }
@@ -38,6 +47,7 @@ pub struct Folders {
     chosen: Option<(str, str)> = .None
     /// The folder that a question from the menu is about.
     asked: Option<str> = .None
+    several: Several = Several {}
 }
 
 const TREE_MENU_WIDE: f32 = 190.0
@@ -47,6 +57,7 @@ const TREE_MENU_PAD: f32 = 6.0
 const DOTS: f32 = 30.0
 
 fn TreeMenu.rows(m: TreeMenu) -> Vec<(str, MenuPick)> {
+    if m.many > 0 { return [("Move ${m.many} to a folder", .MoveAll), ("Delete ${m.many}", .DeleteAll)] }
     if m.path.is_empty() { return [("New note", .NewNote), ("New folder", .NewFolder), ("New canvas", .NewCanvas)] }
     if m.folder { return [("New note here", .NewNote), ("New folder here", .NewFolder), ("Rename or move", .Rename), ("Delete", .Delete)] }
     [("Open in a new tab", .Tab), ("Rename or move", .Rename), ("Delete", .Delete)]
@@ -129,6 +140,7 @@ fn State.new_place(s: State) -> str {
 fn State.choose_folder(mut s: State) {
     let i = s.tree.rows.get_cloned(s.tree.cursor) ?? return
     let e = s.tree.entries[i].clone()
+    s.tidying.several.clear()
     s.tidying.chosen = if e.kind is .Folder { .Some((e.path, s.path())) } else { .None }
 }
 
@@ -140,14 +152,14 @@ fn State.act_on_folder(mut s: State, act: FolderAct) -> Option<Msg> {
             if !s.may_edit { return .None }
             s.quick.on = false
             s.find.on = false
-            s.tidying.menu = .Some(TreeMenu { path: path.clone(), folder: path.is_empty() || s.is_folder(path), x, y })
+            s.tidying.menu = .Some(TreeMenu { path: path.clone(), folder: path.is_empty() || s.is_folder(path), x, y, many: s.many_at(path) })
         }
         .Close => { s.tidying.menu = .None }
         .Step { down } => {
             if s.tidying.menu is .Some(m) {
                 let n = m.rows().len()
                 let next = match m.chosen { .None => if down { 0 } else { n - 1 }, .Some(i) => (i + if down { 1 } else { n - 1 }) % n }
-                s.tidying.menu = .Some(TreeMenu { chosen: .Some(next), path: m.path.clone(), folder: m.folder, x: m.x, y: m.y })
+                s.tidying.menu = .Some(TreeMenu { chosen: .Some(next), path: m.path.clone(), folder: m.folder, x: m.x, y: m.y, many: m.many })
             }
         }
         .Enter => { if s.tidying.menu is .Some(m) && m.chosen is .Some(at) { return s.act_on_folder(.Pick { at }) } }
@@ -162,6 +174,8 @@ fn State.act_on_folder(mut s: State, act: FolderAct) -> Option<Msg> {
                 .NewFolder => .Some(.Ask { question: .Folder { ask: .New { at: m.path.clone() } } })
                 .Rename => .Some(.Ask { question: if m.folder { .Folder { ask: .Rename { path: m.path.clone() } } } else { .Rename { path: m.path.clone() } } })
                 .Delete => .Some(.Ask { question: if m.folder { .Folder { ask: .Delete { path: m.path.clone() } } } else { .Delete { path: m.path.clone() } } })
+                .MoveAll => s.act_on_several(.AskMove)
+                .DeleteAll => s.act_on_several(.AskDelete)
                 .Tab => {
                     s.stop_writing()
                     s.open(m.path, "", true)
@@ -187,6 +201,10 @@ fn State.act_on_folder(mut s: State, act: FolderAct) -> Option<Msg> {
         .Drop => {
             let .Some(h) = std.mem.take(mut s.tidying.held) else { return .None }
             let .Some(into) = h.into.clone() else { return .None }
+            if s.is_chosen(h.path) {
+                s.drop_several(h.path, into)
+                return .None
+            }
             let name = std.path.file_name(h.path) ?? return .None
             let to = if into.is_empty() { name.clone() } else { "$into/$name" }
             if s.taken(to, h.path) {
@@ -196,6 +214,7 @@ fn State.act_on_folder(mut s: State, act: FolderAct) -> Option<Msg> {
             s.jobs.push(.Rename { from: h.path.clone(), to, undo: [] })
         }
         .LetGo => { s.tidying.held = .None }
+        .Several { act } => return s.act_on_several(act)
     }
     .None
 }
@@ -214,7 +233,7 @@ priv fn State.folder_under(s: State, held: str, y: f32) -> Option<str> {
         let e = s.tree.entries[s.tree.rows[row.to_u64()]].clone()
         if e.kind is .Folder { e.path.clone() } else { std.path.parent(e.path) ?? "" }
     }
-    if into == (std.path.parent(held) ?? "") || lies_in(into, held) { .None } else { .Some(into) }
+    if s.would_stay(held, into) { .None } else { .Some(into) }
 }
 
 /// What the pointer does on a row of the tree.
@@ -232,6 +251,8 @@ fn tree_input(s: State, row: u64, path: str, e: ui.InputEvent) -> ui.Reply<Msg> 
         .Up { button: .Left } => if moving { .Send(.Folder { act: .Drop }) }
             else if !is_inside(e.x, e.y, e.rect) { .Send(.Folder { act: .LetGo }) }
             else if s.shows_dots(path) && e.x >= e.rect.w - DOTS { .Send(.Folder { act: .Open { path: path.clone(), x, y } }) }
+            else if s.may_edit && e.mods.shift { .Send(several(.Range { row })) }
+            else if s.may_edit && e.mods.opt { .Send(several(.One { row })) }
             else { .Send(.Row { row, tab: e.mods.cmd }) }
         .Cancel => .Send(.Folder { act: .LetGo })
         .Wheel { dy, .. } => .Send(.ScrollTree { dy })
@@ -271,7 +292,7 @@ fn draw_folders(s: State, mut v: ui.View<Msg>) {
     let c = look.color
     let size = theme.TextSize { size: look.text.section.size, line: TREE_MENU_LINE }
     if s.tidying.held is .Some(h) && h.moves {
-        let name = file_title(h.path)
+        let name = if s.many_at(h.path) > 1 { s.say_several(s.several()) } else { file_title(h.path) }
         let where = match h.into { .Some(f) => if f.is_empty() { "to ${s.title}" } else { "to $f" }, .None => "" }
         let w = std.num.min(s.kind.kit.width(name, size.size, .Bold) + (if where.is_empty() { 0.0 } else { s.kind.kit.width(where, size.size, .Body) + 8.0 }) + 28.0, s.width * 0.8)
         let at = ui.Rect { x: std.num.min(h.x + 10.0, s.width - w - 4.0), y: std.num.min(h.y + 6.0, s.height - TREE_MENU_LINE), w, h: TREE_MENU_LINE }
@@ -296,7 +317,7 @@ fn draw_folders(s: State, mut v: ui.View<Msg>) {
             for i in 0..rows.len() {
                 let row = v.style(ui.Style { radius: look.space.row_corner, bg: if m.chosen == .Some(i) { .Some(rgb(c.chosen)) } else { .None }, hover_bg: .Some(rgb(c.chosen)) })
                 v.stack("m$i", ui.Box { h: .Fixed(TREE_MENU_LINE), style: row }) { mut v =>
-                    let _ = v.paint_text(rows[i].0, mark_at(10.0, TREE_MENU_WIDE - 30.0, size, rgb(if rows[i].1 is .Delete { c.removed } else { c.text }), .Body))
+                    let _ = v.paint_text(rows[i].0, mark_at(10.0, TREE_MENU_WIDE - 30.0, size, rgb(if rows[i].1 is .Delete | .DeleteAll { c.removed } else { c.text }), .Body))
                     v.on_click(.Folder { act: .Pick { at: i } })
                 }
             }
@@ -322,6 +343,7 @@ fn State.folder_commands(s: State) -> Vec<Command> {
         out.push(command("Rename or move the folder ${file_title(f)}", "", .Ask { question: .Folder { ask: .Rename { path: f.clone() } } }))
         out.push(command("Delete the folder ${file_title(f)}", "", .Ask { question: .Folder { ask: .Delete { path: f.clone() } } }))
     }
+    s.several_commands(mut out)
     out
 }
 
@@ -329,7 +351,8 @@ fn FolderAsk.first_text(a: FolderAsk) -> str {
     match a {
         .New { at } => if at.is_empty() { "" } else { "$at/" }
         .Rename { path } => path.clone()
-        .Delete { .. } => ""
+        .MoveAll { paths, .. } => shared_folder(paths)
+        _ => ""
     }
 }
 
@@ -342,6 +365,7 @@ fn State.folder_words(s: State, a: FolderAsk) -> (str, str) {
             let n = s.lib.index.paths.filter({ p => lies_in(p, path) }).len()
             ("Delete the folder ${file_title(path)}?", if n == 0 { "It has no notes. Enter moves it to .trash in the vault." } else { "Enter moves it to .trash in the vault, with the ${count_of(n, "file")} in it." })
         }
+        _ => s.several_words(a)
     }
 }
 
@@ -355,6 +379,7 @@ fn folder_from(text: str) -> Result<str, str> {
 
 /// The box was answered. True when it may close.
 fn State.answer_folder(mut s: State, a: FolderAsk) -> bool {
+    if a is .MoveAll { .. } | .DeleteAll { .. } { return s.answer_several(a) }
     if a is .Delete { .. } {
         s.jobs.push(.Folder { ask: a.clone() })
         return true
@@ -387,7 +412,8 @@ fn unsure(outcome: save.Outcome) -> str { if outcome is .Unsure { " The disk did
 const KEPT_OF_FOLDER: u64 = 200
 
 /// Makes a folder or throws one away. True when files changed.
-fn State.run_folder(mut s: State, a: FolderAsk) -> bool needs { save.Notes, vault.Files } {
+fn State.run_folder(mut s: State, a: FolderAsk) -> bool needs { save.Notes, vault.Files, std.sys.Clock } {
+    if a is .MoveAll { .. } | .DeleteAll { .. } | .GoOn { return s.run_several(a) }
     if a is .New { at: typed } {
         let at = s.as_on_disk(typed)
         let outcome = save.Notes.folder(at)
@@ -447,6 +473,12 @@ fn State.show_folders(mut s: State, name: str) -> bool {
     match name {
         "newfolder" => s.ask(.Folder { ask: .New { at: "Projects" } })
         "deletefolder" => s.ask(.Folder { ask: .Delete { path: "Projects" } })
+        "several" | "deleteall" | "moveall" | "notmoved" => {
+            for p in ["Projects", "Garden plan.md", "Decisions", "Home.md", "Ideas.md"] { if s.tree.find(p) is .Some(_) { s.tidying.several.paths.push(p.clone()) } }
+            if name == "deleteall" && s.act_on_several(.AskDelete) is .Some(.Ask { question }) { s.ask(question) }
+            if name == "moveall" && s.act_on_several(.AskMove) is .Some(.Ask { question }) { s.ask(question) }
+            if name == "notmoved" { s.notice = "Not moved: Ideas (the name is taken there), Shelf (a base keeps its place). Moved to Projects/Boat: Garden plan, Seed list, Decisions, Home, Watering log, and changed 12 links. ${keys("Ctrl+Z takes it back.")}" }
+        }
         "treemenu" => { let _ = s.act_on_folder(.Open { path: "Projects", x: 90.0, y: 90.0 }) }
         _ => return false
     }

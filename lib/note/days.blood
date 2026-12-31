@@ -59,9 +59,9 @@ pub fn is_iso(format: str) -> bool {
     false
 }
 
-/// The weeks that hold a month, each by its first day. `first` is the month's first day.
-pub fn weeks_of(first: i64, iso: bool) -> Vec<i64> {
-    let back = if iso { (weekday(first) + 6) % 7 } else { weekday(first) }
+/// The weeks that hold a month, each by its first day. `first` is the month's first day, and `start` the day on which weeks start, where 0 is Sunday.
+pub fn weeks_of(first: i64, start: i64) -> Vec<i64> {
+    let back = (weekday(first) + 7 - start) % 7
     let next = month_beside(first, 1)
     let out: Vec<i64> = []
     let at = first - back
@@ -70,6 +70,13 @@ pub fn weeks_of(first: i64, iso: bool) -> Vec<i64> {
         at += 7
     }
     out
+}
+
+/// The week that a weekly note is named after, for a row of a calendar that starts on another day: the one that most of its days are in.
+/// Returns the first day of that week.
+pub fn named_week(row: i64, iso: bool) -> i64 {
+    let middle = row + 3
+    middle - if iso { (weekday(middle) + 6) % 7 } else { weekday(middle) }
 }
 
 pub fn week_number(days: i64, iso: bool) -> i64 { week_of(days, iso).1 }

@@ -7,6 +7,7 @@ pub extern service Native {
     fn choose_folder(mut into: [u8]) -> i64 = "bloodstone_choose_folder";
     fn read_pictures() -> i64 = "bloodstone_read_pictures";
     fn end_letters() -> i64 = "bloodstone_end_letters";
+    fn first_weekday() -> i64 = "bloodstone_first_weekday";
     fn copied_png(mut into: [u8]) -> i64 = "bloodstone_copied_png";
 }
 
@@ -30,6 +31,12 @@ fn text_of_native(buf: Vec<u8>, n: i64) -> Option<str> {
     if n <= 0 { return .None }
     let b = buf.view_of()
     try { .Some(std.text.from_utf8_slice(b[0..n.to_u64()])?) } catch { std.Malformed { .. } => .None }
+}
+
+/// The day on which weeks start in the Mac's settings, where 0 is Sunday. Nothing on other systems.
+fn system_week() -> Option<i64> needs { Native } {
+    let day = Native.first_weekday()
+    if day >= 1 && day <= 7 { .Some(day - 1) } else { .None }
 }
 
 /// Where this program is, with links followed.

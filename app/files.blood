@@ -39,7 +39,7 @@ pub enum Question {
 }
 
 /// Whether the question has no field, only yes and no.
-fn Question.is_still(q: Question) -> bool { q is .Delete { .. } || q is .Folder { ask: .Delete { .. } } || q is .Run { .. } || q is .MergeInto { .. } || q is .Throw { .. } || q is .Spotlight || q is .Lane { cards: .Some(_), .. } }
+fn Question.is_still(q: Question) -> bool { q is .Delete { .. } || q is .Folder { ask: .Delete { .. } | .DeleteAll { .. } } || q is .Run { .. } || q is .MergeInto { .. } || q is .Throw { .. } || q is .Spotlight || q is .Lane { cards: .Some(_), .. } }
 
 /// The box that asks. `trouble` says why the last answer did not work.
 pub struct Ask {
@@ -678,7 +678,7 @@ pub fn draw_ask(s: State, q: Question, mut v: ui.View<Msg>) {
             let h = size.size * 1.5
             v.stack("input", ui.Box { h: .Fixed(if still { 0.0 } else { size.line }), pad: ui.Insets { top: if still { 0.0 } else { (size.line - h) / 2.0 } } }) { mut v =>
                 if !still {
-                    v.field("field", if q is .Capture { "What is it?" } else if q is .DrawWords { .. } { "Words" } else { "Name" }, s.ask.text, ui.FieldSpec { h: .Fixed { pt: h }, font: .Some(font(.Body, size.size)), style: ink }) { move text => .AskType { text } }
+                    v.field("field", if q is .Capture { "What is it?" } else if q is .DrawWords { .. } { "Words" } else if q is .Folder { ask: .MoveAll { .. } } { "Folder, such as Projects/Boat" } else { "Name" }, s.ask.text, ui.FieldSpec { h: .Fixed { pt: h }, font: .Some(font(.Body, size.size)), style: ink }) { move text => .AskType { text } }
                     v.on_key(.Enter, ui.Mods {}, .AskEnter)
                     v.on_key(.Escape, ui.Mods {}, .AskClose)
                     v.on_key(.Up, ui.Mods {}, .AskStep { down: false })

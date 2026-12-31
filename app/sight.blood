@@ -69,7 +69,7 @@ fn State.look_at_pictures(mut s: State) {
 /// Adds the pictures and PDFs with these words below the notes.
 fn State.add_sight_hits(mut s: State, q: index.Query) {
     // Only words in them count: names of pictures say little.
-    for h in s.sight.books.search_words(q, SIGHT_HITS) {
+    for h in s.sight.books.search_words_without(q, SIGHT_HITS, s.aside.out) {
         let hit = h.clone()
         for l in mut hit.lines { l.line = if vault.is_pdf(h.path) { s.sight.books.page_at(h.path, l.at) } else { 0 } }
         s.find.hits.push(move hit)

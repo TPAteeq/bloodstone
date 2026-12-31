@@ -22,7 +22,7 @@ fn left_out(n: u64) -> str { if n == 1 { "One long note was left out, because th
 /// Begins to look for what is typed now.
 fn State.begin_find(mut s: State) {
     s.find.q = index.read_query(s.find.text)
-    s.find.work = .Some(s.books.begin(s.find.q))
+    s.find.work = .Some(s.books.begin_without(s.find.q, s.aside.out))
 }
 
 /// Goes on with the search, and lists what was found when it is done. Until then the last results stay. True when there is more to do.

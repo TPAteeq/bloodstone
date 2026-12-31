@@ -9,9 +9,11 @@ fn start(args: Args, saved: state.Saved, mut sh: ui.Window) -> State needs { ui.
     s.may_edit = args.edit
     s.pics.fonts = font_folder()
     s.vault = vault.read_settings(args.root)
+    s.set_aside()
     s.lib.joins = s.vault.joins
     s.lib.look = dataview.read_look(vault.read_plugin(args.root, "dataview"))
     s.folders = coderef.folders(args.root)
+    s.calendar.system = system_week()
     s.restore(saved)
     if !args.note.is_empty() {
         match s.tree.find(args.note) {

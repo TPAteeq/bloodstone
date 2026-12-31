@@ -1,0 +1,351 @@
+/// Several notes and folders chosen in the tree: how they are chosen, moved together, taken back together, and thrown away.
+namespace bloodsidian
+
+@derive(Copy, Eq, Show)
+pub enum SeveralAct {
+    /// From the row where choosing began to this one.
+    Range { row: u64 }
+    /// Adds one row, or takes it out.
+    One { row: u64 }
+    Step { down: bool }
+    Clear
+    AskMove
+    AskDelete
+}
+
+/// A move of several, which goes on from frame to frame. The next one is at the end of `left`, or of `back` when it is taken back.
+struct Batch { left: Vec<str> = [], into: str = "", all: u64 = 0, done: Vec<Renamed> = [], kept: Vec<(str, str)> = [], back: Vec<Renamed> = [], undoes: bool = false }
+
+pub struct Several {
+    paths: Vec<str> = []
+    /// Where a range begins.
+    from: str = ""
+    batch: Option<Batch> = .None
+    /// Notes whose links could not be changed, and what to say when the disk did not confirm something.
+    missed: Vec<str> = []
+    doubt: str = ""
+}
+
+/// How long one frame may go on with a batch.
+const BATCH_NS: u64 = 60_000_000
+
+fn Several.clear(mut m: Several) {
+    m.paths = []
+    m.from = ""
+}
+
+/// What one move of a batch leaves to say.
+fn Several.hear(mut m: Several, missed: Vec<str>, outcome: save.Outcome) {
+    if m.batch is .None { return }
+    for p in missed { if !m.missed.contains(p) { m.missed.push(p.clone()) } }
+    if outcome is .Unsure { m.doubt = unsure(outcome) }
+}
+
+fn State.is_chosen(s: State, path: str) -> bool { s.tidying.several.paths.contains(path) }
+
+/// What is chosen and still there, without what lies in a folder that is chosen as well.
+fn State.several(s: State) -> Vec<str> { outermost([p.clone() for p in s.tidying.several.paths if s.tree.find(p) is .Some(_)]) }
+
+fn outermost(paths: Vec<str>) -> Vec<str> {
+    let all: std.Map<str, bool> = std.Map.new()
+    for p in paths { all.insert(p.clone(), true) }
+    let out: Vec<str> = []
+    for p in paths {
+        let up = std.path.parent(p) ?? ""
+        while !up.is_empty() && !all.contains(up) { up = std.path.parent(up) ?? "" }
+        if up.is_empty() { out.push(p.clone()) }
+    }
+    out
+}
+
+/// What goes along when the row of `path` is dragged or its menu is opened: all that is chosen, if it is one of them.
+fn State.with_chosen(s: State, path: str) -> Vec<str> { if s.is_chosen(path) { s.several() } else { [path.clone()] } }
+
+/// How many are meant by the menu of a row. 0 when it is about that row alone.
+fn State.many_at(s: State, path: str) -> u64 { if s.is_chosen(path) && s.tidying.several.paths.len() > 1 { s.several().len() } else { 0 } }
+
+/// Whether nothing would move if `held`, with all that is chosen, went to `into`.
+fn State.would_stay(s: State, held: str, into: str) -> bool {
+    let all = s.with_chosen(held)
+    all.any({ p => lies_in(into, p) }) || all.all({ p => (std.path.parent(p) ?? "") == into })
+}
+
+/// The open files that a move of `path` has to wait for.
+priv fn State.files_of(s: State, path: str) -> Vec<str> {
+    if s.is_folder(path) { return s.open_in(path) }
+    let one: Vec<str> = [path.clone()]
+    one
+}
+
+/// In words: `2 notes and 1 folder`.
+fn State.say_several(s: State, paths: Vec<str>) -> str {
+    let folders = [true for p in paths if s.is_folder(p)].len()
+    let files = paths.len() - folders
+    let what = if paths.all({ p => s.is_folder(p) || sheet_of(p) is .Note }) { "note" } else { "file" }
+    if folders == 0 { count_of(files, what) } else if files == 0 { count_of(folders, "folder") } else { "${count_of(files, what)} and ${count_of(folders, "folder")}" }
+}
+
+fn State.act_on_several(mut s: State, act: SeveralAct) -> Option<Msg> {
+    if !s.may_edit { return .None }
+    let rows = s.tree.rows.len()
+    match act {
+        .Range { row } => if row < rows {
+            s.stop_writing()
+            s.choose_to(row)
+        }
+        .Step { down } => {
+            if rows == 0 { return .None }
+            let at = s.tree.cursor
+            if s.tidying.several.from.is_empty() { s.tidying.several.from = s.path_of_row(at) }
+            s.choose_to(if down { std.num.min(at + 1, rows - 1) } else { at - std.num.min(at, 1) })
+            s.follow_tree()
+        }
+        .One { row } => if row < rows {
+            s.stop_writing()
+            let path = s.path_of_row(row)
+            if s.is_chosen(path) { s.tidying.several.paths.retain() { p => p != path } } else { s.tidying.several.paths.push(path.clone()) }
+            s.tidying.several.from = path
+            s.tree.cursor = row
+        }
+        .Clear => s.tidying.several.clear()
+        .AskMove => {
+            let paths = s.several()
+            if !paths.is_empty() { return .Some(.Ask { question: .Folder { ask: .MoveAll { paths, into: "" } } }) }
+        }
+        .AskDelete => {
+            let paths = s.several()
+            if !paths.is_empty() { return .Some(.Ask { question: .Folder { ask: .DeleteAll { paths } } }) }
+        }
+    }
+    .None
+}
+
+priv fn State.path_of_row(s: State, row: u64) -> str { s.tree.entries[s.tree.rows[row]].path.clone() }
+
+/// Chooses all rows from where the range began to `row`.
+priv fn State.choose_to(mut s: State, row: u64) {
+    let start: Option<u64> = .None
+    if s.tree.find(s.tidying.several.from) is .Some(e) { start = s.tree.row_of(e) }
+    let from = start ?? s.tree.cursor
+    s.tidying.several.from = s.path_of_row(from)
+    s.tidying.several.paths = [s.path_of_row(i) for i in std.num.min(from, row)..std.num.max(from, row) + 1]
+    s.tree.cursor = row
+}
+
+/// The folder that all of them are in, for the box that asks where they go.
+fn shared_folder(paths: Vec<str>) -> str {
+    if paths.is_empty() { return "" }
+    let home = std.path.parent(paths[0]) ?? ""
+    if paths.all({ p => (std.path.parent(p) ?? "") == home }) { home } else { "" }
+}
+
+fn State.several_words(s: State, a: FolderAsk) -> (str, str) {
+    match a {
+        .MoveAll { paths, .. } => ("Move ${s.say_several(paths)} to a folder", "Links follow. Leave it empty for the vault itself.")
+        .DeleteAll { paths } => {
+            let n = s.lib.index.paths.filter({ p => paths.any({ f => p.starts_with("$f/") }) }).len()
+            ("Delete ${s.say_several(paths)}?", if n == 0 { "Enter moves them to .trash in the vault." } else { "Enter moves them to .trash, with ${count_of(n, "file")} inside." })
+        }
+        _ => ("", "")
+    }
+}
+
+/// The box was answered. True when it may close.
+fn State.answer_several(mut s: State, a: FolderAsk) -> bool {
+    let .MoveAll { paths, .. } = a else {
+        s.jobs.push(.Folder { ask: a.clone() })
+        return true
+    }
+    let into = if s.ask.text.trim_view().is_empty() || s.ask.text.trim() == "/" { "" } else {
+        match folder_from(s.ask.text) {
+            .Ok(p) => p
+            .Err(why) => {
+                s.ask.trouble = why
+                return false
+            }
+        }
+    }
+    if paths.any({ p => s.is_folder(p) && lies_in(into, p) }) {
+        s.ask.trouble = "A folder cannot go into itself."
+        return false
+    }
+    if s.tree.find(into) is .Some(_) && !s.is_folder(into) {
+        s.ask.trouble = "There is a file with this name."
+        return false
+    }
+    s.jobs.push(.Folder { ask: .MoveAll { paths: paths.clone(), into } })
+    true
+}
+
+/// What was dragged is let go over a folder.
+fn State.drop_several(mut s: State, held: str, into: str) { s.jobs.push(.Folder { ask: .MoveAll { paths: s.with_chosen(held), into: into.clone() } }) }
+
+/// Takes a whole move back, the last one first.
+fn State.undo_several(mut s: State, all: Vec<Renamed>) -> bool {
+    if s.tidying.several.batch is .Some(_) { return false }
+    s.tidying.several.missed = []
+    s.tidying.several.doubt = ""
+    s.tidying.several.batch = .Some(Batch { back: all.clone(), all: all.len(), undoes: true })
+    s.jobs.push(.Folder { ask: .GoOn })
+    true
+}
+
+/// True when files changed.
+fn State.run_several(mut s: State, a: FolderAsk) -> bool needs { save.Notes, vault.Files, std.sys.Clock } {
+    match a {
+        .DeleteAll { paths } => return s.throw_several(paths)
+        .MoveAll { paths, into } => {
+            if s.tidying.several.batch is .Some(_) {
+                s.notice = "Other notes are still being moved."
+                return false
+            }
+            let top = outermost(paths)
+            let left = [top[top.len() - 1 - i].clone() for i in 0..top.len()]
+            s.tidying.several.missed = []
+            s.tidying.several.doubt = ""
+            s.tidying.several.batch = .Some(Batch { all: left.len(), left, into: into.clone() })
+        }
+        _ => ()
+    }
+    let .Some(b) = std.mem.take(mut s.tidying.several.batch) else { return false }
+    // Each move reads whether it belongs to a batch.
+    s.tidying.several.batch = .Some(Batch {})
+    let end = std.sys.Clock.now() + BATCH_NS
+    let changed = false
+    let waits = false
+    while !waits && (!b.left.is_empty() || !b.back.is_empty()) {
+        if std.sys.Clock.now() >= end { break }
+        let path = if b.undoes { b.back[b.back.len() - 1].to.clone() } else { b.left[b.left.len() - 1].clone() }
+        for p in s.files_of(path) { if s.waits_for(p) { waits = true } }
+        if waits { break }
+        if b.undoes {
+            let r = b.back.pop() ?? break
+            let undo = r.notes.clone()
+            if undo.is_empty() { undo.push(Followed { path: r.to.clone(), after: "", back: [] }) }
+            if s.tree.find(r.to) is .None { b.kept.push((r.to.clone(), "it is not there any more")) }
+            else if s.taken(r.from, r.to) { b.kept.push((r.to.clone(), "its old place is taken")) }
+            else if s.rename_note(r.to, r.from, undo) {
+                changed = true
+                b.done.push(r)
+            } else { b.kept.push((r.to.clone(), s.reason())) }
+            continue
+        }
+        let _ = b.left.pop() ?? ""
+        let name = std.path.file_name(path) ?? path
+        let to = if b.into.is_empty() { name.clone() } else { "${b.into}/$name" }
+        if to == path { continue }
+        if s.tree.find(path) is .None { b.kept.push((path, "it is not there any more")) }
+        else if !s.is_folder(path) && !save.is_plain(path) { b.kept.push((path, "a base keeps its place")) }
+        else if s.taken(to, path) { b.kept.push((path, "the name is taken there")) }
+        else if s.rename_note(path, to, []) {
+            changed = true
+            if std.mem.take(mut s.renamed) is .Some(r) { b.done.push(r) }
+        } else { b.kept.push((path, s.reason())) }
+    }
+    if !b.left.is_empty() || !b.back.is_empty() {
+        s.notice = "Moving ${std.num.min(b.done.len() + b.kept.len() + 1, b.all)} of ${b.all}…"
+        s.tidying.several.batch = .Some(move b)
+        s.jobs.push(.Folder { ask: .GoOn })
+        return changed
+    }
+    s.tidying.several.batch = .None
+    s.end_batch(b)
+    changed
+}
+
+/// Why the last move did not work, from what it said.
+priv fn State.reason(s: State) -> str {
+    let t = s.notice
+    let from = try { t.find(": ")? + 2 } catch { std.NotFound { .. } => 0 }
+    let text = t[from..].trim()
+    if text.ends_with(".") { text[0..text.len() - 1].clone() } else { text }
+}
+
+priv fn say_kept(kept: Vec<(str, str)>) -> str { std.text.join(["${file_title(p)} ($why)" for (p, why) in kept], ", ") }
+
+/// Says exactly what was moved and what was not. What was not stays chosen.
+priv fn State.end_batch(mut s: State, b: Batch) {
+    let links: u64 = 0
+    for r in b.done { for n in r.notes { links += n.back.len() } }
+    let names = std.text.join([file_title(if b.undoes { r.from } else { r.to }) for r in b.done], ", ")
+    let place = if b.into.is_empty() { s.title.clone() } else { b.into.clone() }
+    let told: Vec<str> = []
+    if !b.kept.is_empty() { told.push("Not moved${if b.undoes { " back" } else { "" }}: ${say_kept(b.kept)}.") }
+    if b.done.is_empty() { if b.kept.is_empty() { told.push("They are there already.") } }
+    else if b.undoes { told.push(if b.kept.is_empty() { "All ${b.done.len()} are back in their places, with their links." } else { "Back in their places: $names." }) }
+    else {
+        let changed = if links == 0 { "" } else { ", and changed ${count_of(links, "link")}" }
+        told.push(if b.kept.is_empty() { "Moved ${s.say_several([r.to.clone() for r in b.done])} to $place$changed." } else { "Moved to $place: $names$changed." })
+        told.push(keys("Ctrl+Z takes it back."))
+    }
+    let missed = std.mem.take(mut s.tidying.several.missed)
+    if !missed.is_empty() { told.push("Links in these notes could not be changed: ${std.text.join(missed, ", ")}.") }
+    s.notice = "${std.text.join(told, " ")}${s.tidying.several.doubt}"
+    s.tidying.several.clear()
+    s.tidying.several.paths = [p.clone() for (p, _) in b.kept if s.tree.find(p) is .Some(_)]
+    if b.undoes || b.done.is_empty() { return }
+    s.renamed = .Some(Renamed { from: b.done[0].from.clone(), to: b.done[0].to.clone(), notes: [], several: b.done.clone() })
+}
+
+/// Moves all of them to the trash. What cannot go stays, and is named.
+priv fn State.throw_several(mut s: State, paths: Vec<str>) -> bool needs { save.Notes, vault.Files, std.sys.Clock } {
+    let all = outermost(paths)
+    let waits = false
+    for p in all { for o in s.files_of(p) { if s.waits_for(o) { waits = true } } }
+    if waits {
+        s.jobs.push(.Folder { ask: .DeleteAll { paths: all } })
+        return false
+    }
+    let told = s.say_several(all)
+    let gone: Vec<str> = []
+    let kept: Vec<(str, str)> = []
+    let doubt = ""
+    for p in all {
+        if s.is_folder(p) {
+            if s.run_folder(.Delete { path: p.clone() }) { gone.push(p.clone()) } else { kept.push((p.clone(), s.reason())) }
+            continue
+        }
+        if !s.is_settled(p) {
+            kept.push((p.clone(), "it has changes that are not saved yet"))
+            continue
+        }
+        let outcome = save.Notes.trash(p)
+        if outcome.is_done() {
+            gone.push(p.clone())
+            s.forget(p)
+            if outcome is .Unsure { doubt = unsure(outcome) }
+        } else {
+            s.say_failed("Cannot delete", outcome)
+            kept.push((p.clone(), s.reason()))
+        }
+    }
+    s.refresh(vault.list_all(s.lib.root))
+    s.tidying.several.clear()
+    s.tidying.several.paths = [p.clone() for (p, _) in kept if s.tree.find(p) is .Some(_)]
+    s.notice = if kept.is_empty() { "Moved $told to .trash in the vault.$doubt" } else if gone.is_empty() { "Not deleted: ${say_kept(kept)}." }
+        else { "Not deleted: ${say_kept(kept)}. In .trash now: ${std.text.join([file_title(p) for p in gone], ", ")}.$doubt" }
+    !gone.is_empty()
+}
+
+fn several(act: SeveralAct) -> Msg { .Folder { act: .Several { act } } }
+
+/// Their keys, where the arrows walk through the tree.
+fn draw_several_keys(s: State, mut v: ui.View<Msg>) {
+    if !s.may_edit { return }
+    let shift = ui.Mods { shift: true }
+    v.key(.Up, shift, several(.Step { down: false }))
+    v.key(.Down, shift, several(.Step { down: true }))
+}
+
+/// Their rows in the palette.
+fn State.several_commands(s: State, mut out: Vec<Command>) {
+    if !s.shows_sidebar() && s.tidying.several.paths.is_empty() { return }
+    out.push(command("Choose down to the next row of the sidebar", "Shift+↓", several(.Step { down: true })))
+    out.push(command("Choose up to the row above in the sidebar", "Shift+↑", several(.Step { down: false })))
+    let all = s.several()
+    if all.is_empty() { return }
+    let what = s.say_several(all)
+    out.push(command("Move the chosen $what to a folder", "", several(.AskMove)))
+    out.push(command("Delete the chosen $what", "Delete", several(.AskDelete)))
+    out.push(command("Choose nothing in the sidebar", "Escape", several(.Clear)))
+}

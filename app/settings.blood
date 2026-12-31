@@ -1,0 +1,342 @@
+/// The panel with the settings that people look for. It has no settings of its own: a change of the look goes to look.json, and all
+/// else is what the command palette does.
+namespace bloodsidian
+
+@derive(Copy, Eq, Show)
+pub enum SetKey { Colors, TextSize, NoteWidth, Side, Week, Motion, Sidebar, Calendar, Props, Counts, Order, Capture, Spotlight, Obsidian }
+
+@derive(Copy, Eq, Show)
+pub enum SettingsAct {
+    Open
+    Close
+    /// To the next row that is not a heading.
+    Step { down: bool }
+    Pick { row: u64 }
+    /// The chosen row, one further or back. A press goes on from the last to the first.
+    Turn { up: bool, round: bool }
+    /// A button of a row: `to` is the option, or for a number 0 for less and 1 for more.
+    Put { row: u64, to: u64 }
+}
+
+pub struct SettingsPanel { on: bool = false, chosen: u64 = 1, first: u64 = 0 }
+
+/// One row. Without `options` it is a number, and without a key of its own a heading or something to read.
+struct SetRow {
+    key: Option<SetKey>
+    name: str
+    options: Vec<str> = []
+    /// The option that is on. None when it is something else, such as colours of one's own.
+    at: Option<u64> = .None
+    value: str = ""
+    about: str = ""
+}
+
+const TEXT_STEP: f32 = 1.0
+const WIDTH_STEP: f32 = 40.0
+const SETTINGS_WIDE: f32 = 640.0
+const OPTION_PAD: f32 = 22.0
+/// Sizes that go along with the size of the text, unless they were set on their own.
+const ALONG: [str; 5] = ["size.title", "size.heading2", "size.heading3", "size.table", "size.code"]
+const ORDERS: [(vault.Order, str); 4] = [(.Name, "Name, A to Z"), (.NameBack, "Name, Z to A"), (.Newest, "Newest first"), (.Oldest, "Oldest first")]
+const READY: [theme.Ready; 3] = [.Blood, .Dark, .Light]
+
+priv fn heading(name: str) -> SetRow { SetRow { key: .None, name: name.clone() } }
+
+priv fn one_of(key: SetKey, name: str, options: Vec<str>, at: Option<u64>, about: str) -> SetRow { SetRow { key: .Some(key), name: name.clone(), options: options.clone(), at, about: about.clone() } }
+
+priv fn turned(key: SetKey, name: str, on: bool, about: str) -> SetRow { one_of(key, name, ["Off", "On"], .Some(if on { 1 } else { 0 }), about) }
+
+/// Something that Obsidian's settings decide, and the file it is in.
+priv fn read_only_row(name: str, value: str, file: str) -> SetRow { SetRow { key: .Some(.Obsidian), name: name.clone(), value: value.clone(), about: "From .obsidian/$file, set in Obsidian." } }
+
+priv fn folder_or(folder: str, other: str) -> str { if folder.is_empty() { other.clone() } else { folder.clone() } }
+
+priv fn diary_words(d: vault.Diary) -> str { if d.folder.is_empty() { d.format.clone() } else { "${d.folder}/${d.format}" } }
+
+/// All rows, in their order.
+fn State.setting_rows(s: State) -> Vec<SetRow> {
+    let here = "Kept in look.json."
+    let worn: Option<u64> = .None
+    for i in 0..READY.len() { if theme.with_changes(theme.merge([], theme.ready_changes(READY[i]))) is .Ok(t) && t.color == s.look.color { worn = .Some(i) } }
+    let l = s.look.layout
+    let out: Vec<SetRow> = [
+        heading("Look")
+        one_of(.Colors, "Colours", ["Blood", "Dark", "Light"], worn, if worn is .None { "You have colours of your own now. $here" } else { here })
+        SetRow { key: .Some(.TextSize), name: "Text size", value: s.look.value("size.body"), about: "Headings, tables and code go along. $here" }
+        SetRow { key: .Some(.NoteWidth), name: "Line width", value: s.look.value("layout.note_width"), about: "The widest a note gets. $here" }
+        one_of(.Side, "Sidebar side", ["Left", "Right"], .Some(if l.sidebar_right { 1 } else { 0 }), here)
+        one_of(.Week, "Weeks start on", [if on_mac() { "This Mac" } else { "System" }, "Monday", "Sunday"], .Some(match l.week { .System => 0, .Monday => 1, .Sunday => 2 }), "Names of weekly notes keep their own format. $here")
+        turned(.Motion, "Movement", !s.pics.still, "Whether anything on the screen moves by itself.")
+        heading("What is shown")
+    ]
+    if !s.is_slim() { out.push(turned(.Sidebar, "Sidebar", s.sidebar && !s.more.focus, "The notes of the vault.")) }
+    out.push(turned(.Calendar, "Calendar", s.wants_calendar(), "The month in the sidebar."))
+    out.push(turned(.Props, "Properties", s.props, "The properties at the top of a note."))
+    out.push(turned(.Counts, "Word count", !s.more.uncounted, "The number of words of the open note."))
+    let order: Option<u64> = .None
+    for i in 0..ORDERS.len() { if ORDERS[i].0 == s.tools.order { order = .Some(i) } }
+    if !s.in_page { out.push(one_of(.Order, "Order of notes", [name.clone() for (_, name) in ORDERS], order, "How the sidebar is sorted.")) }
+    if s.capture_key.may || s.spot.may { out.push(heading("On this Mac")) }
+    if s.capture_key.may { out.push(turned(.Capture, "Quick capture", s.capture_key.on, "$CAPTURE_KEY in any app adds a line to today's note.")) }
+    if s.spot.may { out.push(turned(.Spotlight, "Notes in Spotlight", s.spot.on, "Asks before it puts anything there.")) }
+    let v = s.vault
+    out.push(heading("From Obsidian, to read only"))
+    out.push(read_only_row("Daily notes", diary_words(v.day), "daily-notes.json"))
+    out.push(read_only_row("Weekly notes", diary_words(v.week), "periodic-notes.json"))
+    out.push(read_only_row("Templates", folder_or(v.templates, "No folder"), "templates.json"))
+    out.push(read_only_row("New notes", if v.fresh_beside { "Beside the open note" } else { folder_or(v.fresh, "Top of the vault") }, "app.json"))
+    out.push(read_only_row("Pictures", if v.beside { if v.pictures.is_empty() { "Beside the note" } else { "${v.pictures}, beside the note" } } else { folder_or(v.pictures, "Top of the vault") }, "app.json"))
+    out.push(read_only_row("Excluded files", if v.excluded.is_empty() { "None" } else { std.text.join(v.excluded, ", ") }, "app.json"))
+    out.push(read_only_row("Strict line breaks", if v.joins { "On" } else { "Off" }, "app.json"))
+    out.push(read_only_row("Show open note in tree", if v.reveals { "On" } else { "Off" }, "workspace.json"))
+    out
+}
+
+priv fn number_in(look: theme.Theme, name: str) -> Option<f32> { try { .Some(std.num.parse_f32(look.value(name))?) } catch { std.Malformed { .. } => .None } }
+
+priv fn along(name: str) -> bool {
+    for a in ALONG { if a == name { return true } }
+    false
+}
+
+/// A size that grows with the text, to the nearest half point.
+priv fn in_step(usual: f32, by: f32, low: f32, high: f32) -> f32 { std.num.clamp((usual * by * 2.0).round() / 2.0, low, high) }
+
+/// The changes that make the text of notes this large.
+fn text_sized(look: theme.Theme, changes: Vec<theme.Change>, size: f32) -> Vec<theme.Change> {
+    let plain = theme.Theme.plain()
+    let base = plain.text.body.size
+    let was = look.text.body.size
+    let out: Vec<theme.Change> = []
+    for t in theme.settings() {
+        let .Number { low, high } = t.kind else { continue }
+        if t.name != "size.body" && !along(t.name) { continue }
+        let usual = number_in(plain, t.name) ?? continue
+        // One that was set on its own stays as it is.
+        if t.name != "size.body" && number_in(look, t.name) != .Some(in_step(usual, was / base, low, high)) { continue }
+        let to = in_step(usual, size / base, low, high)
+        out.push(theme.Change { name: t.name.clone(), value: if to == usual { "" } else { "$to" } })
+    }
+    theme.merge(changes, out)
+}
+
+fn State.settings_room(s: State) -> f32 { std.num.min(SETTINGS_WIDE, s.width * (if s.is_slim() { 0.96 } else { 0.9 })) }
+
+/// How many rows fit between the head and the foot.
+priv fn State.settings_fit(s: State) -> u64 {
+    let line = s.look.text.hit.line
+    let room = s.height * 0.86 - 2.0 * s.look.space.quick_pad - 2.0 * line
+    std.num.max((room / line).to_u64(), 3)
+}
+
+priv fn State.follow_setting(mut s: State, count: u64) {
+    let fit = s.settings_fit()
+    let p = s.more.settings
+    let first = p.first
+    // A heading above the chosen row stays in sight.
+    if p.chosen < first + 1 { first = p.chosen - std.num.min(p.chosen, 1) }
+    if p.chosen >= first + fit { first = p.chosen + 1 - fit }
+    s.more.settings.first = std.num.min(first, count - std.num.min(count, fit))
+}
+
+/// Does it, and returns what the rest of the app is to do.
+fn State.act_on_settings(mut s: State, act: SettingsAct) -> Option<Msg> {
+    let rows = s.setting_rows()
+    match act {
+        .Open => {
+            s.close_panels()
+            s.more.settings = SettingsPanel { on: true }
+        }
+        .Close => { s.more.settings.on = false }
+        .Step { down } => {
+            let i = s.more.settings.chosen
+            loop {
+                if (down && i + 1 >= rows.len()) || (!down && i == 0) { break }
+                i = if down { i + 1 } else { i - 1 }
+                if rows[i].key is .Some(_) {
+                    s.more.settings.chosen = i
+                    break
+                }
+            }
+            s.follow_setting(rows.len())
+        }
+        .Pick { row } => { if row < rows.len() && rows[row].key is .Some(_) { s.more.settings.chosen = row } }
+        .Turn { up, round } => {
+            let row = s.more.settings.chosen
+            let r = rows.get_view(row) ?? return .None
+            if r.options.is_empty() { return s.act_on_settings(.Put { row, to: if up { 1 } else { 0 } }) }
+            let n = r.options.len()
+            let to = match r.at {
+                .None => if up { 0 } else { n - 1 }
+                .Some(at) => if up { if at + 1 < n { at + 1 } else if round { 0 } else { at } } else if at > 0 { at - 1 } else { 0 }
+            }
+            return s.act_on_settings(.Put { row, to })
+        }
+        .Put { row, to } => {
+            let r = rows.get_view(row) ?? return .None
+            let key = r.key ?? return .None
+            s.more.settings.chosen = row
+            if !r.options.is_empty() && (to >= r.options.len() || r.at == .Some(to)) { return .None }
+            return s.put_setting(key, to)
+        }
+    }
+    .None
+}
+
+/// The same way as every other change of the look, with its checks and its undo.
+priv fn State.put_look(mut s: State, name: str, value: str) {
+    let usual = theme.Theme.plain().value(name) == value
+    s.put_looks(theme.merge(s.looks.changes, [theme.Change { name: name.clone(), value: if usual { "" } else { value.clone() } }]))
+}
+
+priv fn State.put_looks(mut s: State, changes: Vec<theme.Change>) {
+    if s.look_is_stuck() { return }
+    match s.change_look("You", changes) { .Ok(_) => { s.notice = "" }, .Err(why) => { s.notice = why } }
+}
+
+/// A damaged file is not written over by a small change.
+fn State.look_is_stuck(mut s: State) -> bool {
+    if s.looks.trouble.is_empty() { return false }
+    s.notice = keys("Nothing was changed, because look.json has a mistake: ${s.looks.trouble} Ctrl+Alt+Z puts the last good look into it.")
+    true
+}
+
+priv fn State.put_setting(mut s: State, key: SetKey, to: u64) -> Option<Msg> {
+    match key {
+        .Colors => return .Some(.Wear { look: READY[to] })
+        .TextSize => {
+            let now = s.look.text.body.size
+            let next = std.num.clamp(if to == 1 { (now + TEXT_STEP).floor() } else { (now - TEXT_STEP).ceil() }, 12.0, 32.0)
+            if next != now { s.put_looks(text_sized(s.look, s.looks.changes, next)) }
+        }
+        .NoteWidth => {
+            let now = s.look.space.note_wide
+            let next = std.num.clamp(if to == 1 { now + WIDTH_STEP } else { now - WIDTH_STEP }, 480.0, 4000.0)
+            if next != now { s.put_look("layout.note_width", "$next") }
+        }
+        .Side => s.put_look("layout.sidebar_side", if to == 1 { "right" } else { "left" })
+        .Week => s.put_look("calendar.week_start", if to == 1 { "monday" } else if to == 2 { "sunday" } else { "system" })
+        .Motion => return .Some(.Motion)
+        .Sidebar => return .Some(.Sidebar)
+        .Calendar => return .Some(.Calendar { act: .Toggle })
+        .Props => return .Some(.Props)
+        .Counts => return .Some(.More { act: .Counts })
+        .Order => return .Some(.Vault { act: .Sort { order: ORDERS[to].0 } })
+        .Capture => return .Some(.More { act: .QuickCapture })
+        .Spotlight => return .Some(.Spot { act: if to == 1 { .Ask } else { .Stop } })
+        .Obsidian => ()
+    }
+    .None
+}
+
+fn settings(act: SettingsAct) -> Msg { .More { act: .Settings { act } } }
+
+fn draw_settings_keys(mut v: ui.View<Msg>) {
+    let plain = ui.Mods {}
+    v.key(.Escape, plain, settings(.Close))
+    v.key(.Up, plain, settings(.Step { down: false }))
+    v.key(.Down, plain, settings(.Step { down: true }))
+    v.key(.Tab, plain, settings(.Step { down: true }))
+    v.key(.Tab, ui.Mods { shift: true }, settings(.Step { down: false }))
+    v.key(.Left, plain, settings(.Turn { up: false, round: false }))
+    v.key(.Right, plain, settings(.Turn { up: true, round: false }))
+    v.key(.Enter, plain, settings(.Turn { up: true, round: true }))
+    v.key(.Space, plain, settings(.Turn { up: true, round: true }))
+}
+
+priv fn State.option_wide(s: State, text: str) -> f32 { s.kind.kit.width(text, s.look.text.small.size, .Body) + OPTION_PAD }
+
+/// The buttons of a row, from the right: what each says, its place, whether it is on, and the option it stands for. Many options take
+/// too much room, so they get one button that goes on to the next.
+fn State.setting_spots(s: State, r: SetRow, wide: f32) -> Vec<(str, ui.Rect, bool, u64)> {
+    let h = s.look.text.hit.line
+    let out: Vec<(str, ui.Rect, bool, u64)> = []
+    if !(r.key is .Some(key)) || key == .Obsidian { return out }
+    if r.options.is_empty() {
+        for (sign, at, to) in [("−", 104.0f32, 0u64), ("+", 36.0, 1)] { out.push((sign.clone(), ui.Rect { x: wide - at - 4.0, y: 4.0, w: 36.0, h: h - 8.0 }, false, to)) }
+        return out
+    }
+    if r.options.len() > 3 {
+        let at = r.at ?? 0
+        let w = s.option_wide(r.options[at])
+        out.push((r.options[at].clone(), ui.Rect { x: wide - w - 4.0, y: 4.0, w, h: h - 8.0 }, true, (at + 1) % r.options.len()))
+        return out
+    }
+    let x = wide - 4.0
+    for k in 0..r.options.len() {
+        let i = r.options.len() - 1 - k
+        let w = s.option_wide(r.options[i])
+        x -= w
+        out.push((r.options[i].clone(), ui.Rect { x, y: 4.0, w, h: h - 8.0 }, r.at == .Some(i), i))
+    }
+    out
+}
+
+fn draw_settings(s: State, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    let sp = look.space
+    let p = s.more.settings
+    let w = s.settings_room()
+    let inner = w - 2.0 * sp.quick_pad
+    let size = look.text.hit
+    let small = theme.TextSize { size: look.text.small.size, line: size.line }
+    let veil = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(c.ground, 0.35)), opacity: s.risen(), transition: .Curve(gentle(look)), animate: true })
+    v.col("settings", ui.Box { h: .Fill, pad: ui.Insets { left: (s.width - w) / 2.0, top: s.height * 0.05 }, style: veil }) { mut v =>
+        draw_keys(s, mut v)
+        let box = v.style(ui.Style {
+            pad: ui.Insets.all(sp.quick_pad), radius: sp.quick_corner, bg: .Some(rgb(c.panel)), border_w: sp.rule, border: .Some(rgb(c.strong_rule))
+            enter_dy: -sp.quick_drop, transition: .Curve(gentle(look)), animate: true
+        })
+        v.col("box", ui.Box { w: .Fixed(w), style: box }) { mut v =>
+            let rows = s.setting_rows()
+            v.stack("head", ui.Box { h: .Fixed(size.line) }) { mut v =>
+                let _ = v.paint_text("Settings", mark_at(12.0, inner - 190.0, size, rgb(c.text), .Bold))
+                draw_quiet_on("changes", "Changes of the look", ui.Rect { x: inner - 184.0, y: 4.0, w: 140.0, h: size.line - 8.0 }, false, look, mut v, .Look { act: .Open })
+                draw_quiet_on("close", "✕", ui.Rect { x: inner - 40.0, y: 4.0, w: 36.0, h: size.line - 8.0 }, false, look, mut v, settings(.Close))
+            }
+            for i in p.first..std.num.min(p.first + s.settings_fit(), rows.len()) {
+                let r = rows.get_view(i) ?? break
+                let chosen = i == p.chosen
+                let plain_row = r.key is .None
+                let style = v.style(ui.Style { radius: sp.row_corner, bg: if chosen { .Some(rgb(c.chosen)) } else { .None } })
+                v.stack("r$i", ui.Box { h: .Fixed(size.line), style }) { mut v =>
+                    if plain_row {
+                        let _ = v.paint_text(r.name, mark_at(12.0, inner - 24.0, small, rgb(c.muted), .Bold))
+                        return
+                    }
+                    let spots = s.setting_spots(r, inner)
+                    let left = inner - 12.0
+                    for (_, at, _, _) in spots { left = std.num.min(left, at.x) }
+                    let named = std.num.min(s.kind.kit.width(r.name, size.size, .Body) + 4.0, left - 20.0)
+                    let _ = v.paint_text(s.kind.kit.cut(r.name, size.size, .Body, left - 20.0), mark_at(12.0, left - 16.0, size, rgb(c.text), .Body))
+                    if r.key == .Some(.Obsidian) {
+                        let room = left - named - 28.0
+                        let _ = v.paint_text(s.kind.kit.cut(r.value, small.size, .Body, room), mark_to(named + 28.0, room, small, rgb(c.muted), .Body, .Right))
+                    } else if !r.value.is_empty() { let _ = v.paint_text(r.value, mark_to(inner - 70.0, 30.0, small, rgb(c.text), .Body, .Center)) }
+                    v.on_click(settings(.Pick { row: i }))
+                    for (word, at, on, to) in spots { draw_option("o$to", word, at, on, chosen, look, mut v, settings(.Put { row: i, to })) }
+                }
+            }
+            v.stack("foot", ui.Box { h: .Fixed(size.line) }) { mut v =>
+                let bad = !s.looks.trouble.is_empty()
+                let hint = if bad { "look.json: ${s.looks.trouble}" } else if rows.get_view(p.chosen) is .Some(r) { r.about.clone() } else { "" }
+                let _ = v.paint_text(s.kind.kit.cut(hint, small.size, .Body, inner - 24.0), mark_at(12.0, inner - 20.0, small, rgb(if bad { c.removed } else { c.muted }), .Body))
+            }
+        }
+        v.on_input() { move e => match e.kind { .Down { .. } => .Take, .Wheel { dy, .. } => .Send(settings(.Step { down: dy > 0.0 })), _ => .Pass } }
+    }
+    v.on_input() { move e => match e.kind { .Down { .. } => .Send(settings(.Close)), .Wheel { .. } => .Take, _ => .Pass } }
+}
+
+/// One option. The one that is on has the accent, so that it also stands out on the chosen row.
+priv fn draw_option(key: str, label: str, at: ui.Rect, on: bool, chosen: bool, look: theme.Theme, mut v: ui.View<Msg>, move msg: Msg) {
+    let c = look.color
+    let style = v.style(ui.Style { radius: look.space.row_corner, bg: if on { .Some(rgb(c.blue)) } else { .None }, hover_bg: if on { .None } else { .Some(rgb(if chosen { c.panel } else { c.chosen })) } })
+    v.stack(key, around(at)) { mut v =>
+        v.stack("on", within(at, style)) { mut v =>
+            let _ = v.paint_text(label, mark_to(0.0, at.w, theme.TextSize { size: look.text.small.size, line: at.h }, rgb(if on { c.on_blue } else { c.muted }), .Body, .Center))
+            v.on_click(move msg)
+        }
+    }
+}

@@ -87,6 +87,9 @@
 - **The look:** `lib/theme/settings.blood` names every setting that may change and refuses what could not be read or used; add new
   colours and sizes there as well. `app/look.blood` wears, undoes and lists changes; `lib/state/look_file.blood` alone writes
   `~/.config/bloodstone/look.json`. Runs without a window touch it only when `XDG_CONFIG_HOME` is set. `--show look` draws the list.
+  `lib/theme/kept.blood` changes the text of that file: never write it anew, or comments and settings of a newer version are lost.
+- **Settings panel:** `app/settings.blood` (`State.setting_rows`) lists rows and has no settings of its own: a change goes through `change_look` or sends the
+  message that the palette sends. Obsidian's own are only told. A damaged look.json is never written over. `--show settings|settings-end`.
 - **Code or words:** `lib/note/stretch.blood` (`stretches`) alone says what in a note is code, with the parser that `read` uses. Links, tags, tasks and
   `closed_parts` ask it; never look for fences anywhere else. `stretch_tests` compares it with `read` on random notes.
   It hides private remarks with `veil.blood`, as `read` does: tags and tasks in one do not count, and links in one do, so that a
@@ -131,7 +134,9 @@
   `app/editor/model_tests.blood` writes at random and compares with plain text.
 - **Folders:** `app/folders.blood` (`State.tidying`) has the tree's menu, dragging and questions; `lib/save/save.blood` alone moves folders
   or puts them in the trash, never through a link. `index.Move.folder` keeps the links. `--show newfolder|deletefolder|treemenu` draws them.
-  `Outcome.Unsure` means moved, but not confirmed by the disk: ask `is_done()` after a move. `State.as_on_disk` gives folders the disk's spelling.
+  `Outcome.Unsure` means moved, but not confirmed by the disk: ask `is_done()` after a move.
+  `app/chosen.blood` (`State.tidying.several`) chooses several and moves them one by one through `rename_note`, from frame to frame; `Renamed.several` takes all back,
+  the last one first. `--show several|deleteall|moveall|notmoved`. `State.as_on_disk` gives folders the disk's spelling.
 - **Two sides:** `State.pane` is always the side with the keyboard, `State.other` the second one. To work on the other one,
   call `s.flip()`, do it, and flip back. Drafts are shared by both sides; what is typed is an `Op` for one side.
 - **Who may write:** `lib/save/save.blood`, with `disk.blood` beside it, alone changes notes. It compares, swaps and checks, and never replaces a
@@ -174,6 +179,8 @@
   random queries. `ways.blood` reads the settings of both plugins. Try `--note Queries.md`.
 - **Obsidian's settings:** `lib/vault/settings.blood` reads `.obsidian/`, and nothing writes there. `lib/note/template.blood` knows the
   date signs, and `note.unknown_sign` names one it cannot fill in: never make a note with such a name. `State.open_diary` makes daily and weekly notes.
+  `lib/vault/excluded.blood` reads "Excluded files"; `State.aside.out` has the paths. New lists of notes for people use it; sweeps, backlinks and renames must not.
+  `State.week_start` is where weeks begin on the screen; `note.named_week` gives the week that a row's note is named after, which only the format decides.
 - **Copied pictures:** `Clip` in `app/browser.blood` starts `wl-paste` on a thread of its own, until Blood can do it (its issue 171).
 - **Text in pictures:** `lib/eyes` alone starts the reader: this same program with `--read-pictures` (`app/native/reading_mac.m`), which shuts itself in a sandbox, loads
   Vision or PDFKit only there, and ends when nothing is left to read. `app/sight.blood` asks for it at the first search and puts what it finds below the notes. Files come only

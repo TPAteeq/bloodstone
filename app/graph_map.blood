@@ -152,8 +152,11 @@ priv fn Maker.sort_groups(mut m: Maker, names: std.Map<u64, str>) {
 }
 
 /// The part of the chart around one note. Groups keep their colours, and only those on show are counted.
-pub fn Chart.around(c: Chart, path: str, steps: u64) -> Chart {
-    let out = Chart { web: c.web.around(path, steps), groups: [Group { name: g.name.clone(), count: 0 } for g in c.groups] }
+pub fn Chart.around(c: Chart, path: str, steps: u64) -> Chart { c.only(c.web.around(path, steps)) }
+
+/// The part of the chart with the dots of `web`, which is a part of its own web.
+fn Chart.only(c: Chart, move web: index.Web) -> Chart {
+    let out = Chart { web: move web, groups: [Group { name: g.name.clone(), count: 0 } for g in c.groups] }
     let at: std.Map<str, u64> = std.Map.new()
     for i in 0..c.web.paths.len() { at.insert(c.web.paths[i].clone(), i) }
     let was: std.Map<u64, u64> = std.Map.new()

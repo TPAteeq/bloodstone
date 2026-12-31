@@ -1,0 +1,31 @@
+/// Obsidian's "Excluded files": which files they mean. A filter is the start of a path, or a pattern between two slashes that may fit
+/// anywhere in it. Capitals make no difference, and a pattern that cannot be read is passed over, as in Obsidian.
+namespace vault
+
+pub struct Excluded { starts: Vec<str> = [], patterns: Vec<regex.Matcher> = [] }
+
+/// Longer patterns and more filters than these are passed over.
+const FILTER_BYTES: u64 = 1000
+const FILTERS_MOST: u64 = 200
+
+pub fn Excluded.new(filters: Vec<str>) -> Excluded {
+    let x = Excluded {}
+    for f in filters[0..std.num.min(filters.len(), FILTERS_MOST)] {
+        let text = f.trim()
+        if text.is_empty() || text.len() > FILTER_BYTES { continue }
+        if text.len() > 2 && text.starts_with("/") && text.ends_with("/") {
+            try { x.patterns.push(regex.Matcher.compile("(?i)${text[1..text.len() - 1]}", regex.CompileOptions { budget: .Runtime })?) } catch { regex.Refused { .. } => () }
+        } else { x.starts.push(std.text.lower(text)) }
+    }
+    x
+}
+
+/// Whether the file at `path`, inside the vault, is excluded.
+pub fn Excluded.has(x: Excluded, path: str) -> bool {
+    if !x.starts.is_empty() {
+        let low = std.text.lower(path)
+        if x.starts.any({ s => low.starts_with(s) }) { return true }
+    }
+    for m in x.patterns { if m.captures_at(path, 0) is .Some(_) { return true } }
+    false
+}

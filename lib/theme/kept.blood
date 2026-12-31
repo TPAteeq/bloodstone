@@ -1,0 +1,145 @@
+/// Changing the file with the look without losing what a person wrote there: comments, settings that are not known here, order and spaces.
+namespace theme
+
+/// The same text with spaces in place of comments, so that every other byte keeps its place and its line.
+fn without_comments(text: str) -> str {
+    let b = std.bytes.of_str(text)
+    let (i, quoted) = (0u64, false)
+    while i < b.len() {
+        let c = b[i]
+        if quoted {
+            if c == '\\' { i += 1 } else if c == '"' { quoted = false }
+            i += 1
+            continue
+        }
+        let next = if i + 1 < b.len() { b[i + 1] } else { 0u8 }
+        if c == '"' { quoted = true }
+        if c != '/' || (next != '/' && next != '*') {
+            i += 1
+            continue
+        }
+        let from = i
+        i += 2
+        if next == '/' { while i < b.len() && b[i] != '\n' && b[i] != '\r' { i += 1 } } else {
+            while i < b.len() && !(b[i] == '*' && i + 1 < b.len() && b[i + 1] == '/') { i += 1 }
+            // One that never ends is a mistake, and stays one.
+            if i >= b.len() { return text.clone() }
+            i += 2
+        }
+        for k in from..i { if b[k] != '\n' && b[k] != '\r' { b[k] = 32 } }
+    }
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+/// Where a setting stands: its name with the quotes, and its value.
+priv struct Member { name: str, from: u64, at: u64, to: u64 }
+
+priv fn is_gap(c: u8) -> bool { c == 32 || c == '\n' || c == '\r' || c == '\t' }
+
+priv fn string_end(t: str, from: u64) -> u64 {
+    let i = from + 1
+    while i < t.len() && t.byte(i) != '"' { i += if t.byte(i) == '\\' { 2 } else { 1 } }
+    std.num.min(i + 1, t.len())
+}
+
+/// The members of an object that `read_changes` could read. `t` has no comments. Values are words, numbers or `null`.
+priv fn members(t: str) -> Vec<Member> {
+    let out: Vec<Member> = []
+    let i = (t.find("{") ?? return out) + 1
+    while i < t.len() {
+        if t.byte(i) != '"' {
+            i += 1
+            continue
+        }
+        let from = i
+        let end = string_end(t, from)
+        let at = end
+        while at < t.len() && (is_gap(t.byte(at)) || t.byte(at) == ':') { at += 1 }
+        if at >= t.len() { return out }
+        let to = at
+        if t.byte(at) == '"' { to = string_end(t, at) } else { while to < t.len() && !is_gap(t.byte(to)) && t.byte(to) != ',' && t.byte(to) != '}' { to += 1 } }
+        let name = try { std.json.decode<str>(t[from..end])? } catch { std.json.Bad { .. } => "" }
+        out.push(Member { name, from, at, to })
+        i = to
+    }
+    out
+}
+
+priv fn cut(text: str, from: u64, to: u64) -> str { "${text[0..from]}${text[to..]}" }
+
+/// Takes every member with this name out, each with one comma, and with its line when nothing else is on it.
+priv fn dropped(text: str, name: str) -> str {
+    let t = text.clone()
+    loop {
+        let bare = without_comments(t)
+        let all = members(bare)
+        let i = all.find_index() { m => m.name == name } ?? return t
+        let (from, to) = (all[i].from, all[i].to)
+        if i + 1 < all.len() {
+            let comma = to
+            while bare.byte(comma) != ',' { comma += 1 }
+            t = cut(t, comma, comma + 1)
+        } else if i > 0 {
+            let comma = from - 1
+            while bare.byte(comma) != ',' { comma -= 1 }
+            t = cut(t, comma, comma + 1)
+            from -= 1
+            to -= 1
+        }
+        let (start, end) = (from, to)
+        while start > 0 && (t.byte(start - 1) == 32 || t.byte(start - 1) == '\t') { start -= 1 }
+        while end < t.len() && (t.byte(end) == 32 || t.byte(end) == '\t' || t.byte(end) == '\r') { end += 1 }
+        let own_line = start > 0 && t.byte(start - 1) == '\n' && end < t.len() && t.byte(end) == '\n'
+        t = if own_line { cut(t, start, end + 1) } else { cut(t, from, to) }
+    }
+    t
+}
+
+/// Adds a member behind all others.
+priv fn added(text: str, line: str) -> str {
+    let bare = without_comments(text)
+    let all = members(bare)
+    let eol = if text.contains("\r\n") { "\r\n" } else { "\n" }
+    let close = bare.rfind("}") ?? return text.clone()
+    let end = close
+    while end > 0 && is_gap(text.byte(end - 1)) { end -= 1 }
+    if all.is_empty() { return "${text[0..end]}$eol  $line$eol${text[close..]}" }
+    let last = all[all.len() - 1].to
+    let own = all[all.len() - 1].from
+    let start = own
+    while start > 0 && (text.byte(start - 1) == 32 || text.byte(start - 1) == '\t') { start -= 1 }
+    // All on one line stays on one line.
+    if !(start > 0 && text.byte(start - 1) == '\n') && !text[0..close].contains("\n") { return "${text[0..last]}, $line${text[last..]}" }
+    let indent = if start > 0 && text.byte(start - 1) == '\n' { text[start..own].clone() } else { "  " }
+    "${text[0..last]},${text[last..end]}$eol$indent$line${if end == close { eol } else { "" }}${text[end..]}"
+}
+
+/// The file's text with exactly these changes in it. Comments and settings that are not known here stay, and so does everything that is
+/// the same as before.
+pub fn rewrite(text: str, changes: Vec<Change>) -> str {
+    let old = match read_changes(text) { .Ok(l) => l, .Err(_) => return write_changes(changes) }
+    if text.trim_view().is_empty() { return write_changes(changes) }
+    let all = settings()
+    let out = text.clone()
+    for o in old { if !changes.any({ c => c.name == o.name }) && all.any({ s => s.name == o.name }) { out = dropped(out, o.name) } }
+    for c in changes {
+        let value = if all.any({ s => s.name == c.name && s.kind is .Number { .. } }) { c.value.clone() } else { std.json.encode(c.value) }
+        match old.find({ o => o.name == c.name }) {
+            .Some(o) => {
+                if o.value == c.value { continue }
+                // Of two with one name, the last one counts.
+                let (at, to) = (0u64, 0u64)
+                for m in members(without_comments(out)) { if m.name == c.name { at = m.at; to = m.to } }
+                if to > 0 { out = "${out[0..at]}$value${out[to..]}" }
+            }
+            .None => { out = added(out, "${std.json.encode(c.name)}: $value") }
+        }
+    }
+    out
+}
+
+/// Only the changes that this version knows.
+pub fn known(changes: Vec<Change>) -> Vec<Change> {
+    let all = settings()
+    [c.clone() for c in changes if all.any({ s => s.name == c.name })]
+}

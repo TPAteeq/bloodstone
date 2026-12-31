@@ -252,17 +252,17 @@ priv fn Doc.show(d: Doc, q: Query, total: u64, named: bool) -> Hit {
 struct Found { doc: u64, total: u64, named: bool }
 
 /// The best notes first: those with the words in their name, then those with most matches.
-pub fn Books.search(l: Books, q: Query) -> Vec<Hit> { l.best(q, true, NOTES_MAX) }
+pub fn Books.search(l: Books, q: Query) -> Vec<Hit> { l.best(q, true, NOTES_MAX, std.Map.new()) }
 
 /// The same for files whose names say little: every word must be in the text, and those with most matches come first.
-pub fn Books.search_words(l: Books, q: Query, most: u64) -> Vec<Hit> { if !q.ask.is_empty() { l.answer(q, false, most) } else if q.words.is_empty() { [] } else { l.best(q, false, most) } }
+pub fn Books.search_words(l: Books, q: Query, most: u64) -> Vec<Hit> { if q.ask.is_empty() && q.words.is_empty() { [] } else { l.best(q, false, most, std.Map.new()) } }
 
-fn Books.best(l: Books, q: Query, names: bool, most: u64) -> Vec<Hit> {
+fn Books.best(l: Books, q: Query, names: bool, most: u64, out: std.Map<str, bool>) -> Vec<Hit> {
     if q.is_empty() { return [] }
-    if !q.ask.is_empty() { return l.answer(q, names, most) }
+    if !q.ask.is_empty() { return l.answer(q, names, most, out) }
     // Most notes that match are never shown, so their lines are only put together for the best ones.
     let found: Vec<Found> = []
-    for i in 0..l.docs.len() { if l.docs[i].count(q, names) is .Some((total, named)) { found.push(Found { doc: i, total, named }) } }
+    for i in 0..l.docs.len() { if !out.contains(l.docs[i].path) && l.docs[i].count(q, names) is .Some((total, named)) { found.push(Found { doc: i, total, named }) } }
     l.in_order(mut found)
     [l.docs[f.doc].show(q, f.total, f.named) for f in found[0..std.num.min(found.len(), most)]]
 }

@@ -143,20 +143,22 @@ priv fn draw_tree_row(s: State, row: u64, e: vault.Entry, open: bool, here: bool
     let folder = e.kind is .Folder
     // What is dragged would go in here.
     let aimed = s.tidying.held is .Some(h) && h.into == .Some(e.path.clone())
+    let marked = s.is_chosen(e.path)
     let style = v.style(ui.Style {
         radius: look.space.row_corner
-        bg: if here { .Some(rgb(c.chosen)) } else { .None }
-        hover_bg: .Some(rgb(if here { c.chosen } else { c.panel }))
+        bg: if here || marked { .Some(rgb(c.chosen)) } else { .None }
+        hover_bg: .Some(rgb(if here || marked { c.chosen } else { c.panel }))
         border_w: if aimed || (cursor && !here) { 1.0 } else { 0.0 }
         border: if aimed { .Some(rgb(c.blue)) } else if cursor && !here { .Some(rgb(c.rule)) } else { .None }
         transition: .Curve(gentle(look)), animate: true
         fade_enter: fresh, enter_dy: if fresh { -look.space.quick_drop } else { 0.0 }
     })
-    let ink = if here || (folder && open) { c.text } else { c.muted }
+    let ink = if here || marked || (folder && open) { c.text } else { c.muted }
     let face: rich.Face = if here || folder { .Bold } else { .Body }
     v.stack("r${e.path}", ui.Box { h: .Fixed(size.line), style }) { mut v =>
         let left = look.space.row_corner * 2.0 + e.depth.to_f32() * look.space.row_indent
         let text = left + look.space.row_indent
+        if marked { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 0.0, y: 5.0, w: 3.0, h: size.line - 10.0 }, fill: rgb(c.blue), radius: 1.5 }) }
         // A thin line for each folder around it, under that folder's arrow.
         for d in 0..e.depth { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: look.space.row_corner * 2.0 + (d.to_f32() + 0.25) * look.space.row_indent, y: 0.0, w: look.space.rule, h: size.line }, fill: rgb(c.rule) }) }
         if folder {

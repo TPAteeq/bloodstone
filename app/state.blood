@@ -221,6 +221,7 @@ pub struct State {
     here: Here = Here {}
     /// What Obsidian's settings say about folders.
     vault: vault.Settings = vault.Settings {}
+    aside: Aside = Aside {}
     renamed: Option<Renamed> = .None
     jobs: Vec<FileJob> = []
     /// The names on offer while a link is typed.
@@ -551,6 +552,7 @@ pub fn State.refresh(mut s: State, move all: vault.Listing) needs { vault.Files 
     s.vault = vault.read_settings(s.lib.root)
     s.lib.joins = s.vault.joins
     s.lib.look = dataview.read_look(vault.read_plugin(s.lib.root, "dataview"))
+    s.set_aside()
     s.tree = Tree.new(vault.in_order(s.lib.root, move all.entries, s.tools.order))
     s.tree.set_open(folders)
     if s.tree.find(at) is .Some(e) && s.tree.row_of(e) is .Some(row) { s.tree.cursor = row }
@@ -689,7 +691,7 @@ fn State.search(mut s: State, text: str) {
     let recent = [p.clone() for p in s.recent if p != here]
     s.quick.on = true
     s.aliases.wanted = true
-    s.quick.search(text, notes, recent, s.aliases_now())
+    s.quick.search_with(text, notes, recent, s.aliases_now(), false, s.aside.out)
 }
 
 /// Shows the open note's properties, or hides them.
@@ -720,7 +722,7 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
     if s.is_for_notes(msg) { return cmds }
     match move msg {
         // A question waits for its answer, and lies over everything else.
-        .QuickOpen | .NewTab | .Commands | .FindOpen | .Look { act: .Open } | .Tasks { act: .Open } | .Inbox { act: .Open } | .Git { act: .Open } | .Graph { act: .Open } | .Sweep { act: .Open { .. } } if s.ask.on is .Some(_) => {}
+        .QuickOpen | .NewTab | .Commands | .FindOpen | .Look { act: .Open } | .More { act: .Settings { act: .Open } } | .Tasks { act: .Open } | .Inbox { act: .Open } | .Git { act: .Open } | .Graph { act: .Open } | .Sweep { act: .Open { .. } } if s.ask.on is .Some(_) => {}
         // In a base, the keys that move a note move its rows.
         .ScrollNote { dy } if s.pane.sheet() is .Base => return take(mut s, .Base { block: .None, act: .Scroll { dx: 0.0, dy } }, move cmds)
         .Page { by } if s.pane.sheet() is .Base => return take(mut s, .Base { block: .None, act: .Page { by } }, move cmds)
@@ -893,6 +895,7 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             s.search_commands("")
             return out
         }
+        .Wear { .. } if !s.looks.trouble.is_empty() => { let _ = s.look_is_stuck() }
         .Wear { look } => match s.change_look("You", theme.merge(s.looks.changes, theme.ready_changes(look))) {
             .Ok(what) => { if !what.is_empty() { s.notice = keys("Ctrl+Alt+Z brings back the colours from before.") } }
             .Err(why) => { s.notice = why }
@@ -1092,7 +1095,7 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'o' }, ctrl, .QuickOpen)
     v.key(.Char { ch: 'p' }, ctrl, .Commands)
     v.key(.Char { ch: 't' }, ctrl, .NewTab)
-    v.key(.Char { ch: ',' }, ctrl, .Look { act: .Open })
+    v.key(.Char { ch: ',' }, ctrl, settings(.Open))
     v.key(.Char { ch: '\\' }, ctrl, .Sidebar)
     v.key(.Char { ch: 'o' }, ctrl_shift, .Sections)
     v.key(.Char { ch: 'O' }, ctrl_shift, .Sections)
@@ -1166,6 +1169,7 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
         v.key(.Enter, plain, .Look { act: .Enter })
         return
     }
+    if s.more.settings.on { return draw_settings_keys(mut v) }
     if s.graph.on {
         v.key(.Char { ch: 'g' }, ctrl, .Graph { act: .Close })
         v.key(.Escape, plain, .Graph { act: .Back })
@@ -1214,7 +1218,7 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
             v.key(.F { n: 2 }, plain, .Ask { question: .Rename { path: here.clone() } })
             // Properties, ticks, replaced words and what agents wrote are changed without the cursor in the note.
             if !s.pane.editing && !s.writes_card() && s.renamed is .None && s.open_draft() is .Some(i) && s.drafts[i].may_undo() { v.key(.Char { ch: 'z' }, ctrl, .Edit { op: .Undo }) }
-            if !s.pane.editing && !s.here.on && !s.writes_card() { v.key(.Delete, plain, .Ask { question: .Delete { path: here.clone() } }) }
+            if !s.pane.editing && !s.here.on && !s.writes_card() && s.tidying.several.paths.is_empty() { v.key(.Delete, plain, .Ask { question: .Delete { path: here.clone() } }) }
         }
         if sheet_of(here) is .Base && s.renamed is .None && s.may_undo_cell() { v.key(.Char { ch: 'z' }, ctrl, .Base { block: .None, act: .Undo }) }
         if !s.pane.editing && s.renamed is .Some(_) { v.key(.Char { ch: 'z' }, ctrl, .Unrename) }
@@ -1254,7 +1258,10 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
         v.key(.PageUp, plain, .Reveal { act: .Back })
         return
     }
-    if !s.notice.is_empty() && !s.pane.editing && !s.here.on { v.key(.Escape, plain, .Noted) }
+    if !s.tidying.several.paths.is_empty() && !s.pane.editing && !s.here.on && !s.writes_card() {
+        v.key(.Escape, plain, several(.Clear))
+        v.key(.Delete, plain, several(.AskDelete))
+    } else if !s.notice.is_empty() && !s.pane.editing && !s.here.on { v.key(.Escape, plain, .Noted) }
     v.key(.Char { ch: 'p' }, ctrl_shift, .Props)
     v.key(.Char { ch: 'P' }, ctrl_shift, .Props)
     v.key(.Char { ch: '\\' }, ctrl_shift, .Split)
@@ -1291,6 +1298,7 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
     if s.pane.board.menu is .Some(_) && s.on_board(s.pane) { v.key(.Escape, plain, .Board { act: .Lane { lane: .None, act: .Close } }) }
     v.key(.Up, plain, .Tree { step: .Up })
     v.key(.Down, plain, .Tree { step: .Down })
+    draw_several_keys(s, mut v)
     v.key(.Left, plain, .Tree { step: .Left })
     v.key(.Right, plain, .Tree { step: .Right })
     v.key(.Enter, plain, .Tree { step: .Enter })
@@ -1369,6 +1377,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         if s.here.on && !s.has_panel() { draw_here(s, s.here, mut v) }
         if s.graph.on { draw_graph(s, s.graph, mut v) }
         if s.looks.on { draw_look(s, s.looks, mut v) }
+        if s.more.settings.on { draw_settings(s, mut v) }
         if s.drawer { draw_drawer(s, mut v) }
         if s.around.over { draw_around_over(s, mut v) }
         draw_count(s, mut v)

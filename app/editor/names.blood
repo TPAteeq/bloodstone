@@ -57,7 +57,7 @@ fn State.offer_names(mut s: State, i: u64) {
     let notes = [p.clone() for p in s.notes() if p != here]
     s.names.from = from
     s.aliases.wanted = true
-    s.names.list.search(text, notes, s.recent, s.aliases_now(), true)
+    s.names.list.search_with(text, notes, s.recent, s.aliases_now(), true, s.aside.out)
     s.names.on = !s.names.list.hits.is_empty()
     s.aliases.asked = .Some((from, s.drafts[i].sel.caret))
     s.hold_names(i)

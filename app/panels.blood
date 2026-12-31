@@ -146,16 +146,24 @@ pub fn State.message(s: State) -> str {
     ""
 }
 
-/// A line at the bottom of the note's side.
+/// How many lines a message may take.
+const NOTICE_LINES: u64 = 6
+
+/// A line at the bottom of the note's side, or a few when there is much to say.
 pub fn draw_notice(s: State, text: str, mut v: ui.View<Msg>) {
     let look = s.look
     let size = look.text.hit
     let w = s.note_width()
-    let at = ui.Rect { x: s.pane_box(s.right).0 + s.note_side(s.right), y: s.height - size.line - look.space.sidebar_pad, w, h: size.line }
+    // What went wrong with many files is long, and must be readable to its end.
+    let small = look.text.section.size
+    let more = std.num.min((s.kind.kit.width(text, small, .Body) * 1.06 / (w - 24.0)).to_u64(), NOTICE_LINES - 1)
+    let rest = more.to_f32() * small * 1.5
+    let at = ui.Rect { x: s.pane_box(s.right).0 + s.note_side(s.right), y: s.height - size.line - rest - look.space.sidebar_pad, w, h: size.line + rest }
     v.stack("notice", around(at)) { mut v =>
         let style = v.style(ui.Style { radius: look.space.row_corner, bg: .Some(rgb(look.color.panel)), border_w: look.space.rule, border: .Some(rgb(look.color.strong_rule)), fade_enter: true, transition: .Curve(gentle(look)), animate: true })
         v.stack("box", within(at, style)) { mut v =>
-            let _ = v.paint_text(text, mark_at(12.0, w - 24.0, theme.TextSize { size: look.text.section.size, line: size.line }, rgb(look.color.text), .Body))
+            let mark = mark_at(12.0, w - 24.0, theme.TextSize { size: small, line: size.line }, rgb(look.color.text), .Body)
+            let _ = v.paint_text(text, ui.PaintText { at: ui.Rect { h: mark.at.h + rest, ..mark.at }, ..mark })
             v.on_click(.Noted)
         }
     }
