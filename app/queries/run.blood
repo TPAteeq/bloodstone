@@ -173,7 +173,7 @@ fn State.begin_query(mut s: State, a: Asked, rev: u64) -> Option<dataview.Answer
     if a.kind == "query" {
         s.find.used = s.now
         s.sync_books()
-        return .Some(searched(a, s.books))
+        return .Some(searched(a, s.books, s.aside.out))
     }
     try {
         let job = QueryJob { ask: a.clone(), rev }
@@ -189,9 +189,9 @@ fn State.begin_query(mut s: State, a: Asked, rev: u64) -> Option<dataview.Answer
 }
 
 /// The answer to a search in these books.
-fn searched(a: Asked, books: index.Books) -> dataview.Answer {
+fn searched(a: Asked, books: index.Books, out: std.Map<str, bool>) -> dataview.Answer {
     if dataview.strange_search(a.src) is .Some(part) { return dataview.refused("This search cannot be shown: $part is not supported here.", note.Block { kind: .Code, start: 0, end: 0, text: note.Text { plain: a.src.clone() }, info: a.kind.clone() }) }
-    show_hits(books.search(index.read_query(a.src)))
+    show_hits(books.search_without(index.read_query(a.src), out))
 }
 
 /// The notes that a search found, with their lines.

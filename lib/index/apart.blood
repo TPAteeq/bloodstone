@@ -1,0 +1,44 @@
+/// A search, mentions and a web without some notes. They stay in the books, because links to them still count.
+namespace index
+
+/// The same as `search`, without the notes in `out`. A search that names a path means what it says, and finds them.
+pub fn Books.search_without(l: Books, q: Query, out: std.Map<str, bool>) -> Vec<Hit> { if q.paths.is_empty() { l.best(q, true, NOTES_MAX, out) } else { l.search(q) } }
+
+pub fn Books.search_words_without(l: Books, q: Query, most: u64, out: std.Map<str, bool>) -> Vec<Hit> {
+    if q.words.is_empty() || !q.paths.is_empty() { l.search_words(q, most) } else { l.best(q, false, most, out) }
+}
+
+/// The part of the web with the notes that `keep` says yes to, and the links between them.
+pub fn Web.only(w: Web, keep: Vec<bool>) -> Web {
+    let out = Web {}
+    let new: Vec<u64> = [0 for _ in w.paths]
+    for i in 0..w.paths.len() {
+        if !keep[i] { continue }
+        new[i] = out.paths.len()
+        out.paths.push(w.paths[i].clone())
+        out.near.push([])
+    }
+    for t in w.ties {
+        if !keep[t.a] || !keep[t.b] { continue }
+        let (a, b) = (new[t.a], new[t.b])
+        out.ties.push(Tie { a, b, count: t.count })
+        out.near[a].push(b)
+        out.near[b].push(a)
+    }
+    out
+}
+
+test "notes that are left out are not found, unless a path is asked for" {
+    let l = Books {}
+    // More notes than are ever shown match, and those left out take no room.
+    for i in 0..NOTES_MAX + 5 { l.add("Old/$i.md", "beans beans beans", []) }
+    l.add("new.md", "beans [[0]]", [])
+    let out: std.Map<str, bool> = std.Map.new()
+    for d in l.docs { if d.path.starts_with("Old/") { out.insert(d.path.clone(), true) } }
+    assert [h.path.clone() for h in l.search_without(read_query("beans"), out)] == ["new.md"]
+    assert l.search_without(read_query("path:old beans"), out).len() == NOTES_MAX
+    assert l.search_words_without(read_query("beans"), 9, out).len() == 1
+    let w = l.web(Index.new([d.path.clone() for d in l.docs]))
+    let few = w.only([!out.contains(p) || p == "Old/0.md" for p in w.paths])
+    assert few.paths == ["Old/0.md", "new.md"] && few.ties.len() == 1 && few.near[1] == [0]
+}

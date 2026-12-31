@@ -1,0 +1,58 @@
+/// The files that Obsidian's settings exclude: they come last where names are offered, and are left out of the search, the graph and
+/// mentions. The tree shows them, and links to them work as ever.
+namespace bloodsidian
+
+pub struct Aside {
+    filters: Vec<str> = []
+    /// Every file that was looked at, and whether it is excluded.
+    known: std.Map<str, bool> = std.Map.new()
+    out: std.Map<str, bool> = std.Map.new()
+}
+
+/// Looks at the files that are new. All of them, when the setting changed.
+fn State.set_aside(mut s: State) {
+    if s.vault.excluded != s.aside.filters {
+        s.aside = Aside { filters: s.vault.excluded.clone() }
+        s.find.stale = true
+        s.around.stale = true
+        s.graph.rev = .None
+        s.queries.tied = 0
+    }
+    if s.aside.filters.is_empty() { return }
+    let x: Option<vault.Excluded> = .None
+    for p in s.lib.index.paths { s.set_one_aside(p, mut x) }
+    for p in s.lib.hidden { s.set_one_aside(p, mut x) }
+}
+
+priv fn State.set_one_aside(mut s: State, path: str, mut x: Option<vault.Excluded>) {
+    if s.aside.known.contains(path) { return }
+    if x is .None { x = .Some(vault.Excluded.new(s.aside.filters)) }
+    let hit = x is .Some(e) && e.has(path)
+    s.aside.known.insert(path.clone(), hit)
+    if hit { s.aside.out.insert(path.clone(), true) }
+}
+
+/// The same as `search`, with the notes in `out` behind all others. One whose whole name was typed always has a place.
+fn Quick.search_with(mut q: Quick, text: str, notes: Vec<str>, recent: Vec<str>, others: Vec<Alias>, each: bool, out: std.Map<str, bool>) {
+    let last = if out.is_empty() { [] } else { [p.clone() for p in notes if out.contains(p)] }
+    if last.is_empty() { return q.search(text, notes, recent, others, each) }
+    q.search(text, [p.clone() for p in notes if !out.contains(p)], recent, others, each)
+    let more = Quick {}
+    more.search(text, last, recent, others, each)
+    if more.hits.is_empty() { return }
+    let whole = index.bare(file_title(more.hits[0])) == index.bare(text)
+    if q.hits.len() == HITS && whole { q.hits.truncate(HITS - 1) }
+    q.labels.truncate(q.hits.len())
+    while q.labels.len() < q.hits.len() { q.labels.push(("", "")) }
+    for i in 0..more.hits.len() {
+        if q.hits.len() == HITS { return }
+        q.hits.push(more.hits[i].clone())
+        q.labels.push(more.labels.get_cloned(i) ?? ("", ""))
+    }
+}
+
+/// The chart without excluded notes. The note at `stays` is on show whatever its place.
+fn Chart.without(move c: Chart, out: std.Map<str, bool>, stays: str) -> Chart {
+    if out.is_empty() || !c.facts.any({ f => out.contains(f.path) }) { return move c }
+    c.only(c.web.only([!out.contains(f.path) || f.path == stays for f in c.facts]))
+}

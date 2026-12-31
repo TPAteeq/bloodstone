@@ -231,7 +231,7 @@ pub fn State.run_graph(mut s: State) -> bool needs { vault.Files } {
     s.tend_map()
     if s.graph.rev == .Some(s.books.rev) { return false }
     s.graph.rev = .Some(s.books.rev)
-    let chart = chart_of(s.books.web(s.lib.index), s.graph.maps.map, s.graph.all)
+    let chart = chart_of(s.books.web(s.lib.index), s.graph.maps.map, s.graph.all).without(s.aside.out, if s.graph.near { s.path() } else { "" })
     if s.graph.near { chart = chart.around(s.path(), NEAR_STEPS) }
     // Most changes of a note change no link. Then only colours may be new.
     if s.graph.id > 0 && chart.web == s.graph.next.web {

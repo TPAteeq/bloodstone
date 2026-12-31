@@ -220,6 +220,7 @@ pub struct State {
     here: Here = Here {}
     /// What Obsidian's settings say about folders.
     vault: vault.Settings = vault.Settings {}
+    aside: Aside = Aside {}
     renamed: Option<Renamed> = .None
     jobs: Vec<FileJob> = []
     /// The names on offer while a link is typed.
@@ -550,6 +551,7 @@ pub fn State.refresh(mut s: State, move all: vault.Listing) needs { vault.Files 
     s.vault = vault.read_settings(s.lib.root)
     s.lib.joins = s.vault.joins
     s.lib.look = dataview.read_look(vault.read_plugin(s.lib.root, "dataview"))
+    s.set_aside()
     s.tree = Tree.new(vault.in_order(s.lib.root, move all.entries, s.tools.order))
     s.tree.set_open(folders)
     if s.tree.find(at) is .Some(e) && s.tree.row_of(e) is .Some(row) { s.tree.cursor = row }
@@ -685,7 +687,7 @@ fn State.search(mut s: State, text: str) {
     let recent = [p.clone() for p in s.recent if p != here]
     s.quick.on = true
     s.aliases.wanted = true
-    s.quick.search(text, notes, recent, s.aliases_now())
+    s.quick.search_with(text, notes, recent, s.aliases_now(), false, s.aside.out)
 }
 
 /// Shows the open note's properties, or hides them.

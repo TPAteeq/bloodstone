@@ -1,0 +1,50 @@
+/// Obsidian's excluded files, in every place that lists notes.
+namespace bloodsidian
+
+test "excluded notes come last or not at all, and links to them still work" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            put("/e/.obsidian/app.json", "{\"userIgnoreFilters\": [\"Old/\", \"/secret-\\\\d+/\"]}")
+            put("/e/Beans.md", "Growing beans. See [[Beans old]].")
+            put("/e/Old/Beans old.md", "Beans again, near Beans. [[Beans]]")
+            put("/e/Work/secret-1.md", "beans [[Beans]]")
+            put("/e/Work/Plan.md", "Plan with Beans in it")
+            for i in 0..12 { put("/e/Work/Beans $i.md", "nothing") }
+            let s = desk("One")
+            s.refresh(vault.list_all("/e"))
+            s.open("Beans.md", "", false)
+            turn(mut s)
+            while s.read_books() {}
+            let found = [h.path.clone() for h in s.search_all(index.read_query("near"))]
+            assert found.is_empty()
+            assert [h.path.clone() for h in s.search_all(index.read_query("path:old near"))] == ["Old/Beans old.md"]
+            assert ![h.path.clone() for h in s.search_all(index.read_query("beans"))].contains("Work/secret-1.md")
+            // Quick open: last, but there when its whole name is typed.
+            s.search("beans")
+            assert s.quick.hits.len() == HITS && !s.quick.hits.contains("Old/Beans old.md")
+            s.search("Beans old")
+            assert s.quick.hits.contains("Old/Beans old.md")
+            s.search("secret")
+            assert s.quick.hits == ["Work/secret-1.md"] && s.quick.labels.len() == 1
+            // Links and backlinks count, mentions do not.
+            assert s.lib.path_for("Beans old", "Beans.md") == .Some("Old/Beans old.md")
+            s.around.tab = .Links
+            s.around.over = true
+            s.width = 1200.0
+            for _ in 0..4 { let _ = s.run_around() }
+            let back = [h.path.clone() for h in s.books.links_to(s.lib.index, "Beans.md")]
+            assert back.contains("Old/Beans old.md") && back.contains("Work/secret-1.md")
+            assert [h.path.clone() for h in s.around.said] == ["Work/Plan.md"]
+            // The tree has them, the graph has not.
+            assert s.tree.find("Old/Beans old.md") is .Some(_)
+            let _ = update(mut s, .Graph { act: .Open }, ui.Cmds.new<Msg>())
+            while s.run_graph() {}
+            assert s.graph.next.web.paths.contains("Beans.md") && !s.graph.next.web.paths.contains("Old/Beans old.md") && !s.graph.next.web.paths.contains("Work/secret-1.md")
+            s.graph.on = false
+            // The setting changed in Obsidian: all is found again.
+            put("/e/.obsidian/app.json", "{}")
+            s.refresh(vault.list_all("/e"))
+            assert s.search_all(index.read_query("near")).len() == 1
+        }
+    }
+}

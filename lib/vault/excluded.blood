@@ -1,0 +1,50 @@
+/// Obsidian's "Excluded files": which files they mean. A filter is the start of a path, or a pattern between two slashes that may fit
+/// anywhere in it. Capitals make no difference, and a pattern that cannot be read is passed over, as in Obsidian.
+namespace vault
+
+pub struct Excluded { starts: Vec<str> = [], patterns: Vec<regex.Matcher> = [] }
+
+/// Longer patterns and more filters than these are passed over.
+const FILTER_BYTES: u64 = 1000
+const FILTERS_MOST: u64 = 200
+
+pub fn Excluded.new(filters: Vec<str>) -> Excluded {
+    let x = Excluded {}
+    for f in filters[0..std.num.min(filters.len(), FILTERS_MOST)] {
+        let text = f.trim()
+        if text.is_empty() || text.len() > FILTER_BYTES { continue }
+        if text.len() > 2 && text.starts_with("/") && text.ends_with("/") {
+            try { x.patterns.push(regex.Matcher.compile("(?i)${text[1..text.len() - 1]}", regex.CompileOptions { budget: .Runtime })?) } catch { regex.Refused { .. } => () }
+        } else { x.starts.push(std.text.lower(text)) }
+    }
+    x
+}
+
+/// Whether the file at `path`, inside the vault, is excluded.
+pub fn Excluded.has(x: Excluded, path: str) -> bool {
+    if !x.starts.is_empty() {
+        let low = std.text.lower(path)
+        if x.starts.any({ s => low.starts_with(s) }) { return true }
+    }
+    for m in x.patterns { if m.captures_at(path, 0) is .Some(_) { return true } }
+    false
+}
+
+test "excluded files are the starts of paths and patterns, whatever the capitals" {
+    let x = Excluded.new(["Archive/", "  ", "Notes/Old.md", "/draft-\\d+/", "/^Tmp\\//", "/(/", "//", "/", "Ünter"])
+    for p in ["Archive/a.md", "archive/deep/b.md", "Notes/old.md", "Work/Draft-12.md", "tmp/x.md", "ünter uns.md"] { assert x.has(p) }
+    for p in ["Archives.md", "Work/Archive/a.md", "Notes/Older.md", "draft.md", "Work/tmp/x.md", "a.md"] { assert !x.has(p) }
+    assert !Excluded.new([]).has("a.md")
+    // One that would grow without end is refused or runs quickly.
+    let _ = Excluded.new(["/((a{99}){99}){99}/", "/(a+)+$/"]).has("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!")
+}
+
+test "Obsidian's list is read, and a damaged one is none" {
+    provide { std.sys.MemFs, Files.Disk } {
+        std.sys.Fs.make_dir_all("/v/.obsidian")?
+        for (text, want) in [("[\"Archive/\", \" /x/ \", \"\"]", 2u64), ("\"Archive/\"", 0), ("[1]", 0), ("null", 0)] {
+            std.sys.write_text("/v/.obsidian/app.json", "{\"userIgnoreFilters\": $text}")?
+            assert read_settings("/v").excluded.len() == want
+        }
+    }
+}
