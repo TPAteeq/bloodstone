@@ -17,7 +17,7 @@ fn State.show_sketch(mut s: State, name: str) -> bool {
 }
 
 /// Opens every drawing, and moves and zooms it. Says how long that takes.
-fn time_sketches(mut s: State, mut sh: ui.Window, mut w: ui.Scene<Msg>) needs { ui.WindowHost, vault.Files, std.sys.Stdio, std.sys.Clock } {
+fn time_sketches(mut s: State, mut sh: ui.Window, mut w: ui.Scene<Msg>) needs { std.sys.Process, Native, ui.WindowHost, vault.Files, std.sys.Stdio, std.sys.Clock } {
     for path in [p.clone() for p in s.openable() if sheet_of(p) is .Sketch] {
         s.open(path, "", true)
         let _ = ready(mut s, sh)

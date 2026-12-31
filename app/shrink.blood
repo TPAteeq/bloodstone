@@ -1,0 +1,57 @@
+/// Pictures that the app does not decode by itself: AVIF, and scans that are too large. On a Mac the sandboxed process that reads the
+/// text in pictures makes them smaller (`lib/eyes`), so the memory that takes is given back, and a damaged file stops only that process.
+namespace bloodsidian
+
+/// How long the process waits for the next picture before it ends.
+const SHRINK_REST_NS: u64 = 3_000_000_000
+
+/// How the reason of `decode` begins when a picture has too many points for it.
+const TOO_LARGE: str = "it is too large"
+
+fn is_avif(path: str) -> bool { std.text.lower(path).ends_with(".avif") }
+
+/// A picture of the vault, or a part of a drawing, decoded here or in that process.
+fn load_any_picture(root: str, path: str, mut e: eyes.Eyes, ends: std.sync.Channel<u64>) -> Decoded needs { vault.Files, std.sys.Process, std.sys.Clock } {
+    if path.starts_with("\n") { return load_picture(root, path) }
+    let file = match vault.read_picture(root, path) { .Ok(b) => move b, .Err(why) => return Decoded { path: path.clone(), result: .Err(why) } }
+    let first: Result<Raster, str> = if is_avif(path) { .Err("only a Mac can show AVIF pictures") } else { decode(path, file.view_of()) }
+    let why = match first { .Err(w) => w.clone(), .Ok(_) => "" }
+    if why.is_empty() || !(is_avif(path) || why.starts_with(TOO_LARGE)) { return Decoded { path: path.clone(), result: move first } }
+    let result: Result<Raster, str> = match e.shrink(file.view_of(), ends) {
+        .Picture { small } => {
+            let eyes.Small { w, h, full_w, full_h, pixels } = move small
+            .Ok(Raster { w, h, pixels: move pixels, full_w, full_h })
+        }
+        .Late => .Err("it takes too long to read")
+        .Unreadable if is_avif(path) => .Err("the file is damaged or too large")
+        _ => .Err(why)
+    }
+    Decoded { path: path.clone(), result: move result }
+}
+
+/// Runs on its own thread: decodes one picture after another until the channel closes.
+fn decode_pictures(jobs: std.sync.Channel<str>, done: std.sync.Channel<Decoded>, root: str, reader: eyes.Reader, ends: std.sync.Channel<u64>) needs { vault.Files, std.sys.Process, std.sys.Clock } {
+    let e = eyes.open(reader)
+    loop {
+        match jobs.recv_timeout(SHRINK_REST_NS) {
+            .Ok(path) => if done.send(load_any_picture(root, path, mut e, ends)) is .Err(_) { break }
+            .Err(.Timeout) => e.rest()
+            .Err(.Closed) => break
+        }
+    }
+    (move e).close()
+}
+
+/// Decodes the wanted pictures at once. For pictures of the app and checks, which have no window loop.
+fn load_pictures_now(mut s: State, mut sh: ui.Window) needs { ui.WindowHost, vault.Files, std.sys.Clock, std.sys.Process, Native } {
+    let jobs = std.mem.take(mut s.pics.jobs)
+    let e = eyes.open(eyes.Reader { program: program_path() ?? "", args: [READ_PICTURES] })
+    let ends: std.sync.Channel<u64> = std.sync.Channel.unbounded<u64>()
+    for path in jobs {
+        s.pics.put(load_any_picture(s.lib.root, path, mut e, ends), mut sh)
+        s.picture_changed(path)
+    }
+    (move e).close()
+    ends.release()
+    for job in s.pics.script_jobs() { s.script_done(run_script(job)) }
+}
