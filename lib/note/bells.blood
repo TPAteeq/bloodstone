@@ -1,0 +1,87 @@
+/// Tasks that ring at a time: `- [ ] Water the beds ⏰ 2027-01-05 09:00`, or `(@2027-01-05 09:00)` as the Reminder plugin writes it.
+namespace note
+
+/// `at` is in minutes since 1970 by the clock on the wall. `words` are the task without the time and other signs.
+@derive(Eq, Show)
+pub struct Bell { at: i64, start: u64, raw: str, words: str }
+
+/// Without a time of its own a day rings at nine, as in that plugin.
+const BELL_USUAL: i64 = 540
+
+/// Where the time stands in some text, and what it is.
+fn bell_in(t: view str) -> Option<(u64, u64, i64)> {
+    let i: u64 = 0
+    while i < t.len() {
+        let clock = t[i..].starts_with("⏰")
+        if !clock && !t[i..].starts_with("(@") {
+            i += 1
+            while i < t.len() && !t.is_char_boundary(i) { i += 1 }
+            continue
+        }
+        let from = i
+        i += if clock { "⏰".len() } else { 2 }
+        // The sign may be drawn in colour by a letter that is not seen.
+        if t[i..].starts_with("\u{fe0f}") { i += 3 }
+        while clock && i < t.len() && t.byte(i) == ' ' { i += 1 }
+        let day = read_day(t[i..]) ?? continue
+        i += 10
+        let at = BELL_USUAL
+        let to = i
+        while to < t.len() && t.byte(to) == ' ' { to += 1 }
+        if to > i && clock_at(t[to..]) is .Some((minutes, n)) {
+            at = minutes
+            i = to + n
+        }
+        if clock { return .Some((from, i, day * 1440 + at)) }
+        if i < t.len() && t.byte(i) == ')' { return .Some((from, i + 1, day * 1440 + at)) }
+    }
+    .None
+}
+
+priv fn digit_at(t: view str, i: u64) -> bool { i < t.len() && std.text.is_ascii_digit(t.byte(i)) }
+
+/// `9:05` or `09:05`, in minutes, and how long it is.
+priv fn clock_at(t: view str) -> Option<(i64, u64)> {
+    let n: u64 = if digit_at(t, 1) { 2 } else { 1 }
+    if !digit_at(t, 0) || n >= t.len() || t.byte(n) != ':' || !digit_at(t, n + 1) || !digit_at(t, n + 2) || digit_at(t, n + 3) { return .None }
+    let h = (t.byte(0) - '0').to_i64()
+    if n == 2 { h = h * 10 + (t.byte(1) - '0').to_i64() }
+    let m = (t.byte(n + 1) - '0').to_i64() * 10 + (t.byte(n + 2) - '0').to_i64()
+    if h > 23 || m > 59 { .None } else { .Some((h * 60 + m, n + 3)) }
+}
+
+/// The time of one task that is still to do.
+pub fn Task.bell(t: Task) -> Option<Bell> {
+    if t.done { return .None }
+    let (_, _, at) = bell_in(t.raw)?
+    let words = t.signs.text.clone()
+    if bell_in(words) is .Some((from, to, _)) { words = "${words[0..from].trim_end()} ${words[to..].trim_start()}".trim() }
+    .Some(Bell { at, start: t.start, raw: t.raw.clone(), words })
+}
+
+/// All of them in a note. A note without such a sign costs one look.
+pub fn bells_of(src: str) -> Vec<Bell> {
+    if !src.contains("⏰") && !src.contains("(@") { return [] }
+    let out: Vec<Bell> = []
+    for t in tasks_of(src) { if t.bell() is .Some(b) { out.push(b) } }
+    out
+}
+
+/// Words from outside, such as the name of an event, so that they stay plain words in a note.
+pub fn as_plain_words(text: str) -> str {
+    let out: Vec<u8> = []
+    let gap = true
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c <= 32 {
+            if !gap { out.push(32) }
+            gap = true
+            continue
+        }
+        gap = false
+        let twice = (c == '=' || c == '%' || c == '~') && ((i + 1 < text.len() && text.byte(i + 1) == c) || (i > 0 && text.byte(i - 1) == c))
+        if twice || c == '\\' || c == '`' || c == '*' || c == '_' || c == '[' || c == ']' || c == '<' || c == '#' || c == '$' || c == '|' || c == '^' { out.push('\\') }
+        out.push(c)
+    }
+    std.text.from_utf8_lossy(out.view_of()).trim_end()
+}

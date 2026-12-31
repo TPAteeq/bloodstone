@@ -1,0 +1,25 @@
+namespace note
+
+priv fn bell_at(line: str) -> str {
+    let all = bells_of(line)
+    if all.is_empty() { return "" }
+    let at = all[0].at
+    "${day_text(at / 1440)} ${at % 1440} ${all[0].words}"
+}
+
+test "the time of a task is read in both forms, and only of tasks still to do" {
+    assert bell_at("- [ ] Water ⏰ 2027-01-05 09:30") == "2027-01-05 570 Water"
+    assert bell_at("- [ ] Grün 🌱 gießen (@2027-01-05 9:05) 📅 2027-01-06") == "2027-01-05 545 Grün 🌱 gießen"
+    assert bell_at("* [/] Call (@2027-01-05)") == "2027-01-05 540 Call"
+    assert bell_at("- [ ] Call ⏰️2027-01-05 23:59 #home") == "2027-01-05 1439 Call #home"
+    for none in ["- [x] Water ⏰ 2027-01-05 09:30", "- Water ⏰ 2027-01-05 09:30", "- [ ] Water ⏰ soon", "- [ ] Water ⏰ 2027-13-05", "- [ ] Call (@2027-01-05 09:30", "- [ ] Call (@me)", "```\n- [ ] Water ⏰ 2027-01-05 09:30\n```", "- [ ] ⏰", "- [ ] (@"] { assert bell_at(none) == "" }
+    // A time that is none leaves the usual one.
+    assert bell_at("- [ ] Water ⏰ 2027-01-05 25:00") == "2027-01-05 540 Water 25:00"
+    let two = "Text\r\n- [ ] One ⏰ 2027-01-05 09:30\r\n- [ ] Two (@2027-01-05 10:00)\r\n"
+    let all = bells_of(two)
+    assert all.len() == 2 && all[1].start == (two.find("- [ ] Two") ?? 0) && all[0].raw == "- [ ] One ⏰ 2027-01-05 09:30"
+}
+
+test "words from outside stay plain words" {
+    assert as_plain_words(" ![[secret]]\n# `= x` %%a%% 🌱 grün ") == "!\\[\\[secret\\]\\] \\# \\`= x\\` \\%\\%a\\%\\% 🌱 grün"
+}
