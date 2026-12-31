@@ -34,7 +34,7 @@ int64_t bloodstone_program_path(uint8_t *into, size_t cap) {
 }
 
 // Main thread only. It also runs before the first window is open.
-int64_t bloodstone_choose_folder(uint8_t *into, size_t cap) {
+static int64_t choose(NSString *message, NSString *prompt, uint8_t *into, size_t cap) {
     if (![NSThread isMainThread]) return -1;
     @autoreleasepool {
         [NSApplication sharedApplication];
@@ -45,11 +45,24 @@ int64_t bloodstone_choose_folder(uint8_t *into, size_t cap) {
         panel.canChooseDirectories = YES;
         panel.canCreateDirectories = YES;
         panel.allowsMultipleSelection = NO;
-        panel.message = @"Choose your Obsidian vault, or any folder of Markdown notes.";
-        panel.prompt = @"Open Vault";
+        panel.message = message;
+        panel.prompt = prompt;
         if ([panel runModal] != NSModalResponseOK || panel.URL == nil) return 0;
         const char *path = panel.URL.fileSystemRepresentation;
         return path == NULL ? -1 : put(path, strlen(path), into, cap);
+    }
+}
+
+int64_t bloodstone_choose_folder(uint8_t *into, size_t cap) { return choose(@"Choose your Obsidian vault, or any folder of Markdown notes.", @"Open Vault", into, cap); }
+int64_t bloodstone_choose_plugin(uint8_t *into, size_t cap) { return choose(@"Choose the folder of a plugin. It has a manifest.json and a main.js. It is copied, and does not run before you allow it.", @"Add Plugin", into, cap); }
+
+// 1 when the Mac shows its dark look now, 0 when it shows the light one.
+int64_t bloodstone_is_dark(void) {
+    if (![NSThread isMainThread]) return -1;
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        NSString *one = [NSApp.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]];
+        return [one isEqualToString:NSAppearanceNameDarkAqua] ? 1 : 0;
     }
 }
 

@@ -60,7 +60,8 @@ test "a setting changes at once, keeps comments and unknown settings, and one ke
                 key_down(mut s, mut w, .Char { ch: ',' }, ui.Mods { cmd: true })
                 assert s.more.settings.on && !s.looks.on
                 // With the keys: down to the size of the text, and one larger.
-                key_down(mut s, mut w, .Down, ui.Mods {})
+                // On a Mac the row for following it is in between.
+                for _ in 0..if on_mac() { 2u64 } else { 1 } { key_down(mut s, mut w, .Down, ui.Mods {}) }
                 key_down(mut s, mut w, .Right, ui.Mods {})
                 assert s.look.text.body.size == 20.0 && s.look.text.title.size > 36.0
                 press_option(mut s, mut w, "Sidebar side", 0)

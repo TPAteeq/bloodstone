@@ -18,6 +18,8 @@ int64_t bloodstone_program_path(uint8_t *into, size_t cap) {
 }
 // Linux starts with a folder on the command line, and pastes pictures through wl-paste.
 int64_t bloodstone_choose_folder(uint8_t *into, size_t cap) { (void)into; (void)cap; return -1; }
+int64_t bloodstone_choose_plugin(uint8_t *into, size_t cap) { (void)into; (void)cap; return -1; }
+int64_t bloodstone_is_dark(void) { return -1; }
 int64_t bloodstone_copied_png(uint8_t *into, size_t cap) { (void)into; (void)cap; return 0; }
 // Only a Mac reads text in pictures and has Spotlight.
 int64_t bloodstone_read_pictures(void) { return 3; }

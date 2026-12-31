@@ -5,6 +5,9 @@ namespace bloodsidian
 pub extern service Native {
     fn program_path(mut into: [u8]) -> i64 = "bloodstone_program_path";
     fn choose_folder(mut into: [u8]) -> i64 = "bloodstone_choose_folder";
+    fn choose_plugin(mut into: [u8]) -> i64 = "bloodstone_choose_plugin";
+    /// 1 when the Mac is dark now, 0 when it is light, and -1 when nobody knows.
+    fn is_dark() -> i64 = "bloodstone_is_dark";
     fn read_pictures() -> i64 = "bloodstone_read_pictures";
     fn end_letters() -> i64 = "bloodstone_end_letters";
     fn first_weekday() -> i64 = "bloodstone_first_weekday";
@@ -19,7 +22,7 @@ pub fn keys(text: str) -> str {
 }
 
 fn mac_keys(text: str) -> str {
-    text.replace("Ctrl+Shift+", "⇧⌘").replace("Ctrl+Alt+", "⌥⌘").replace("Ctrl+", "⌘")
+    text.replace("Ctrl+Alt+Shift+", "⌥⇧⌘").replace("Ctrl+Shift+", "⇧⌘").replace("Ctrl+Alt+", "⌥⌘").replace("Ctrl+", "⌘")
 }
 
 test "keys have their Mac names" {
@@ -50,6 +53,13 @@ pub fn program_path() -> Option<str> needs { Native } {
 pub fn choose_folder() -> Option<str> needs { Native } {
     let buf = std.Vec.zeroed_u8(4096)
     let n = Native.choose_folder(mut buf)
+    text_of_native(buf, n)
+}
+
+/// Asks for the folder of a plugin.
+pub fn choose_plugin() -> Option<str> needs { Native } {
+    let buf = std.Vec.zeroed_u8(4096)
+    let n = Native.choose_plugin(mut buf)
     text_of_native(buf, n)
 }
 
