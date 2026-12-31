@@ -218,7 +218,7 @@ priv fn draw_sketch_picture(s: State, c: Scene, n: u64, l: Lens, mut v: ui.View<
     let (up, down) = (seen.y - whole.y, whole.y + whole.h - b)
     let (side, over) = (std.num.max(left, right), std.num.max(up, down))
     v.stack("i$n", around(seen)) { mut v =>
-        v.stack("on", ui.Box { w: .Fixed(seen.w), h: .Fixed(seen.h), align: .Center, justify: .Center, style }) { mut v =>
+        v.col("on", ui.Box { w: .Fixed(seen.w), h: .Fixed(seen.h), align: .Center, justify: .Center, style }) { mut v =>
             v.stack("in", ui.Box { w: .Fixed(seen.w + 2.0 * side), h: .Fixed(seen.h + 2.0 * over), pad: ui.Insets { left: side - left, top: over - up } }) { mut v => v.image("p", ui.Size { w: whole.w, h: whole.h }, picture) }
         }
     }

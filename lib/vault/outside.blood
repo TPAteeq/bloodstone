@@ -6,6 +6,14 @@ pub fn is_inside(path: str) -> bool { !path.is_empty() && !path.contains("\u{0}"
 
 pub fn is_pdf(path: str) -> bool { std.text.lower(path).ends_with(".pdf") }
 
+/// A PDF for a tab. It may be larger than a picture, up to `most` bytes.
+pub fn read_paper(root: str, path: str, most: u64) -> Result<std.bytes.Bytes, str> needs { Files } {
+    if !is_pdf(path) { return .Err("it is not a PDF") }
+    try { .Ok(Files.read_small(real_inside(root, path)?, most)?) } catch {
+        std.sys.IoError { kind, .. } => .Err(if kind is .NotFound { "it no longer exists" } else if kind is .Denied { "you do not have permission" } else { "the file is too large or cannot be read" })
+    }
+}
+
 priv fn begins(b: [u8], what: str) -> bool { b.len >= what.len() && std.bytes.of_str(what).view_of() == b[0..what.len()] }
 
 const PLAYED: [str; 12] = [".mp3", ".wav", ".m4a", ".mp4", ".mov", ".m4v", ".3gp", ".ogg", ".oga", ".ogv", ".flac", ".webm"]

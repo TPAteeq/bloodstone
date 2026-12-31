@@ -146,8 +146,9 @@ fn State.make_peek(mut s: State) needs { vault.Files, Ruler } {
     let sp = s.look.space
     let path = s.peek.path.clone()
     // What was typed and is not saved yet is shown as well.
-    let drawn = sheet_of(path) is .Sketch
-    let found: Result<str, vault.ReadError> = if drawn { .Ok("![[$path]]") } else if s.draft_at(path) is .Some(i) { .Ok(s.drafts[i].doc.to_str()) } else { vault.read_note(s.lib.root, path) }
+    let paper = sheet_of(path) is .Pdf
+    let drawn = paper || sheet_of(path) is .Sketch
+    let found: Result<str, vault.ReadError> = if drawn { .Ok("![[$path${if paper { "#${s.peek.part}" } else { "" }}]]") } else if s.draft_at(path) is .Some(i) { .Ok(s.drafts[i].doc.to_str()) } else { vault.read_note(s.lib.root, path) }
     let w = std.num.min(sp.peek, s.width - 2.0 * PEEK_EDGE)
     let inner = w - 2.0 * sp.side_slim
     let reader = match found { .Ok(src) => Reader.open(read_page(src, path, s.lib), sp.peek_high, s.look), .Err(why) => Reader.say(cannot_show(why)) }

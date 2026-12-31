@@ -147,7 +147,8 @@ fn State.pick_found(mut s: State, row: u64) {
     if row >= s.find.rows.len() { return }
     let r = s.find.rows[row]
     let path = s.find.hits[r.hit].path.clone()
-    if s.pick_sight(path) || s.tree.find(path) is .None { return }
+    let page = if s.find.hits[r.hit].lines.get_cloned(r.line ?? 0) is .Some(l) { l.line } else { 0 }
+    if s.pick_sight(path, page) || s.tree.find(path) is .None { return }
     let line: Option<u64> = if r.line is .None && !s.find.hits[r.hit].lines.is_empty() { .Some(0) } else { r.line }
     s.stop_writing()
     s.open(path, "", false)

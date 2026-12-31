@@ -1,0 +1,531 @@
+/// A PDF in a tab: which part of it is on show, what is chosen in it, and the search in it.
+namespace bloodsidian
+
+/// The PDF on one side of the window.
+pub struct PaperView {
+    /// The file whose place was set, and where to go in it as soon as it is known.
+    placed: str = ""
+    goal: Option<PaperGoal> = .None
+    /// How far the view is down, and to the right of the middle, in points of the window.
+    top: f64 = 0.0
+    side: f32 = 0.0
+    /// Points of the window for one of the page. 0 fits the page to the window.
+    zoom: f32 = 0.0
+    /// The scale of the last frame, and since when it is the same.
+    scale: f32 = 1.0
+    since: u64 = 0
+    /// Where the pointer went down, while it is held.
+    held: Option<(f32, f32)> = .None
+    moved: bool = false
+    clicks: u32 = 1
+    from: Option<(u64, u64)> = .None
+    /// The chosen letters of one page.
+    chosen: Option<PaperChoice> = .None
+    over: PaperOver = .Nothing
+    contents: bool = false
+    contents_top: f32 = 0.0
+    seek: PaperSeek = PaperSeek {}
+}
+
+@derive(Copy, Eq, Show)
+pub struct PaperChoice { page: u64, from: u64, to: u64 }
+
+/// A page, and a height on it in its own points. `mark` is a box of the PDF that a link named.
+@derive(Copy, Eq, Show)
+pub struct PaperGoal { page: u64, y: f32 = 0.0, part: Option<(f32, f32, f32, f32)> = .None, down: Option<f32> = .None }
+
+/// What the pointer is over.
+@derive(Copy, Eq, Show)
+pub enum PaperOver { Nothing, Letters, Link { page: u64, at: u64 }, Quote { at: u64 } }
+
+pub struct PaperSeek {
+    on: bool = false
+    text: str = ""
+    /// The places on the pages that were searched: the page and the bytes of its text.
+    hits: Vec<(u64, u64, u64)> = []
+    /// How many pages were searched for which words.
+    done: u64 = 0
+    asked: str = ""
+    at: u64 = 0
+    /// The first place that is found from here on is shown.
+    jumps: bool = false
+    from: u64 = 0
+}
+
+@derive(Eq, Show)
+pub enum PaperAct {
+    Down { x: f32, y: f32, clicks: u32, more: bool = false }
+    Move { x: f32, y: f32 }
+    Up { tab: bool = false }
+    Leave
+    Cancel
+    Wheel { x: f32, y: f32, dx: f32, dy: f32, zoom: bool }
+    Grow { by: f32 }
+    Fit
+    /// To the next page, or the one before.
+    Step { down: bool }
+    Scroll { by: f32 }
+    Page { by: f32 }
+    Ends { down: bool }
+    Go { page: u64, y: f32 }
+    Contents
+    RollContents { dy: f32 }
+    SeekOpen
+    SeekType { text: str }
+    SeekStep { down: bool }
+    SeekClose
+    Copy
+    /// Puts the chosen words into a note as a quote.
+    Quote { color: str = "" }
+    LetGo
+    Outside
+    /// Opens a PDF that is shown in a note, or turns its page there.
+    Open { path: str, page: u64, tab: bool }
+    Turn { key: str, page: u64 }
+}
+
+const PAPER_GAP: f32 = 12.0
+const PAPER_CLOSE: f32 = 8.0
+const PAPER_FAR: f32 = 0.1
+/// Without a size of its own, a page gets no larger than this in a wide window.
+const PAPER_FIT: f32 = 1.6
+/// Pages are drawn anew when the size stays the same for this long.
+const PAPER_SETTLES_NS: u64 = 160_000_000
+
+/// The file that a side shows, when it is known.
+fn State.paper_of(s: State, p: Pane) -> Option<u64> {
+    if !(p.sheet() is .Pdf) { return .None }
+    let i = s.pics.papers.at(p.path())?
+    if s.pics.papers.files[i].ready { .Some(i) } else { .None }
+}
+
+fn PaperFile.scale(f: PaperFile, zoom: f32, w: f32, slim: bool) -> f32 {
+    if zoom > 0.0 { return zoom }
+    let edge: f32 = if slim { 6.0 } else { 20.0 }
+    std.num.clamp((w - 2.0 * edge) / f.wide, PAPER_FAR, PAPER_FIT)
+}
+
+fn PaperFile.page_top(f: PaperFile, page: u64, scale: f32) -> f64 { f.tops[page] * scale.to_f64() + (page + 1).to_f64() * PAPER_GAP.to_f64() }
+fn PaperFile.high(f: PaperFile, scale: f32) -> f64 { f.tops[f.paper.leaves.len()] * scale.to_f64() + (f.paper.leaves.len() + 1).to_f64() * PAPER_GAP.to_f64() }
+
+/// The page at a height, or the nearest one.
+fn PaperFile.page_at(f: PaperFile, y: f64, scale: f32) -> u64 {
+    let (a, b): (u64, u64) = (0, f.paper.leaves.len() - 1)
+    while a < b {
+        let m = (a + b + 1) / 2
+        if f.page_top(m, scale) - PAPER_GAP.to_f64() <= y { a = m } else { b = m - 1 }
+    }
+    a
+}
+
+/// Where a page stands in a view of this width.
+fn PaperView.page_rect(d: PaperView, f: PaperFile, page: u64, w: f32) -> ui.Rect {
+    let l = f.paper.leaves[page]
+    ui.Rect { x: ((w - l.w * d.scale) / 2.0 - d.side).round(), y: (f.page_top(page, d.scale) - d.top).to_f32().round(), w: l.w * d.scale, h: l.h * d.scale }
+}
+
+/// The page under a point, and the point on it in its own points. Between two pages, the nearest one.
+fn PaperView.under(d: PaperView, f: PaperFile, x: f32, y: f32, w: f32) -> (u64, f32, f32) {
+    let page = f.page_at(d.top + y.to_f64(), d.scale)
+    let r = d.page_rect(f, page, w)
+    (page, (x - r.x) / d.scale, (y - r.y) / d.scale)
+}
+
+/// The first page on show, and the one behind the last.
+fn PaperView.shown(d: PaperView, f: PaperFile, h: f32) -> (u64, u64) { (f.page_at(d.top, d.scale), f.page_at(d.top + h.to_f64(), d.scale) + 1) }
+
+/// The page that the bar names: the one in the upper part of the view.
+fn PaperView.page_now(d: PaperView, f: PaperFile, h: f32) -> u64 { f.page_at(d.top + h.to_f64() * 0.35, d.scale) }
+
+priv fn PaperView.hold(mut d: PaperView, f: PaperFile, w: f32, h: f32) {
+    d.top = std.num.clamp(d.top, 0.0, std.num.max(f.high(d.scale) + 60.0 - h.to_f64(), 0.0))
+    let over = std.num.max((f.wide * d.scale - w) / 2.0 + 20.0, 0.0)
+    d.side = if f.wide * d.scale <= w { 0.0 } else { std.num.clamp(d.side, -over, over) }
+}
+
+/// Another size, with the same point of the page at `x`, `y`.
+priv fn PaperView.grow(mut d: PaperView, f: PaperFile, zoom: f32, x: f32, y: f32, w: f32, slim: bool) {
+    let (page, px, py) = d.under(f, x, y, w)
+    d.zoom = zoom
+    d.scale = f.scale(zoom, w, slim)
+    let l = f.paper.leaves[page]
+    d.top = f.page_top(page, d.scale) + (py * d.scale - y).to_f64()
+    d.side = (w - l.w * d.scale) / 2.0 + px * d.scale - x
+}
+
+/// Where a side stands, to come back to later.
+fn State.paper_spot(s: State) -> Option<state.Spot> {
+    let i = s.paper_of(s.pane)?
+    let d = s.pane.paper
+    if d.placed != s.path() { return .None }
+    let page = s.pics.papers.files[i].page_at(d.top, d.scale)
+    .Some(state.Spot { block: page, down: ((d.top - s.pics.papers.files[i].page_top(page, d.scale)) / d.scale.to_f64()).to_f32() })
+}
+
+/// Where a link or a spot leads.
+fn State.aim_paper(mut s: State, part: str, spot: Option<state.Spot>) {
+    let path = s.path()
+    if s.pane.paper.placed != path { s.pane.paper = PaperView { placed: path } }
+    let p = index.paper_part(part)
+    s.pane.paper.goal = if p.page > 0 { .Some(PaperGoal { page: p.page - 1, part: p.rect, down: p.down }) } else if spot is .Some(at) { .Some(PaperGoal { page: at.block, y: at.down }) } else { .Some(PaperGoal { page: 0 }) }
+}
+
+fn State.act_on_paper(mut s: State, act: PaperAct) {
+    match act {
+        .Open { path, page, tab } => {
+            if s.pics.papers.on { s.open(path, "page=${page + 1}", tab) } else { s.sight.opens = path.clone() }
+            return
+        }
+        .Turn { key, page } => {
+            s.pics.papers.turned.insert(key.clone(), page)
+            return
+        }
+        .Outside if s.pane.sheet() is .Pdf => {
+            s.sight.opens = s.path()
+            return
+        }
+        _ => ()
+    }
+    let i = s.paper_of(s.pane) ?? return
+    let (w, h) = s.canvas_room(s.right)
+    let slim = s.is_slim()
+    let f = s.pics.papers.files.get_view(i) ?? return
+    match act {
+        .Down { x, y, clicks, more } => {
+            s.pane.paper.held = .Some((x, y))
+            s.pane.paper.moved = false
+            s.pane.paper.clicks = clicks
+            let (page, px, py) = s.pane.paper.under(f, x, y, w)
+            let words = f.words.get_view(page) ?? {
+                s.pane.paper.chosen = .None
+                return
+            }
+            let at = words.letter_at(px, py) ?? return
+            if more && s.pane.paper.chosen is .Some(c) && c.page == page {
+                s.pane.paper.from = .Some((page, if at < c.from { c.to } else { c.from }))
+                s.pane.paper.chosen = .Some(PaperChoice { page, from: std.num.min(at, c.from), to: std.num.max(at + 1, c.to) })
+                return
+            }
+            s.pane.paper.from = .Some((page, at))
+            s.pane.paper.chosen = .None
+            if clicks >= 2 {
+                let (a, b) = if clicks == 2 { words.word_at(at) } else { words.line_at(at) }
+                if a < b { s.pane.paper.chosen = .Some(PaperChoice { page, from: a, to: b }) }
+            }
+        }
+        .Move { x, y } => {
+            let (hx, hy) = s.pane.paper.held ?? {
+                s.pane.paper.over = s.paper_under(f, x, y, w)
+                return
+            }
+            if !s.pane.paper.moved && std.f32.abs(x - hx) + std.f32.abs(y - hy) < 4.0 { return }
+            s.pane.paper.moved = true
+            // At the edge of the view it goes on.
+            if y < 0.0 || y > h { s.pane.paper.top += (if y < 0.0 { y } else { y - h }).to_f64() * 0.4 }
+            s.pane.paper.hold(f, w, h)
+            let (page, at) = s.pane.paper.from ?? return
+            let words = f.words.get_view(page) ?? return
+            let r = s.pane.paper.page_rect(f, page, w)
+            let to = words.letter_at((x - r.x) / s.pane.paper.scale, (y - r.y) / s.pane.paper.scale) ?? return
+            let (a, b) = (at, at + 1)
+            let (c, d) = (to, to + 1)
+            if s.pane.paper.clicks == 2 {
+                let (one, two) = (words.word_at(at), words.word_at(to))
+                a = one.0
+                b = one.1
+                c = two.0
+                d = two.1
+            }
+            s.pane.paper.chosen = .Some(PaperChoice { page, from: std.num.min(a, c), to: std.num.max(b, d) })
+        }
+        .Up { tab } => {
+            let still = s.pane.paper.held is .Some(_) && !s.pane.paper.moved && s.pane.paper.clicks == 1 && s.pane.paper.chosen is .None
+            let at = s.pane.paper.held ?? (0.0, 0.0)
+            s.pane.paper.held = .None
+            s.pane.paper.from = .None
+            if still { s.follow_paper(s.paper_under(f, at.0, at.1, w), i, tab) }
+        }
+        .Leave => { s.pane.paper.over = .Nothing }
+        .Cancel => {
+            s.pane.paper.held = .None
+            s.pane.paper.from = .None
+            s.pane.paper.over = .Nothing
+        }
+        .Wheel { x, y, dx, dy, zoom } => {
+            if zoom { s.pane.paper.grow(f, std.num.clamp(s.pane.paper.scale * std.f32.exp(-dy * 0.0025), PAPER_FAR, PAPER_CLOSE), x, y, w, slim) } else {
+                s.pane.paper.top += dy.to_f64()
+                s.pane.paper.side += dx
+            }
+        }
+        .Grow { by } => s.pane.paper.grow(f, std.num.clamp(s.pane.paper.scale * by, PAPER_FAR, PAPER_CLOSE), w / 2.0, h / 2.0, w, slim)
+        .Fit => s.pane.paper.grow(f, 0.0, w / 2.0, h * 0.35, w, slim)
+        .Step { down } => {
+            let now = s.pane.paper.page_now(f, h)
+            let to = if down { std.num.min(now + 1, f.paper.leaves.len() - 1) } else { now - std.num.min(now, 1) }
+            s.pane.paper.top = f.page_top(to, s.pane.paper.scale) - PAPER_GAP.to_f64()
+        }
+        .Scroll { by } => { s.pane.paper.top += by.to_f64() }
+        .Page { by } => { s.pane.paper.top += (by * h).to_f64() }
+        .Ends { down } => { s.pane.paper.top = if down { f.high(s.pane.paper.scale) } else { 0.0 } }
+        .Go { page, y } => { s.pane.paper.top = f.page_top(std.num.min(page, f.paper.leaves.len() - 1), s.pane.paper.scale) + (y * s.pane.paper.scale).to_f64() - 24.0 }
+        .Contents => { s.pane.paper.contents = !s.pane.paper.contents && !f.paper.chapters.is_empty() }
+        .RollContents { dy } => { s.pane.paper.contents_top = std.num.clamp(s.pane.paper.contents_top + dy, 0.0, std.num.max(f.paper.chapters.len().to_f32() * CHAPTER_LINE - h / 2.0, 0.0)) }
+        .SeekOpen => { s.pane.paper.seek.on = true }
+        .SeekType { text } => {
+            s.pane.paper.seek.text = text.clone()
+            s.pane.paper.seek.jumps = true
+            s.pane.paper.seek.from = s.pane.paper.page_now(f, h)
+        }
+        .SeekStep { down } => {
+            let n = s.pane.paper.seek.hits.len()
+            if n > 0 {
+                s.pane.paper.seek.at = (s.pane.paper.seek.at + if down { 1 } else { n - 1 }) % n
+                s.show_paper_hit(f)
+            }
+        }
+        .SeekClose => { s.pane.paper.seek = PaperSeek {} }
+        .Copy => { if s.chosen_in_paper() is .Some(t) { s.errands.clip = .Some(t) } }
+        .Quote { color } => s.quote_paper(color)
+        .LetGo => { if s.pane.paper.chosen is .Some(_) { s.pane.paper.chosen = .None } else if s.pane.paper.seek.on { s.pane.paper.seek = PaperSeek {} } else { s.pane.paper.contents = false } }
+        _ => ()
+    }
+    s.pane.paper.hold(f, w, h)
+    s.touched = true
+}
+
+/// The chosen words, as the PDF has them.
+fn State.chosen_in_paper(s: State) -> Option<str> {
+    let i = s.paper_of(s.pane)?
+    let c = s.pane.paper.chosen?
+    let t = (s.pics.papers.files[i].words.get_view(c.page)?).says(c.from, c.to)
+    if t.trim_view().is_empty() { .None } else { .Some(t) }
+}
+
+/// What lies under a point: a quote from a note, a link of the PDF, or letters.
+priv fn State.paper_under(s: State, f: PaperFile, x: f32, y: f32, w: f32) -> PaperOver {
+    let (page, px, py) = s.pane.paper.under(f, x, y, w)
+    let l = f.paper.leaves[page]
+    if px < 0.0 || py < 0.0 || px > l.w || py > l.h { return .Nothing }
+    let words = f.words.get_view(page) ?? return .Nothing
+    for k in 0..words.links.len() {
+        let r = words.links[k]
+        if px.to_f64() >= r.x && py.to_f64() >= r.y && px.to_f64() <= r.x + r.w && py.to_f64() <= r.y + r.h { return .Link { page, at: k } }
+    }
+    for q in 0..s.pics.papers.quotes.all.len() {
+        if s.pics.papers.quotes.path != f.path || s.pics.papers.quotes.all[q].part.page != page + 1 { continue }
+        for r in s.pics.papers.quotes.rooms_of(q) { if px >= r.x && py >= r.y && px <= r.x + r.w && py <= r.y + r.h { return .Quote { at: q } } }
+    }
+    if words.letter_at(px, py, true) is .Some(_) { .Letters } else { .Nothing }
+}
+
+priv fn State.follow_paper(mut s: State, over: PaperOver, i: u64, tab: bool) {
+    match over {
+        .Link { page, at } => {
+            let words = s.pics.papers.files[i].words.get_view(page) ?? return
+            let link = words.links.get_cloned(at) ?? return
+            if link.page > 0 { s.act_on_paper(.Go { page: link.page - 1, y: link.down.to_f32() }) } else {
+                match index.aim_of(link.url) { .Web { url } => { s.errands.url = url.clone() }, _ => { s.notice = "This link cannot be followed." } }
+            }
+        }
+        .Quote { at } => s.open_quote(at, tab)
+        _ => ()
+    }
+}
+
+/// Shows the place that the search stands at.
+priv fn State.show_paper_hit(mut s: State, f: PaperFile) {
+    let (page, from, _) = s.pane.paper.seek.hits.get_cloned(s.pane.paper.seek.at) ?? return
+    let (w, h) = s.canvas_room(s.right)
+    // Where on the page it is shows once the letters are known.
+    let y = if f.words.get_view(page) is .Some(words) { (words.letters.get_cloned(words.letters_in(from, from).0) ?? eyes.Letter { at: 0, x: 0.0, y: 0.0, w: 0.0, h: 0.0 }).y } else { 0.0 }
+    let at = f.page_top(page, s.pane.paper.scale) + (y * s.pane.paper.scale).to_f64()
+    if at < s.pane.paper.top + 60.0 || at > s.pane.paper.top + h.to_f64() - 120.0 { s.pane.paper.top = at - h.to_f64() * 0.35 }
+    s.pane.paper.hold(f, w, h)
+}
+
+/// Searches the pages whose text has come. True when something new was found.
+priv fn State.seek_paper(mut s: State, i: u64) -> bool {
+    let f = s.pics.papers.files.get_view(i) ?? return false
+    if s.pane.paper.seek.asked != s.pane.paper.seek.text {
+        s.pane.paper.seek.asked = s.pane.paper.seek.text.clone()
+        s.pane.paper.seek.hits = []
+        s.pane.paper.seek.done = 0
+        s.pane.paper.seek.at = 0
+    }
+    if s.pane.paper.seek.asked.trim_view().is_empty() || s.pane.paper.seek.done >= f.texts.len() { return false }
+    // A part of a long book for each frame.
+    let end = std.num.min(s.pane.paper.seek.done + 40, f.texts.len())
+    for page in s.pane.paper.seek.done..end { for (a, b) in eyes.places_of(f.texts[page], s.pane.paper.seek.asked, 200) { s.pane.paper.seek.hits.push((page, a, b)) } }
+    s.pane.paper.seek.done = end
+    if s.pane.paper.seek.jumps {
+        let all = end == f.paper.leaves.len()
+        let first = s.pane.paper.seek.hits.find_index() { h => h.0 >= s.pane.paper.seek.from }
+        if first is .Some(_) || (all && !s.pane.paper.seek.hits.is_empty()) {
+            s.pane.paper.seek.at = first ?? 0
+            s.pane.paper.seek.jumps = false
+            s.show_paper_hit(f)
+        }
+    }
+    true
+}
+
+/// Brings the PDFs of all sides up to date before a frame, and asks for what they lack. True when there is something new to draw.
+fn State.run_papers(mut s: State) -> bool needs { vault.Files } {
+    if !s.pics.papers.on { return false }
+    let (wants, later, words): (Vec<PaperWant>, Vec<PaperWant>, Vec<(u64, u64)>) = ([], [], [])
+    let (news, seek): (bool, Option<u64>) = (s.write_quote(), .None)
+    s.pics.papers.settling = false
+    for _ in 0..2 {
+        s.pane.right = s.right
+        let slot = if s.right { "r" } else { "l" }
+        if s.pane.sheet() is .Pdf {
+            let path = s.path()
+            s.pics.papers.want(path, s.now)
+            if s.pane.paper.placed != path { s.pane.paper = PaperView { placed: path.clone(), goal: .Some(PaperGoal { page: 0 }) } }
+            if s.paper_of(s.pane) is .Some(i) {
+                if s.place_paper(i) { news = true }
+                if s.pane.paper.seek.on {
+                    if s.seek_paper(i) { news = true }
+                    if !s.pane.paper.seek.text.trim_view().is_empty() { seek = .Some(s.pics.papers.files[i].name) }
+                }
+                let (w, h) = s.canvas_room(s.right)
+                let f = s.pics.papers.files.get_view(i) ?? break
+                let d = s.pane.paper
+                let (from, to) = d.shown(f, h)
+                for page in from..to {
+                    let r = d.page_rect(f, page, w)
+                    let (x, y) = (std.num.max(-r.x, 0.0), std.num.max(-r.y, 0.0))
+                    let seen = eyes.Room { x, y, w: std.num.max(std.num.min(r.w, w - r.x) - x, 1.0), h: std.num.max(std.num.min(r.h, h - r.y) - y, 1.0) }
+                    let all = s.pics.papers.pictures_of("$slot$page", f.name, page, f.paper.leaves[page], d.scale, seen)
+                    for k in 0..all.len() { if k == 0 { wants.push(all[k].clone()) } else { later.push(all[k].clone()) } }
+                    words.push((f.name, page))
+                }
+                // The pages next to those, so that scrolling meets no empty paper.
+                for page in [to, from - std.num.min(from, 1)] {
+                    if page >= f.paper.leaves.len() || (page >= from && page < to) { continue }
+                    let l = f.paper.leaves[page]
+                    later.push(s.pics.papers.pictures_of("$slot$page", f.name, page, l, d.scale, eyes.Room { x: 0.0, y: 0.0, w: 1.0, h: 1.0 })[0].clone())
+                    words.push((f.name, page))
+                }
+                if s.now < d.since + PAPER_SETTLES_NS { s.pics.papers.settling = true }
+            }
+            if s.run_quotes(path) { news = true }
+        }
+        for one in s.wants_of(slot) { wants.push(one.clone()) }
+        if s.other is .None { break }
+        s.flip()
+    }
+    if s.other is .Some(_) && s.pane.right != s.right { s.pane.right = s.right }
+    if s.peek.on { for one in s.wants_of("p") { wants.push(one.clone()) } }
+    wants.append_move(move later)
+    s.pics.papers.tend(wants, words, seek)
+    news
+}
+
+/// Gives the view its size and its place. True when they changed.
+priv fn State.place_paper(mut s: State, i: u64) -> bool {
+    let (w, h) = s.canvas_room(s.right)
+    let f = s.pics.papers.files.get_view(i) ?? return false
+    let was = (s.pane.paper.top, s.pane.paper.side, s.pane.paper.scale)
+    let scale = f.scale(s.pane.paper.zoom, w, s.is_slim())
+    if scale != s.pane.paper.scale {
+        // The window got another width: the same words stay at the top.
+        if s.pane.paper.goal is .None { s.pane.paper.grow(f, s.pane.paper.zoom, w / 2.0, 0.0, w, s.is_slim()) }
+        s.pane.paper.scale = scale
+        s.pane.paper.since = s.now
+    }
+    if s.pane.paper.goal is .Some(g) {
+        s.pane.paper.goal = .None
+        let page = std.num.min(g.page, f.paper.leaves.len() - 1)
+        let l = f.paper.leaves[page]
+        let y = if g.part is .Some(r) { l.from_file(r).y - 80.0 / scale } else if g.down is .Some(d) { l.shown(l.x, d).1 } else { g.y }
+        s.pane.paper.top = f.page_top(page, scale) + (y * scale).to_f64() - if g.y == 0.0 { PAPER_GAP.to_f64() } else { 0.0 }
+        s.pane.paper.since = 0
+    }
+    s.pane.paper.hold(f, w, h)
+    was != (s.pane.paper.top, s.pane.paper.side, s.pane.paper.scale)
+}
+
+/// A PDF came or could not be read, so the notes that show it have to make room.
+fn State.paper_came(mut s: State, path: str) {
+    s.pane.reader.lay_papers(path)
+    if s.peek.on { s.peek.pane.reader.lay_papers(path) }
+    if s.other is .None { return }
+    s.flip()
+    s.pane.reader.lay_papers(path)
+    s.flip()
+}
+
+priv fn Reader.lay_papers(mut r: Reader, path: str) {
+    for i in 0..r.rows.len() {
+        let b = r.page.note.blocks.get_view(r.rows[i].block) ?? continue
+        if is_paper(b) && index.split_target(b.target).name == path { r.rows[i].laid = false }
+    }
+}
+
+fn State.paper_commands(s: State) -> Vec<Command> {
+    let out: Vec<Command> = [
+        command("PDF: find words", "Ctrl+F", .Paper { act: .SeekOpen })
+        command("PDF: fit to the window", "0", .Paper { act: .Fit })
+        command("PDF: larger", "+", .Paper { act: .Grow { by: 1.25 } })
+        command("PDF: smaller", "-", .Paper { act: .Grow { by: 0.8 } })
+        command("PDF: open in its own app", "", .Paper { act: .Outside })
+    ]
+    if s.paper_of(s.pane) is .Some(i) && !s.pics.papers.files[i].paper.chapters.is_empty() { out.push(command(if s.pane.paper.contents { "PDF: hide its contents" } else { "PDF: show its contents" }, "", .Paper { act: .Contents })) }
+    if s.chosen_in_paper() is .Some(_) {
+        out.push(command("PDF: copy the chosen words", "Ctrl+C", .Paper { act: .Copy }))
+        if s.may_edit { out.push(command("PDF: quote the chosen words in a note", "", .Paper { act: .Quote { color: "" } })) }
+    }
+    out
+}
+
+fn draw_paper_keys(s: State, mut v: ui.View<Msg>) {
+    let plain = ui.Mods {}
+    let ctrl = ui.Mods { cmd: true }
+    v.key(.Char { ch: 'f' }, ctrl, .Paper { act: .SeekOpen })
+    if s.pane.paper.chosen is .Some(_) { v.key(.Char { ch: 'c' }, ctrl, .Paper { act: .Copy }) }
+    if s.pane.paper.seek.on {
+        v.key(.Escape, plain, .Paper { act: .SeekClose })
+        return
+    }
+    if s.pane.paper.chosen is .Some(_) || s.pane.paper.contents { v.key(.Escape, plain, .Paper { act: .LetGo }) }
+    v.key(.Char { ch: '0' }, plain, .Paper { act: .Fit })
+    v.key(.Char { ch: '+' }, plain, .Paper { act: .Grow { by: 1.25 } })
+    v.key(.Char { ch: '+' }, ui.Mods { shift: true }, .Paper { act: .Grow { by: 1.25 } })
+    v.key(.Char { ch: '=' }, plain, .Paper { act: .Grow { by: 1.25 } })
+    v.key(.Char { ch: '-' }, plain, .Paper { act: .Grow { by: 0.8 } })
+    v.key(.Left, plain, .Paper { act: .Step { down: false } })
+    v.key(.Right, plain, .Paper { act: .Step { down: true } })
+    v.key(.Up, plain, .Paper { act: .Scroll { by: -60.0 } })
+    v.key(.Down, plain, .Paper { act: .Scroll { by: 60.0 } })
+}
+
+fn paper_input(e: ui.InputEvent) -> ui.Reply<Msg> {
+    match e.kind {
+        .Down { button: .Left, clicks } => .Send(.Paper { act: .Down { x: e.x, y: e.y, clicks, more: e.mods.shift } })
+        .Move => .Send(.Paper { act: .Move { x: e.x, y: e.y } })
+        .Up { .. } => .Send(.Paper { act: .Up { tab: e.mods.cmd } })
+        .Leave => .Send(.Paper { act: .Leave })
+        .Cancel => .Send(.Paper { act: .Cancel })
+        .Wheel { dx, dy, .. } => .Send(.Paper { act: .Wheel { x: e.x, y: e.y, dx, dy, zoom: e.mods.cmd } })
+        _ => .Pass
+    }
+}
+
+/// Does what was asked, and moves the keyboard to the search and back.
+fn State.hear_paper_act(mut s: State, act: PaperAct, mut cmds: ui.Cmds<Msg>) {
+    let sought = s.pane.paper.seek.on
+    let opens = act is .SeekOpen
+    s.act_on_paper(act)
+    if opens && s.pane.paper.seek.on { cmds.focus(s.paper_field()) } else if sought && !s.pane.paper.seek.on { cmds.focus(ui.Id.none()) }
+    if !s.quick.asks_note { return }
+    s.close_panels()
+    s.quick.asks_note = false
+    s.quick.commands = false
+    s.quick.tab = false
+    s.quick.card = false
+    s.tools.merge = ""
+    s.quick.quote = true
+    s.search("")
+    cmds.focus(quick_field())
+}

@@ -51,6 +51,7 @@ fn ready(mut s: State, sh: ui.Window) -> bool needs { ui.WindowHost, vault.Files
         if s.run_days() { loaded = true }
         if s.run_bases() { loaded = true }
         if s.run_sketches() { loaded = true }
+        if s.run_papers() { loaded = true }
         if s.run_queries() { loaded = true }
         s.count_note()
         if s.lay_past() { loaded = true }
@@ -90,7 +91,7 @@ fn sized(args: Args, saved: state.Saved) -> state.Saved {
 
 /// Brings up a box for a picture.
 priv fn show_box(mut s: State, name: str) needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, vault.Files } {
-    if s.show_base(name) || s.show_sketch(name) || s.show_more(name) || s.show_folders(name) || s.show_inbox(name) { return }
+    if s.show_base(name) || s.show_sketch(name) || s.show_more(name) || s.show_paper(name) || s.show_folders(name) || s.show_inbox(name) { return }
     if name.starts_with("versions") || name == "deleted" { return s.show_past(name) }
     match name {
         "replace" | "tag" | "tagnames" | "key" => {
@@ -263,6 +264,8 @@ priv fn take_shot(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, st
     s.sections = args.sections
     s.more.past.place = backup_place(args.root) ?? ""
     s.sight.on = on_mac()
+    s.pics.papers.on = on_mac()
+    s.pics.papers.sharp = if args.retina { 2.0 } else { 1.0 }
     s.spot.may = on_mac()
     s.tell_time()
     // Late enough that everything has finished appearing.
@@ -273,6 +276,7 @@ priv fn take_shot(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, st
         let _ = ready(mut s, sh)
         while s.reads_facts() { let _ = ready(mut s, sh) }
         load_pictures_now(mut s, mut sh)
+        load_papers_now(mut s, mut sh)
     }
     let _ = ready(mut s, sh)
     if args.at is .Some(words) && s.open_draft() is .Some(i) {
@@ -325,6 +329,7 @@ priv fn take_shot(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, st
         see_now(mut s, sight_place(args.root, .None))
         while ready(mut s, sh) {}
         load_pictures_now(mut s, mut sh)
+        load_papers_now(mut s, mut sh)
         // These need the list.
         if show == "pickday" && s.tasks.pick is .None { let _ = s.edit_task(.Pick { row: .None }) }
         if show == "moving" { s.show_moving() }
@@ -361,6 +366,7 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
     let shelf = state_folder(args.root)
     let sight = sight_place(args.root, shelf)
     s.sight.on = on_mac()
+    s.pics.papers.on = on_mac()
     s.spot.may = on_mac() && s.may_switch && shelf is .Some(_)
     if s.spot.may { s.spot.asks.push(.Start) }
     let jobs: std.sync.Channel<str> = std.sync.Channel.unbounded<str>()
@@ -374,6 +380,7 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
     let replies: std.sync.Channel<bridge.Reply> = std.sync.Channel.unbounded<bridge.Reply>()
     let line = Workers {
         sights: std.sync.Channel.unbounded<SightAsk>(), sight_ends: std.sync.Channel.unbounded<u64>(), sighted: std.sync.Channel.unbounded<SightSaid>()
+        papers: std.sync.Channel.unbounded<PaperAsk>(), papered: std.sync.Channel.unbounded<PaperSaid>()
         spots: std.sync.Channel.unbounded<SpotAsk>(), spotted: std.sync.Channel.unbounded<SpotSaid>()
         runs: std.sync.Channel.unbounded<runner.Job>(), stops: std.sync.Channel.unbounded<u64>(), news: std.sync.Channel.unbounded<runner.News>()
         webs: std.sync.Channel.unbounded<GraphJob>(), placed: std.sync.Channel.unbounded<GraphDone>()
@@ -399,11 +406,13 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
         let keeper = fork { serve_past(line.pasts, line.found) }
         let paster = fork { provide { Clip.WlPaste } { serve_clip(line.clips, line.clipped) } }
         let seer = fork { serve_sight(line.sights, line.sight_ends, line.sighted, sight) }
+        let drawer = fork { serve_papers(line.papers, line.sight_ends, line.papered, PaperPlace { root: root.clone(), reader: sight.reader.clone() }) }
         let teller = fork { if shelf is .Some(folder) { provide { state.Shelf.Disk(folder), SpotStore.Mac(folder) } { serve_spotlight(line.spots, line.spotted, root) } } }
         let ear = fork { hear_agents(socket, calls, replies) }
         provide { export.Outbox.Disk(export_folder()) } { run_loop(mut s, mut sh, args, name, from, jobs, done, changes, saves, saved_ones, scripts, shown, calls, replies, line) }
         line.sight_ends.close()
         line.sights.close()
+        line.papers.close()
         line.spots.close()
         line.stops.close()
         line.runs.close()
@@ -415,6 +424,7 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
         line.maps.close()
         guide.join_ok()
         seer.join_ok()
+        drawer.join_ok()
         teller.join_ok()
         mapper.join_ok()
         hand.join_ok()
@@ -446,6 +456,8 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
     line.sights.release()
     line.sight_ends.release()
     line.sighted.release()
+    line.papers.release()
+    line.papered.release()
     line.spots.release()
     line.spotted.release()
     line.runs.release()
@@ -472,6 +484,8 @@ priv struct Workers {
     sights: std.sync.Channel<SightAsk>
     sight_ends: std.sync.Channel<u64>
     sighted: std.sync.Channel<SightSaid>
+    papers: std.sync.Channel<PaperAsk>
+    papered: std.sync.Channel<PaperSaid>
     spots: std.sync.Channel<SpotAsk>
     spotted: std.sync.Channel<SpotSaid>
     runs: std.sync.Channel<runner.Job>
@@ -515,6 +529,7 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
     while open && !w.quit {
         if args.off_screen > 0 && std.perf.now_ns() - from > args.off_screen * 1_000_000_000 { break }
         s.resize(w.slab.v.vw, w.slab.v.vh)
+        if s.pics.papers.files.len() > 0 && sh.window_display() is .Some(d) { s.pics.papers.sharp = std.num.clamp(d.scale, 1.0, 3.0) }
         let now = std.sys.Clock.now()
         if s.tick(now) { w.invalidate() }
         w.prefer(if args.still || s.pics.still { .Instant } else { .Full })
@@ -525,7 +540,7 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
         while changes.try_recv() is .Ok(path) { burst.add(path, now) }
         if burst.is_due(now) {
             let paths = burst.take()
-            for path in paths { if vault.is_picture(path) { s.pics.drop_changed(path, mut sh) } }
+            for path in paths { if vault.is_picture(path) { s.pics.drop_changed(path, mut sh) } else if vault.is_pdf(path) { s.pics.papers.forget(path) } }
             s.heard(paths)
             refreshes += 1
             s.refresh(vault.list_all(args.root))
@@ -563,6 +578,10 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
         }
         while line.sighted.try_recv() is .Ok(a) {
             s.hear_sight(move a)
+            w.invalidate()
+        }
+        while line.papered.try_recv() is .Ok(a) {
+            s.hear_paper(move a, mut sh)
             w.invalidate()
         }
         while line.spotted.try_recv() is .Ok(a) {
@@ -622,6 +641,8 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
         for job in move webs { let _ = line.webs.send(move job) }
         for job in std.mem.take(mut s.graph.maps.jobs) { let _ = line.maps.send(job.clone()) }
         for a in std.mem.take(mut s.sight.asks) { let _ = line.sights.send(a.clone()) }
+        for a in std.mem.take(mut s.pics.papers.asks) { let _ = line.papers.send(a.clone()) }
+        s.pics.papers.tidy(mut sh)
         for a in std.mem.take(mut s.spot.asks) { let _ = line.spots.send(a.clone()) }
         if s.open_outside() { w.invalidate() }
         let asks: Vec<GitJob> = []
@@ -682,7 +703,7 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
         }
         // Keys and the pointer end the wait at once. Changes on disk, pictures and agents do not, so while something is
         // going on the wait is short. When nothing has been drawn for a while the app wakes up rarely.
-        let wait: u64 = if w.wants_frame() || s.is_moving() || !(owed is .Idle) { 8 } else if now < active + REST_AFTER_NS { 50 } else { 250 }
+        let wait: u64 = if w.wants_frame() || s.is_moving() || s.pics.papers.waits() || !(owed is .Idle) { 8 } else if now < active + REST_AFTER_NS { 50 } else { 250 }
         for e in mut into { e.kind = 0u32 }
         open = sh.poll_inputs_with(wait, mut into, mut w, mut s, ui.OutlineText {}, draw, update)
         s.keys.more = into[into.len() - 1].kind != 0u32

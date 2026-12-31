@@ -164,12 +164,9 @@ static NSString *letters_of(PDFPage *page, NSMutableData *boxes, uint32_t *count
         NSUInteger size = [letter dataUsingEncoding:NSUTF8StringEncoding].length;
         if (size == 0) continue;
         if (boxes != nil) {
-            CGRect r = CGRectNull;
-            for (NSUInteger k = one.location; k < i && k < n; k++) {
-                CGRect b = [page characterBoundsAtIndex:k];
-                if (b.size.width > 0 || b.size.height > 0) r = CGRectUnion(r, b);
-            }
-            r = CGRectIsNull(r) ? CGRectZero : CGRectApplyAffineTransform(r, turn);
+            // `characterBoundsAtIndex:` does not count the ends of lines, so its places are those of later letters.
+            CGRect r = [letter isEqualToString:@"\n"] || [letter isEqualToString:@"\r"] || [letter isEqualToString:@"\r\n"] ? CGRectZero : [[page selectionForRange:one] boundsForPage:page];
+            r = CGRectIsNull(r) || r.size.width <= 0 ? CGRectZero : CGRectApplyAffineTransform(r, turn);
             uint8_t item[20];
             bloodstone_number(item, bytes);
             put_float(item + 4, r.origin.x); put_float(item + 8, r.origin.y); put_float(item + 12, r.size.width); put_float(item + 16, r.size.height);

@@ -61,6 +61,8 @@ pub enum Msg {
     Peek { act: PeekAct }
     Canvas { act: CanvasAct }
     Sketch { act: SketchAct }
+    /// Something in a PDF.
+    Paper { act: PaperAct }
     /// Something in a base: in block `block` of the note, or in a tab of its own.
     Base { block: Option<u64>, act: BaseAct }
     CopyDone
@@ -358,6 +360,10 @@ pub fn State.resize(mut s: State, width: f32, height: f32) {
 fn State.keep_reading(mut s: State) -> Place {
     let path = s.path()
     let spot = s.pane.reader.spot()
+    if s.paper_spot() is .Some(at) {
+        s.readings.insert(path.clone(), at)
+        return Place { path, spot: at }
+    }
     // While a note is only wanted, the reader still holds the one before it.
     if !path.is_empty() && s.pane.reader.page.path == path && s.pane.reader.message.is_empty() { s.readings.insert(path.clone(), spot) }
     Place { path, spot }
@@ -484,6 +490,7 @@ pub fn State.load(mut s: State) -> bool needs { vault.Files } {
         }
     }
     if !s.pane.reader.message.is_empty() { return true }
+    if sheet_of(goal.path) is .Pdf { s.aim_paper(goal.part, goal.spot) }
     if goal.found is .Some((from, to)) { s.show_found(from, to) } else if !goal.part.is_empty() {
         if s.pane.reader.page.note.find_part(goal.part) is .Some((block, _)) {
             s.open_fold(block)
@@ -504,7 +511,7 @@ priv fn State.read_into_reader(mut s: State, path: str, view: f32) needs { vault
     s.pane.canvas = Desk {}
     let _ = s.pics.asked.remove(path)
     // Nothing of a base or a drawing is in the reader: what draws it reads it.
-    if sheet_of(path) is .Base | .Sketch {
+    if sheet_of(path) is .Base | .Sketch | .Pdf {
         s.pane.editing = false
         s.pane.reader = Reader.say("")
         return
@@ -685,7 +692,7 @@ fn State.notes(s: State) -> Vec<str> { [s.lib.index.paths[i].clone() for i in 0.
 
 fn State.search(mut s: State, text: str) {
     // Only a note can take in another one.
-    let notes = if !s.tools.merge.is_empty() { s.notes() } else if s.quick.card { s.lib.index.paths.clone() } else { s.openable() }
+    let notes = if !s.tools.merge.is_empty() || s.quick.quote { s.notes() } else if s.quick.card { s.lib.index.paths.clone() } else { s.openable() }
     // The open note is no use as the first suggestion.
     let here = s.path()
     let recent = [p.clone() for p in s.recent if p != here]
@@ -703,7 +710,7 @@ priv fn State.show_props(mut s: State) {
 
 priv fn State.pick(mut s: State, hit: u64) {
     s.quick.on = false
-    if s.quick.hits.get_cloned(hit) is .Some(p) { if s.quick.card { s.add_file_card(p) } else if s.tools.merge.is_empty() { s.open(p, "", s.quick.tab) } else { s.pick_merge(p) } }
+    if s.quick.hits.get_cloned(hit) is .Some(p) { if s.quick.quote { s.pics.papers.quotes.into = .Some(p) } else if s.quick.card { s.add_file_card(p) } else if s.tools.merge.is_empty() { s.open(p, "", s.quick.tab) } else { s.pick_merge(p) } }
 }
 
 pub fn update(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
@@ -723,6 +730,10 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
     match move msg {
         // A question waits for its answer, and lies over everything else.
         .QuickOpen | .NewTab | .Commands | .FindOpen | .Look { act: .Open } | .More { act: .Settings { act: .Open } } | .Tasks { act: .Open } | .Inbox { act: .Open } | .Git { act: .Open } | .Graph { act: .Open } | .Sweep { act: .Open { .. } } if s.ask.on is .Some(_) => {}
+        .Page { by } if s.pane.sheet() is .Pdf => s.act_on_paper(.Page { by })
+        .Top if s.pane.sheet() is .Pdf => s.act_on_paper(.Ends { down: false })
+        .Bottom if s.pane.sheet() is .Pdf => s.act_on_paper(.Ends { down: true })
+        .Here { act: .Open { .. } } if s.pane.sheet() is .Pdf => s.hear_paper_act(.SeekOpen, mut cmds)
         // In a base, the keys that move a note move its rows.
         .ScrollNote { dy } if s.pane.sheet() is .Base => return take(mut s, .Base { block: .None, act: .Scroll { dx: 0.0, dy } }, move cmds)
         .Page { by } if s.pane.sheet() is .Base => return take(mut s, .Base { block: .None, act: .Page { by } }, move cmds)
@@ -857,6 +868,7 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .Around { act } => { if s.act_around(act) { cmds.focus(find_field()) } }
         .FoldTag { row } => s.fold_tag(row)
         .Peek { act } => s.act_on_peek(act)
+        .Paper { act } => s.hear_paper_act(act, mut cmds)
         .Sketch { act } => {
             s.act_on_sketch(act)
             if s.ask_drawn_words() { cmds.focus(ask_field()) }
@@ -928,6 +940,7 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             s.quick.tab = false
             s.tools.merge = ""
             s.quick.card = false
+            s.quick.quote = false
             s.search("")
             cmds.focus(quick_field())
         }
@@ -1207,6 +1220,7 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
     if s.may_unlink() { v.key(.Char { ch: 'z' }, ctrl, .Around { act: .Unlink }) }
     if s.pane.sheet() is .Canvas { draw_canvas_keys(s, mut v) }
     if s.pane.sheet() is .Sketch { draw_sketch_keys(s, mut v) }
+    if s.pane.sheet() is .Pdf { draw_paper_keys(s, mut v) }
     if s.may_edit {
         v.key(.Char { ch: 'e' }, ctrl, .Begin)
         v.key(.Char { ch: 'n' }, ctrl, .Ask { question: .New })

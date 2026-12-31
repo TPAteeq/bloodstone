@@ -238,7 +238,7 @@ fn State.act_on_past(mut s: State, act: PastAct) {
         .Show { part } => {
             // The versions of a deleted note are on show in the same place.
             if part is .One && s.more.past.part is .One { return }
-            if part is .Gone { s.show_gone() } else if !s.path().is_empty() && !(sheet_of(s.path()) is .Base) { s.show_past_of(s.path(), false) }
+            if part is .Gone { s.show_gone() } else if !s.path().is_empty() && !(sheet_of(s.path()) is .Base | .Pdf) { s.show_past_of(s.path(), false) }
         }
         .Step { down } => {
             let n = s.more.past.count()

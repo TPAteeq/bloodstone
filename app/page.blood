@@ -5,7 +5,7 @@ namespace bloodsidian
 pub struct Library { root: str = "", index: index.Index = index.Index {}, notes: u64 = 0, others: Vec<str> = [], answers: std.Map<str, dataview.Answer> = std.Map.new(), look: dataview.Look = dataview.Look {}
     /// Whether a single line break is read as a space.
     joins: bool = false
-    /// Files that neither the tree nor a tab shows, such as PDFs. Links to them must follow when something moves.
+    /// Files that neither the tree nor a tab shows, such as sound. Links to them must follow when something moves.
     hidden: Vec<str> = []
     /// The same files as links find them. They are apart from `index`, so that no list of notes has them.
     rest: index.Index = index.Index {}
@@ -29,7 +29,7 @@ pub fn Library.path_for(lib: Library, name: str, from: str) -> Option<str> {
     .Some(lib.index.paths[i].clone())
 }
 
-/// The file that no tab shows, such as a PDF, that a link leads to. What a tab can show comes first, and a file without an
+/// The file that no tab shows, such as a sound, that a link leads to. What a tab can show comes first, and a file without an
 /// ending is none: such a name asks for a note.
 pub fn Library.outside_for(lib: Library, name: str, from: str) -> Option<str> {
     if name.is_empty() || !(std.path.file_name(name) ?? "").contains(".") || lib.index.find(name, from) is .Some(_) { return .None }
@@ -92,7 +92,7 @@ priv fn find_embed(target: str, from: str, lib: Library) -> Found {
             .Some(path) => if vault.is_picture(path) { .Picture { path } } else {
                 match sheet_of(path) {
                     .Note => .Note { path, part: t.part }
-                    .Base | .Sketch => .Other { path, part: t.part }
+                    .Base | .Sketch | .Pdf => .Other { path, part: t.part }
                     .Canvas => .Nothing { why: "${file_title(path)} is a canvas. A link opens it." }
                 }
             }
@@ -200,6 +200,7 @@ priv fn put_note(mut page: Page, host: note.Block, path: str, part: str, lib: Li
         if b.kind is .Embed {
             match find_embed(b.target, path, lib) {
                 .Picture { path: p } => { b.target = p }
+                .Other { path: p, .. } if strict && vault.is_pdf(p) => name_instead(mut b, p)
                 .Other { path: p, part } => { b.target = if part.is_empty() { p } else { "$p#$part" } }
                 .Note { path: p, .. } => {
                     let link = note.Inline { start: 0, end: file_title(p).len(), link: .Note { target: p.clone() } }
@@ -319,6 +320,10 @@ pub fn make_page(n: note.Note, path: str, lib: Library, raw: Option<RawPart>, mu
                 page.note.blocks.push(move b)
             }
             // The row that shows it finds the file by its path.
+            .Other { path: p, .. } if strict && vault.is_pdf(p) => {
+                name_instead(mut b, p)
+                page.note.blocks.push(move b)
+            }
             .Other { path: p, part } => {
                 b.target = if part.is_empty() { p } else { "$p#$part" }
                 page.note.blocks.push(move b)

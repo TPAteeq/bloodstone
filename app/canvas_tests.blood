@@ -290,14 +290,14 @@ test "a card with a file that no tab shows says what it is, and its name opens i
             s.pane.canvas.cam = Camera { x: 1300.0, y: 60.0, scale: 0.5 }
             tell(mut s, .Noted)
             assert [c.why.clone() for c in s.pane.canvas.cards] == [
-                "A PDF. Click its name to open it in its own app.", "A sound. Click its name to open it in its own app.", "A video. Click its name to open it in its own app.", "This file is in the vault, but it cannot be shown here."
+                "A PDF. Click its name to open it.", "A sound. Click its name to open it in its own app.", "A video. Click its name to open it in its own app.", "This file is in the vault, but it cannot be shown here."
                 "This file is not in the vault.", "This note is not in the vault.", "This file is not in the vault.", "Cannot show this note: it is not valid text."
             ]
             s.pane.canvas.cam = Camera { x: 300.0, y: 60.0, scale: 1.0 }
             hit(mut s, 340.0, 12.0, 1)
             assert s.sight.opens == "in/A b.MP3" && s.path() == "files.canvas" && s.notice.is_empty()
             hit(mut s, 15.0, 12.0, 1)
-            assert s.sight.opens == "x.pdf"
+            assert s.path() == "x.pdf"
         }
     }
 }

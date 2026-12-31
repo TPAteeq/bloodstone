@@ -73,6 +73,12 @@ test "a found picture opens the note that shows it, and other files open outside
             seek(mut s, "preheat", sight_fake())
             s.pick_found(1)
             assert s.path() == "Kiln.md" && s.sight.opens == "files/manual.pdf"
+            // Where PDFs have a tab, it opens at the page of the words.
+            s.pics.papers.on = true
+            seek(mut s, "preheat", sight_fake())
+            s.pick_found(1)
+            turn(mut s)
+            assert s.path() == "files/manual.pdf" && s.pane.paper.goal is .Some(g) && g.page == 1
         }
     }
 }
@@ -80,22 +86,23 @@ test "a found picture opens the note that shows it, and other files open outside
 test "a file that no tab shows is named, opens in its own app, and is no note" {
     provide { std.sys.Host } {
         provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
-            put("/p/Sub/Links.md", "![[manual.pdf]]\n\n[m](../files/manual.pdf#page=2) and [[gone.pdf]] and [[plan]]")
+            put("/p/Sub/Links.md", "![[clip.mov]]\n\n[m](../files/clip.mov#page=2) and [[gone.pdf]] and [[plan]]")
+            put("/p/files/clip.mov", "a film")
             put("/p/plan", "a file without an ending")
             let s = sight_desk()
             s.open("Sub/Links.md", "", false)
             turn(mut s)
             let blocks = s.pane.reader.page.note.blocks
-            assert blocks[0].text.plain == "manual.pdf opens in its own app." && blocks[0].target.is_empty()
+            assert blocks[0].text.plain == "clip.mov opens in its own app." && blocks[0].target.is_empty()
             assert blocks[1].text.marks[0].link is .Note { .. } && blocks[1].text.marks[1].link is .Missing && blocks[1].text.marks[2].link is .Missing
             for b in 0u64..2 {
                 s.sight.opens = ""
                 send(mut s, .Follow { row: b, cell: 0, mark: 0, tab: false })
-                assert s.sight.opens == "files/manual.pdf" && s.path() == "Sub/Links.md"
+                assert s.sight.opens == "files/clip.mov" && s.path() == "Sub/Links.md"
             }
-            assert !s.openable().contains("files/manual.pdf") && !s.lib.index.paths.contains("files/manual.pdf")
+            assert !s.openable().contains("files/clip.mov") && !s.lib.index.paths.contains("files/clip.mov")
             while s.read_books() {}
-            assert !s.books.web(s.lib.index).paths.contains("files/manual.pdf")
+            assert !s.books.web(s.lib.index).paths.contains("files/clip.mov")
         }
     }
 }

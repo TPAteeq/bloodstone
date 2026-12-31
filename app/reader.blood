@@ -28,6 +28,7 @@ pub struct Extra {
     /// The row shows a base; `State.bases` has all of it.
     base: bool = false
     sketch: bool = false
+    paper: bool = false
     /// The picture that stands for a diagram, a chart or a formula.
     picture: Option<draw.Drawing> = .None
     /// The picture it was, while it moves to the new one, and when that began.
@@ -555,7 +556,7 @@ fn Reader.lay_row(mut r: Reader, at: u64, pics: Pictures, kind: Type, look: them
     let (left, right) = r.sides(b, look)
     let room = r.width - left - right
     let changed = if is_diff(b) || is_ref(b) { lay_diff(r.page, r.rows[at].block, std.num.max(room, 80.0), pics, kind, look) } else { Option<DiffPanel>.None }
-    let laid = if changed is .Some(d) { Laid { height: d.h, extra: Extra { diff: .Some(d.clone()) } } } else if b.kind is .Raw { .. } { lay_raw(b, room, mut r.lines, kind, look) } else if is_base(b) { Laid { height: pics.base_tall(r.page.path, b, room), extra: Extra { base: true } } } else if is_drawing(b) { Laid { height: pics.sketch_size(b, std.num.max(room, 80.0), look).1, extra: Extra { sketch: true } } } else if is_script(b) {
+    let laid = if changed is .Some(d) { Laid { height: d.h, extra: Extra { diff: .Some(d.clone()) } } } else if b.kind is .Raw { .. } { lay_raw(b, room, mut r.lines, kind, look) } else if is_base(b) { Laid { height: pics.base_tall(r.page.path, b, room), extra: Extra { base: true } } } else if is_drawing(b) { Laid { height: pics.sketch_size(b, std.num.max(room, 80.0), look).1, extra: Extra { sketch: true } } } else if is_paper(b) { Laid { height: pics.papers.block_size(r.page.path, r.rows[at].block, b, std.num.max(room, 80.0), look).1, extra: Extra { paper: true } } } else if is_script(b) {
         let p = lay_panel(r.page, r.rows[at].block, std.num.max(room, 80.0), pics, kind, look)
         Laid { height: p.h, extra: Extra { panel: .Some(p) } }
     } else if draws_picture(b) { lay_picture(r.page, r.rows[at].block, room, pics, kind, look) }
@@ -650,7 +651,7 @@ pub fn Reader.picture_changed(mut r: Reader, path: str) {
 /// The pictures this note shows.
 pub fn Reader.pictures(r: Reader) -> Vec<str> {
     let out: Vec<str> = []
-    for b in r.page.note.blocks { if b.kind is .Embed && !b.target.is_empty() && !is_base(b) && !is_drawing(b) && !out.contains(b.target) { out.push(b.target.clone()) } }
+    for b in r.page.note.blocks { if b.kind is .Embed && !b.target.is_empty() && !is_base(b) && !is_drawing(b) && !is_paper(b) && !out.contains(b.target) { out.push(b.target.clone()) } }
     out
 }
 
@@ -687,7 +688,7 @@ pub fn Reader.want_pictures(r: Reader, mut pics: Pictures) {
     let at = r.list.shown()
     for i in at.first..std.num.min(at.end, r.rows.len()) {
         let b = r.page.note.blocks.get_view(r.rows[i].block) ?? continue
-        if b.kind is .Embed && !b.target.is_empty() && !is_base(b) && !is_drawing(b) { pics.want(b.target) }
+        if b.kind is .Embed && !b.target.is_empty() && !is_base(b) && !is_drawing(b) && !is_paper(b) { pics.want(b.target) }
     }
 }
 

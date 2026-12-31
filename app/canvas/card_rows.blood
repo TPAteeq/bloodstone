@@ -42,7 +42,7 @@ priv fn draw_card_row(s: State, r: Reader, at: u64, look: theme.Theme, mut v: ui
         rule(x, y, w, c.rule, look, mut v)
     } else if row.extra.picture is .Some(d) {
         v.stack("drawing", ui.Box { pad: ui.Insets { left: x, top: y } }) { mut v => v.stack("on", ui.Box { w: .Fixed(d.w), h: .Fixed(d.h) }) { mut v => draw_shapes(d, s.kind, mut v) } }
-    } else if row.extra.diff is .Some(_) || row.extra.panel is .Some(_) || row.extra.base || row.extra.sketch {
+    } else if row.extra.diff is .Some(_) || row.extra.panel is .Some(_) || row.extra.base || row.extra.sketch || row.extra.paper {
         // These need the whole width of a note, and hands.
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y, w, h: row.tall }, fill: rgb(c.code_ground), radius: sp.corner })
         let _ = v.paint_text("Open the note to see this block.", ui.PaintText { at: ui.Rect { x: x + sp.code_pad, y: y + sp.code_pad, w: std.num.max(w - 2.0 * sp.code_pad, 1.0), h: look.text.small.line }, color: rgb(c.muted), font: font(.Body, look.text.small.size) })

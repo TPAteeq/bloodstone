@@ -110,8 +110,14 @@ fn State.find_homes(mut s: State, from: u64, to: u64) {
 
 /// Opens a picture in the note that shows it, and anything else in the program that the Mac has for it. False when the
 /// path is a note.
-fn State.pick_sight(mut s: State, path: str) -> bool {
+/// `line` is the found one, which for a PDF is its page.
+fn State.pick_sight(mut s: State, path: str, line: u64) -> bool {
     if !has_sight(path) { return false }
+    if vault.is_pdf(path) && s.pics.papers.on {
+        s.stop_writing()
+        s.open(path, if line > 0 { "page=$line" } else { "" }, false)
+        return true
+    }
     if !vault.is_pdf(path) && s.sight.homes.get_cloned(path) is .Some(.Some(home)) && s.tree.find(home.path) is .Some(_) && !home.lines.is_empty() {
         let l = home.lines[0].clone()
         let long = if l.marks.is_empty() { 0 } else { l.marks[0].1 - l.marks[0].0 }
@@ -125,7 +131,7 @@ fn State.pick_sight(mut s: State, path: str) -> bool {
 /// What stands at the right of a found file.
 fn State.sight_sign(s: State, path: str) -> Option<str> {
     if !has_sight(path) { return .None }
-    if vault.is_pdf(path) { return .Some("PDF, opens in its own app") }
+    if vault.is_pdf(path) { return .Some("PDF") }
     if s.sight.homes.get_cloned(path) is .Some(.Some(home)) { .Some("picture in ${file_title(home.path)}") } else { .Some("picture, opens in its own app") }
 }
 
@@ -307,7 +313,7 @@ priv fn SightWork.survey(place: SightPlace) -> SightWork needs { vault.Files, st
     for i in 0..old.seen.len() { at.insert(old.seen[i].path.clone(), i) }
     let all = vault.list_all(place.root)
     let files = [p.clone() for p in all.pictures if has_sight(p)]
-    for p in all.others { if vault.is_pdf(p) { files.push(p.clone()) } }
+    for e in all.entries { if e.kind is .File && vault.is_pdf(e.path) { files.push(e.path.clone()) } }
     for p in files {
         if w.known.seen.len() + w.paths.len() >= eyes.MOST_FILES { break }
         let about = try { vault.Files.about("${place.root}/$p")? } catch { std.sys.IoError { .. } => continue }

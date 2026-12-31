@@ -137,7 +137,7 @@ fn State.more_commands(s: State, mut out: Vec<Command>) {
     out.push(command(if s.more.uncounted { "Show the word count" } else { "Hide the word count" }, "", .More { act: .Counts }))
     if s.may_edit { out.push(command(if s.more.bar.off { "Show the bar over chosen words" } else { "Hide the bar over chosen words" }, "", .More { act: .Bar { act: .Turn } })) }
     if s.has_past() {
-        if !s.path().is_empty() && !(s.pane.sheet() is .Base) { out.push(command("Versions of this note", "Ctrl+Shift+Y", .More { act: .Past { act: .Open } })) }
+        if !s.path().is_empty() && !(s.pane.sheet() is .Base | .Pdf) { out.push(command("Versions of this note", "Ctrl+Shift+Y", .More { act: .Past { act: .Open } })) }
         out.push(command("Bring back a deleted note", "", .More { act: .Past { act: .Deleted } }))
     }
     s.mac_commands(mut out)

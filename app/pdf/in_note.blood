@@ -1,0 +1,109 @@
+/// A page of a PDF in a note: `![[manual.pdf#page=3]]`, or only a part of it, as PDF++ writes it: `![[manual.pdf#page=3&rect=…]]`.
+namespace bloodsidian
+
+/// How high the line with the page number is.
+fn paper_foot(look: theme.Theme) -> f32 { look.text.small.line + 2.0 * look.space.tight }
+
+/// Where a PDF in a note keeps the page that it was turned to.
+fn paper_key(note_path: str, block: u64) -> str { "$block ${note_path}" }
+
+/// The page that a block shows, and the part of it in its own points.
+priv fn Papers.shows(p: Papers, note_path: str, block: u64, b: note.Block, i: u64) -> (u64, Option<eyes.Room>) {
+    let part = index.paper_part(index.split_target(b.target).part)
+    let last = p.files[i].paper.leaves.len() - 1
+    let own = std.num.min(if part.page == 0 { 0 } else { part.page - 1 }, last)
+    let page = std.num.min(p.turned.get_cloned(paper_key(note_path, block)) ?? own, last)
+    let l = p.files[i].paper.leaves[page]
+    let .Some(r) = part.rect else { return (page, .None) }
+    if page != own { return (page, .None) }
+    let room = l.from_file(r)
+    let (x, y) = (std.num.clamp(room.x, 0.0, l.w), std.num.clamp(room.y, 0.0, l.h))
+    let cut = eyes.Room { x, y, w: std.num.min(room.x + room.w, l.w) - x, h: std.num.min(room.y + room.h, l.h) - y }
+    (page, if cut.w < 2.0 || cut.h < 2.0 { .None } else { .Some(cut) })
+}
+
+/// How large a block with a PDF is in a note with this `room`, with its line below.
+fn Papers.block_size(p: Papers, note_path: str, block: u64, b: note.Block, room: f32, look: theme.Theme) -> (f32, f32) {
+    let path = index.split_target(b.target).name
+    if !p.trouble(path).is_empty() { return (room, 2.0 * look.text.body.line) }
+    let i = p.at(path) ?? return (room, look.text.body.line)
+    let (page, cut) = p.shows(note_path, block, b, i)
+    let l = p.files[i].paper.leaves[page]
+    let (w, h) = if cut is .Some(r) { (r.w, r.h) } else { (l.w, l.h) }
+    // As large as on paper when there is room.
+    let (dw, dh) = picture_size((w * 1.3 * look.zoom, h * 1.3 * look.zoom), b.info, room)
+    (dw, std.num.min(dh, 8000.0) + paper_foot(look))
+}
+
+/// The pictures that the PDFs on show in a note need. `place` is a side of the window, or `p` for the card of a link.
+fn State.wants_of(mut s: State, place: str) -> Vec<PaperWant> {
+    let out: Vec<PaperWant> = []
+    let paths: Vec<str> = []
+    let r = if place == "p" { s.peek.pane.reader } else { s.pane.reader }
+    let at = r.list.shown()
+    for n in at.first..std.num.min(at.end, r.rows.len()) {
+        if !r.rows[n].extra.paper { continue }
+        let block = r.rows[n].block
+        let b = r.page.note.blocks.get_view(block) ?? break
+        let path = index.split_target(b.target).name
+        paths.push(path.clone())
+        let i = s.pics.papers.at(path) ?? continue
+        if !s.pics.papers.files[i].ready { continue }
+        let (left, right) = r.sides(b, s.look)
+        let (w, _) = s.pics.papers.block_size(r.page.path, block, b, std.num.max(r.width - left - right, 80.0), s.look)
+        let (page, cut) = s.pics.papers.shows(r.page.path, block, b, i)
+        let l = s.pics.papers.files[i].paper.leaves[page]
+        let wide = if cut is .Some(c) { c.w } else { l.w }
+        let most = std.f64.sqrt(PAPER_POINTS / (l.w.to_f64() * l.h.to_f64()))
+        let fine = (w / wide * s.pics.papers.sharp).to_f64()
+        out.push(PaperWant { slot: "$place#$block", name: s.pics.papers.files[i].name, page, part: sheet_part(l, if cut is .None { std.num.min(fine, most) } else { fine }, cut) })
+    }
+    for path in paths { s.pics.papers.want(path, s.now) }
+    out
+}
+
+fn draw_paper_block(s: State, p: Pane, b: note.Block, block: u64, at: ui.Rect, room: f32, mut v: ui.View<Msg>) {
+    let look = s.look
+    let path = index.split_target(b.target).name
+    let trouble = s.pics.papers.trouble(path)
+    let (w, h) = s.pics.papers.block_size(p.reader.page.path, block, b, room, look)
+    let foot = if trouble.is_empty() { paper_foot(look) } else { 0.0 }
+    let box = ui.Rect { x: at.x, y: at.y, w, h: h - foot }
+    let part = index.paper_part(index.split_target(b.target).part)
+    let page = if part.page == 0 { 0 } else { part.page - 1 }
+    let pages: u64 = 0
+    if s.pics.papers.at(path) is .Some(i) && s.pics.papers.files[i].ready {
+        page = s.pics.papers.shows(p.reader.page.path, block, b, i).0
+        pages = s.pics.papers.files[i].paper.leaves.len()
+    }
+    let clip = v.style(ui.Style { clip_children: true, bg: if trouble.is_empty() { .Some(rgb(0xffffff)) } else { .None }, border_w: if trouble.is_empty() { look.space.rule } else { 0.0 }, border: .Some(rgb(look.color.rule)) })
+    let to = path.clone()
+    v.stack("paper", around(box)) { mut v =>
+        v.stack("on", within(box, clip)) { mut v =>
+            if !trouble.is_empty() {
+                let _ = v.paint_text("${file_title(path)}. $trouble", ui.PaintText { at: ui.Rect { x: 0.0, y: 0.0, w, h: box.h }, color: rgb(look.color.muted), font: font(.Body, look.text.body.size) })
+            } else if s.pics.papers.at(path) is .Some(i) && s.pics.papers.tile("${place_of(p)}#$block", s.pics.papers.files[i].name, page) is .Some((image, _)) { v.image("page", ui.Size { w, h: box.h }, image) }
+        }
+        v.on_input() { move e =>
+            match e.kind {
+                .Down { button: .Left, .. } => .Take
+                .Up { button: .Left } => if is_inside(e.x, e.y, e.rect) { .Send(.Paper { act: .Open { path: to.clone(), page, tab: e.mods.cmd } }) } else { .Take }
+                _ => .Pass
+            }
+        }
+    }
+    if foot == 0.0 { return }
+    let line = ui.Rect { x: at.x, y: at.y + box.h + look.space.tight, w, h: look.text.small.line }
+    let key = paper_key(p.reader.page.path, block)
+    v.stack("paper-foot", around(line)) { mut v =>
+        v.row("in", within(line, ui.StyleId.none())) { mut v =>
+            if part.rect is .None && page > 0 { draw_tool("back", "‹", 26.0, false, look, mut v, .Paper { act: .Turn { key: key.clone(), page: page - 1 } }) }
+            if part.rect is .None && page + 1 < pages { draw_tool("next", "›", 26.0, false, look, mut v, .Paper { act: .Turn { key: key.clone(), page: page + 1 } }) }
+            let rest = std.num.max(w - 60.0, 40.0)
+            v.stack("name", ui.Box { w: .Fixed(rest), h: .Fixed(line.h) }) { mut v =>
+                let size = look.text.small
+                let _ = v.paint_text(s.kind.kit.cut("${file_title(path)}, page ${page + 1} of $pages", size.size, .Body, rest - 8.0), mark_at(6.0, rest - 6.0, size, rgb(look.color.muted), .Body))
+            }
+        }
+    }
+}

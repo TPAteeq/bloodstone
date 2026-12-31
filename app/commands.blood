@@ -40,6 +40,7 @@ pub fn State.commands(s: State) -> Vec<Command> {
     out.append_move(s.lane_commands())
     if s.pane.sheet() is .Canvas { for c in s.canvas_commands() { out.push(c.clone()) } }
     if s.pane.sheet() is .Sketch { out.append_move(s.sketch_commands()) }
+    if s.pane.sheet() is .Pdf { out.append_move(s.paper_commands()) }
     if s.may_switch { out.push(command("Open another vault", "", .OtherVault)) }
     if !s.in_page { out.push(command("Git: commit changes", "Ctrl+Shift+G", .Git { act: .Open })) }
     if !s.in_page { out.push(command("Changes by agents", "Ctrl+Shift+A", inbox(.Open))) }

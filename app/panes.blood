@@ -26,6 +26,7 @@ pub struct Pane {
     /// The canvas, when the tab shows one.
     canvas: Desk = Desk {}
     easel: Easel = Easel {}
+    paper: PaperView = PaperView {}
     /// The side it was on in the last frame.
     right: bool = false
     /// The block whose fold arrow shows, because the pointer is on its line.
@@ -130,7 +131,7 @@ fn State.divide(mut s: State, x: f32) {
 fn State.update_side(mut s: State, right: bool, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     // Pictures belong to no side: pointing at one, or copying its words, leaves the keyboard where it is.
     if s.other is .None || s.right == right || msg is .Sight { .. } { return update(mut s, move msg, move cmds) }
-    if msg is .ScrollNote { .. } | .Over { .. } | .Peek { .. } | .Point { .. } | .Unpoint | .Slide { .. } | .SlideEnd | .Control { .. } | .Diff { .. } | .Play { .. } | .Board { act: .Scroll { .. } } | .Board { act: .Over { .. } } | .Canvas { act: .Wheel { .. } } | .Canvas { act: .Move { .. } } | .Canvas { act: .Leave } | .Sketch { act: .Wheel { .. } | .Move { .. } | .Leave } | .Base { act: .Scroll { .. } | .Kan { act: .Over { .. } | .Scroll { .. } }, .. } | .More { act: .PointFold { .. } } {
+    if msg is .ScrollNote { .. } | .Over { .. } | .Peek { .. } | .Point { .. } | .Unpoint | .Slide { .. } | .SlideEnd | .Control { .. } | .Diff { .. } | .Play { .. } | .Board { act: .Scroll { .. } } | .Board { act: .Over { .. } } | .Canvas { act: .Wheel { .. } } | .Canvas { act: .Move { .. } } | .Canvas { act: .Leave } | .Sketch { act: .Wheel { .. } | .Move { .. } | .Leave } | .Paper { act: .Wheel { .. } | .Move { .. } | .Leave | .Turn { .. } } | .Base { act: .Scroll { .. } | .Kan { act: .Over { .. } | .Scroll { .. } }, .. } | .More { act: .PointFold { .. } } {
         s.flip()
         let out = update(mut s, move msg, move cmds)
         s.flip()
@@ -160,15 +161,15 @@ priv fn draw_pane(s: State, p: Pane, right: bool, mut v: ui.View<Msg>) {
                 return
             }
             v.row("work", ui.Box { h: .Fill }) { mut v =>
-                let gap = if p.sheet() is .Canvas | .Sketch && s.clash_in(p) is .None { 0.0 } else { s.note_side(right) }
+                let gap = if p.sheet() is .Canvas | .Sketch | .Pdf && s.clash_in(p) is .None { 0.0 } else { s.note_side(right) }
                 v.col("reader", ui.Box { h: .Fill, pad: ui.Insets { left: gap, right: gap } }) { mut v =>
                     draw_agent_marks(s, p, gap, mut v)
                     if p.sheet() is .Note { draw_folds(s, p, gap, mut v) }
                     if s.clash_in(p) is .Some(c) { draw_conflict(s, p, c, mut v) } else {
-                        match p.sheet() { .Canvas => draw_canvas(s, p, right, mut v), .Sketch => draw_sketch(s, p, right, mut v), _ => draw_reader(s, p, mut v) }
+                        match p.sheet() { .Canvas => draw_canvas(s, p, right, mut v), .Sketch => draw_sketch(s, p, right, mut v), .Pdf => draw_paper(s, p, right, mut v), _ => draw_reader(s, p, mut v) }
                     }
                 }
-                v.on_input() { move e => match p.sheet() { .Canvas => canvas_input(s, p, e), .Sketch => sketch_input(s, p, e), _ => note_input(s, p, e, gap) } }
+                v.on_input() { move e => match p.sheet() { .Canvas => canvas_input(s, p, e), .Sketch => sketch_input(s, p, e), .Pdf => paper_input(e), _ => note_input(s, p, e, gap) } }
                 if s.shows_sections() { draw_around(s, s.look.space.sections, mut v) }
             }
         }
