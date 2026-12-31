@@ -7,6 +7,7 @@ priv fn bring_all(mut s: State, from: str) -> str needs { save.Notes, vault.File
     s.act_on_import(.Open)
     let it = match read_import(from) { .Ok(i) => i, .Err(why) => return why }
     s.hear_import(.Found { it: move it })
+    reach_end(mut s)
     s.act_on_import(.Yes)
     for _ in 0..1000 { if !s.tend_import(0) { break } }
     s.notice.clone()

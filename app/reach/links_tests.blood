@@ -88,6 +88,7 @@ test "a new note from a link never replaces one, stays in the vault and goes awa
             // A page, with a name that is taken by its second time.
             for name in ["A page", "A page 2"] {
                 hear_url(mut s, mut w, "bloodstone://clip?title=A%2Fpage&url=https%3A%2F%2Fa.b&text=words&cut=1")
+                reach_end(mut s)
                 assert reach_click(mut s, mut w, "link box foot b0 on")
                 assert s.path() == "Clippings/$name.md" && s.notice.contains("too long") && on_disk("/e/Clippings/$name.md") is .Some(t) && t.contains("source: \"https://a.b\"") && t.contains("> words")
             }

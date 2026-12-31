@@ -94,6 +94,7 @@ test "a source has a card, a box, and a new note that its name then opens" {
             s.act_on_peek(.Open { tab: false })
             reach_step(mut s, mut w)
             assert s.more.reach.cites.on == .Some("@field2020") && s.pane.tabs.len() == 1
+            reach_end(mut s)
             assert reach_click(mut s, mut w, "cite box foot b0 on")
             let made = on_disk("/e/@field2020.md") ?? ""
             assert made.starts_with("---\ntitle: \"Cold tomatoes\"\ncitekey: \"field2020\"\nauthors:\n  - \"Ann Field\"\n  - \"Bo Moss\"\nyear: 2020\npublication: \"Gardens\"\n")

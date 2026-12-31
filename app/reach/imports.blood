@@ -149,7 +149,7 @@ fn State.act_on_import(mut s: State, act: ImportAct) {
         }
         .Pick => { if s.more.reach.imports.on && !s.more.reach.imports.reading { s.more.reach.imports.picks = true } }
         .Yes => {
-            if !s.more.reach.imports.on || s.more.reach.imports.it is .None || s.sweep.work is .Some(_) { return }
+            if !s.more.reach.imports.on || s.more.reach.imports.it is .None || s.sweep.work is .Some(_) || !s.tell_read() { return }
             s.more.reach.imports.on = false
             s.more.reach.imports.at = .Some(0)
         }
@@ -331,10 +331,9 @@ priv fn State.end_import(mut s: State) needs { vault.Files } {
     s.notice = keys("${std.text.join(parts, ", ")}.$lost Ctrl+Z takes it back.")
 }
 
-fn draw_import(s: State, mut v: ui.View<Msg>) {
-    let m = s.more.reach.imports
+fn import_tell(m: Importing) -> Tell {
     let no = TellButton { label: "Close", msg: importing(.No) }
-    let t = if m.it is .Some(it) { import_question(it, m.into) } else {
+    if m.it is .Some(it) { import_question(it, m.into) } else {
         Tell {
             title: "Import notes"
             lines: if m.reading { ["Looking inside…"] } else if !m.trouble.is_empty() { [m.trouble.clone()] } else {
@@ -349,26 +348,29 @@ fn draw_import(s: State, mut v: ui.View<Msg>) {
             away: importing(.No)
         }
     }
-    draw_tell("import", s, t, mut v)
 }
 
 priv fn import_question(it: Import, into: str) -> Tell {
     let lines: Vec<str> = []
-    let code = ""
     if it.books.is_empty() {
         let p = it.plan
         lines.push("${count_of(p.notes.len(), "note")} and ${count_of(p.files.len(), "attachment")} go into the new folder “$into”.")
         for l in p.said { lines.push(l.clone()) }
-        code = std.text.join([n.path.clone() for n in p.notes[0..std.num.min(p.notes.len(), 200)]], "\n")
-        if p.notes.len() > 200 { code.push("\n…") }
     } else {
         let marks: u64 = 0
         for b in it.books { marks += b.marks.len() }
         lines.push("${count_of(it.books.len(), "book")} with ${count_of(marks, "mark")} go into the folder “$into”, one note for each book.")
         lines.push("A book that came before gets only the marks that are missing, at the end of its note, wherever that is now.")
-        code = std.text.join(["${b.title}${if b.author.is_empty() { "" } else { " (${b.author})" }}: ${count_of(b.marks.len(), "mark")}" for b in it.books[0..std.num.min(it.books.len(), 200)]], "\n")
     }
-    Tell { title: "Import this from ${it.name}?", lines, code, buttons: [TellButton { label: "Import", on: true, msg: importing(.Yes) }, TellButton { label: "No", msg: importing(.No) }], away: importing(.No) }
+    Tell { title: "Import this from ${it.name}?", lines, buttons: [TellButton { label: "Import", on: true, yes: true, msg: importing(.Yes) }, TellButton { label: "No", msg: importing(.No) }], away: importing(.No) }
+}
+
+/// Everything that would be made, one name in a line.
+fn import_names(it: Import, into: str) -> str {
+    let out: Vec<str> = ["$into/${n.path}" for n in it.plan.notes]
+    for f in it.plan.files { out.push("$into/${f.path}") }
+    for b in it.books { out.push("${b.title}${if b.author.is_empty() { "" } else { " (${b.author})" }}: ${count_of(b.marks.len(), "mark")}") }
+    std.text.join(out, "\n")
 }
 
 /// For a picture. Nothing is read.

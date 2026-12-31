@@ -596,6 +596,7 @@ priv fn State.refresh_side(mut s: State, hint: str) needs { vault.Files } {
 
 pub fn State.prepare(mut s: State) needs { Ruler } {
     s.check_names()
+    s.lay_tell()
     s.prepare_canvas()
     let bare = s.wear_card()
     let width = s.note_width()

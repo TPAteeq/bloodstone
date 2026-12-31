@@ -259,6 +259,7 @@ fn State.act_on_cite(mut s: State, act: CiteAct) {
         }
         .Note => {
             let name = s.more.reach.cites.on.clone() ?? return
+            if !s.tell_read() { return }
             s.more.reach.cites.on = .None
             let one = s.lib.source(name) ?? return
             if !s.may_edit { return }
@@ -276,19 +277,20 @@ fn State.act_on_cite(mut s: State, act: CiteAct) {
     }
 }
 
-fn draw_cite(s: State, name: str, mut v: ui.View<Msg>) {
-    let .Some(one) = s.lib.source(name) else { return }
+fn State.cite_tell(s: State, name: str) -> Option<Tell> {
+    let one = s.lib.source(name)?
     let lines: Vec<str> = [if one.title.is_empty() { one.key.clone() } else { one.title.clone() }]
     if !one.within.is_empty() { lines.push(one.within.clone()) }
     if !one.publisher.is_empty() { lines.push(one.publisher.clone()) }
     let link = one.link()
-    if !link.is_empty() { lines.push(reach.cut_at(link, 200)) }
-    if !one.about.is_empty() { lines.push(reach.cut_at(one.about, 500)) }
+    if !link.is_empty() { lines.push(link.clone()) }
+    // Where a note can be made, all of it is shown below.
+    if !one.about.is_empty() && !s.may_edit { lines.push(one.about.clone()) }
     let buttons: Vec<TellButton> = []
-    if s.may_edit { buttons.push(TellButton { label: "New note for this source", on: true, msg: citing(.Note) }) }
+    if s.may_edit { buttons.push(TellButton { label: "New note for this source", on: true, yes: true, msg: citing(.Note) }) }
     if !link.is_empty() { buttons.push(TellButton { label: "Open its web page", msg: citing(.Web) }) }
     buttons.push(TellButton { label: "Close", msg: citing(.No) })
-    draw_tell("cite", s, Tell { title: one.short(), lines, buttons, away: citing(.No) }, mut v)
+    .Some(Tell { title: one.short(), lines, buttons, away: citing(.No) })
 }
 
 // While writing.

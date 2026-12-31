@@ -1,0 +1,265 @@
+/// The box that links, imports, sources and the panel for questions ask with. What would be written is all in it: when it has not enough room it can be moved, it says
+/// how long the text is, and yes counts only after the end was on show.
+namespace bloodsidian
+
+/// The words and the buttons. What would be written comes from `State.tell_text`.
+struct Tell { title: str, lines: Vec<str> = [], buttons: Vec<TellButton> = [], away: Msg }
+
+/// With `yes` it does what the box asks about.
+struct TellButton { label: str, on: bool = false, yes: bool = false, msg: Msg }
+
+const TELL_CODE: u64 = 12
+/// More lines of words than this go to those that can be moved.
+const TELL_WORDS: u64 = 8
+
+/// The text of the open box, laid out.
+pub struct Told {
+    /// For which box, and for which room.
+    key: str = ""
+    w: f32 = 0.0
+    h: f32 = 0.0
+    words: Vec<str> = []
+    rows: Vec<str> = []
+    lines: u64 = 0
+    letters: u64 = 0
+    /// How many rows have room, and the first one of them.
+    fit: u64 = TELL_CODE
+    at: f32 = 0.0
+    /// The end was on show.
+    seen: bool = false
+}
+
+fn Told.most(t: Told) -> u64 { t.rows.len() - std.num.min(t.rows.len(), t.fit) }
+
+fn Told.first(t: Told) -> u64 { std.num.min(t.at.to_u64(), t.most()) }
+
+fn Told.roll(mut t: Told, by: f32) {
+    let most = t.most().to_f32()
+    t.at = std.num.clamp(t.at + by, 0.0, most)
+    if t.at >= most { t.seen = true }
+}
+
+/// Breaks words into lines of `room`. A word that is longer than a line is broken too.
+fn wrapped(text: str, size: f32, room: f32, kind: Type) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in text.split("\n") {
+        let line = ""
+        for word in part.split(" ") {
+            let longer = if line.is_empty() { word.clone() } else { "$line $word" }
+            if kind.kit.width(longer, size, .Body) <= room {
+                line = longer
+                continue
+            }
+            if !line.is_empty() { out.push(line) }
+            let all = in_room(word, size, room, .Body, kind)
+            line = all.pop() ?? ""
+            out.append_move(move all)
+        }
+        out.push(line)
+    }
+    out
+}
+
+/// Breaks one line where the room ends, wherever that is.
+fn in_room(line: str, size: f32, room: f32, face: rich.Face, kind: Type) -> Vec<str> {
+    let out: Vec<str> = []
+    let (piece, wide): (str, f32) = ("", 0.0)
+    let known: std.Map<u64, f32> = std.Map.new()
+    for ch in line.chars() {
+        let n = ch.to_u64()
+        let one = known.get_cloned(n) ?? kind.kit.width(std.text.from_scalar(ch), size, face)
+        known.insert(n, one)
+        if wide + one > room && !piece.is_empty() {
+            out.push(std.mem.replace(mut piece, ""))
+            wide = 0.0
+        }
+        piece.push_char(ch)
+        wide += one
+    }
+    out.push(piece)
+    out
+}
+
+/// Letters that nobody sees, or that turn the order of others around, are shown by their number.
+fn seen_text(text: str) -> str {
+    let out = ""
+    for ch in text.chars() {
+        let odd = (ch < 32 && ch != 9 && ch != 10) || ch == 0x7f || ch == 0x200b || ch == 0x2060 || ch == 0xfeff || (ch >= 0x202a && ch <= 0x202e) || (ch >= 0x2066 && ch <= 0x2069) || (ch >= 0xe0000 && ch <= 0xe007f)
+        if ch == 13 { continue }
+        if odd { out.push("‹${ch.to_u64()}›") } else if ch == 9 { out.push("    ") } else { out.push_char(ch) }
+    }
+    out
+}
+
+/// Which box is open, or nothing. Another question has another name.
+priv fn State.tell_key(s: State) -> str {
+    let r = s.more.reach
+    if r.links.on is .Some(_) { return "link ${r.links.since} ${r.links.asked}" }
+    if r.ask.on { return if r.ask.tell() is .Some(_) { "ask ${r.ask.who.name()}" } else { "" } }
+    if r.imports.on { return "import ${r.imports.it is .Some(_)} ${r.imports.reading} ${r.imports.trouble}" }
+    if r.cites.on is .Some(name) { return "cite $name" }
+    ""
+}
+
+fn State.tell_now(s: State) -> Option<Tell> {
+    let r = s.more.reach
+    if r.links.on is .Some(w) { return .Some(link_tell(w)) }
+    if r.ask.on { return r.ask.tell() }
+    if r.imports.on { return .Some(import_tell(r.imports)) }
+    if r.cites.on is .Some(name) { return s.cite_tell(name) }
+    .None
+}
+
+/// What yes would write, all of it.
+priv fn State.tell_text(s: State) -> str {
+    let r = s.more.reach
+    if r.links.on is .Some(w) { return w.text.clone() }
+    if r.ask.on { return "" }
+    if r.imports.on { return match r.imports.it { .Some(it) => import_names(it, r.imports.into), .None => "" } }
+    if r.cites.on is .Some(name) && s.may_edit && s.lib.source(name) is .Some(one) { return source_note(one) }
+    ""
+}
+
+/// Whether yes may count: this box is laid out, and all of it was on show.
+fn State.tell_read(s: State) -> bool { s.more.reach.told.key == s.tell_key() && s.more.reach.told.seen }
+
+priv fn State.tell_wide(s: State) -> f32 { std.num.min(s.look.space.quick, s.width * 0.92) }
+
+priv fn tell_small(look: theme.Theme) -> theme.TextSize { theme.TextSize { size: look.text.small.size, line: (look.text.small.size * 1.6).ceil() } }
+
+/// Before a frame: lays out the open box when it is new or has another room.
+fn State.lay_tell(mut s: State) {
+    let key = s.tell_key()
+    if key.is_empty() {
+        if !s.more.reach.told.key.is_empty() { s.more.reach.told = Told {} }
+        return
+    }
+    if s.more.reach.told.key == key && s.more.reach.told.w == s.width && s.more.reach.told.h == s.height { return }
+    let same = s.more.reach.told.key == key
+    let t = s.tell_now() ?? return
+    let inner = s.tell_wide() - 2.0 * s.look.space.quick_pad
+    let small = tell_small(s.look)
+    let out = Told { key, w: s.width, h: s.height, seen: same && s.more.reach.told.seen }
+    for l in t.lines { out.words.append_move(wrapped(seen_text(l), small.size, inner - 28.0, s.kind)) }
+    while out.words.len() > TELL_WORDS { out.rows.push(out.words.remove(TELL_WORDS) ?? break) }
+    let text = seen_text(s.tell_text())
+    if !text.is_empty() {
+        let size = s.look.text.diff
+        for _ in text.chars() { out.letters += 1 }
+        for l in text.split("\n") {
+            out.lines += 1
+            out.rows.append_move(in_room(l, size.size, inner - 40.0, .Code, s.kind))
+        }
+    }
+    let foot = s.button_spots(t.buttons, inner)
+    let used = 2.0 * s.look.space.quick_pad + s.look.text.hit.line * 2.0 + foot[foot.len() - 1].y + (out.words.len() + 2).to_f32() * small.line + 40.0
+    out.fit = std.num.clamp(std.num.max((s.height * 0.88 - used) / s.look.text.diff.line, 0.0).to_u64(), 3, TELL_CODE)
+    if same { out.at = std.num.min(s.more.reach.told.at, out.most().to_f32()) }
+    if out.most() == 0 { out.seen = true }
+    s.more.reach.told = move out
+}
+
+/// Where the buttons lie. Those without room go on below.
+priv fn State.button_spots(s: State, all: Vec<TellButton>, inner: f32) -> Vec<ui.Rect> {
+    let line = s.look.text.hit.line
+    let (x, y) = (8.0f32, 4.0f32)
+    let out: Vec<ui.Rect> = []
+    for b in all {
+        let w = std.num.min(s.kind.kit.width(b.label, s.look.text.small.size, .Body) * 1.06 + 26.0, inner - 16.0)
+        if x > 8.0 && x + w > inner - 8.0 {
+            x = 8.0
+            y += line
+        }
+        out.push(ui.Rect { x, y, w, h: line - 8.0 })
+        x += w + 8.0
+    }
+    out
+}
+
+/// Keys that move the text.
+fn draw_tell_keys(s: State, mut v: ui.View<Msg>) {
+    let t = s.more.reach.told
+    if t.most() == 0 { return }
+    let page = std.num.max(t.fit, 2).to_f32() - 1.0
+    let all = t.rows.len().to_f32()
+    v.key(.Down, ui.Mods {}, reaching(.Roll { by: 1.0 }))
+    v.key(.Up, ui.Mods {}, reaching(.Roll { by: -1.0 }))
+    v.key(.PageDown, ui.Mods {}, reaching(.Roll { by: page }))
+    v.key(.PageUp, ui.Mods {}, reaching(.Roll { by: -page }))
+    v.key(.End, ui.Mods {}, reaching(.Roll { by: all }))
+    v.key(.Home, ui.Mods {}, reaching(.Roll { by: -all }))
+}
+
+/// How long the text is, and where one is in it.
+fn Told.says(t: Told) -> str {
+    let long = if t.lines > 0 { "${count_of(t.lines, "line")}, ${count_of(t.letters, "letter")}." } else { "" }
+    let below = t.rows.len() - std.num.min(t.first() + t.fit, t.rows.len())
+    (if below == 0 { long } else if t.seen { "$long ${count_of(below, "more row")} below." } else { "$long ${count_of(below, "more row")} below: scroll or press End. Yes counts when you have seen the end." }).trim()
+}
+
+fn draw_tell(key: str, s: State, t: Tell, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    let sp = look.space
+    let w = s.tell_wide()
+    let inner = w - 2.0 * sp.quick_pad
+    let told = s.more.reach.told
+    let veil = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(c.ground, 0.62)), opacity: s.risen(), transition: .Curve(gentle(look)), animate: true })
+    v.col(key, ui.Box { h: .Fill, pad: ui.Insets { left: (s.width - w) / 2.0, top: s.height * 0.1 }, style: veil }) { mut v =>
+        draw_keys(s, mut v)
+        // It is laid out before the next frame.
+        if told.key != s.tell_key() { return }
+        let box = v.style(ui.Style {
+            pad: ui.Insets.all(sp.quick_pad), radius: sp.quick_corner, bg: .Some(rgb(c.panel)), border_w: sp.rule, border: .Some(rgb(c.strong_rule))
+            enter_dy: -sp.quick_drop, transition: .Curve(gentle(look)), animate: true
+        })
+        v.col("box", ui.Box { w: .Fixed(w), style: box }) { mut v =>
+            let head = look.text.hit
+            v.stack("title", ui.Box { h: .Fixed(head.line) }) { mut v =>
+                let _ = v.paint_text(s.kind.kit.cut(t.title, head.size, .Bold, inner - 24.0), mark_at(12.0, inner - 20.0, head, rgb(c.text), .Bold))
+            }
+            let small = tell_small(look)
+            v.stack("why", ui.Box { h: .Fixed(told.words.len().to_f32() * small.line + 6.0) }) { mut v =>
+                for i in 0..told.words.len() {
+                    let m = mark_at(12.0, inner - 20.0, small, rgb(c.muted), .Body)
+                    let _ = v.paint_text(told.words[i], ui.PaintText { at: ui.Rect { y: m.at.y + i.to_f32() * small.line, ..m.at }, ..m })
+                }
+            }
+            if !told.rows.is_empty() {
+                let size = look.text.diff
+                let rows = std.num.min(told.rows.len(), told.fit)
+                let first = told.first()
+                let high = rows.to_f32() * size.line + 8.0
+                v.stack("code", ui.Box { h: .Fixed(high + 4.0) }) { mut v =>
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 8.0, y: 0.0, w: inner - 16.0, h: high }, fill: rgb(c.code_ground), radius: sp.corner })
+                    for i in 0..rows {
+                        let m = mark_at(16.0, inner - 32.0, size, rgb(c.text), .Code)
+                        let _ = v.paint_text(told.rows[first + i], ui.PaintText { at: ui.Rect { y: 4.0 + i.to_f32() * size.line + m.at.y, ..m.at }, ..m })
+                    }
+                    if told.most() > 0 {
+                        let bar = std.num.max(high * rows.to_f32() / told.rows.len().to_f32(), 12.0)
+                        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: inner - 13.0, y: (high - bar) * first.to_f32() / told.most().to_f32(), w: 3.0, h: bar }, fill: rgb(c.muted), radius: 1.5 })
+                    }
+                }
+                // When it moves there is room for two lines, so that the buttons stay where they are.
+                let says = wrapped(told.says(), small.size, inner - 28.0, s.kind)
+                let room = if told.most() > 0 { std.num.max(says.len(), 2) } else { says.len() }
+                v.stack("long", ui.Box { h: .Fixed(room.to_f32() * small.line + 4.0) }) { mut v =>
+                    for i in 0..says.len() {
+                        let m = mark_at(12.0, inner - 20.0, small, rgb(if told.seen { c.muted } else { c.text }), .Body)
+                        let _ = v.paint_text(says[i], ui.PaintText { at: ui.Rect { y: m.at.y + i.to_f32() * small.line, ..m.at }, ..m })
+                    }
+                }
+            }
+            let spots = s.button_spots(t.buttons, inner)
+            let rows = if spots.is_empty() { 0.0 } else { spots[spots.len() - 1].y / head.line + 1.0 }
+            v.stack("foot", ui.Box { h: .Fixed(rows.floor() * head.line) }) { mut v =>
+                for i in 0..spots.len() { draw_quiet_on("b$i", t.buttons[i].label, spots[i], t.buttons[i].on && (told.seen || !t.buttons[i].yes), look, mut v, t.buttons[i].msg.clone()) }
+            }
+        }
+        let line = look.text.diff.line
+        v.on_input() { move e => match e.kind { .Down { .. } => .Take, .Wheel { dy, .. } => .Send(reaching(.Roll { by: dy / line })), _ => .Pass } }
+    }
+    let away = t.away.clone()
+    v.on_input() { move e => match e.kind { .Down { .. } => .Send(away.clone()), .Wheel { .. } => .Take, _ => .Pass } }
+}

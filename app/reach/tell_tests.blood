@@ -1,0 +1,79 @@
+namespace bloodsidian
+
+priv fn wheel_on(mut s: State, mut w: ui.Scene<Msg>, dy: f32) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    w.input_with(mut s, .Wheel { x: s.width / 2.0, y: s.height * 0.1 + 80.0, dy }, draw, update)
+    reach_step(mut s, mut w)
+}
+
+test "a link with more lines than the box has cannot be accepted before its end was seen" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, state.Shelf.Disk("/s") } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            for way in ["key", "button", "always", "wheel"] {
+                put("/e/Inbox.md", "in\n")
+                let s = desk("One\n")
+                s.refresh(vault.list_all("/e"))
+                let w = reach_scene(mut s)
+                s.hear_link("bloodstone://append?file=Inbox&content=${"ok%0A".repeat(12)}UNREVIEWED")
+                assert s.tend_links()
+                reach_step(mut s, mut w)
+                reach_step(mut s, mut w)
+                let t = s.more.reach.told.says()
+                assert t.starts_with("13 lines, 46 letters.") && t.contains("1 more row below")
+                // Nothing that means yes works.
+                reach_key(mut s, mut w, .Enter, ui.Mods { cmd: true })
+                assert reach_click(mut s, mut w, "link box foot b0 on") && reach_click(mut s, mut w, "link box foot b2 on")
+                assert s.more.reach.links.on is .Some(_) && !s.more.reach.links.trusted && on_disk("/e/Inbox.md") == .Some("in\n")
+                if way == "wheel" { wheel_on(mut s, mut w, 300.0) } else { reach_key(mut s, mut w, .End) }
+                assert s.more.reach.told.rows[s.more.reach.told.first() + s.more.reach.told.fit - 1] == "UNREVIEWED"
+                assert s.more.reach.told.says() == "13 lines, 46 letters."
+                // The end was seen, so one may look at the start again.
+                reach_key(mut s, mut w, .Up)
+                if way == "key" || way == "wheel" { reach_key(mut s, mut w, .Enter, ui.Mods { cmd: true }) } else { assert reach_click(mut s, mut w, "link box foot ${if way == "button" { "b0" } else { "b2" }} on") }
+                assert s.more.reach.links.on is .None && s.more.reach.links.trusted == (way == "always")
+                assert (on_disk("/e/Inbox.md") ?? "").contains("UNREVIEWED")
+            }
+        }
+    }
+}
+
+test "the next question starts at its own beginning, and in a small window the buttons stay in it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, state.Shelf.Disk("/s") } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = desk("One\n")
+            s.resize(390.0, 420.0)
+            let w = reach_scene(mut s)
+            let long = "${"wide words ".repeat(200)}${"木".repeat(300)}\u{202e}x"
+            s.want_write(LinkWrite { path: "n.md", text: long.clone(), add: true })
+            reach_step(mut s, mut w)
+            let told = s.more.reach.told
+            assert !told.seen && told.fit >= 3 && std.text.join(told.rows, "") == long.replace("\u{202e}", "‹8238›")
+            for r in told.rows { assert s.kind.kit.width(r, s.look.text.diff.size, .Code) <= 390.0 }
+            reach_key(mut s, mut w, .End)
+            assert s.tell_read()
+            // Another one comes in its place.
+            s.want_write(LinkWrite { path: "n.md", text: long, add: true })
+            assert !s.tell_read()
+            reach_step(mut s, mut w)
+            assert !s.tell_read() && s.more.reach.told.first() == 0
+            reach_key(mut s, mut w, .PageDown)
+            reach_key(mut s, mut w, .End)
+            assert reach_click(mut s, mut w, "link box foot b0 on") && s.more.reach.links.on is .None && (s.says("n.md") ?? "").contains("木")
+        }
+    }
+}
+
+test "an import names everything that it would make" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = desk("One\n")
+            let w = reach_scene(mut s)
+            s.act_on_import(.Open)
+            s.hear_import(.Found { it: Import { name: "Evernote", plan: imports.Plan { notes: [imports.NewNote { path: "A$i.md", text: "a\n" } for i in 0..500] } } })
+            reach_step(mut s, mut w)
+            s.act_on_import(.Yes)
+            assert s.more.reach.imports.at is .None && s.more.reach.told.rows.len() == 500 && s.more.reach.told.rows[499] == "Evernote/A499.md"
+            reach_key(mut s, mut w, .End)
+            assert reach_click(mut s, mut w, "import box foot b0 on") && s.more.reach.imports.at is .Some(_)
+        }
+    }
+}
