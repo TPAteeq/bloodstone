@@ -722,7 +722,7 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
     if s.is_for_notes(msg) { return cmds }
     match move msg {
         // A question waits for its answer, and lies over everything else.
-        .QuickOpen | .NewTab | .Commands | .FindOpen | .Look { act: .Open } | .More { act: .Settings { act: .Open } } | .Tasks { act: .Open } | .Inbox { act: .Open } | .Git { act: .Open } | .Graph { act: .Open } | .Sweep { act: .Open { .. } } if s.ask.on is .Some(_) => {}
+        .QuickOpen | .NewTab | .Commands | .FindOpen | .Look { act: .Open } | .More { act: .Settings { act: .Open } | .Plug { act: .Open { .. } | .Panel { .. } } } | .Tasks { act: .Open } | .Inbox { act: .Open } | .Git { act: .Open } | .Graph { act: .Open } | .Sweep { act: .Open { .. } } if s.ask.on is .Some(_) => {}
         // In a base, the keys that move a note move its rows.
         .ScrollNote { dy } if s.pane.sheet() is .Base => return take(mut s, .Base { block: .None, act: .Scroll { dx: 0.0, dy } }, move cmds)
         .Page { by } if s.pane.sheet() is .Base => return take(mut s, .Base { block: .None, act: .Page { by } }, move cmds)
@@ -896,10 +896,7 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             return out
         }
         .Wear { .. } if !s.looks.trouble.is_empty() => { let _ = s.look_is_stuck() }
-        .Wear { look } => match s.change_look("You", theme.merge(s.looks.changes, theme.ready_changes(look))) {
-            .Ok(what) => { if !what.is_empty() { s.notice = keys("Ctrl+Alt+Z brings back the colours from before.") } }
-            .Err(why) => { s.notice = why }
-        }
+        .Wear { look } => s.wear_ready(look)
         .Sidebar | .Sections if s.more.focus => s.turn_focus(false, mut cmds)
         .Sidebar => {
             if s.is_slim() {
@@ -1058,6 +1055,7 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .AskClose => {
             if !s.keep_drawn_words() { return cmds }
             s.ask.on = .None
+            s.stop_macro()
             if s.pane.editing { cmds.focus(s.note_field()) }
         }
         .Settle { choice } => s.settle(choice)
@@ -1092,6 +1090,7 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
         v.key(.Down, plain, .AskStep { down: true })
         return
     }
+    draw_own_keys(s, mut v)
     v.key(.Char { ch: 'o' }, ctrl, .QuickOpen)
     v.key(.Char { ch: 'p' }, ctrl, .Commands)
     v.key(.Char { ch: 't' }, ctrl, .NewTab)
@@ -1170,6 +1169,7 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
         return
     }
     if s.more.settings.on { return draw_settings_keys(mut v) }
+    if s.more.plug.page is .Some(_) { return draw_plug_keys(s, mut v) }
     if s.graph.on {
         v.key(.Char { ch: 'g' }, ctrl, .Graph { act: .Close })
         v.key(.Escape, plain, .Graph { act: .Back })
@@ -1378,6 +1378,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         if s.graph.on { draw_graph(s, s.graph, mut v) }
         if s.looks.on { draw_look(s, s.looks, mut v) }
         if s.more.settings.on { draw_settings(s, mut v) }
+        if s.more.plug.page is .Some(page) { draw_plug(s, page, mut v) }
         if s.drawer { draw_drawer(s, mut v) }
         if s.around.over { draw_around_over(s, mut v) }
         draw_count(s, mut v)
