@@ -63,7 +63,7 @@ fn plainly(said: str) -> str {
     }
     if low.contains("permission denied (publickey") || low.contains("host key verification failed") { return "SSH did not let you in. Connect once in the Terminal, and add your key with ssh-add" }
     if low.contains("could not resolve host") || low.contains("connection timed out") || low.contains("network is unreachable") || low.contains("operation timed out") { return "the remote cannot be reached. Are you online?" }
-    if low.contains("non-fast-forward") || low.contains("fetch first") { return "somebody pushed in the same moment. Try again" }
+    if low.contains("non-fast-forward") || low.contains("fetch first") || low.contains("stale info") { return "somebody pushed in the same moment. Try again" }
     if low.contains("protected branch") || low.contains("pre-receive hook declined") || low.contains("remote rejected") { return "the remote does not take these commits" }
     if low.contains("not found") || low.contains("does not appear to be a git repository") || low.contains("does not exist") { return "there is no repository at the remote's address, or you may not see it" }
     for l in said.split("\n") {
@@ -77,61 +77,187 @@ fn plainly(said: str) -> str {
 priv fn shown_words(line: str) -> str { std.text.join([if w.contains("://") { shown_url(w) } else { w.clone() } for w in line.split(" ")], " ") }
 
 /// A merge or something like it that was begun and not ended.
-pub fn is_halfway(root: str) -> bool needs { std.sys.Process } {
-    for name in ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD"] { if git(root, ["rev-parse", "--quiet", "--verify", name.clone()]) is .Ok(_) { return true } }
-    false
+pub fn is_halfway(root: str) -> bool needs { std.sys.Process, std.sys.Fs } {
+    let at = match git(root, ["rev-parse", "--absolute-git-dir"]) { .Ok(t) => line_of(t), .Err(_) => return false }
+    ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD", "rebase-merge", "rebase-apply"].any({ n => kind_at("$at/$n") is .Some(_) })
 }
 
 priv fn number_in(text: str) -> u64 { try { std.num.parse_u64(text.trim())? } catch { std.Malformed { .. } | std.Overflow { .. } => 0 } }
 
-/// Brings what is new at the remote, joins it, and sends what is new here. `to` is what the user has seen and agreed to.
-pub fn pull_push(root: str, to: Way) -> Result<Synced, str> needs { std.sys.Process } {
+/// What a pull would do, before any file changes. `tip` is the newest commit at the remote, or empty when it has no such branch yet, and
+/// `replaces` are the files under the folder that was asked about, which are there and will be another version or gone.
+@derive(Eq, Show)
+pub struct Pull { head: str, tip: str = "", came: u64 = 0, ahead: u64 = 0, replaces: Vec<str> = [], brings: Vec<str> = [] }
+
+/// A ref of our own, for what was fetched and not looked at yet.
+const PULLED: str = "refs/bloodstone/pulled"
+
+const GONE_THERE: str = "the remote no longer has all that it had"
+
+/// Fetches, and finds every reason to change nothing. `to` is what the user has seen and agreed to.
+pub fn look(root: str, to: Way) -> Result<Pull, str> needs { std.sys.Process, std.sys.Fs } {
     let now = match way(root) { .Ok(w) => w, .Err(why) => return .Err(why) }
     if now != to { return .Err("the branch or its remote changed. Look again and press once more") }
     if is_halfway(root) { return .Err("git is in the middle of a merge or something like it. End that in the Terminal first") }
-    let own = "refs/remotes/${to.remote}/${to.there}"
-    let came: u64 = 0
-    let joined = false
-    // An empty answer means that the remote does not have this branch yet.
+    let own = to.own()
+    let head = match git(root, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]) { .Ok(h) => line_of(h), .Err(_) => return .Err("there are no commits yet") }
+    let was = match git(root, ["rev-parse", "--verify", "--quiet", own.clone()]) { .Ok(h) => line_of(h), .Err(_) => "" }
+    // An empty answer means that the remote does not have this branch.
     let heads = match far(root, ["ls-remote", "--heads", to.remote.clone(), "refs/heads/${to.there}"]) { .Ok(t) => t, .Err(why) => return .Err(why) }
-    if !heads.trim().is_empty() {
-        // Without `+`, so that a history that was written anew is refused.
-        if far(root, ["fetch", "--no-tags", "--no-recurse-submodules", "--no-auto-maintenance", to.remote.clone(), "refs/heads/${to.there}:$own"]) is .Err(why) {
-            return .Err(if why.contains("somebody pushed") { "the history at the remote was written anew. That has to be looked at in the Terminal" } else { why })
-        }
-        let counts = match git(root, ["rev-list", "--left-right", "--count", "HEAD...$own", "--"]) { .Ok(t) => t.trim().replace("\t", " ").split(" "), .Err(why) => return .Err(why) }
-        let ahead = number_in(counts[0])
-        came = if counts.len() > 1 { number_in(counts[counts.len() - 1]) } else { 0 }
-        if came > 0 && ahead == 0 {
-            if git(root, ["merge", "--ff-only", "--no-autostash", "--quiet", own.clone()]) is .Err(_) { return .Err("nothing was pulled: files that you changed and did not commit would be written over. Commit them first") }
-        } else if came > 0 {
-            // First only in thought: this changes no file.
-            if git(root, ["merge-tree", "--write-tree", "--quiet", "HEAD", own.clone()]) is .Err(why) {
-                if git(root, ["merge-tree", "--write-tree", "--name-only", "--no-messages", "HEAD", own.clone()]) is .Err(_) && why.contains("usage") { return .Err("this git is too old to join two lines safely. Update it, or merge in the Terminal") }
-                return .Err("the same lines were changed here and at the remote. Nothing was changed. Merge in the Terminal, then press again")
-            }
-            if git(root, ["merge", "--no-ff", "--no-edit", "--no-autostash", "--quiet", own.clone()]) is .Err(_) {
-                if is_halfway(root) { let _ = git(root, ["merge", "--abort"]) }
-                return .Err("the two lines could not be joined, and nothing was changed. If you have changes that are not committed, commit them first")
-            }
-            joined = true
+    if heads.trim().is_empty() {
+        if !was.is_empty() { return .Err("$GONE_THERE: the branch ${to.there} is gone. Nothing was pulled or pushed. If it should come back, push it in the Terminal") }
+        let p = Pull { head: head.clone() }
+        p.ahead = match git(root, ["rev-list", "--count", head, "--"]) { .Ok(t) => number_in(t), .Err(why) => return .Err(why) }
+        return .Ok(p)
+    }
+    // Into a ref of our own, so that what git knows of the remote stays until it was compared.
+    if far(root, ["fetch", "--no-tags", "--no-recurse-submodules", "--no-auto-maintenance", "--refmap=", to.remote.clone(), "+refs/heads/${to.there}:$PULLED"]) is .Err(why) { return .Err(why) }
+    let tip = match git(root, ["rev-parse", "--verify", "--quiet", "$PULLED^{commit}"]) { .Ok(h) => line_of(h), .Err(why) => return .Err(why) }
+    let _ = git(root, ["update-ref", "-d", PULLED])
+    if !was.is_empty() && !is_before(root, was, tip) { return .Err("$GONE_THERE at the last look: its history was written anew. Nothing was pulled or pushed. Look at it in the Terminal") }
+    // The same, when something else has fetched since. Git keeps a diary of where the remote was.
+    if has_dropped(root, own, head, tip) { return .Err("$GONE_THERE: some of your commits were there once, and somebody took them away. Nothing was pulled or pushed. Look at it in the Terminal") }
+    let counts = match git(root, ["rev-list", "--left-right", "--count", "$head...$tip", "--"]) { .Ok(t) => t.trim().replace("\t", " ").split(" "), .Err(why) => return .Err(why) }
+    let p = Pull { head: head.clone(), tip: tip.clone(), ahead: number_in(counts[0]), came: if counts.len() > 1 { number_in(counts[counts.len() - 1]) } else { 0 } }
+    if p.came == 0 { return .Ok(p) }
+    let changed = match git(root, ["diff", "--name-only", "--no-renames", "--no-relative", "--no-ext-diff", "-z", "$head...$tip", "--"]) {
+        .Ok(t) => names_of(t)
+        .Err(why) => return .Err(if why.contains("merge base") { "the two histories have nothing in common. Nothing was changed. Look at it in the Terminal" } else { why })
+    }
+    p.brings = move changed
+    if stands_in_way(root, p.brings) is .Some(why) { return .Err(why) }
+    let inside = match git(root, ["rev-parse", "--show-prefix"]) { .Ok(t) => line_of(t), .Err(why) => return .Err(why) }
+    for path in p.brings { if path.starts_with(inside) && kind_at("$root/${path[inside.len()..]}") is .Some(.File) { p.replaces.push(path[inside.len()..].clone()) } }
+    if p.ahead > 0 {
+        // First only in thought: this changes no file.
+        if git(root, ["merge-tree", "--write-tree", "--quiet", head.clone(), tip.clone()]) is .Err(why) {
+            if git(root, ["merge-tree", "--write-tree", "--name-only", "--no-messages", head, tip]) is .Err(_) && why.contains("usage") { return .Err("this git is too old to join two lines safely. Update it, or merge in the Terminal") }
+            return .Err("the same lines were changed here and at the remote. Nothing was changed. Merge in the Terminal, then press again")
         }
     }
-    let went = match git(root, if heads.trim().is_empty() { ["rev-list", "--count", "HEAD", "--"] } else { ["rev-list", "--count", "$own..HEAD", "--"] }) { .Ok(t) => number_in(t), .Err(_) => return .Err("there are no commits yet") }
+    .Ok(p)
+}
+
+/// Brings in what `look` found, joins it, and sends what is new here.
+pub fn finish(root: str, to: Way, p: Pull) -> Result<Synced, str> needs { std.sys.Process, std.sys.Fs } {
+    let at = match git(root, ["rev-parse", "--verify", "--quiet", "refs/heads/${to.branch}"]) { .Ok(h) => line_of(h), .Err(_) => "" }
+    if at != p.head || is_halfway(root) { return .Err("something else used git in the same moment. Nothing was changed. Try again") }
+    if stands_in_way(root, p.brings) is .Some(why) { return .Err(why) }
+    if !p.tip.is_empty() { let _ = git(root, ["update-ref", "-m", "fetch by Bloodstone", to.own(), p.tip.clone()]) }
+    let joined = p.came > 0 && p.ahead > 0
+    if p.came > 0 && !joined {
+        if git(root, ["merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", "--quiet", p.tip.clone()]) is .Err(_) { return .Err("nothing was pulled: files that you changed and did not commit would be written over. Commit them first") }
+    } else if joined {
+        if git(root, ["merge", "--no-ff", "--no-edit", "--no-autostash", "--no-overwrite-ignore", "--quiet", "-m", "Merge branch '${to.there}' of ${to.remote}", p.tip.clone()]) is .Err(_) {
+            if is_halfway(root) { let _ = git(root, ["merge", "--abort"]) }
+            return .Err("the two lines could not be joined, and nothing was changed. If you have changes that are not committed, commit them first")
+        }
+    }
+    let went = p.ahead + if joined { 1 } else { 0 }
     if went > 0 {
-        let args: Vec<str> = ["push", "--no-recurse-submodules", "--quiet"]
+        let head = match git(root, ["rev-parse", "--verify", "--quiet", "refs/heads/${to.branch}"]) { .Ok(h) => line_of(h), .Err(why) => return .Err(why) }
+        // The remote takes it only when it still is where it was a moment ago. Together with this look, nothing there is ever replaced.
+        if !p.tip.is_empty() && !is_before(root, p.tip, head) { return .Err("something else used git in the same moment. Nothing was pushed. Try again") }
+        let args: Vec<str> = ["push", "--no-recurse-submodules", "--quiet", "--force-with-lease=refs/heads/${to.there}:${p.tip}"]
         if to.new { args.push("--set-upstream") }
         args.push(to.remote.clone())
-        args.push("refs/heads/${to.branch}:refs/heads/${to.there}")
-        if far(root, args) is .Err(why) { return .Err(if came > 0 { "${count_words(came)} came in, but nothing was pushed: $why" } else { "nothing was pushed: $why" }) }
+        args.push("${if to.new { "refs/heads/${to.branch}" } else { head }}:refs/heads/${to.there}")
+        if far(root, args) is .Err(why) { return .Err(if p.came > 0 { "${count_words(p.came)} came in, but nothing was pushed: $why" } else { "nothing was pushed: $why" }) }
     }
-    .Ok(Synced { came, went, joined })
+    .Ok(Synced { came: p.came, went, joined })
+}
+
+/// What git here calls the branch at the remote.
+priv fn Way.own(w: Way) -> str { "refs/remotes/${w.remote}/${w.there}" }
+
+priv fn is_before(root: str, old: str, new: str) -> bool needs { std.sys.Process } { git(root, ["merge-base", "--is-ancestor", old.clone(), new.clone()]) is .Ok(_) }
+
+/// Whether commits that would go out were at the remote before.
+priv fn has_dropped(root: str, own: str, head: str, tip: str) -> bool needs { std.sys.Process } {
+    let out = match git(root, ["rev-list", head.clone(), "^$tip", "--"]) { .Ok(t) => t, .Err(_) => return true }
+    if out.trim().is_empty() { return false }
+    // Without a diary nothing is known, and nothing was fetched before.
+    let diary = match git(root, ["log", "--walk-reflogs", "--format=%H", own.clone(), "--"]) { .Ok(t) => t, .Err(_) => return false }
+    let args: Vec<str> = ["rev-list", "--ignore-missing", "^$tip"]
+    let seen: std.Set<str> = std.Set.new()
+    for l in diary.lines() { if !l.is_empty() && seen.insert(l.clone()) && seen.len() < 2000 { args.push(l.clone()) } }
+    if seen.len() == 0 { return false }
+    // Where it was before the first line of the diary, as after a clone.
+    if git(root, ["rev-parse", "--verify", "--quiet", "$own@{${diary.lines().len()}}^{commit}"]) is .Ok(t) { args.push(line_of(t)) }
+    args.push("--")
+    let old: std.Set<str> = std.Set.new()
+    for l in (match git(root, args) { .Ok(t) => t, .Err(_) => return true }).lines() { old.insert(l.clone()) }
+    out.lines().any({ l => old.contains(l) })
+}
+
+priv fn names_of(text: str) -> Vec<str> { [n.clone() for n in text.split("\u{0}") if !n.is_empty()] }
+
+/// What lies at `path`. A link is only a link, wherever it leads.
+priv fn kind_at(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } {
+    try {
+        let _ = std.sys.Fs.read_link(path)?
+        return .Some(.Symlink)
+    } catch { std.sys.IoError { .. } => {} }
+    try { .Some(std.sys.Fs.stat(path)?.kind) } catch { std.sys.IoError { .. } => .None }
+}
+
+/// Why one of `paths` cannot come in: something is there that git does not track, so git has no other copy of it. It does not matter that
+/// git was told to ignore it: just then `git merge` writes over it without a word.
+priv fn stands_in_way(root: str, paths: Vec<str>) -> Option<str> needs { std.sys.Process, std.sys.Fs } {
+    if paths.is_empty() { return .None }
+    let top = match git(root, ["rev-parse", "--show-toplevel"]) { .Ok(t) => line_of(t), .Err(why) => return .Some(why) }
+    let known = match git(top, ["ls-files", "-z"]) { .Ok(t) => names_of(t), .Err(why) => return .Some(why) }
+    // The tracked files, and all folders with one. The disk may not tell large letters from small ones.
+    let (files, folders): (std.Map<str, str>, std.Set<str>) = (std.Map.new(), std.Set.new())
+    let exact: std.Set<str> = std.Set.new()
+    for k in known {
+        exact.insert(k.clone())
+        files.insert(std.text.lower(k), k.clone())
+        let up = std.path.parent(k) ?? ""
+        while !up.is_empty() && folders.insert(up.clone()) { up = std.path.parent(up) ?? "" }
+    }
+    let fine: std.Set<str> = std.Set.new()
+    for path in paths {
+        let at = ""
+        let parts = path.split("/")
+        for i in 0..parts.len() {
+            at = if at.is_empty() { parts[i].clone() } else { "$at/${parts[i]}" }
+            let last = i + 1 == parts.len()
+            if !last && fine.contains(at) { continue }
+            // A module of its own or a tracked file is git's own business.
+            if exact.contains(at) { break }
+            let kind = kind_at("$top/$at") ?? break
+            if kind is .Dir {
+                if !last {
+                    fine.insert(at.clone())
+                    continue
+                }
+                // It would become a file. That is right only when all in it is tracked.
+                let more = match git(top, ["ls-files", "--others", "-z", "--", at.clone()]) { .Ok(t) => t, .Err(why) => return .Some(why) }
+                if folders.contains(at) && more.is_empty() { break }
+                return .Some(in_way(at))
+            }
+            // The same file in other letters.
+            if files.get_cloned(std.text.lower(at)) is .Some(k) && is_same_file("$top/$k", "$top/$at") { break }
+            return .Some(in_way(at))
+        }
+    }
+    .None
+}
+
+priv fn in_way(path: str) -> str { "$path is here, but git does not know it, and something else of this name would come from the remote. Nothing was changed. Give yours another name, or commit it" }
+
+priv fn is_same_file(a: str, b: str) -> bool needs { std.sys.Fs } {
+    try {
+        let (x, y) = (std.sys.Fs.stat(a)?, std.sys.Fs.stat(b)?)
+        x.inode == y.inode && x.dev == y.dev
+    } catch { std.sys.IoError { .. } => false }
 }
 
 priv fn count_words(n: u64) -> str { if n == 1 { "1 commit" } else { "$n commits" } }
 
 /// Commits everything that changed under `root`. Nothing when there is nothing, or something else is going on.
-pub fn commit_all(root: str, message: str) -> Result<Option<str>, str> needs { std.sys.Process } {
+pub fn commit_all(root: str, message: str) -> Result<Option<str>, str> needs { std.sys.Process, std.sys.Fs } {
     if is_halfway(root) { return .Ok(.None) }
     let items = match status(root) { .Ok(i) => i, .Err(why) => return .Err(why) }
     if items.is_empty() { return .Ok(.None) }
