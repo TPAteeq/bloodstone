@@ -69,9 +69,10 @@ test('full-text search finds and opens a match', async ({ page }) => {
 test('graph shows every note and zooms', async ({ page }) => {
   const app = new App(page);
   await app.open();
-  const held = await app.held();
+  // Canvases and bases are not in the graph.
+  const count = (await app.held()).notes.filter(n => n.path.endsWith('.md')).length;
   await app.tool('Graph').click();
-  await app.shows(`${held.notes.length} notes, `);
+  await app.shows(`${count} notes, `);
   await app.shows('Workers');
   // Two notes that Home, which is still drawn under the graph, does not name.
   const gap = async () => {
@@ -85,7 +86,7 @@ test('graph shows every note and zooms', async ({ page }) => {
   await page.keyboard.press('+');
   await expect.poll(gap).toBeGreaterThan(last * 1.15);
   await page.keyboard.press('Escape');
-  await app.hides(`${held.notes.length} notes, `);
+  await app.hides(`${count} notes, `);
   expect(app.errors).toEqual([]);
 });
 
@@ -176,6 +177,56 @@ test('Tab leaves the app when nothing is edited', async ({ page }) => {
   await app.canvas.focus();
   await page.keyboard.press('Tab');
   await expect(page.getByRole('link', { name: /^Built on Bloodsidian/ })).toBeFocused();
+  expect(app.errors).toEqual([]);
+});
+
+// Alt with a letter is the browser's, and Option writes signs on a Mac, so the page is told which system it runs on.
+for (const [system, typed] of [['Win32', false], ['MacIntel', true]] as const) {
+  test(`Alt with a letter ${typed ? 'writes' : 'writes nothing'} on ${system}`, async ({ page }) => {
+    await page.addInitScript(p => {
+      Object.defineProperty(navigator, 'platform', { get: () => p });
+      Object.defineProperty(navigator, 'userAgentData', { get: () => undefined });
+    }, system);
+    const app = new App(page);
+    await app.open();
+    await page.keyboard.press('Control+e');
+    for (const key of ['d', '1', 'f']) await page.keyboard.press(`Alt+${key}`);
+    await page.keyboard.type('zebra ');
+    await expect.poll(() => app.kept()).toContain(typed ? 'd1fzebra' : 'zebra');
+    if (!typed) expect(await app.kept()).not.toMatch(/[d1f]zebra/);
+    // AltGr writes a sign everywhere.
+    await page.evaluate(() => document.querySelector('canvas')!.dispatchEvent(new KeyboardEvent('keydown', { key: '€', altKey: true, ctrlKey: true, modifierAltGraph: true, bubbles: true, cancelable: true })));
+    await expect.poll(() => app.kept()).toContain('zebra €');
+    expect(app.errors).toEqual([]);
+  });
+}
+
+test('Ctrl with a click opens a link in a new tab', async ({ page }) => {
+  const app = new App(page);
+  await app.open();
+  await page.keyboard.down('ControlOrMeta');
+  await app.clickText('Job queue', { inNote: true });
+  await page.keyboard.up('ControlOrMeta');
+  await expect(page).toHaveTitle(/^Job queue –/);
+  // Home still has its tab, above the note.
+  expect((await app.drawn()).some(d => d.text === 'Home' && d.y < 45 && d.x > 290)).toBe(true);
+  expect(app.errors).toEqual([]);
+});
+
+test('Ctrl with the wheel zooms a canvas, and the page elsewhere', async ({ page }) => {
+  const app = new App(page);
+  await app.open();
+  const taken = () => page.evaluate(() => {
+    const c = document.querySelector('canvas')!, box = c.getBoundingClientRect();
+    return !c.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, ctrlKey: true, clientX: box.x + 700, clientY: box.y + 300, bubbles: true, cancelable: true }));
+  });
+  expect(await taken()).toBe(false);
+  await app.quickOpen('How a job runs');
+  const percent = async () => Number((await app.drawn()).map(d => /^(\d+)%$/.exec(d.text)?.[1]).find(Boolean) ?? 0);
+  await expect.poll(percent).toBeGreaterThan(0);
+  const before = await percent();
+  expect(await taken()).toBe(true);
+  await expect.poll(percent).toBeGreaterThan(before);
   expect(app.errors).toEqual([]);
 });
 
