@@ -103,6 +103,12 @@ pub fn State.run_queries(mut s: State) -> bool needs { vault.Files, Ruler, Board
         s.bases.rev += 1
         s.bases.world.now = s.bases.clock
     }
+    // Calendars show whole weeks.
+    let sunday = s.week_start() == 0
+    if s.queries.known.sunday != sunday {
+        s.queries.known.sunday = sunday
+        s.bases.rev += 1
+    }
     let rev = s.bases.rev
     if s.queries.rev != rev {
         s.queries.rev = rev
