@@ -172,11 +172,11 @@ fn State.act_on_reveal(mut s: State, act: RevealAct) {
     s.pane.reader.show_step(q.step)
 }
 
-/// Scrolls just far enough to show a step.
+/// Scrolls just far enough to show a step. Its footnotes may be far below.
 priv fn Reader.show_step(mut r: Reader, step: u64) {
     let (from, to) = (r.rows.len(), 0u64)
     for i in 0..r.rows.len() {
-        if r.rows[i].step != step { continue }
+        if r.rows[i].step != step || r.page.note.blocks[r.rows[i].block].is_foot() { continue }
         from = std.num.min(from, i)
         to = i
     }

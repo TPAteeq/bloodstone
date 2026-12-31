@@ -56,3 +56,25 @@ test "a page for others has all footnotes in one list at its end" {
         assert html.count("<ol class=\"feet\">") == 2 && (html.find("<ol class=\"feet\">") ?? 0) > (html.find("End words.") ?? 9999999)
     }
 }
+
+priv fn row_step(s: State, words: str) -> u64 {
+    for r in s.pane.reader.rows { if s.pane.reader.page.note.blocks[r.block].text.plain.starts_with(words) { return r.step } }
+    99
+}
+
+test "while a note is shown in steps, a footnote comes with the step that calls it" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        put("/e/in.md", "Inside[^a].\n\n[^a]: inner foot")
+        let s = desk("First[^a] ^[own one].\n\n[^a]: foot one, see[^d]\n\n    more of one\n\n[^b]: foot two\n\n[^d]: deep\n\n%% step %%\n\n| Second[^b] | x |\n|---|---|\n| y | z[^c] |\n\n[^c]: foot three\n\n![[in]]\n\n%% step %%\n\nThird[^a] ^[own two].\n\n[^u]: nobody asks\n\n${"Long.\n\n".repeat(60)}")
+        turn(mut s)
+        for (words, step) in [("First", 0u64), ("foot one", 0), ("more of one", 0), ("deep", 0), ("own one", 0), ("foot two", 1), ("foot three", 1), ("inner foot", 1), ("Third", 2), ("own two", 2), ("nobody", 2)] {
+            if row_step(s, words) != step { std.test.fail_msg("$words: ${row_step(s, words)}") }
+        }
+        // The next step is brought into view, and not the footnotes far below it.
+        ask_for(mut s, .Reveal { act: .Toggle })
+        turn(mut s)
+        ask_for(mut s, .Reveal { act: .Next })
+        turn(mut s)
+        assert s.pane.reader.list.offset() == 0
+    }
+}

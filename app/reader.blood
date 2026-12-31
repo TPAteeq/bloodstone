@@ -18,7 +18,7 @@ pub struct Row {
     placed: Vec<rich.Placed> = []
     /// Where each table column starts, and where the last one ends.
     cols: Vec<f32> = []
-    /// How many step marks stand above it.
+    /// How many step marks stand above it, or for a footnote above the place that calls it.
     step: u64 = 0
     extra: Extra = Extra {}
 }
@@ -268,6 +268,7 @@ priv fn Reader.build_rows(mut r: Reader, look: theme.Theme) {
     r.tuck()
     let before: Option<u64> = .None
     let step: u64 = 0
+    let feet: Vec<Option<u64>> = if r.page.note.blocks.any({ b => is_step_mark(b) }) { foot_steps(r.page.note) } else { [] }
     for i in 0..r.page.note.blocks.len() {
         let b = r.page.note.blocks.get_view(i) ?? break
         if is_step_mark(b) { step += 1 }
@@ -276,7 +277,7 @@ priv fn Reader.build_rows(mut r: Reader, look: theme.Theme) {
         before = .Some(i)
         let lines = if b.kind is .Table { cols } { b.cells.len() / std.num.max(cols, 1) } else { 1 }
         for line in 0..lines {
-            let row = Row { block: i, line, step, above: if line == 0 { above } else { 0.0 } }
+            let row = Row { block: i, line, step: if i < feet.len() { feet[i] ?? step } else { step }, above: if line == 0 { above } else { 0.0 } }
             let at = b.group
             while at is .Some(g) {
                 if !spans[g].seen {
