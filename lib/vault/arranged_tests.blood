@@ -1,0 +1,86 @@
+/// The order of the sidebar, as people drag it.
+namespace vault
+
+priv fn listed(text: str) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    for l in text.split(" ") {
+        let folder = l.ends_with("/")
+        let path = if folder { l[0..l.len() - 1].clone() } else { l.clone() }
+        let name = std.path.file_name(path) ?? path.clone()
+        out.push(Entry { path: path.clone(), name: if folder { name } else { name.replace(".md", "") }, kind: if folder { .Folder } else { .Note }, depth: path.count("/") })
+    }
+    out
+}
+
+priv fn told(all: Vec<Entry>) -> str { std.text.join([if e.kind is .Folder { "${e.path}/" } else { e.path.clone() } for e in all], " ") }
+
+const SHELF: str = "A/ A/x.md A/y.md B/ B/C/ B/C/z.md B/w.md a.md b.md c.md"
+
+test "an order by hand holds, and what is new stands beside its neighbour" {
+    provide { std.sys.MemFs, Files.Disk } {
+        let a = Arranged {}
+        assert told(arrange("/v", listed(SHELF), .Name, false, a)) == SHELF
+        a.change(.Order { path: "", names: ["c.md", "B/", "a.md", "A/"] })
+        // `b.md` came later, and stands behind `a.md`.
+        assert told(arrange("/v", listed(SHELF), .Name, false, a)) == "c.md B/ B/C/ B/C/z.md B/w.md a.md b.md A/ A/x.md A/y.md"
+        // Sorting what is sorted already changes nothing.
+        let once = arrange("/v", listed(SHELF), .Name, false, a)
+        assert told(arrange("/v", [e.clone() for e in once], .Name, false, a)) == told(once)
+        a.change(.Sort { path: "A", sort: "name-back" })
+        a.change(.Order { path: "B", names: ["w.md", "gone.md", "w.md"] })
+        assert told(arrange("/v", listed(SHELF), .Name, false, a)) == "c.md B/ B/C/ B/C/z.md B/w.md a.md b.md A/ A/y.md A/x.md"
+        // Without an order of its own a folder follows the whole tree, and comes back to the order by hand later.
+        a.change(.Sort { path: "", sort: "" })
+        assert told(arrange("/v", listed("a.md b.md c.md"), .NameBack, false, a)) == "c.md b.md a.md"
+        a.change(.Sort { path: "", sort: "hand" })
+        assert told(arrange("/v", listed("A/ a.md b.md c.md"), .NameBack, false, a)) == "c.md b.md a.md A/"
+    }
+}
+
+test "folders may stand among the notes" {
+    provide { std.sys.MemFs, Files.Disk } {
+        assert told(arrange("/v", listed("beta/ beta/i.md delta/ Alpha.md 10.md 2.md charlie.md"), .Name, true, Arranged {})) == "2.md 10.md Alpha.md beta/ beta/i.md charlie.md delta/"
+    }
+}
+
+test "the file reads as it was written, also with strange names and lines of a later version" {
+    let a = Arranged {}
+    a.change(.Order { path: "", names: ["- x.md", "é ש.md", "a: b/", "bad\nname.md", " led.md", "folder: x.md"] })
+    a.change(.Dress { path: "Den/deep", icon: "🚲", color: "#ff0000" })
+    let text = a.text()
+    assert !text.contains("bad") && !text.contains("led.md")
+    let b = read_arranged_text(text.replace("\n", "\r\n"))
+    assert b == read_arranged_text(text) && b.text() == text
+    assert b.rooms[0].names == ["- x.md", "é ש.md", "a: b/", "folder: x.md"] && b.rooms[1].icon == "🚲" && b.rooms[1].path == "Den/deep"
+    let later = read_arranged_text("${text.replace("  icon: 🚲\n", "  icon: 🚲\n  size: 3\n")}\n")
+    later.change(.Dress { path: "Den/deep", icon: "", color: "" })
+    assert later.text().contains("folder: Den/deep\n  size: 3")
+    // Two versions that a sync put one after the other.
+    let two = read_arranged_text("folder: A\n - x\nfolder: B\n - b\nfolder: A\n - y\n - x\n")
+    assert two.rooms.len() == 2 && two.room("A") is .Some(i) && two.rooms[i].names == ["x", "y"]
+    assert two.room("B") is .Some(i) && two.rooms[i].names == ["b"]
+}
+
+test "names follow when something is renamed or moved" {
+    let a = Arranged {}
+    a.change(.Order { path: "", names: ["b.md", "Den/", "a.md"] })
+    a.change(.Order { path: "Den", names: ["y.md", "x.md"] })
+    a.change(.Dress { path: "Den/in", icon: "star", color: "" })
+    a.change(.Moved { from: "b.md", to: "z.md", folder: false })
+    a.change(.Moved { from: "Den", to: "Lair", folder: true })
+    assert a.rooms[0].names == ["z.md", "Lair/", "a.md"] && a.room("Lair") is .Some(_) && a.room("Lair/in") is .Some(_) && a.room("Den") is .None
+    a.change(.Moved { from: "a.md", to: "Lair/a.md", folder: false })
+    // Its old place waits, in case it comes back.
+    assert a.rooms[0].names == ["z.md", "Lair/", "a.md"] && a.room("Lair") is .Some(i) && a.rooms[i].names == ["y.md", "x.md"]
+}
+
+test "the file is read from the vault only" {
+    provide { std.sys.MemFs, Files.Disk } {
+        std.sys.Fs.make_dir_all("/v")?
+        assert read_arranged("/v").rooms.is_empty()
+        std.sys.write_text("/v/$ARRANGED", "folder:\n  sort: hand\n  - b.md\n")?
+        assert read_arranged("/v").by_hand("")
+        std.sys.Fs.write("/v/$ARRANGED", [0xffu8])?
+        assert read_arranged("/v").rooms.is_empty()
+    }
+}

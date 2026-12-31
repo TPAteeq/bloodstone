@@ -1,0 +1,247 @@
+/// The order that people give the sidebar by dragging, and the icons and colours of folders. It is one small text file in the vault
+/// itself, so that iCloud, Dropbox, Syncthing or git take it to other Macs, and it is not in `.obsidian`, which is Obsidian's.
+///
+///     folder: Projects
+///       sort: hand
+///       icon: star
+///       color: red
+///       - Boat/
+///       - Plan.md
+///
+/// The vault itself is `folder:` without a name. Lines that are not known here stay as they are.
+namespace vault
+
+/// Its name. It starts with a dot, so neither Obsidian nor this app lists it.
+pub const ARRANGED: str = ".bloodstone-sidebar"
+const ARRANGED_BYTES: u64 = 4 * 1024 * 1024
+const ARRANGED_HEAD: str = "# The sidebar of Bloodstone: the order of notes and folders, and how folders look."
+
+/// What is known about one folder. `sort` is `hand`, the word of an `Order`, or empty for that of the whole tree.
+@derive(Eq, Show)
+pub struct Room { path: str, sort: str = "", icon: str = "", color: str = "", names: Vec<str> = [], rest: Vec<str> = [] }
+
+@derive(Eq, Show)
+pub struct Arranged { head: Vec<str> = [], rooms: Vec<Room> = [] }
+
+/// One change of it. Each is made to the file as it is at that moment, so that two windows or two Macs do not undo each other.
+@derive(Eq, Show)
+pub enum ArrangeOp {
+    /// All names of a folder in their new order. A folder has `/` at its end.
+    Order { path: str, names: Vec<str> }
+    /// How a folder is sorted. An order by hand is kept for later.
+    Sort { path: str, sort: str }
+    Dress { path: str, icon: str, color: str }
+    /// A note or folder has another name or place.
+    Moved { from: str, to: str, folder: bool }
+}
+
+pub fn Arranged.room(a: Arranged, path: str) -> Option<u64> { a.rooms.find_index() { r => r.path == path } }
+
+/// Whether a folder has an order of its own, by hand.
+pub fn Arranged.by_hand(a: Arranged, path: str) -> bool { a.room(path) is .Some(i) && a.rooms[i].sort == "hand" }
+
+priv fn Arranged.room_for(mut a: Arranged, path: str) -> u64 {
+    if a.room(path) is .Some(i) { return i }
+    a.rooms.push(Room { path: path.clone() })
+    a.rooms.len() - 1
+}
+
+pub fn read_arranged_text(text: str) -> Arranged {
+    let a = Arranged {}
+    for l in text.lines() {
+        let line = l.trim()
+        if line.is_empty() || line == ARRANGED_HEAD { continue }
+        if line == "folder:" || line.starts_with("folder: ") {
+            let path = line[7..].trim()
+            // A sync that joined two versions may name a folder twice. The first one counts, and names that only the second has are added.
+            let _ = a.room_for(path)
+            let at = a.room(path) ?? continue
+            if at + 1 != a.rooms.len() {
+                let again = a.rooms[at].clone()
+                a.rooms.retain() { r => r.path != path }
+                a.rooms.push(move again)
+            }
+            continue
+        }
+        if a.rooms.is_empty() {
+            a.head.push(line)
+            continue
+        }
+        let i = a.rooms.len() - 1
+        if line.starts_with("- ") {
+            let name = line[2..].clone()
+            if !a.rooms[i].names.contains(name) { a.rooms[i].names.push(name) }
+        } else if line.starts_with("sort: ") { a.rooms[i].sort = line[6..].trim() } else if line.starts_with("icon: ") { a.rooms[i].icon = line[6..].trim() } else if line.starts_with("color: ") { a.rooms[i].color = line[7..].trim() } else { a.rooms[i].rest.push(line) }
+    }
+    a
+}
+
+pub fn Arranged.text(a: Arranged) -> str {
+    let out = "$ARRANGED_HEAD\n"
+    for l in a.head { out.push("$l\n") }
+    for r in a.rooms {
+        if r.sort.is_empty() && r.icon.is_empty() && r.color.is_empty() && r.names.is_empty() && r.rest.is_empty() { continue }
+        out.push(if r.path.is_empty() { "\nfolder:\n" } else { "\nfolder: ${r.path}\n" })
+        if !r.sort.is_empty() { out.push("  sort: ${r.sort}\n") }
+        if !r.icon.is_empty() { out.push("  icon: ${r.icon}\n") }
+        if !r.color.is_empty() { out.push("  color: ${r.color}\n") }
+        for l in r.rest { out.push("  $l\n") }
+        for n in r.names { out.push("  - $n\n") }
+    }
+    out
+}
+
+/// Whether a new name or place of `from` changes anything here.
+pub fn Arranged.knows(a: Arranged, from: str, to: str, folder: bool) -> bool {
+    let b = a.clone()
+    b.moved(from, to, folder)
+    b != a
+}
+
+/// Names that a line cannot hold are left out, and so stand beside their neighbour by name.
+priv fn may_stand(name: str) -> bool {
+    for i in 0..name.len() { if name.byte(i) < 32 { return false } }
+    name.trim_view() == name && !name.is_empty()
+}
+
+pub fn Arranged.change(mut a: Arranged, op: ArrangeOp) {
+    match op {
+        .Order { path, names } => {
+            let i = a.room_for(path)
+            a.rooms[i].names = [n.clone() for n in names if may_stand(n)]
+            a.rooms[i].sort = "hand"
+        }
+        .Sort { path, sort } => {
+            let i = a.room_for(path)
+            a.rooms[i].sort = sort.clone()
+        }
+        .Dress { path, icon, color } => {
+            let i = a.room_for(path)
+            a.rooms[i].icon = icon.clone()
+            a.rooms[i].color = color.clone()
+        }
+        .Moved { from, to, folder } => a.moved(from, to, folder)
+    }
+}
+
+priv fn Arranged.moved(mut a: Arranged, from: str, to: str, folder: bool) {
+    let end = if folder { "/" } else { "" }
+    let (old, new) = ("${std.path.file_name(from) ?? from}$end", "${std.path.file_name(to) ?? to}$end")
+    let (home, there) = (std.path.parent(from) ?? "", std.path.parent(to) ?? "")
+    if a.room(home) is .Some(i) {
+        // In the same folder it keeps its place. In another one it stands beside its neighbour by name until it is dragged, and the old
+        // name stays here, so that it finds its place again when the move is taken back.
+        if home == there { a.rooms[i].names = [if n == old { new.clone() } else { n.clone() } for n in a.rooms[i].names if n != new || old == new] }
+    }
+    if !folder { return }
+    for r in mut a.rooms { if r.path == from || r.path.starts_with("$from/") { r.path = "$to${r.path[from.len()..]}" } }
+}
+
+/// Reads it from the vault. A file that leads out of the vault, or is far too long, counts as none.
+pub fn read_arranged(root: str) -> Arranged needs { Files } { read_arranged_text(arranged_text(root)) }
+
+pub fn arranged_text(root: str) -> str needs { Files } {
+    let bytes = try { Files.read_small(real_inside(root, ARRANGED)?, ARRANGED_BYTES)? } catch { std.sys.IoError { .. } => return "" }
+    try { bytes.to_str()? } catch { std.Malformed { .. } => "" }
+}
+
+/// A row with all that lies in it.
+priv struct Piece { rows: Vec<Entry>, key: str = "", time: i64 = 0 }
+
+/// The rows of a listing in the order that the sidebar shows: that of each folder, or `order` for all others. With `mixed` folders stand
+/// among the notes. Folders in an order by hand stand where they were put.
+pub fn arrange(root: str, move entries: Vec<Entry>, order: Order, mixed: bool, a: Arranged) -> Vec<Entry> needs { Files } {
+    if !mixed && a.rooms.all({ r => r.sort.is_empty() }) { return in_order(root, move entries, order) }
+    let sorts: std.Map<str, u64> = std.Map.new()
+    for i in 0..a.rooms.len() { if !a.rooms[i].sort.is_empty() { sorts.insert(a.rooms[i].path.clone(), i) } }
+    entries.reverse()
+    let w = Work { root: root.clone(), order, mixed }
+    w.level(mut entries, 0, "", a, sorts).0
+}
+
+priv struct Work { root: str, order: Order, mixed: bool }
+
+/// Takes the rows at `depth` and below from the end of `rest`, which is in reverse. Also says when the newest of them changed.
+priv fn Work.level(w: Work, mut rest: Vec<Entry>, depth: u64, path: str, a: Arranged, sorts: std.Map<str, u64>) -> (Vec<Entry>, i64) needs { Files } {
+    let room: Option<u64> = sorts.get_cloned(path)
+    let hand = room is .Some(i) && a.rooms[i].sort == "hand"
+    let order = if room is .Some(i) && !hand { order_from(a.rooms[i].sort) } else { w.order }
+    let timed = order is .Newest | .Oldest
+    let mixed = w.mixed
+    let all: Vec<Piece> = []
+    let newest: i64 = 0
+    while !rest.is_empty() && rest[rest.len() - 1].depth >= depth {
+        let e = rest.pop() ?? break
+        let folder = e.kind is .Folder
+        // The tree was in this order before, but perhaps with another one.
+        let key = index.name_key(e.name)
+        let own = e.path.clone()
+        let at = if folder || !timed { 0 } else { try { Files.changed("${w.root}/$own")? } catch { std.sys.IoError { .. } => 0 } }
+        let rows: Vec<Entry> = [move e]
+        if folder {
+            let (inside, time) = w.level(mut rest, depth + 1, own, a, sorts)
+            rows.append_move(move inside)
+            at = time
+        }
+        newest = std.num.max(newest, at)
+        all.push(Piece { rows: move rows, key, time: at })
+    }
+    all.sort_by { x, y => before_in(x, y, order, mixed) }
+    if hand && room is .Some(i) { all = by_hand(move all, a.rooms[i].names) }
+    let out: Vec<Entry> = []
+    for p in move all { out.append_move(move p.rows) }
+    (out, newest)
+}
+
+priv fn before_in(x: Piece, y: Piece, order: Order, mixed: bool) -> std.Ordering {
+    let (a, b) = (x.rows[0].kind is .Folder, y.rows[0].kind is .Folder)
+    if !mixed && a != b { return if a { .Less } else { .Greater } }
+    // Folders on their own are always by name, except from Z to A.
+    let timed = order is .Newest | .Oldest && (mixed || !a)
+    if timed && x.time != y.time { return if order is .Newest { std.Ord.cmp(y.time, x.time) } else { std.Ord.cmp(x.time, y.time) } }
+    let by = std.Ord.cmp(x.key, y.key)
+    if by is .Equal { by = std.Ord.cmp(x.rows[0].name, y.rows[0].name) }
+    if order is .NameBack { return match by { .Less => .Greater, .Greater => .Less, .Equal => .Equal } }
+    by
+}
+
+/// Names as the file has them.
+pub fn arranged_name(e: Entry) -> str {
+    let name = std.path.file_name(e.path) ?? e.path.clone()
+    if e.kind is .Folder { "$name/" } else { name }
+}
+
+/// Puts what the file names in its order. All else, such as notes that another program made, goes right behind the one that would stand
+/// before it without the file.
+priv fn by_hand(move all: Vec<Piece>, names: Vec<str>) -> Vec<Piece> {
+    let n = all.len()
+    let where: std.Map<str, u64> = std.Map.new()
+    for i in 0..n { where.insert(arranged_name(all[i].rows[0]), i) }
+    // `next[i]` is what follows piece `i`; `n` is the start and the end.
+    let next: Vec<u64> = [n for _ in 0..n + 1]
+    let known: Vec<bool> = [false for _ in 0..n]
+    let last = n
+    for name in names {
+        let i = where.get_cloned(name) ?? continue
+        if known[i] { continue }
+        known[i] = true
+        next[last] = i
+        last = i
+    }
+    for i in 0..n {
+        if known[i] { continue }
+        let front = if i == 0 { n } else { i - 1 }
+        next[i] = next[front]
+        next[front] = i
+    }
+    let slots: Vec<Option<Piece>> = []
+    all.reverse()
+    while !all.is_empty() { slots.push(.Some(all.pop() ?? break)) }
+    let out: Vec<Piece> = []
+    let i = next[n]
+    while i != n {
+        if std.mem.take(mut slots[i]) is .Some(p) { out.push(move p) }
+        i = next[i]
+    }
+    out
+}

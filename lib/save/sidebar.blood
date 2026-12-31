@@ -1,0 +1,27 @@
+/// The one file of the app's own in the vault: the order that people gave the sidebar. It has a hidden name, and nothing else is written.
+namespace save
+
+/// The same name as `vault.ARRANGED`.
+const SIDEBAR: str = ".bloodstone-sidebar"
+const SIDEBAR_BYTES: u64 = 4 * 1024 * 1024
+
+/// Replaces `was` by `text`. A link in the file's place is refused, because it may lead out of the vault.
+fn put_sidebar(root: str, was: str, text: str) -> Outcome needs { std.sys.Fs } fails { std.sys.IoError } {
+    let at = "$root/$SIDEBAR"
+    let now = try {
+        if !(std.sys.Fs.lstat(at)?.kind is .File) { fail std.sys.io(.Denied, at) }
+        std.sys.Fs.read_regular_bounded_nofollow(at, SIDEBAR_BYTES)?.to_str()?
+    } catch {
+        std.sys.IoError { kind: .NotFound, .. } => ""
+        // Not text, so not ours.
+        std.Malformed { .. } => fail std.sys.io(.Invalid, at)
+        _ => ?
+    }
+    if now != was { return .Changed { theirs: .Some(now) } }
+    if now == text { return .Done }
+    let spare = spare_name(root)
+    defer { let _ = drop_file(spare) }
+    put_text(spare, text, .CreateNew)?
+    std.sys.Fs.rename(spare, at)?
+    confirmed([root.clone()])
+}
