@@ -9,6 +9,8 @@ pub enum FolderAsk { New { at: str }, Rename { path: str }, Delete { path: str }
 pub enum FolderAct {
     /// Opens the menu of what is at `path`, or of the vault when that is empty.
     Open { path: str, x: f32, y: f32 }
+    /// Opens the menu that sorts the notes and closes all folders.
+    Arrange { x: f32, y: f32 }
     Close
     Step { down: bool }
     Enter
@@ -23,9 +25,10 @@ pub enum FolderAct {
 }
 
 @derive(Eq, Show)
-enum MenuPick { NewNote, NewFolder, NewCanvas, Tab, Rename, Delete }
+enum MenuPick { NewNote, NewFolder, NewCanvas, Tab, Rename, Delete, CloseAll, Sort { order: vault.Order } }
 
-pub struct TreeMenu { path: str, folder: bool, x: f32, y: f32, chosen: Option<u64> = .None }
+/// With `arrange` it is the menu for the whole tree, and `path` says nothing.
+pub struct TreeMenu { path: str, folder: bool, x: f32, y: f32, chosen: Option<u64> = .None, arrange: bool = false, sorts: bool = true }
 
 /// What the pointer holds. `into` is the folder it would go to, and empty for the vault itself.
 pub struct Carried { path: str, x: f32, y: f32, moves: bool = false, into: Option<str> = .None }
@@ -47,6 +50,8 @@ const TREE_MENU_PAD: f32 = 6.0
 const DOTS: f32 = 30.0
 
 fn TreeMenu.rows(m: TreeMenu) -> Vec<(str, MenuPick)> {
+    if m.arrange && !m.sorts { return [("Close all folders", .CloseAll)] }
+    if m.arrange { return [("Close all folders", .CloseAll), ("Name, A to Z", .Sort { order: .Name }), ("Name, Z to A", .Sort { order: .NameBack }), ("Newest change first", .Sort { order: .Newest }), ("Oldest change first", .Sort { order: .Oldest })] }
     if m.path.is_empty() { return [("New note", .NewNote), ("New folder", .NewFolder), ("New canvas", .NewCanvas)] }
     if m.folder { return [("New note here", .NewNote), ("New folder here", .NewFolder), ("Rename or move", .Rename), ("Delete", .Delete)] }
     [("Open in a new tab", .Tab), ("Rename or move", .Rename), ("Delete", .Delete)]
@@ -142,12 +147,17 @@ fn State.act_on_folder(mut s: State, act: FolderAct) -> Option<Msg> {
             s.find.on = false
             s.tidying.menu = .Some(TreeMenu { path: path.clone(), folder: path.is_empty() || s.is_folder(path), x, y })
         }
+        .Arrange { x, y } => {
+            s.quick.on = false
+            s.find.on = false
+            s.tidying.menu = .Some(TreeMenu { path: "", folder: true, x, y, arrange: true, sorts: !s.in_page })
+        }
         .Close => { s.tidying.menu = .None }
         .Step { down } => {
             if s.tidying.menu is .Some(m) {
                 let n = m.rows().len()
                 let next = match m.chosen { .None => if down { 0 } else { n - 1 }, .Some(i) => (i + if down { 1 } else { n - 1 }) % n }
-                s.tidying.menu = .Some(TreeMenu { chosen: .Some(next), path: m.path.clone(), folder: m.folder, x: m.x, y: m.y })
+                s.tidying.menu = .Some(TreeMenu { chosen: .Some(next), path: m.path.clone(), folder: m.folder, x: m.x, y: m.y, arrange: m.arrange, sorts: m.sorts })
             }
         }
         .Enter => { if s.tidying.menu is .Some(m) && m.chosen is .Some(at) { return s.act_on_folder(.Pick { at }) } }
@@ -162,6 +172,13 @@ fn State.act_on_folder(mut s: State, act: FolderAct) -> Option<Msg> {
                 .NewFolder => .Some(.Ask { question: .Folder { ask: .New { at: m.path.clone() } } })
                 .Rename => .Some(.Ask { question: if m.folder { .Folder { ask: .Rename { path: m.path.clone() } } } else { .Rename { path: m.path.clone() } } })
                 .Delete => .Some(.Ask { question: if m.folder { .Folder { ask: .Delete { path: m.path.clone() } } } else { .Delete { path: m.path.clone() } } })
+                .CloseAll => {
+                    s.tree.close_all()
+                    s.fit_tree()
+                    s.follow_tree()
+                    .None
+                }
+                .Sort { order } => .Some(.Vault { act: .Sort { order } })
                 .Tab => {
                     s.stop_writing()
                     s.open(m.path, "", true)
@@ -263,6 +280,20 @@ fn draw_plus(s: State, high: f32, mut v: ui.View<Msg>) {
     } }
 }
 
+/// The button beside it, for the order of the notes and to close all folders: three lines, each shorter than the one above.
+fn draw_arrange(s: State, high: f32, mut v: ui.View<Msg>) {
+    let c = s.look.color
+    let style = v.style(ui.Style { radius: s.look.space.row_corner, hover_bg: .Some(rgb(c.panel)) })
+    v.stack("arrange", ui.Box { w: .Fixed(PLUS_WIDE), h: .Fixed(high), style }) { mut v =>
+        for i in 0..3 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: PLUS_WIDE / 2.0 - 6.0, y: high / 2.0 - 4.75 + i.to_f32() * 4.0, w: 12.0 - i.to_f32() * 4.0, h: 1.5 }, fill: rgb(c.muted) }) }
+    }
+    v.on_input() { move e => match e.kind {
+        .Down { .. } => .Take
+        .Up { .. } => if is_inside(e.x, e.y, e.rect) { .Send(.Folder { act: .Arrange { x: e.rect.x, y: e.rect.y + e.rect.h + 4.0 } }) } else { .Take }
+        _ => .Pass
+    } }
+}
+
 const PLUS_WIDE: f32 = 28.0
 
 /// The menu, and what is being carried.
@@ -296,6 +327,8 @@ fn draw_folders(s: State, mut v: ui.View<Msg>) {
             for i in 0..rows.len() {
                 let row = v.style(ui.Style { radius: look.space.row_corner, bg: if m.chosen == .Some(i) { .Some(rgb(c.chosen)) } else { .None }, hover_bg: .Some(rgb(c.chosen)) })
                 v.stack("m$i", ui.Box { h: .Fixed(TREE_MENU_LINE), style: row }) { mut v =>
+                    // The order that the notes have now.
+                    if rows[i].1 == (.Sort { order: s.tools.order }) { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: TREE_MENU_WIDE - 28.0, y: TREE_MENU_LINE / 2.0 - 3.0, w: 6.0, h: 6.0 }, fill: rgb(c.blue), radius: 3.0 }) }
                     let _ = v.paint_text(rows[i].0, mark_at(10.0, TREE_MENU_WIDE - 30.0, size, rgb(if rows[i].1 is .Delete { c.removed } else { c.text }), .Body))
                     v.on_click(.Folder { act: .Pick { at: i } })
                 }

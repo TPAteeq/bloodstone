@@ -299,3 +299,23 @@ test "an unused note that went to the trash is gone, also when the disk did not 
         } }
     }
 }
+
+test "the menu for the tree sorts notes and closes all folders" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            put("/e/A/Deep/Down.md", "x")
+            let s = desk("n")
+            // Sorting is no change to the notes, so it is there while only reading too.
+            s.may_edit = false
+            s.show_in_tree("A/Deep/Down.md")
+            assert s.tree.open_folders() == ["A", "A/Deep"]
+            let _ = s.act_on_folder(.Arrange { x: 5.0, y: 5.0 })
+            let _ = s.act_on_folder(.Pick { at: 0 })
+            assert s.tree.open_folders() == [] && s.tidying.menu is .None && s.tree.rows.len() == 3
+            assert s.tree.entries[s.tree.rows[s.tree.cursor]].path == "A"
+            let _ = s.act_on_folder(.Arrange { x: 5.0, y: 5.0 })
+            for _ in 0..3 { let _ = s.act_on_folder(.Step { down: true }) }
+            assert s.act_on_folder(.Enter) == .Some(.Vault { act: .Sort { order: .NameBack } })
+        }
+    }
+}

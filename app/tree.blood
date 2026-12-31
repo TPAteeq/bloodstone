@@ -54,6 +54,16 @@ pub fn Tree.toggle(mut t: Tree, entry: u64) {
     t.show_rows()
 }
 
+/// Closes every folder. The cursor goes to the folder at the top that it was in.
+fn Tree.close_all(mut t: Tree) {
+    let at = if t.cursor < t.rows.len() { t.rows[t.cursor] } else { 0 }
+    while at > 0 && t.entries[at].depth > 0 { at -= 1 }
+    for i in 0..t.open.len() { t.open[i] = false }
+    t.opened = .None
+    t.show_rows()
+    if t.row_of(at) is .Some(row) { t.cursor = row }
+}
+
 /// The paths of the open folders.
 pub fn Tree.open_folders(t: Tree) -> Vec<str> {
     let out: Vec<str> = []
