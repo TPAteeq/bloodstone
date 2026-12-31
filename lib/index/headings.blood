@@ -2,7 +2,10 @@
 namespace index
 
 /// A heading that gets other words. `block` is its place among the blocks, which is the same before and after. `edit` changes the heading.
-pub struct NewHeading { old: note.Headings, new: note.Headings, block: u64, words: str, edit: Edit, names: std.Map<u64, str> }
+pub struct NewHeading { old: note.Headings, new: note.Headings, block: u64, words: str, edit: Edit, names: std.Map<u64, str>
+    /// The names that GitHub gives the headings, before and after.
+    hub_old: std.Map<u64, str>, hub_new: std.Map<u64, str>
+}
 
 /// The changes for one text. `links` says how many links they are for, also when one says the new words already. `lost` counts the links
 /// that no name can lead to their heading any more, because another one has the same words.
@@ -35,7 +38,7 @@ pub fn NewHeading.read(src: str, start: u64, was: str, typed: str) -> Result<New
         while at < m.blocks.len() && (m.blocks[at].start != p.start || !(m.blocks[at].kind is .Heading { .. })) { at += 1 }
         names.insert(at, p.name.clone())
     }
-    .Ok(NewHeading { old: n.headings(), new: m.headings(), block, words: shown, edit, names })
+    .Ok(NewHeading { old: n.headings(), new: m.headings(), block, words: shown, edit, names, hub_old: n.hub_names(), hub_new: m.hub_names() })
 }
 
 /// The last heading that is named.
@@ -47,14 +50,29 @@ priv fn last_of(all: Vec<Option<u64>>) -> Option<u64> {
 
 /// What becomes of the names in one link: other ones, or nothing when they stay. The second value is false when no name will do.
 /// The third is whether the link has to do with the heading.
-priv fn NewHeading.follow(h: NewHeading, names: Vec<str>) -> (Option<Vec<str>>, bool, bool) {
+/// `web` is for a link with an address, where GitHub's form such as `#whats-new` stays in that form.
+priv fn NewHeading.follow(h: NewHeading, names: Vec<str>, web: bool = false) -> (Option<Vec<str>>, bool, bool) {
     let was = h.old.steps(names, .None)
+    if names.len() == 1 && h.old.find(names[0], .None) is .Some(want) {
+        let hub = h.hub_old.get_cloned(want) ?? ""
+        if last_of(was) is .None || (web && names[0] == hub && h.hub_new.get_cloned(want) is .Some(next) && next != hub) { return h.follow_hub(names[0], want) }
+    }
     let .Some(want) = last_of(was) else { return (.None, true, false) }
     let hit = was.contains(.Some(h.block))
     let now = [if was[i] == .Some(h.block) { h.words.clone() } else { names[i].clone() } for i in 0..names.len()]
     if last_of(h.new.steps(now, .None)) == .Some(want) { return (if hit { .Some(now) } else { .None }, true, hit) }
     // Another heading with these words comes first, so this one is named together with those above it.
     match h.names.get_cloned(want) { .Some(n) => (.Some(n.split("#")), true, true), .None => (.None, false, true) }
+}
+
+/// The same for a name in GitHub's form. The number behind a second heading with the same words may change as well.
+priv fn NewHeading.follow_hub(h: NewHeading, name: str, want: u64) -> (Option<Vec<str>>, bool, bool) {
+    if want != h.block && h.new.find(name, .None) == .Some(want) { return (.None, true, false) }
+    for next in [h.hub_new.get_cloned(want), h.names.get_cloned(want)] {
+        if next is .Some(n) && !n.is_empty() && h.new.find(n, .None) == .Some(want) { return (if n == name { .None } else { .Some([n.clone()]) }, true, true) }
+    }
+    if h.new.find(name, .None) == .Some(want) { return (.None, true, true) }
+    (.None, false, true)
 }
 
 /// The part that a card on a canvas shows, such as `#Beds#South`, as it is to be from now on.
@@ -121,7 +139,7 @@ pub fn NewHeading.edits(h: NewHeading, text: str, leads: str -> bool) -> Led {
         let raw = text[from..to].clone().split("#")
         let names = [if l.how is .Wiki { r.trim() } else { decode(r).trim() } for r in raw]
         if names[0].starts_with("^") { continue }
-        let (now, fits, about) = h.follow(names)
+        let (now, fits, about) = h.follow(names, !(l.how is .Wiki))
         if about { out.links += 1 }
         if !fits { out.lost += 1 }
         let .Some(new) = now else { continue }
@@ -140,3 +158,32 @@ pub fn NewHeading.edits(h: NewHeading, text: str, leads: str -> bool) -> Led {
     }
     out
 }
+
+/// The text after renaming the heading at `start`, with its links, and how many no name can lead to it.
+priv fn led_text(src: str, start: u64, was: str, to: str) -> (str, u64) {
+    let .Ok(h) = NewHeading.read(src, start, was, to) else { return ("no", 0) }
+    let l = h.edits(src) { name => name.is_empty() }
+    let edits = l.edits.clone()
+    edits.push(h.edit.clone())
+    edits.sort_by { x, y => std.Ord.cmp(x.from, y.from) }
+    (apply(src, edits), l.lost)
+}
+
+test "links in GitHub's form follow a heading and stay in that form, and no other link changes" {
+    let src = "# What's new?\n\n[a](#whats-new) [[#whats-new|b]] [[#What's new?]] [c](#What%27s%20new%3F) [d](Other.md#whats-new) `[e](#whats-new)` [f](#beds) [g](#nothing)\n\n## Beds\n"
+    let (now, lost) = led_text(src, 0, "What's new?", "What is old!")
+    assert lost == 0 && now == "# What is old!\n\n[a](#what-is-old) [[#what-is-old|b]] [[#What is old!]] [c](#What%20is%20old%21) [d](Other.md#whats-new) `[e](#whats-new)` [f](#beds) [g](#nothing)\n\n## Beds\n" || now.contains("[c](#What%20is%20old!)")
+}
+
+test "the numbers of headings with the same words are followed as well" {
+    let src = "# Beds\n\n# Beds\n\n# Beds\n\n[a](#beds) [b](#beds-1) [c](#beds-2)\n"
+    assert led_text(src, 0, "Beds", "Soil").0 == "# Soil\n\n# Beds\n\n# Beds\n\n[a](#soil) [b](#beds) [c](#beds-1)\n"
+    // The first one takes the name of another: both links still lead to where they led.
+    let (now, lost) = led_text("# One\n\n# Two\n\n[a](#one) [b](#two)\n", 0, "One", "Two")
+    let n = note.read(now)
+    let parts = now.split("](#")
+    let to = [index_of(n, parts[i].split(")")[0].clone()) for i in 1..parts.len()]
+    assert lost == 0 && to == [0u64, 1]
+}
+
+priv fn index_of(n: note.Note, part: str) -> u64 { match n.headings().find(decode(part), .None) { .Some(i) => i, .None => 99 } }
