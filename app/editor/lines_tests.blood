@@ -28,7 +28,7 @@ test "lines are doubled, sorted and numbered" {
             ("a\nb^c\nd", LineAct.Double, "a\nbc\nb^c\nd"), ("a\r\n«b\r\nc»", .Double, "a\r\nb\r\nc\r\n«b\r\nc»"), ("«b\na\n»c", .Sort, "«a\nb»\nc"), ("- b\n    - z\n- [ ] a^\n- c", .Sort, "- [ ] a\n- b\n    - z^\n- c")
             ("3. b\n4. a^", .SortDown, "3. b\n4. a^"), ("3. b\n4. a^", .Sort, "3. a\n4. b^"), ("«note 10\nnote 9»", .Sort, "«note 9\nnote 10»"), ("1. a\n1. b^\n1. c", .Number, "1. a\n2. b^\n3. c")
             ("«x\n```\nb\na\n```»", .Sort, "There is code between these lines."), ("```\n«b\na»\n```", .Sort, "```\n«a\nb»\n```"), ("| a |\n|---|\n| b^ |", .Sort, "The rows of a table are not sorted here."), ("| a |\n|---|\n| b^ |", .Double, "A row of a table is not doubled.")
-            ("---\na: ^1\n---\nx", .Double, NOT_IN_PROPS), ("x^", .Number, "There is no numbered list here.")
+            ("---\na: ^1\n---\nx", .Double, "---\na: 1\n---\nx\n^x"), ("x^", .Number, "There is no numbered list here.")
         ] { assert lined(was, .Line { act }) == want }
     }
 }
