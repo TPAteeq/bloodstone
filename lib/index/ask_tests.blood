@@ -217,3 +217,26 @@ test "days and links are asked of the vault, and say nothing before it answered"
     assert read_query("created: 5").outers().is_empty() && read_query("created:soon").words == ["created:soon"]
     assert !read_query("links-to:").hint.is_empty() && read_query("(created:today OR x)").outers().len() == 1
 }
+
+test "searches with letters of several bytes are read to their end" {
+    for (text, name) in [("links-to:[[é]]", "é"), ("linked-from:[[é]]", "é"), ("links-to:[[🚲 ש#a|b]]", "🚲 ש"), ("links-to:é", "é"), ("links-to:\"é ü\"", "é ü")] {
+        assert read_query(text).outers()[0].1 == name
+    }
+    // Half of what was typed, too.
+    for text in ["links-to:[[é", "links-to:[[é]", "links-to:[", "linked-from:[[", "-links-to:[[🚲]", "created:é", "modified:>é", "[é:\\é", "/é\\é", "\"é\\", "[\"é\\é\":<é", "match-case:é", "é-é:é"] { let _ = read_query(text) }
+    let l = rack()
+    let signs = ["file:", "path:", "content:", "tag:", "tag:#", "line:", "block:", "section:", "task:", "task-todo:", "task-done:", "ignore-case:", "match-case:", "created:", "modified:", "links-to:", "linked-from:", "[", "[é:", "-", "/", "OR "]
+    let bits = ["[[", "]]", "]", "[", "(", ")", "\"", "\\", "/", "|", "#", ":", "<", ">=", "..", " ", "é", "e\u{301}", "ש", "🚲", "👩‍🚀", "漢", "a", "7d", "2026", "\t"]
+    let seed: u64 = 11
+    for _ in 0..6000 {
+        let text = ""
+        for n in 0..seed % 9 + 1 {
+            seed = (seed * 1103515245 + 12345) % 2147483648
+            let k = seed / 65536
+            text.push(if n % 4 == 0 { signs[k % signs.len()] } else { bits[k % bits.len()] })
+        }
+        let q = read_query(text)
+        for (sign, name) in q.outers() { q.fill(sign, name, ["Plan.md"]) }
+        let _ = l.search(q)
+    }
+}
