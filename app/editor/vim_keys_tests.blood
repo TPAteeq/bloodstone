@@ -144,3 +144,86 @@ test "vim in a note: off by default, kept, and nothing of it while it is off" {
         assert back.vim.on
     }
 }
+
+priv fn vim_hears(mut s: State, ops: Vec<Op>) needs { vault.Files, Ruler, Board } {
+    for op in ops { let _ = update(mut s, .Edit { op: op.clone() }, ui.Cmds.new<Msg>()) }
+    turn(mut s)
+}
+
+test "vim in a note: a word that the keyboard finishes after Escape belongs to what was typed" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let esc: Op = .Write { act: .VimKey { key: "esc" } }
+        for (keys, want, again) in [("i", "かな", "かかなな"), ("3i", "かなかなかな", ""), ("ix", "xかな", ""), ("o", "\nかな", "\nかな\nかな"), ("2o", "\nかな\nかな", "")] {
+            // In one step, and in two, as when the app was busy.
+            for steps in [1u64, 2] {
+                if steps == 2 && !(keys == "i" || keys == "ix") { continue }
+                let s = vim_desk("")
+                vim_hit(mut s, keys)
+                vim_hears(mut s, [.Compose { text: "か" }])
+                if steps == 1 { vim_hears(mut s, [esc.clone(), .Compose { text: "" }, .Commit { text: "かな" }]) } else {
+                    vim_hears(mut s, [esc.clone()])
+                    vim_hears(mut s, [.Commit { text: "かな" }])
+                }
+                if draft_text(s) != want { assert "$keys in $steps: ${draft_text(s)}" == want }
+                assert s.vim_sign() == "NORMAL"
+                if !again.is_empty() {
+                    vim_hit(mut s, ".")
+                    if draft_text(s).len() != again.len() { assert "$keys. in $steps: ${draft_text(s)}" == again }
+                    vim_hit(mut s, "u")
+                }
+                vim_hit(mut s, "u")
+                if draft_text(s) != "" { assert "$keys u in $steps: ${draft_text(s)}" == "" }
+                act(mut s, .Redo)
+                assert draft_text(s) == want
+            }
+        }
+        // Without Vim it is the same, and a line that was begun in between goes along.
+        let t = desk("a")
+        turn(mut t)
+        act(mut t, .Begin)
+        act(mut t, .Go { way: .Bottom, extend: false, word: false })
+        vim_hears(mut t, [.Compose { text: "か" }])
+        vim_hears(mut t, [.Enter, .Commit { text: "かな" }])
+        assert draft_text(t) == "aかな\n"
+        act(mut t, .Undo)
+        assert draft_text(t) == "a"
+    }
+}
+
+test "vim in a note: numbers for undo, lines and pages, and awkward notes" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = vim_desk("abc")
+        vim_hit(mut s, "xxx3u")
+        assert draft_text(s) == "abc"
+        vim_hit(mut s, "2oz~")
+        assert draft_text(s) == "abc\nz\nz"
+        vim_hit(mut s, "u")
+        assert draft_text(s) == "abc"
+        let t = vim_desk(std.text.join(["- l$n" for n in 0..60u64], "\n"))
+        vim_hit(mut t, "7gj")
+        assert note.line_of(draft_text(t), caret(t)) == "- l7"
+        act(mut t, .Write { act: .VimText { text: "5" } })
+        act(mut t, .Write { act: .VimKey { key: "C-d" } })
+        assert note.line_of(draft_text(t), caret(t)) == "- l12"
+        act(mut t, .Write { act: .VimKey { key: "C-u" } })
+        assert note.line_of(draft_text(t), caret(t)) == "- l7"
+        vim_hit(mut t, "V2>")
+        assert note.line_of(draft_text(t), caret(t)).starts_with("        - l7") || t.notice != "" || draft_text(t).contains("    - l7")
+        let keys = ["d", "i", "(", "w", "b", "e", "g", "2", "x", "a", "p", "o", "~", "y", "P", "v", "V", "j", "k", "c", "\"", "%", "}", "{", ".", "u", "J", "A", ">", "<", "$$", "G", "0", "*", "|"]
+        let seed: u64 = 9
+        for text in ["", "a", " ", "    ", "\n", "\n\n", "é", "a\r\n", "- ", "(", "---\na: 1\n---\n", "a${" ".repeat(2000)}b"] {
+            let u = vim_desk(text)
+            vim_hit(mut u, "di(")
+            assert draft_text(u) == text
+            for _ in 0..80 {
+                seed = (seed * 1103515245 + 12345) % 2147483648
+                vim_hit(mut u, keys[(seed / 65536) % keys.len()])
+                assert draft_text(u).is_char_boundary(caret(u))
+                if draft_text(u).len() > 30000 { break }
+            }
+            vim_hit(mut u, "~~")
+            for _ in 0..200 { act(mut u, .Undo) }
+            assert draft_text(u) == text
+        }
+    }
+}

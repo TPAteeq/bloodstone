@@ -45,8 +45,41 @@ fn State.is_late(mut s: State, op: Op) -> bool {
         _ => return false
     }
     if done { s.keys.left = false }
-    s.ops.push(Wish { right: s.right, path: s.writes_in(), op: .Late { text, done } })
+    let w = Wish { right: s.right, path: s.writes_in(), op: .Late { text, done } }
+    // Escape ends what Vim typed, so a word that waits with it is finished first.
+    let n = s.ops.len()
+    while n > 0 && !(s.ops[n - 1].op is .EndCompose) { n -= 1 }
+    while n > 0 && n < s.ops.len() && s.ops[n].op is .Late { .. } { n += 1 }
+    if n > 0 && n < s.ops.len() && s.ops[n].op is .Write { act } && act is .VimKey { key } && key == "esc" {
+        try { s.ops.insert(n, w.clone())? } catch { std.NotFound { .. } => s.ops.push(w) }
+    } else { s.ops.push(w) }
     true
+}
+
+/// Does `op`. What becomes of unfinished letters is one step for undo with them, and so is what came between: half a word is no text that
+/// anybody wrote.
+fn State.run_wish(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, Board } {
+    let steps = s.drafts[i].trail.len()
+    if op is .EndCompose {
+        s.drafts[i].late_step = .None
+        s.run_guarded(i, op)
+        if s.drafts[i].trail.len() > steps { s.drafts[i].late_step = .Some(steps) }
+        return
+    }
+    let was = if op is .Late { .. } { s.drafts[i].late_words() } else { "" }
+    s.run_guarded(i, op)
+    let .Late { text, .. } = op else { return }
+    s.more.assist.vim.hear_late(s.drafts[i].path, was, text)
+    let first = s.drafts[i].late_step ?? return
+    let all = s.drafts[i].trail
+    if first >= steps || all.len() <= steps || all[first..].any({ t => t.agent != 0 }) { return }
+    let group = all[first].group
+    for n in first..all.len() { s.drafts[i].trail[n].group = group }
+}
+
+priv fn Draft.late_words(d: Draft) -> str {
+    let (from, to) = d.late ?? return ""
+    (d.doc.text().get_view(from, to) ?? "").clone()
 }
 
 /// Notes what `op` says of the keyboard, and gives what is to be done.
