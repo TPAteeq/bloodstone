@@ -31,7 +31,8 @@ pub fn State.commands(s: State) -> Vec<Command> {
         command("Use the Blood look", "", .Wear { look: .Blood })
         command("Use the dark look", "", .Wear { look: .Dark })
         command("Use the light look", "", .Wear { look: .Light })
-        command("Changes of the look", "Ctrl+,", .Look { act: .Open })
+        command("Settings", "Ctrl+,", settings(.Open))
+        command("Changes of the look", "Ctrl+Shift+L", .Look { act: .Open })
         command("Turn movement off or on", "Ctrl+Shift+M", .Motion)
         command("Show this note step by step", "F5", .Reveal { act: .Toggle })
     ]

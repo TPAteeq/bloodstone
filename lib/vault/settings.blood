@@ -25,6 +25,8 @@ pub struct Settings {
     reveals: bool = false
     /// Obsidian's "Strict line breaks": a single line break is read as a space.
     joins: bool = false
+    /// Obsidian's "Excluded files", as they are written there: the start of a path, or `/a pattern/`.
+    excluded: Vec<str> = []
 }
 
 /// Notes that belong to a day or a week. `template` is a path, with or without `.md`.
@@ -87,7 +89,23 @@ pub fn read_settings(root: str) -> Settings needs { Files } {
     s.marks = read_bookmarks(root)
     s.reveals = tree_reveals(root)
     s.joins = joins_lines(root)
+    s.excluded = excluded_in(root)
     s
+}
+
+priv fn excluded_in(root: str) -> Vec<str> needs { Files } {
+    try {
+        let bytes = Files.read_small("$root/.obsidian/app.json", SETTINGS_BYTES)?
+        let out: Vec<str> = []
+        if std.json.Cursor.new(bytes.view_of()).opt_field("userIgnoreFilters")? is .Some(all) {
+            let list = all
+            while list.next_elem()? is .Some(one) {
+                let text = one.as_str()?.trim()
+                if !text.is_empty() { out.push(text) }
+            }
+        }
+        out
+    } catch { std.sys.IoError { .. } | std.json.Bad { .. } => [] }
 }
 
 priv fn joins_lines(root: str) -> bool needs { Files } {

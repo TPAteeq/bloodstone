@@ -25,6 +25,7 @@ pub enum MoreAct {
     QuickCapture
     /// The versions of the open note, and notes that are gone.
     Past { act: PastAct }
+    Settings { act: SettingsAct }
 }
 
 /// What these helpers remember.
@@ -45,6 +46,7 @@ pub struct More {
     past: Past = Past {}
     /// The user said that this vault's git repository is their own.
     git_mine: bool = false
+    settings: SettingsPanel = SettingsPanel {}
 }
 
 fn State.act_on_more(mut s: State, act: MoreAct, mut cmds: ui.Cmds<Msg>) {
@@ -69,6 +71,17 @@ fn State.act_on_more(mut s: State, act: MoreAct, mut cmds: ui.Cmds<Msg>) {
             s.act_on_past(act)
             if s.more.past.on && !was { cmds.focus(ui.Id.none()) }
             if was && !s.more.past.on && s.pane.editing { cmds.focus(s.note_field()) }
+        }
+        .Settings { act } => {
+            let was = s.more.settings.on
+            if s.act_on_settings(act) is .Some(msg) {
+                let _ = update(mut s, msg.clone(), ui.Cmds.new<Msg>())
+                // A question lies over the panel, which is there again afterwards.
+                s.more.settings.on = true
+                if s.ask.on is .Some(_) { cmds.focus(ui.Id.none()) }
+            }
+            if s.more.settings.on && !was { cmds.focus(ui.Id.none()) }
+            if was && !s.more.settings.on && s.pane.editing { cmds.focus(s.note_field()) }
         }
         .Templates => {
             if s.may_edit && !s.path().is_empty() {
@@ -181,6 +194,11 @@ fn State.show_more(mut s: State, name: str) -> bool {
         }
         "templates" => s.add_op(.Templates)
         "folds" => s.fold_all(true)
+        "settings" | "settings-end" => {
+            let _ = s.act_on_settings(.Open)
+            if name == "settings-end" { for _ in 0..40 { let _ = s.act_on_settings(.Step { down: true }) } }
+            s.now += 1_000_000_000
+        }
         _ => return false
     }
     true

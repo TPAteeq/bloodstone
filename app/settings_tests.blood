@@ -1,0 +1,160 @@
+/// The settings panel, with real keys and clicks, and the file it changes.
+namespace bloodsidian
+
+priv const PLACE: str = "/home/me/.config/bloodstone"
+
+priv fn tend_file(mut s: State) needs { state.LookFile, state.Shelf, std.sys.Clock } {
+    s.looks.next = 0
+    let _ = s.tend_look(s.now)
+}
+
+priv fn scene_for(s: State) -> ui.Scene<Msg> {
+    let w = ui.Scene.new<Msg>(s.width, s.height)
+    w.prefer(.Instant)
+    w
+}
+
+priv fn next_picture(mut s: State, mut w: ui.Scene<Msg>) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    s.now += 1_000_000_000
+    s.prepare()
+    w.invalidate()
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+}
+
+priv fn key_down(mut s: State, mut w: ui.Scene<Msg>, key: ui.KeyIn, mods: ui.Mods) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    w.input_with(mut s, .Key { key, mods }, draw, update)
+    next_picture(mut s, mut w)
+}
+
+/// The row with this name in the panel.
+priv fn row_for(s: State, name: str) -> u64 { s.setting_rows().find_index({ r => r.name == name }) ?? 999 }
+
+/// A click on a button of a row, where it is drawn.
+priv fn press_option(mut s: State, mut w: ui.Scene<Msg>, name: str, spot: u64) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    let i = row_for(s, name)
+    let rows = s.setting_rows()
+    let pad = s.look.space.quick_pad
+    let line = s.look.text.hit.line
+    let at = s.setting_spots(rows[i], s.settings_room() - 2.0 * pad)[spot].1
+    let x = (s.width - s.settings_room()) / 2.0 + pad + at.x + at.w / 2.0
+    let y = s.height * 0.05 + pad + line * (i - s.more.settings.first + 1).to_f32() + line / 2.0
+    w.input_with(mut s, .Down { x, y }, draw, update)
+    w.input_with(mut s, .Up { x, y }, draw, update)
+    next_picture(mut s, mut w)
+}
+
+test "a setting changes at once, keeps comments and unknown settings, and one key takes it back" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, state.Shelf.Disk("/home/me/.local/state/bloodstone"), state.LookFile.Disk(PLACE) } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            for (wide, high) in [(1200.0f32, 900.0f32), (390.0, 780.0)] {
+                let first = "// mine\n{\n  \"color.heading\": \"#ffb38a\", // warm\n  \"future.thing\": 3\n}\n"
+                put("$PLACE/look.json", first)
+                let s = desk("One")
+                s.width = wide
+                s.height = high
+                tend_file(mut s)
+                assert s.look.color.heading == 0xffb38a && s.looks.trouble.is_empty() && s.notice.contains("future.thing")
+                let w = scene_for(s)
+                next_picture(mut s, mut w)
+                key_down(mut s, mut w, .Char { ch: ',' }, ui.Mods { cmd: true })
+                assert s.more.settings.on && !s.looks.on
+                // With the keys: down to the size of the text, and one larger.
+                key_down(mut s, mut w, .Down, ui.Mods {})
+                key_down(mut s, mut w, .Right, ui.Mods {})
+                assert s.look.text.body.size == 20.0 && s.look.text.title.size > 36.0
+                press_option(mut s, mut w, "Sidebar side", 0)
+                assert s.look.layout.sidebar_right && s.more.settings.chosen == row_for(s, "Sidebar side")
+                press_option(mut s, mut w, "Line width", 1)
+                assert s.look.space.note_wide == 900.0
+                tend_file(mut s)
+                let text = on_disk("$PLACE/look.json") ?? ""
+                assert text.starts_with("// mine\n{\n  \"color.heading\": \"#ffb38a\", // warm\n  \"future.thing\": 3,") && text.contains("\"size.body\": 20")
+                for _ in 0..3 { key_down(mut s, mut w, .Char { ch: 'z' }, ui.Mods { cmd: true, opt: true }) }
+                tend_file(mut s)
+                assert on_disk("$PLACE/look.json") == .Some(first)
+                key_down(mut s, mut w, .Escape, ui.Mods {})
+                assert !s.has_panel()
+            }
+        }
+    }
+}
+
+test "the panel never writes over a damaged file" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, state.Shelf.Disk("/home/me/.local/state/bloodstone"), state.LookFile.Disk(PLACE) } {
+        let s = desk("One")
+        tend_file(mut s)
+        put("$PLACE/look.json", "{\"size.body\": ")
+        tend_file(mut s)
+        let _ = update(mut s, settings(.Open), ui.Cmds.new<Msg>())
+        for name in ["Colours", "Text size", "Line width", "Sidebar side", "Weeks start on"] {
+            let _ = update(mut s, settings(.Put { row: row_for(s, name), to: 1 }), ui.Cmds.new<Msg>())
+            tend_file(mut s)
+            assert on_disk("$PLACE/look.json") == .Some("{\"size.body\": ") && s.look == theme.Theme.plain() && s.notice.contains("mistake")
+        }
+    }
+}
+
+priv fn worn_with(changes: Vec<theme.Change>) -> theme.Theme { match theme.with_changes(changes) { .Ok(t) => t, .Err(_) => theme.Theme.plain() } }
+
+test "sizes go along with the text, but not those set on their own" {
+    let own: Vec<theme.Change> = [theme.Change { name: "size.title", value: "50" }]
+    let look = worn_with(own)
+    let all = text_sized(look, own, 24.0)
+    assert theme.with_changes(all) is .Ok(t) && t.text.body.size == 24.0 && t.text.title.size == 50.0 && t.text.heading2.size == 33.0 && t.text.code.size == 20.0
+    // Up and down again leaves nothing behind.
+    let there = worn_with(all)
+    assert text_sized(there, all, 19.0) == own
+    for size in 12..33 { assert theme.with_changes(text_sized(theme.Theme.plain(), [], size.to_f32())) is .Ok(_) }
+}
+
+test "on and off go the way of the command palette, with its questions" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = desk("One")
+            s.width = 1000.0
+            s.height = 900.0
+            s.capture_key.may = true
+            s.spot.may = true
+            let w = scene_for(s)
+            next_picture(mut s, mut w)
+            key_down(mut s, mut w, .Char { ch: ',' }, ui.Mods { cmd: true })
+            let was = [s.pics.still, s.sidebar, s.props, s.more.uncounted, s.capture_key.on]
+            for (name, spot) in [("Movement", 1u64), ("Sidebar", 1), ("Properties", if was[2] { 1 } else { 0 }), ("Word count", 1), ("Quick capture", 0)] { press_option(mut s, mut w, name, spot) }
+            assert [s.pics.still, s.sidebar, s.props, s.more.uncounted, s.capture_key.on] == [!b for b in was]
+            // What is on already stays so.
+            press_option(mut s, mut w, "Quick capture", 0)
+            assert s.capture_key.on
+            press_option(mut s, mut w, "Notes in Spotlight", 0)
+            assert s.ask.on is .Some(.Spotlight) && s.spot.asks.is_empty()
+            key_down(mut s, mut w, .Escape, ui.Mods {})
+            assert s.ask.on is .None && s.more.settings.on && s.spot.asks.is_empty()
+            press_option(mut s, mut w, "Notes in Spotlight", 0)
+            key_down(mut s, mut w, .Enter, ui.Mods {})
+            assert s.spot.asks.len() == 1 && s.more.settings.on
+        }
+    }
+}
+
+test "Obsidian's settings are told with their file, and cannot be changed" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        put("/e/.obsidian/app.json", "{\"userIgnoreFilters\": [\"Archive/\", \" \", \"/draft/\"], \"strictLineBreaks\": true}")
+        let s = desk("One")
+        s.width = 390.0
+        s.height = 400.0
+        s.vault = vault.read_settings("/e")
+        let _ = update(mut s, settings(.Open), ui.Cmds.new<Msg>())
+        let rows = s.setting_rows()
+        let i = row_for(s, "Excluded files")
+        assert rows[i].value == "Archive/, /draft/" && rows[i].about.contains(".obsidian/app.json") && s.setting_spots(rows[i], 300.0).is_empty()
+        // Every row can be reached with the keys in a low window, and none is passed over.
+        for _ in 0..rows.len() {
+            let _ = update(mut s, settings(.Step { down: true }), ui.Cmds.new<Msg>())
+            let p = s.more.settings.chosen
+            assert rows[p].key is .Some(_) && p >= s.more.settings.first
+        }
+        assert s.more.settings.chosen == rows.len() - 1 && s.act_on_settings(.Turn { up: true, round: true }) is .None
+        for _ in 0..rows.len() { let _ = update(mut s, settings(.Step { down: false }), ui.Cmds.new<Msg>()) }
+        assert s.more.settings.chosen == 1 && s.more.settings.first == 0
+    }
+}

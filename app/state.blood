@@ -716,7 +716,7 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
     if s.is_for_notes(msg) { return cmds }
     match move msg {
         // A question waits for its answer, and lies over everything else.
-        .QuickOpen | .NewTab | .Commands | .FindOpen | .Look { act: .Open } | .Tasks { act: .Open } | .Inbox { act: .Open } | .Git { act: .Open } | .Graph { act: .Open } | .Sweep { act: .Open { .. } } if s.ask.on is .Some(_) => {}
+        .QuickOpen | .NewTab | .Commands | .FindOpen | .Look { act: .Open } | .More { act: .Settings { act: .Open } } | .Tasks { act: .Open } | .Inbox { act: .Open } | .Git { act: .Open } | .Graph { act: .Open } | .Sweep { act: .Open { .. } } if s.ask.on is .Some(_) => {}
         // In a base, the keys that move a note move its rows.
         .ScrollNote { dy } if s.pane.sheet() is .Base => return take(mut s, .Base { block: .None, act: .Scroll { dx: 0.0, dy } }, move cmds)
         .Page { by } if s.pane.sheet() is .Base => return take(mut s, .Base { block: .None, act: .Page { by } }, move cmds)
@@ -889,6 +889,7 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             s.search_commands("")
             return out
         }
+        .Wear { .. } if !s.looks.trouble.is_empty() => { let _ = s.look_is_stuck() }
         .Wear { look } => match s.change_look("You", theme.merge(s.looks.changes, theme.ready_changes(look))) {
             .Ok(what) => { if !what.is_empty() { s.notice = keys("Ctrl+Alt+Z brings back the colours from before.") } }
             .Err(why) => { s.notice = why }
@@ -1087,7 +1088,7 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'o' }, ctrl, .QuickOpen)
     v.key(.Char { ch: 'p' }, ctrl, .Commands)
     v.key(.Char { ch: 't' }, ctrl, .NewTab)
-    v.key(.Char { ch: ',' }, ctrl, .Look { act: .Open })
+    v.key(.Char { ch: ',' }, ctrl, settings(.Open))
     v.key(.Char { ch: '\\' }, ctrl, .Sidebar)
     v.key(.Char { ch: 'o' }, ctrl_shift, .Sections)
     v.key(.Char { ch: 'O' }, ctrl_shift, .Sections)
@@ -1161,6 +1162,7 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
         v.key(.Enter, plain, .Look { act: .Enter })
         return
     }
+    if s.more.settings.on { return draw_settings_keys(mut v) }
     if s.graph.on {
         v.key(.Char { ch: 'g' }, ctrl, .Graph { act: .Close })
         v.key(.Escape, plain, .Graph { act: .Back })
@@ -1363,6 +1365,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         if s.here.on && !s.has_panel() { draw_here(s, s.here, mut v) }
         if s.graph.on { draw_graph(s, s.graph, mut v) }
         if s.looks.on { draw_look(s, s.looks, mut v) }
+        if s.more.settings.on { draw_settings(s, mut v) }
         if s.drawer { draw_drawer(s, mut v) }
         if s.around.over { draw_around_over(s, mut v) }
         draw_count(s, mut v)
