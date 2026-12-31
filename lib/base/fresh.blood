@@ -92,25 +92,17 @@ pub fn with_wants(src: str, props: Vec<(str, Value)>, tags: Vec<str>) -> Result<
         let low = std.text.lower(name)
         let there = note.read_props(text, front).find({ p => std.text.lower(p.name) == low })
         if v is .List { all: items } {
-            let words: Vec<str> = []
-            for one in items { if lane_word(one) is .Some((word, _)) { words.push(word) } }
+            let now: Vec<(str, bool)> = []
+            // What is there already keeps its letters, whatever it is.
             if there is .Some(p) {
-                let now: Vec<str> = if p.value is .List { items: old } { old.clone() } else if p.value is .Text { text: one } { if one.is_empty() { [] } else { [one.clone()] } } else { return .Err("$name of the template is no list") }
-                for one in words { if !now.contains(one) { now.push(one.clone()) } }
                 match p.value {
-                    .List { .. } => match p.write(text, std.text.join(now, ", ")) { .Ok(t) => { text = "${text[0..p.start]}$t${text[p.end..]}" }, .Err(why) => return .Err(why) }
-                    _ => { text = "${text[0..p.start]}${if text.byte(p.start - 1) == ':' { " " } else { "" }}[${std.text.join([word_for(one) for one in now], ", ")}]${text[p.end..]}" }
+                    .List { items: old } => { for one in old { now.push((one.clone(), false)) } }
+                    .Text { text: one } => { if !one.is_empty() { now.push((one.clone(), false)) } }
+                    _ => return .Err("$name of the template is no list")
                 }
-                continue
             }
-            let put = match note.add_prop(text, front, name, "") { .Ok(p) => p, .Err(why) => return .Err(why) }
-            let colon = put.text.rfind(":") ?? return .Err("$name cannot be added")
-            // Tags are written as Obsidian does it.
-            let made = if words.any({ t => t.contains(",") }) { "[${std.text.join([word_for(one) for one in words], ", ")}]" } else { "" }
-            let below = std.text.join(["\n  - ${written(one)}" for one in words], "")
-            let rest = put.text[colon + 1..].clone()
-            let tail = rest.find("\n") ?? rest.len()
-            text = "${text[0..put.from]}${put.text[0..colon + 1]}${if made.is_empty() { below } else { " $made" }}${rest[tail..]}${text[put.to..]}"
+            for one in items { if lane_word(one) is .Some((word, bare)) && !word.is_empty() && !now.any({ n => n.0 == word }) { now.push((word, bare)) } }
+            if !now.is_empty() { text = match note.put_items(text, name, now) { .Ok(t) => t, .Err(why) => return .Err(why) } }
             continue
         }
         let (word, bare) = lane_word(v) ?? continue

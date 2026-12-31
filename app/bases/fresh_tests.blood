@@ -1,0 +1,24 @@
+/// New notes from a base whose filters ask for items of lists.
+namespace bloodsidian
+
+test "a new note gets items of lists as values" {
+    let cases: Vec<(str, str)> = [("newItemTemplate: T.md\nfilters: aliases.contains(\"new\")\nviews: [{type: table}]\n", "---\naliases: [\"Doe, Jane\", new]\n---\n"), ("filters: aliases.contains(\"note.foo\")\nviews: [{type: table}]\n", "---\naliases:\n  - note.foo\n---\n")]
+    for (plan, want) in cases {
+        provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+            provide { save.Notes.Disk("/v", "/b") } {
+                put("/v/T.md", "---\naliases: [\"Doe, Jane\"]\n---\n")
+                put("/v/Plan.base", plan)
+                let s = base_shelf()
+                s.refresh(vault.list_all("/v"))
+                s.open("Plan.base", "", false)
+                let w = ui.Scene.new<Msg>(1200.0, 800.0)
+                step_kan(mut s, mut w, .Move { x: 1.0, y: 1.0 })
+                let _ = update(mut s, setup(.Fresh { lane: .None, day: .None }), ui.Cmds.new<Msg>())
+                let _ = update(mut s, .AskType { text: "New one" }, ui.Cmds.new<Msg>())
+                step_kan(mut s, mut w, .Move { x: 2.0, y: 1.0 })
+                step_kan(mut s, mut w, .Key { key: .Enter })
+                assert file_text("/v/New one.md") == want
+            }
+        }
+    }
+}

@@ -4,18 +4,45 @@ namespace bloodsidian
 /// How long one frame may look.
 priv const KIN_NS: u64 = 3_000_000
 
+/// How long after a start notes may change before all of it is looked at again. Someone who types changes them without end.
+priv const KIN_AGAIN_NS: u64 = 2_000_000_000
+
+/// Looking again after notes changed. The old answer stays on show until the new one is there.
+struct KinAgain {
+    /// The state of the books that was looked at last, and when that began.
+    rev: u64 = 0
+    since: u64 = 0
+    next: Option<index.Kin> = .None
+}
+
 /// True while there is more to do, or something new to draw.
 fn State.run_kin(mut s: State) -> bool {
     if !s.shows_around() || !(s.around.tab is .Links) || s.around.shut[KIN] || s.around.reading || s.around.path.is_empty() || s.books.docs.is_empty() { return false }
     let path = s.around.path.clone()
     if s.data.kin.path != path {
         s.data.kin = index.Kin.begin(s.books, path) ?? index.Kin.none(path)
+        s.data.kin_again = KinAgain { rev: s.books.rev, since: s.now }
         s.around.width = 0.0
         return true
     }
-    if s.data.kin.done { return false }
+    let until = std.perf.now_ns() + KIN_NS
+    if !s.data.kin.done {
+        s.find.used = s.now
+        if s.data.kin.work(s.books, until) { s.around.width = 0.0 }
+        return true
+    }
+    if s.data.kin_again.next is .None {
+        if s.data.kin_again.rev == s.books.rev || s.now < s.data.kin_again.since + KIN_AGAIN_NS { return false }
+        s.data.kin_again = KinAgain { rev: s.books.rev, since: s.now, next: .Some(index.Kin.begin(s.books, path) ?? index.Kin.none(path)) }
+    }
     s.find.used = s.now
-    if s.data.kin.work(s.books, std.perf.now_ns() + KIN_NS) { s.around.width = 0.0 }
+    let k = std.mem.take(mut s.data.kin_again.next) ?? return false
+    if !k.work(s.books, until) {
+        s.data.kin_again.next = .Some(move k)
+        return true
+    }
+    if k.found != s.data.kin.found { s.around.width = 0.0 }
+    s.data.kin = move k
     true
 }
 

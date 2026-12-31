@@ -1,0 +1,129 @@
+/// What a drop on a board writes, on boards of every shape: at most one change for each note, and all of it goes back in one step.
+namespace bloodsidian
+
+priv const DROP_PLAN: str = "views:\n  - type: kanban\n    name: Plan\n    filters: file.inFolder(\"K\")\n    order: [file.name]\n"
+
+test "a card dropped beside its own copy is written once and comes back" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            let all: Vec<(str, str)> = [("a.md", "---\nstatus: [x, y]\norder: 1\n---\n"), ("b.md", "---\nstatus: y\norder: 1\n---\n"), ("c.md", "---\nstatus: y\norder: 1\n---\n")]
+            let s = kan_desk("$DROP_PLAN    groupBy: status\n    splitLists: true\n    sort: [{property: order, direction: ASC}]\n", all)
+            let w = ui.Scene.new<Msg>(1300.0, 800.0)
+            w.prefer(.Instant)
+            step_kan(mut s, mut w, .Move { x: 1.0, y: 1.0 })
+            assert kan_said(s) == "x: a | y: a b c"
+            let before = kan_texts(all)
+            kan_drag(mut s, mut w, 0, 0, 1, 1)
+            assert file_text("/v/K/a.md").starts_with("---\nstatus: [y]\n") && kan_said(s) == "y: a b c"
+            undo_kan(mut s, mut w)
+            assert kan_texts(all) == before && kan_said(s) == "x: a | y: a b c"
+        }
+    }
+}
+
+test "a board with rows of lanes and no groupBy can be dragged on" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            for sort in ["    sort: [{property: order}]\n", ""] {
+                let all: Vec<(str, str)> = [("a.md", "---\nwho: Ann\norder: 1\n---\n"), ("b.md", "---\nwho: Bo\norder: 2\n---\n")]
+                let s = kan_desk("$DROP_PLAN    swimlaneBy: who\n$sort", all)
+                let w = ui.Scene.new<Msg>(1300.0, 800.0)
+                w.prefer(.Instant)
+                step_kan(mut s, mut w, .Move { x: 1.0, y: 1.0 })
+                assert kan_said(s) == "All: a | All: b"
+                let before = kan_texts(all)
+                kan_drag(mut s, mut w, 0, 0, 1, 1)
+                assert file_text("/v/K/a.md").contains("who: Bo\n") && kan_said(s).starts_with("All: ") && !kan_said(s).contains("|")
+                undo_kan(mut s, mut w)
+                assert kan_texts(all) == before
+            }
+        }
+    }
+}
+
+priv fn roll(mut seed: u64, n: u64) -> u64 {
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    seed / 65536 % n
+}
+
+test "random drags on random boards never miss a lane, write a note once and go back" {
+    let seed: u64 = 7
+    let moved: u64 = 0
+    for round in 0u64..36 {
+        provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+            provide { save.Notes.Disk("/v", "/b") } {
+                let plan = DROP_PLAN
+                if roll(mut seed, 4) > 0 { plan = "$plan    groupBy: status\n" }
+                if roll(mut seed, 2) > 0 { plan = "$plan    swimlaneBy: who\n" }
+                if roll(mut seed, 2) > 0 { plan = "$plan    splitLists: true\n" }
+                if roll(mut seed, 4) == 0 { plan = "$plan    groupOrder: [z, x, y]\n" }
+                if roll(mut seed, 4) == 0 { plan = "$plan    limit: 3\n" }
+                if roll(mut seed, 3) > 0 { plan = "$plan    sort: [{property: order, direction: ${if roll(mut seed, 2) == 0 { "ASC" } else { "DESC" }}}]\n" }
+                let all: Vec<(str, str)> = []
+                for n in 0..roll(mut seed, 7) {
+                    let text = "---\n"
+                    let status = roll(mut seed, 6)
+                    if status < 5 { text = "${text}status: ${["x", "y", "[x, y]", "[y]", "[]"][status]}\n" }
+                    let who = roll(mut seed, 4)
+                    if who < 3 { text = "${text}who: ${["Ann", "Bo", "[[Cy]]"][who]}\n" }
+                    if roll(mut seed, 3) > 0 { text = "${text}order: ${roll(mut seed, 3)}\n" }
+                    all.push(("n$n.md", "$text---\n"))
+                }
+                let s = kan_desk(plan, all)
+                let w = ui.Scene.new<Msg>(1200.0, 700.0)
+                w.prefer(.Instant)
+                step_kan(mut s, mut w, .Move { x: 1.0, y: 1.0 })
+                for _ in 0..6 {
+                    let k = s.bases.sheets[0].kan.lanes.len()
+                    if k == 0 { break }
+                    let lane = roll(mut seed, k)
+                    let l = s.bases.sheets[0].kan.lanes[lane].clone()
+                    if l.to == l.from { continue }
+                    let r = s.bases.sheets[0].kan.card_at(lane, roll(mut seed, l.to - l.from))
+                    let before = kan_texts(all)
+                    let (x, y) = kan_point(s, r.x + 20.0, r.y + 14.0)
+                    let (to_x, to_y) = kan_point(s, roll(mut seed, 1200).to_f32() - 100.0, roll(mut seed, 800).to_f32() - 60.0)
+                    step_kan(mut s, mut w, .Move { x, y })
+                    step_kan(mut s, mut w, .Down { x, y })
+                    step_kan(mut s, mut w, .Move { x: x + 9.0, y })
+                    step_kan(mut s, mut w, .Move { x: to_x, y: to_y })
+                    let steps = s.bases.undo.len()
+                    step_kan(mut s, mut w, .Up { x: to_x, y: to_y })
+                    assert !s.notice.contains("two different ways")
+                    if s.bases.undo.len() == steps {
+                        assert kan_texts(all) == before
+                        continue
+                    }
+                    moved += 1
+                    let paths = [one.path.clone() for one in s.bases.undo[steps].all]
+                    for i in 0..paths.len() { for j in 0..i { assert paths[i] != paths[j] } }
+                    if roll(mut seed, 2) == 0 {
+                        undo_kan(mut s, mut w)
+                        assert kan_texts(all) == before
+                    }
+                }
+            }
+        }
+    }
+    assert moved > 20
+}
+
+priv fn as_text(name: str, to: str) -> KanWrite { KanWrite { name: name.clone(), was: .Nothing, to: .Text { text: to.clone() } } }
+
+test "changes of one note are one change, or none when they do not agree" {
+    let .Ok(all) = one_each([("a.md", [as_text("x", "1")]), ("b.md", [as_text("x", "2")]), ("a.md", [as_text("y", "3"), as_text("x", "1")])]) else { assert false; return }
+    assert all.len() == 2 && all[0].1.len() == 2 && all[1].0 == "b.md"
+    assert one_each([("a.md", [as_text("x", "1")]), ("a.md", [as_text("X", "2")])]) is .Err(_)
+}
+
+test "too many lanes are a message and not a board" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            let s = kan_desk("$DROP_PLAN    groupBy: status\n    swimlaneBy: who\n", [("n$i.md", "---\nstatus: s$i\nwho: w$i\n---\n") for i in 0..40])
+            let w = ui.Scene.new<Msg>(1200.0, 700.0)
+            step_kan(mut s, mut w, .Move { x: 1.0, y: 1.0 })
+            let q = s.bases.sheets[0]
+            assert q.kan.lanes.is_empty() && !q.kan.on && q.lines.any({ l => l is .Say { text } && text.contains("more than 1000 lanes") })
+        }
+    }
+}

@@ -47,3 +47,22 @@ test "a calendar has the keys of the plugin, and folders for new notes are read"
     assert b.folder == "In" && b.template == "T/x" && b.views[0].look is .Month && b.views[0].ignored.is_empty() && b.views[0].monday == .Some(false)
     assert b.views[0].start is .Some(c) && c.id == "note.due" && b.views[0].end is .Some(e) && e.id == "note.end" && b.views[1].start is .Some(d) && d.id == "note.date" && b.views[1].name == "Calendar"
 }
+
+test "values of lists are written as they are" {
+    assert with_wants("---\naliases: [\"Doe, Jane\"]\n---\n", [("aliases", .List { all: [.Text { text: "new" }] })], []) == .Ok("---\naliases: [\"Doe, Jane\", new]\n---\n")
+    assert wanted("aliases.contains(\"note.foo\")") == "- ---|aliases:|  - note.foo|---|"
+    assert with_wants("---\r\naliases:\r\n  - Doe, Jane\r\n---\r\n", [("aliases", .List { all: [.Text { text: "a: b" }] })], []) == .Ok("---\r\naliases:\r\n  - Doe, Jane\r\n  - \"a: b\"\r\n---\r\n")
+    assert with_wants("---\r\nx: 1\r\n---\r\n", [], ["b"]) == .Ok("---\r\nx: 1\r\ntags:\r\n  - b\r\n---\r\n")
+    // Whatever the value and the way the list is written: what was there stays, and the new one is read back.
+    for word in ["a", "Doe, Jane", "note.foo", "note.", "file.name", "12", "007", "true", "2026-01-01", "a: b", "# x", "- x", "[[Ann]]", "[x]", "{y}", "it's", "\"q\"", "back\\slash", "🌱 é", "a #b", "'", "x,", "null", "~", "* a", "@me", "%x", "|", ">", "a:"] {
+        for src in ["", "---\nk: []\n---\n", "---\nk:\n---\n", "---\nk: old, one\n---\n", "---\nk: [\"old, one\", 'b']\n---\n", "---\nk:\n  - old, one\n  - \"b\"\n---\nText\n", "---\nk: [\"tab\\there\"] # c\n---\n"] {
+            let old = read_note("n.md", src, 0).said("k")
+            let mine: Vec<Value> = if old is .List { all } { all.clone() } else if old is .Text { text } { if text.is_empty() { [] } else { [old.clone()] } } else { [] }
+            let .Ok(out) = with_wants(src, [("k", .List { all: [.Text { text: word.clone() }] })], []) else { assert "$word $src" == ""; return }
+            let now = read_note("n.md", out, 0).said("k")
+            // Text such as a link in brackets is read as a link.
+            if read_note("n.md", "---\nk: [${word_for(word)}]\n---\n", 0).said("k") is .List { all: one } { mine.push(one[0].clone()) }
+            assert now == (.List { all: mine })
+        }
+    }
+}

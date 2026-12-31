@@ -41,7 +41,10 @@ fn State.week_start(s: State) -> i64 {
 }
 
 /// The letters above the days of a week.
-fn State.day_letter(s: State, at: u64) -> str { ["S", "M", "T", "W", "T", "F", "S"][(at + s.week_start().to_u64()) % 7].clone() }
+fn State.day_letter(s: State, at: u64) -> str { day_letter_of(at, s.week_start()) }
+
+/// The same for weeks that begin on the day `start`, where 0 is Sunday.
+fn day_letter_of(at: u64, start: i64) -> str { ["S", "M", "T", "W", "T", "F", "S"][(at + start.to_u64()) % 7].clone() }
 
 priv fn month_of(day: i64) -> i64 { day - note.day_parts(day).2 + 1 }
 

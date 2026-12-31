@@ -55,7 +55,44 @@ test "times are read and written as the plugin does, and the rest stays" {
     assert answer("$DECK> a::b\n> c\n", 0, 0, .Hard, day) == "$DECK> a::b <!--SR:!2027-01-02,1,230-->\n> c\n"
     let box = "${DECK}Q\n?\nA\n> [!sr|card-metadata]\n> <!--SR:!2026-12-31,1,230,suspended-->\n"
     assert cards_said(box) == "flashcards: Q -> A" && cards_of(box)[0].time(0).away
+    // What is below it in a list stays there.
+    assert answer("$DECK- a::b\n    - c\n", 0, 0, .Hard, day) == "$DECK- a::b <!--SR:!2027-01-02,1,230-->\n    - c\n"
     // Written once more it does not move.
     let twice = answer(answer("${DECK}The ==cat== sat\n\nend", 0, 0, .Good, day), 0, 0, .Good, day + 3)
     assert twice == "${DECK}The ==cat== sat\n<!--SR:!2027-01-10,6.3,250-->\n\nend"
+}
+
+test "code is no card and holds no days" {
+    let day = day_number(2027, 1, 1) ?? 0
+    let shown = "#flashcards\n\nQ\n?\n```html\n<!--SR:!2026-12-31,1,250-->\n```\n"
+    assert cards_said(shown) == "flashcards: Q -> ```html\n<!--SR:!2026-12-31,1,250-->\n```" && cards_of(shown)[0].time(0).fresh
+    let after = answer(shown, 0, 0, .Good, day)
+    assert after == "#flashcards\n\nQ\n?\n```html\n<!--SR:!2026-12-31,1,250-->\n```\n<!--SR:!2027-01-04,2.5,250-->\n"
+    assert answer(after, 0, 0, .Good, day + 3) == after.replace("2027-01-04,2.5", "2027-01-10,6.3")
+    for src in ["````markdown\n```\nQ::A\n```\n````\n", "~~~\n```\nQ::A\n~~~\n", "- a\n\n  ````\n  ```\n  Q::A\n  ````\n", "    Q::A\n", "``a ` Q::A``\n", "text <!--\nQ::A\n-->\n", "<pre>\nQ::A\n</pre>\n"] { assert cards_said("$DECK$src") == "" }
+    let line = "${DECK}Q::the sign `<!--SR:!2026-12-31,1,250-->`\n"
+    assert answer(line, 0, 0, .Good, day) == "$line<!--SR:!2027-01-04,2.5,250-->\n"
+}
+
+test "an answer changes the days of one card alone, in random notes" {
+    let day = day_number(2027, 1, 1) ?? 0
+    let parts = ["Q::A", "Q::A", "a:::b", "Q\n?\nA", "Q\n??\nA", "The ==cat== sat", "```\nQ::A\n```", "````\n```\nQ::A\n````", "```html\n<!--SR:!2026-12-31,1,250-->\n```", "<!--SR:!2026-12-31,1,250-->", "", "", "", "> Q::A", "- Q::A", "`<!--SR:!2026-12-31,1,250-->`", "<!-- Q::A -->", "?", "🌱 text", "    Q::A"]
+    let seed: u64 = 11
+    let asked: u64 = 0
+    for _ in 0..1200 {
+        let src = DECK.clone()
+        for _ in 0..9 {
+            seed = (seed * 1103515245 + 12345) % 2147483648
+            src.push("${parts[seed / 65536 % parts.len()]}\n")
+        }
+        let old = cards_of(src)
+        for n in 0..old.len() {
+            asked += 1
+            let after = answer(src, n, 0, .Good, day)
+            let new = cards_of(after)
+            assert [c.faces.clone() for c in new] == [c.faces.clone() for c in old]
+            for k in 0..new.len() { if k == n { assert new[k].time(0).day > day } else { assert new[k].times == old[k].times } }
+        }
+    }
+    assert asked > 400
 }

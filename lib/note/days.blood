@@ -6,7 +6,12 @@ pub fn day_parts(days: i64) -> (i64, i64, i64) { date_of(days) }
 
 /// Nothing when there is no such day.
 pub fn day_number(year: i64, month: i64, day: i64) -> Option<i64> {
-    if year < 1970 || year > 9999 || month < 1 || month > 12 || day < 1 || day > 31 { return .None }
+    if year < 1970 { .None } else { any_day(year, month, day) }
+}
+
+/// The same for all years from 1 on.
+fn any_day(year: i64, month: i64, day: i64) -> Option<i64> {
+    if year < 1 || year > 9999 || month < 1 || month > 12 || day < 1 || day > 31 { return .None }
     let first = new_year(year)
     // The month begins at most 31 days for each one before it, and never earlier than 28.
     for d in first + (month - 1) * 28 + day - 1..first + (month - 1) * 31 + day { if date_of(d) == (year, month, day) { return .Some(d) } }
@@ -15,6 +20,12 @@ pub fn day_number(year: i64, month: i64, day: i64) -> Option<i64> {
 
 /// Reads `2026-12-31` at the start of `text`.
 pub fn read_day(text: view str) -> Option<i64> {
+    let day = read_any_day(text) ?? return .None
+    if day < 0 { .None } else { .Some(day) }
+}
+
+/// The same for all years from 1 on.
+fn read_any_day(text: view str) -> Option<i64> {
     if text.len() < 10 { return .None }
     let all: Vec<i64> = [0, 0, 0]
     let part: u64 = 0
@@ -28,7 +39,7 @@ pub fn read_day(text: view str) -> Option<i64> {
             all[part] = all[part] * 10 + (c - '0').to_i64()
         }
     }
-    day_number(all[0], all[1], all[2])
+    any_day(all[0], all[1], all[2])
 }
 
 pub fn day_text(days: i64) -> str { date_text(days * 86400, "YYYY-MM-DD") }
@@ -42,7 +53,18 @@ pub fn day_said(days: i64, today: i64) -> str {
     date_text(days * 86400, if date_of(days).0 == date_of(today).0 { "D MMM" } else { "D MMM YYYY" })
 }
 
-/// The first day of a month that is `by` months later, or earlier.
+/// The first day of the month that is `by` months later or earlier than the one that begins at `first`, however long ago.
+pub fn month_turned(first: i64, by: i64) -> i64 {
+    let (year, month, _) = date_of(first)
+    let n = std.num.max(year * 12 + month - 1 + by, 12)
+    // No month is longer than 31 days, and the next one begins behind the 28th.
+    let day = new_year(n / 12) + n % 12 * 28
+    let want = n % 12 + 1
+    while date_of(day) != (n / 12, want, 1) { day += 1 }
+    day
+}
+
+/// The same, but never before 1970.
 pub fn month_beside(first: i64, by: i64) -> i64 {
     let (year, month, _) = date_of(first)
     let n = std.num.max(year * 12 + month - 1 + by, 1970 * 12)
@@ -62,7 +84,7 @@ pub fn is_iso(format: str) -> bool {
 /// The weeks that hold a month, each by its first day. `first` is the month's first day, and `start` the day on which weeks start, where 0 is Sunday.
 pub fn weeks_of(first: i64, start: i64) -> Vec<i64> {
     let back = (weekday(first) + 7 - start) % 7
-    let next = month_beside(first, 1)
+    let next = month_turned(first, 1)
     let out: Vec<i64> = []
     let at = first - back
     while at < next {

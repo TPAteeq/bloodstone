@@ -15,8 +15,8 @@ pub struct HeldDay { spot: MonthSpot, path: str, day: i64, now: i64, x: f32, y: 
 
 pub struct Month {
     on: bool = false
-    /// A day in the month or week on show, or 0 for today.
-    day: i64 = 0
+    /// A day in the month or week on show. Without one it is today.
+    day: Option<i64> = .None
     /// One week, in which everything has room.
     week: bool = false
     /// The first days of the weeks.
@@ -50,13 +50,23 @@ priv const DAY_TEXT: f32 = 12.0
 /// How high it is in a note.
 fn State.month_in_note(s: State) -> f32 { BASE_MONTH_HEAD + BASE_MONTH_DAYS + 6.0 * (if s.is_slim() { 66.0 } else { 88.0 }) }
 
-priv fn month_day(k: Month, today: i64) -> i64 { if k.day == 0 { today } else { k.day } }
+priv fn month_day(k: Month, today: i64) -> i64 { k.day ?? today }
+
+/// Where weeks begin in this calendar: as its file says, or as everywhere. 0 is Sunday.
+priv fn State.start_of_weeks(s: State, q: Sheet) -> i64 {
+    if q.look() is .Some(v) && v.monday is .Some(on) { return if on { 1 } else { 0 } }
+    s.week_start()
+}
+
+/// The letters above its days.
+fn month_letters(s: State, q: Sheet) -> Vec<str> { [day_letter_of(d, s.start_of_weeks(q)) for d in 0u64..7] }
 
 /// Lays the notes out for a calendar of this size. The month, and how far it is scrolled, stay as in `old`.
 fn State.lay_month(s: State, q: Sheet, old: Month, high: f32) -> Month {
     let k = Month { on: true, day: old.day, week: old.week, deep: old.deep, wide: q.room, high }
     let day = month_day(k, s.days.today)
-    k.weeks = if k.week { [day - ((day + 4) % 7 + 7 - s.week_start()) % 7] } else { note.weeks_of(day - note.day_parts(day).2 + 1, s.week_start()) }
+    let start = s.start_of_weeks(q)
+    k.weeks = if k.week { [day - (((day + 4) % 7 + 7) % 7 + 7 - start) % 7] } else { note.weeks_of(day - note.day_parts(day).2 + 1, start) }
     for r in q.shown.order {
         let row = q.table.rows.get_view(r) ?? continue
         let .Date { at, .. } = row.from else {
@@ -169,7 +179,7 @@ priv fn State.day_writes(s: State, v: base.View, file: u64, by: i64) -> Result<V
         let name = match s.day_name(col) { .Ok(n) => n, .Err(why) => return .Err(why) }
         let was = s.bases.world.files[file].said(name)
         if was is .Date { at, timed } {
-            if !out.any({ o => std.text.lower(o.name) == std.text.lower(name) }) { out.push(KanWrite { name, was, to: .Date { at: at + by * DAY_MS, timed } }) }
+            if !out.any({ o => std.text.lower(o.name) == std.text.lower(name) }) { out.push(KanWrite { name, was, to: .Date { at: at + by * DAY_MS, timed }, days: true }) }
         } else if needed || !was.is_empty() { return .Err("$name is no plain date in ${file_title(s.bases.world.files[file].path)}.") }
     }
     .Ok(out)
@@ -224,7 +234,7 @@ fn State.act_on_month(mut s: State, i: u64, block: Option<u64>, act: MonthAct) -
                     }
                 }
                 .More { day } => {
-                    s.bases.sheets[i].month.day = day
+                    s.bases.sheets[i].month.day = .Some(day)
                     s.bases.sheets[i].month.week = true
                     s.bases.sheets[i].age(.Lines)
                 }
@@ -239,27 +249,27 @@ fn State.act_on_month(mut s: State, i: u64, block: Option<u64>, act: MonthAct) -
         .Scroll { dy } => s.roll_weeks(i, dy)
         .Turn { by } => {
             let day = month_day(s.bases.sheets[i].month, s.days.today)
-            let next = if s.bases.sheets[i].month.week { day + 7 * by } else { note.month_beside(day - note.day_parts(day).2 + 1, by) }
-            s.bases.sheets[i].month.day = std.num.max(next, 1)
+            let next = if s.bases.sheets[i].month.week { day + 7 * by } else { note.month_turned(day - note.day_parts(day).2 + 1, by) }
+            s.bases.sheets[i].month.day = .Some(std.num.clamp(next, base.day_number(1, 1, 1), base.day_number(9999, 12, 1)))
             s.bases.sheets[i].month.deep = 0.0
             s.bases.sheets[i].age(.Lines)
         }
         .Today => {
-            s.bases.sheets[i].month.day = 0
+            s.bases.sheets[i].month.day = .None
             s.bases.sheets[i].age(.Lines)
         }
         .Week => {
             let (first, last) = month_ends(s.bases.sheets[i].month)
             let today = s.days.today
             // The week with today, if it is on show.
-            if !s.bases.sheets[i].month.week && s.bases.sheets[i].month.day != 0 && today >= first && today <= last { s.bases.sheets[i].month.day = today }
+            if !s.bases.sheets[i].month.week && s.bases.sheets[i].month.day is .Some(_) && today >= first && today <= last { s.bases.sheets[i].month.day = .Some(today) }
             s.bases.sheets[i].month.week = !s.bases.sheets[i].month.week
             s.bases.sheets[i].month.deep = 0.0
             s.bases.sheets[i].age(.Lines)
         }
         .Near => {
             if s.bases.sheets[i].month.nearest(s.days.today) is .Some(day) {
-                s.bases.sheets[i].month.day = day
+                s.bases.sheets[i].month.day = .Some(day)
                 s.bases.sheets[i].age(.Lines)
             }
         }
@@ -322,7 +332,8 @@ fn draw_month(s: State, q: Sheet, view: base.View, block: Option<u64>, at: ui.Re
             let name = note.date_text(day * 86400, if s.is_slim() { "MMM YYYY" } else { "MMMM YYYY" })
             put_text(name, ui.Rect { x: 4.0, y: 0.0, w: 190.0, h: BASE_MONTH_HEAD - 4.0 }, look.text.hit.size, c.heading, .Bold, .Left, mut v)
             // What is painted after a button would not show.
-            for d in 0u64..7 { put_text(s.day_letter(d), ui.Rect { x: d.to_f32() * k.wide / 7.0, y: BASE_MONTH_HEAD, w: k.wide / 7.0 - 7.0, h: BASE_MONTH_DAYS }, size, c.muted, .Body, .Right, mut v) }
+            let letters = month_letters(s, q)
+            for d in 0u64..7 { put_text(letters[d], ui.Rect { x: d.to_f32() * k.wide / 7.0, y: BASE_MONTH_HEAD, w: k.wide / 7.0 - 7.0, h: BASE_MONTH_DAYS }, size, c.muted, .Body, .Right, mut v) }
             let buttons: Vec<(str, str, ui.Rect, u32, MonthAct)> = []
             let x = at.w
             for (key, words, act) in [("next", "›", MonthAct.Turn { by: 1 }), ("now", "Today", MonthAct.Today), ("before", "‹", MonthAct.Turn { by: -1 }), ("week", if k.week { "Month" } else { "Week" }, MonthAct.Week)] {

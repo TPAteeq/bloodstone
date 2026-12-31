@@ -296,7 +296,7 @@ pub fn Prop.write(p: Prop, src: str, text: str) -> Result<str, str> {
             let below = was.contains("\n")
             let old = (if below { line_items(was) } else { flow_items(was) }) ?? return .Err("This list is written in an unusual way. Change it in a text editor.")
             if fresh.is_empty() { return .Ok(if old.is_empty() { was.clone() } else if below { "$gap[]" } else { "[]" }) }
-            .Ok(relisted(was, old, fresh, below))
+            .Ok(relisted(was, old, fresh, [], below))
         }
     }
 }
@@ -318,9 +318,22 @@ priv fn has_zeros(signed: view str) -> bool {
     true
 }
 
-/// The list `was` with the items `fresh`. What did not change keeps its bytes, with the spaces around it.
-priv fn relisted(was: view str, old: Vec<Item>, fresh: Vec<str>, below: bool) -> str {
-    if old.is_empty() { return "[${std.text.join([written(t, "", true) for t in fresh], ", ")}]" }
+/// The new bytes for a list that holds `items`, each with whether it is bare: a number, a date, true or false, and no text that looks like one.
+fn Prop.write_items(p: Prop, src: str, items: Vec<(str, bool)>) -> Result<str, str> {
+    let was = src[p.start..p.end]
+    let below = was.contains("\n")
+    let old = (if below { line_items(was) } else { flow_items(was) }) ?? return .Err("${p.name} is written in an unusual way there")
+    let gap: str = if p.start > 0 && src.byte(p.start - 1) == ':' { " " } else { "" }
+    if items.is_empty() { return .Ok(if old.is_empty() { was.clone() } else { "$gap[]" }) }
+    .Ok(relisted(was, old, [i.0.clone() for i in items], [!i.1 for i in items], below))
+}
+
+/// One item of a list as it is written, `below` on a line of its own.
+fn item_written(text: str, bare: bool, below: bool) -> str { if bare { text.clone() } else { written(text, if is_loaded(text) { "\"" } else { "" }, !below) } }
+
+/// The list `was` with the items `fresh`. What did not change keeps its bytes, with the spaces around it. `texts` says which are texts for sure.
+priv fn relisted(was: view str, old: Vec<Item>, fresh: Vec<str>, texts: Vec<bool>, below: bool) -> str {
+    if old.is_empty() { return "[${std.text.join([if texts.is_empty() { written(fresh[i], "", true) } else { item_written(fresh[i], !texts[i], false) } for i in 0..fresh.len()], ", ")}]" }
     let (n, m) = (old.len(), fresh.len())
     let least = std.num.min(n, m)
     let head: u64 = 0
@@ -336,7 +349,7 @@ priv fn relisted(was: view str, old: Vec<Item>, fresh: Vec<str>, below: bool) ->
         if from is .Some(j) {
             used[j] = true
             values.push(was[old[j].from..old[j].to].clone())
-        } else {
+        } else if !texts.is_empty() { values.push(item_written(fresh[k], !texts[k], below)) } else {
             // Text such as "007" is meant as text, and so is what takes its place or stands beside it.
             let like: str = if k < n - tail && is_loaded(fresh[k]) && is_loaded(old[k].text) { was[old[k].from..old[k].to].clone() } else { "" }
             if like.is_empty() && is_loaded(fresh[k]) {

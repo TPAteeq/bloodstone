@@ -2,8 +2,8 @@
 /// way of the plugin Spaced Repetition, so that both can be used in turn.
 namespace bloodsidian
 
-/// One side of a card that can be asked.
-pub struct Dealt { path: str, set: note.CardSet, side: u64 }
+/// One side of a card that can be asked. `nth` counts the equal cards before it in its note, and `equal` all of them.
+pub struct Dealt { path: str, set: note.CardSet, side: u64, nth: u64 = 0, equal: u64 = 1 }
 
 pub struct DeckRow { name: str, depth: u64, due: u64, fresh: u64, all: u64 }
 
@@ -192,10 +192,17 @@ fn State.run_cards(mut s: State) -> bool needs { vault.Files, Ruler } {
             let path = s.books.docs[i].path.clone()
             if !s.books.docs[i].tags.any({ t => note.is_deck(t.replace("#", "")) }) || (!s.data.cards.only.is_empty() && path != s.data.cards.only) { continue }
             if !s.vault.templates.is_empty() && path.starts_with(hides) { continue }
-            for c in note.cards_of(s.books.docs[i].text()) {
+            let sets = note.cards_of(s.books.docs[i].text())
+            let count: std.Map<str, u64> = std.Map.new()
+            for c in sets { count.insert(face_key(c), (count.get_cloned(face_key(c)) ?? 0) + 1) }
+            let before: std.Map<str, u64> = std.Map.new()
+            for c in sets {
+                let key = face_key(c)
+                let nth = before.get_cloned(key) ?? 0
+                before.insert(key.clone(), nth + 1)
                 for side in 0..c.faces.len() {
                     if c.time(side).odd && !c.time(side).away { s.data.cards.odd += 1 }
-                    s.data.cards.all.push(Dealt { path: path.clone(), set: c.clone(), side })
+                    s.data.cards.all.push(Dealt { path: path.clone(), set: c.clone(), side, nth, equal: count.get_cloned(key) ?? 1 })
                 }
             }
             if std.perf.now_ns() > from + LOOK_NS { return true }
@@ -215,28 +222,32 @@ fn State.run_cards(mut s: State) -> bool needs { vault.Files, Ruler } {
 }
 
 priv fn State.list_decks(mut s: State) {
-    let names: Vec<str> = []
+    let rows: Vec<DeckRow> = []
+    let at: std.Map<str, u64> = std.Map.new()
     for d in s.data.cards.all {
+        // A card counts once in each deck above its own, too.
+        let mine: std.Map<str, bool> = std.Map.new()
         for one in d.set.decks {
-            // Each deck above it is a row as well.
             for i in 0..one.len() + 1 {
                 if i < one.len() && one.byte(i) != '/' { continue }
                 let name = one[0..i].clone()
-                if !names.any({ n => std.text.lower(n) == std.text.lower(name) }) { names.push(name) }
+                let low = std.text.lower(name)
+                if mine.contains(low) { continue }
+                mine.insert(low.clone(), true)
+                let k = at.get_cloned(low) ?? rows.len()
+                if k == rows.len() {
+                    at.insert(low, k)
+                    rows.push(DeckRow { name, depth: [i for i in 0..one[0..i].len() if one.byte(i) == '/'].len(), due: 0, fresh: 0, all: 0 })
+                }
+                rows[k].all += 1
+                if s.is_due(d) { if d.set.time(d.side).fresh { rows[k].fresh += 1 } else { rows[k].due += 1 } }
             }
         }
     }
-    names.sort_by() { a, b => std.text.cmp(std.text.lower(a).replace("/", "\u{1}"), std.text.lower(b).replace("/", "\u{1}")) }
-    let rows: Vec<DeckRow> = []
-    for name in names {
-        let row = DeckRow { name: name.clone(), depth: [i for i in 0..name.len() if name.byte(i) == '/'].len(), due: 0, fresh: 0, all: 0 }
-        for d in s.data.cards.all {
-            if !in_deck(d, name) { continue }
-            row.all += 1
-            if s.is_due(d) { if d.set.time(d.side).fresh { row.fresh += 1 } else { row.due += 1 } }
-        }
-        rows.push(row)
-    }
+    let keys = [std.text.lower(r.name).replace("/", "\u{1}") for r in rows]
+    let order = [i for i in 0..rows.len()]
+    order.sort_by() { a, b => std.text.cmp(keys[a], keys[b]) }
+    rows = [rows[i].clone() for i in order]
     if s.data.cards.chosen >= rows.len() { s.data.cards.chosen = 0 }
     s.data.cards.decks = move rows
 }
@@ -287,7 +298,7 @@ priv fn State.write_cards(mut s: State) -> bool needs { vault.Files } {
                     continue
                 }
                 let before = s.drafts[i].doc.to_str()
-                let now = same_card(before, one.set) ?? {
+                let now = same_card(before, one) ?? {
                     s.notice = "This card changed in the meantime, so it is asked another time."
                     s.data.cards.queue = s.data.cards.queue[1..].to_vec()
                     s.ask_next()
@@ -309,19 +320,14 @@ priv fn State.write_cards(mut s: State) -> bool needs { vault.Files } {
     true
 }
 
-/// The same card in a text that may have changed since, near where it was.
-priv fn same_card(src: str, was: note.CardSet) -> Option<note.CardSet> {
-    let best: Option<note.CardSet> = .None
-    let least: u64 = 0
-    for c in note.cards_of(src) {
-        if c.faces != was.faces { continue }
-        let far = if c.from > was.from { c.from - was.from } else { was.from - c.from }
-        if best is .None || far < least {
-            best = .Some(c.clone())
-            least = far
-        }
-    }
-    best
+/// What equal cards have in common.
+priv fn face_key(c: note.CardSet) -> str { std.text.join(["${f.0}\u{1}${f.1}" for f in c.faces], "\u{2}") }
+
+/// The same card in a text that may have changed since. Equal cards keep their order, and when there are more or fewer of them now nobody can say
+/// which one it is.
+priv fn same_card(src: str, was: Dealt) -> Option<note.CardSet> {
+    let all = [c.clone() for c in note.cards_of(src) if c.faces == was.set.faces]
+    if all.len() == was.equal { all.get_cloned(was.nth) } else { .None }
 }
 
 // ---- drawing ----
