@@ -8,7 +8,7 @@ pub struct Art { blocks: Vec<str> = [], formulas: std.Map<str, str> = std.Map.ne
 @derive(Copy, Eq)
 priv enum Open { List { numbered: bool, foot: bool }, Group { id: u64 } }
 
-priv struct Maker { out: str = "", open: Vec<Open> = [], called: std.Map<str, bool> = std.Map.new(), state: str = "", ids: Vec<str> = [], headings: note.Headings = note.Headings {}, inside: Option<u64> = .None }
+priv struct Maker { out: str = "", open: Vec<Open> = [], called: std.Map<str, bool> = std.Map.new(), state: str = "", ids: Vec<str> = [], headings: note.Headings = note.Headings {}, named: std.Map<str, str> = std.Map.new(), inside: Option<u64> = .None }
 
 priv fn Maker.put(mut m: Maker, text: str) { m.out.push(text) }
 
@@ -28,9 +28,11 @@ priv fn slug(text: str) -> str {
     out
 }
 
+/// How a block with a `^name` is found: by the note it is in, and the name in any case.
+priv fn name_key(inside: Option<u64>, name: str) -> str { "${inside ?? 0} ${inside is .Some(_)} ${std.text.lower(name)}" }
+
 /// The names of all headings, each one only once in the page. Other blocks, and headings without letters, have none.
-priv fn heading_ids(n: note.Note) -> Vec<str> {
-    let used: std.Map<str, bool> = std.Map.new()
+priv fn heading_ids(n: note.Note, mut used: std.Map<str, bool>) -> Vec<str> {
     for b in n.blocks {
         if !b.is_foot() { continue }
         let id = slug_of("#^${b.id}")
@@ -55,6 +57,42 @@ priv fn heading_ids(n: note.Note) -> Vec<str> {
         out.push(id)
     }
     out
+}
+
+/// Names for the places that `^name` stands for, in front of each block. Of two that are alike in one note the first one counts.
+priv fn Maker.name_blocks(mut m: Maker, n: note.Note, mut used: std.Map<str, bool>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..n.blocks.len() {
+        let b = n.blocks[i].clone()
+        let spots = ""
+        let bare = b.is_foot() || b.is_veiled() || n.is_answer(b)
+        for name in [b.id.clone(), b.whole.clone()] {
+            let key = name_key(n.embed_of(b), name)
+            if bare || name.is_empty() || m.named.contains(key) { continue }
+            // A heading has a name already.
+            let id = m.ids[i].clone()
+            if id.is_empty() {
+                id = "block-${std.text.lower(name)}"
+                let k: u64 = 0
+                while used.contains(id) {
+                    k += 1
+                    id = "block-${std.text.lower(name)}-$k"
+                }
+                used.insert(id.clone(), true)
+                spots.push("<span id=\"$id\"></span>")
+            }
+            m.named.insert(key, id)
+        }
+        out.push(spots)
+    }
+    out
+}
+
+/// Where a link to a part of the same note leads, or nothing.
+priv fn Maker.place_of(m: Maker, target: str) -> str {
+    if target.starts_with("#^") { return m.named.get_cloned(name_key(m.inside, target[2..].clone())) ?? "" }
+    if !target.starts_with("#") { return "" }
+    match m.headings.find(target[1..].clone(), m.inside) { .Some(i) => m.ids[i].clone(), .None => "" }
 }
 
 /// Closes the innermost list or box.
@@ -184,7 +222,7 @@ priv fn Maker.words(mut m: Maker, t: note.Text, art: Art, lines: bool) -> str {
                     if first { m.called.insert(own.clone(), true) }
                     text = if s.sup { "<sup${if first { " id=\"$own\"" } else { "" }}><a href=\"#$to\">${text.trim()}</a></sup>" } else { "<a class=\"back\" href=\"#$to\">$text</a>" }
                 } else {
-                    let to = if target.starts_with("#") && !target.starts_with("#^") { match m.headings.find(target[1..].clone(), m.inside) { .Some(i) => m.ids[i].clone(), .None => "" } } else { "" }
+                    let to = m.place_of(target)
                     text = if to.is_empty() { "<span class=\"note\">$text</span>" } else { "<a href=\"#$to\">$text</a>" }
                 }
             }
@@ -213,14 +251,17 @@ priv fn slug_of(target: str) -> str {
 pub fn page(n: note.Note, title: str, art: Art, look: theme.Theme) -> str {
     let m = Maker {}
     m.put("<!doctype html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta name=\"generator\" content=\"Bloodstone\">\n<title>${escaped(title)}</title>\n<style>\n${style(look)}</style>\n</head>\n<body>\n<main>\n")
-    m.ids = heading_ids(n)
+    let used: std.Map<str, bool> = std.Map.new()
+    m.ids = heading_ids(n, mut used)
     m.headings = n.headings()
+    let spots = m.name_blocks(n, mut used)
     for i in 0..n.blocks.len() {
         let b = n.blocks[i].clone()
         if b.is_veiled() { continue }
         m.inside = n.embed_of(b)
         let id = if b.is_foot() && !(b.marker is .None) { slug_of("#^${b.id}") } else { "" }
         m.go_into(n, b, id)
+        m.put(spots[i])
         let ready = art.blocks.get_cloned(i) ?? ""
         if !ready.is_empty() {
             m.put("<figure>$ready</figure>\n")
@@ -327,6 +368,18 @@ test "a link in a note that is shown inside leads to a heading of that note" {
     for i in 2..4 { n.blocks[i].group = .Some(0) }
     let s = page(n, "T", Art {}, theme.Theme.plain())
     assert s.contains("<a href=\"#a\">own</a>") && s.contains("<a href=\"#a-1\">inner</a> <span class=\"note\">gone</span>")
+}
+
+test "a link to a block with a name leads to it" {
+    assert body_of("See [[#^abc]].\n\nPara ^abc") == "<p>See <a href=\"#block-abc\">#^abc</a>.</p><span id=\"block-abc\"></span><p>Para</p>"
+    // An item, a whole list, a table, code and a heading.
+    let s = body_of("[[#^A-1|a]] [[#^all|b]] [[#^t|c]] [[#^h|d]] [[#^no|e]] [[#^c|f]]\n\n- one\n- two ^a-1\n\n^all\n\n| x |\n|---|\n| y |\n\n^t\n\n## Costs ^h\n\n```\nx\n```\n\n^c\n\nAgain ^all")
+    assert s.contains("<a href=\"#block-a-1\">a</a> <a href=\"#block-all\">b</a> <a href=\"#block-t\">c</a> <a href=\"#costs\">d</a> <span class=\"note\">e</span> <a href=\"#block-c\">f</a>")
+    assert s.contains("<ul><li><span id=\"block-all\"></span><div>one</div></li><li><span id=\"block-a-1\"></span><div>two</div>")
+    assert s.contains("<span id=\"block-t\"></span><div class=\"table\">") && s.contains("<span id=\"block-c\"></span><pre>") && count(s, "id=\"block-all") == 1
+    // No two places have the same name, also not a heading that is called like a block.
+    let two = body_of("# Block x\n\n[[#^x]]\n\nPara ^x")
+    assert two.contains("<h1 id=\"block-x\">") && two.contains("<a href=\"#block-x-1\">") && two.contains("<span id=\"block-x-1\"></span><p>Para")
 }
 
 test "lists and boxes open and close in order" {
