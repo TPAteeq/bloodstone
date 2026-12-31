@@ -35,13 +35,51 @@ fn definition_parts(whole: view str, from: u64, to: u64) -> Vec<(u64, u64, bool)
     if any { out } else { [] }
 }
 
+/// Whether each `:` of these definitions begins a line in the text as it is read. In code, a formula, a link or a tag that goes on from
+/// the line before it is no sign. To find them again, a letter that the paragraph does not have takes their place.
+priv fn Reader.signs_stand(mut r: Reader, mut inl: md.Inlines, whole: str, at: u64, end: u64, parts: Vec<(u64, u64, bool)>, src: md.Span) -> bool {
+    let sign = ""
+    for i in 0u32..64 {
+        sign = std.text.from_scalar(0xe000 + i)
+        if !whole.contains(sign) { break }
+        sign = ""
+    }
+    if sign.is_empty() { return false }
+    let words = ""
+    let done = at
+    let count: u64 = 0
+    for (from, _, is_def) in parts {
+        if !is_def { continue }
+        let colon = from
+        while whole.byte(colon) == ' ' { colon += 1 }
+        words.push(whole[done..colon])
+        words.push(sign)
+        done = colon + 1
+        count += 1
+    }
+    words.push(whole[done..end])
+    words = unveil(words).trim()
+    let t = r.inline(mut inl, words, false, src)
+    let found: u64 = 0
+    let i: u64 = 0
+    while next_of(t.plain, sign, i) is .Some(p) {
+        let k = t.mark_from(p)
+        if p == 0 || t.plain.byte(p - 1) != '\n' || (k < t.marks.len() && t.marks[k].start <= p) { return false }
+        found += 1
+        i = p + sign.len()
+    }
+    if found != count { return false }
+    // A tag is shown as it is written, so the text does not tell where one is.
+    let in_tag = false
+    inl.parse(words) { x => if x is .Html { text } && std.text.from_utf8_lossy(text).contains(sign) { in_tag = true } }
+    !in_tag
+}
+
 /// Puts the terms and definitions of a paragraph, each as a block. False when it has none.
 fn Reader.put_definitions(mut r: Reader, b: md.Batch, span: md.Span, mut inl: md.Inlines, whole: str, at: u64, end: u64, id: str, src: md.Span) -> bool {
     let parts = definition_parts(whole, at, end)
     if parts.is_empty() { return false }
-    // Code that goes over the end of a line joins the two, and what stands in it is no sign.
-    let words = unveil(whole[at..end]).trim()
-    if r.inline(mut inl, words, false, src).plain.count("\n") < words.count("\n") { return false }
+    if !r.signs_stand(mut inl, whole, at, end, parts, src) { return false }
     for i in 0..parts.len() {
         let (from, to, is_def) = parts[i]
         let words = from + if is_def { colon_sign(whole, from, to) } else { 0 }
@@ -83,5 +121,10 @@ test "terms and definitions are blocks of their own, and every letter is found" 
         let m = read(s2)
         assert m.blocks.len() == 3 && m.blocks[1].text.plain == "words" && s2[m.blocks[1].trace(s2, 0)[0]..].starts_with("words$ends")
     }
-    for odd in ["Bean\n:", "Bean\n:x", ": alone", "a\n:: b", "`a\n: b`", "x ``a\n: b`` c", "Bean\n\\: b", "Bean\n`: b`", "Look ![[x.png]]\n: b"] { assert !read(odd).blocks.any({ b => b.is_definition() }) }
+    for odd in ["Bean\n:", "Bean\n:x", ": alone", "a\n:: b", "`a\n: b`", "x ``a\n: b`` c", "Bean\n\\: b", "Bean\n`: b`", "Look ![[x.png]]\n: b", "Term <br> `a\n: literal`", "<br><br>``a\n: b`` <br>\nc", "Costs $$a\n: b$$ x", "See [a\n: b](u) <br>", "*a\n: b*", "Tag <br> <a title=\"\n: b\">"] { if read(odd).blocks.any({ b => b.is_definition() }) { std.test.fail_msg(odd) } }
+    // A line break that was asked for is no reason to refuse, and code that ends on its line is none either.
+    for even in ["Term <br> `a`\n: b", "Term<br>\n: b", "Term  \n: b `c\nd`", "\u{e000}\n: b"] {
+        let m = read(even)
+        if m.blocks.len() != 2 || !m.blocks[1].is_definition() || !m.blocks[1].text.plain.starts_with("b") { std.test.fail_msg(even) }
+    }
 }
