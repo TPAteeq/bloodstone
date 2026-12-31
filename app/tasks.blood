@@ -222,7 +222,7 @@ priv fn Tasks.shift_stays(mut t: Tasks, path: str, from: u64, more: bool) {
 
 /// A task was ticked whose next one could not be made, or took its place.
 fn State.tell_odd_rule(mut s: State, t: note.Task) {
-    if t.has_odd_rule(s.days.today) { s.notice = "Ticked, but the rule “${t.signs.repeats}” or a day of this task was not understood, so no next one was made." }
+    if t.has_odd_rule(s.days.today) { s.notice = "Ticked, but the rule “${t.signs.repeats}” or a day of this task was not understood or stands in front of other words, so no next one was made." }
     if t.becomes_next(s.days.today) { s.notice = keys("Done. This task says 🏁 delete, so only the next one stays. Ctrl+Z takes it back.") }
 }
 

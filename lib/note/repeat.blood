@@ -225,11 +225,18 @@ priv fn field_sign(s: view str) -> Option<Sign> {
 /// Whether a field says only a day. One with more in it has words that must stay.
 priv fn is_only_day(s: view str) -> bool { s[(s.find("::") ?? return false) + 2..s.len() - 1].trim_view().len() == 10 }
 
-/// The days when a task was done or dropped, as `(from, to, done)`. Only the signs, fields and tags that end the line count, as in the
-/// Tasks plugin: in front of a word they are words themselves.
-fn Task.last_days(t: Task) -> Vec<(u64, u64, bool)> {
-    let out: Vec<(u64, u64, bool)> = []
+/// The signs, fields and tags that end the line of a task. Only they count, as in the Tasks plugin: in front of a word, in code or in
+/// a link they are words themselves. `from` is where they start, and `ended` has the days when it was done or dropped, as
+/// `(from, to, done)`. `odd` is for a sign right in front of them whose day cannot be read.
+priv struct Tail { from: u64, ended: Vec<(u64, u64, bool)> = [], odd: bool = false }
+
+/// The days when a task was done or dropped.
+fn Task.last_days(t: Task) -> Vec<(u64, u64, bool)> { t.tail().ended }
+
+priv fn Task.tail(t: Task) -> Tail {
+    let out = Tail { from: t.raw.len() }
     let (words, _) = item_at(t.raw) ?? return out
+    out.from = words
     let s: view str = t.raw
     let end = std.num.max(words_end(s), words)
     let i = words
@@ -257,6 +264,11 @@ fn Task.last_days(t: Task) -> Vec<(u64, u64, bool)> {
                 _ => if read_day(s[at..]) is .Some(_) {
                     to = .Some(at + 10)
                     sign = .Some(mark)
+                } else {
+                    while at < end && (std.text.is_ascii_digit(s.byte(at)) || s.byte(at) == '-') { at += 1 }
+                    out = Tail { from: at, odd: true }
+                    i = at
+                    continue
                 }
             }
         } else if has(s, i, "🆔") || has(s, i, "⛔") || has(s, i, "🏁") {
@@ -267,17 +279,17 @@ fn Task.last_days(t: Task) -> Vec<(u64, u64, bool)> {
             to = .Some(at)
         }
         if to is .Some(e) {
-            if sign is .Some(.Finished) { out.push((from, e, true)) } else if sign is .Some(.Dropped) { out.push((from, e, false)) }
+            if sign is .Some(.Finished) { out.ended.push((from, e, true)) } else if sign is .Some(.Dropped) { out.ended.push((from, e, false)) }
             i = std.num.max(e, i + 1)
         } else {
-            out = []
             i += 1
+            out = Tail { from: i }
         }
     }
     out
 }
 
-/// Finds all days in a line, and the parts that a new task does not get: when the old one was done, and its names.
+/// Finds all days behind the words of a task, which end at `from`, and the parts that a new task does not get: when the old one was done, and its names.
 /// Nothing when a sign has no day that can be read.
 priv fn dates_in(s: str, from: u64) -> Option<(Vec<Written>, Vec<(u64, u64)>)> {
     let days: Vec<Written> = []
@@ -337,10 +349,13 @@ priv fn dates_in(s: str, from: u64) -> Option<(Vec<Written>, Vec<(u64, u64)>)> {
 /// of due, planned and begins moves. Nothing when it does not come again, or its rule or a day of it is not understood.
 priv fn Task.next_edits(t: Task, today: i64) -> Option<Vec<(u64, u64, str)>> {
     if t.signs.repeats.is_empty() || today <= 0 { return .None }
-    let rule = read_rule(t.signs.repeats)?
-    let (words, _) = item_at(t.raw)?
+    let tail = t.tail()
+    if tail.odd { return .None }
+    let words = tail.from
+    let g = read_signs(t.raw[words..std.num.max(words_end(t.raw), words)])
+    let rule = read_rule(g.repeats)?
     let (days, gone) = dates_in(t.raw, words)?
-    let base = t.signs.due ?? t.signs.planned ?? t.signs.begins ?? today
+    let base = g.due ?? g.planned ?? g.begins ?? today
     let next = rule.after(if rule.when_done { today } else { base })?
     let edits: Vec<(u64, u64, str)> = [(t.mark - t.start, t.mark - t.start + t.letter.len(), " ")]
     for d in days {
@@ -379,7 +394,7 @@ pub fn Task.next_line(t: Task, today: i64) -> Option<str> {
 }
 
 /// Whether the next one takes the place of this one once it is done, because it says `🏁 delete`.
-pub fn Task.becomes_next(t: Task, today: i64) -> bool { !t.done && t.signs.vanishes && t.next_edits(today) is .Some(_) }
+pub fn Task.becomes_next(t: Task, today: i64) -> bool { !t.done && t.signs.vanishes && read_signs(t.raw[t.tail().from..]).vanishes && t.next_edits(today) is .Some(_) }
 
 /// The changes that make this line the next task. What belongs to it, such as its name and the lines below, goes on with it.
 fn Task.next_patches(t: Task, today: i64) -> Vec<Patch> {
@@ -388,5 +403,5 @@ fn Task.next_patches(t: Task, today: i64) -> Vec<Patch> {
     out
 }
 
-/// Whether ticking this task should make a new one but cannot, because its rule is not understood.
+/// Whether ticking this task should make a new one but cannot, because its rule is not understood or stands in front of words.
 pub fn Task.has_odd_rule(t: Task, today: i64) -> bool { !t.done && !t.signs.repeats.is_empty() && t.next_line(today) is .None }

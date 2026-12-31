@@ -90,3 +90,42 @@ test "a card with delete stays in its lane when it is put with what is done" {
     let b = read_board(src)
     assert with_all(src, b.shift(src, 0, 0, 1, 0, d("2026-12-31"))) == src.replace("2026-12-31", "2027-01-01")
 }
+
+test "signs in code, in links and in front of words are words, and no tick touches them" {
+    let today = d("2026-12-31")
+    let quoted = "- [ ] Document `✅ 2026-12-30` 🔁 every day 🏁 delete 📅 2026-12-31"
+    assert with_all(quoted, tasks_of(quoted)[0].turn(today)) == "- [ ] Document `✅ 2026-12-30` 🔁 every day 🏁 delete 📅 2027-01-01"
+    // Without delete the old one stays, and the next one has all of its words as well.
+    assert next("- [ ] See [📅 2026-01-01](a.md) and [[b|🆔 x1]] ❌ 2026-01-02 or 📅 soon 🔁 every day 📅 2026-12-31", "2026-12-31") == "- [ ] See [📅 2026-01-01](a.md) and [[b|🆔 x1]] ❌ 2026-01-02 or 📅 soon 🔁 every day 📅 2027-01-01"
+    // The day that counts is the one behind the words.
+    assert next("- [ ] Ask about 📅 2026-01-05 again 🔁 every day ⏳ 2026-12-31", "2026-12-31") == "- [ ] Ask about 📅 2026-01-05 again 🔁 every day ⏳ 2027-01-01"
+    // A rule or a flag that is a word does nothing.
+    for line in ["- [ ] What does `🔁 every day` do 📅 2026-12-31", "- [ ] What does `🏁 delete` do 🔁 every day 📅 2026-12-31"] {
+        let one = tasks_of(line)[0].clone()
+        assert !one.becomes_next(today) && with_all(line, one.turn(today)).contains("[x] ${line[6..]} ✅ 2026-12-31")
+    }
+    assert next("- [ ] What does `🔁 every day` do 📅 2026-12-31", "2026-12-31") == "none"
+    // A day that is none, right in front of the others, is not copied into a new task.
+    assert next("- [ ] a 📅 2026-02-30 🔁 every day", "2026-12-31") == "none"
+}
+
+test "whatever the words of a task are, its next one has them byte for byte" (seed: u64) {
+    let r = Dice { state: seed + 41000 }
+    let today = d("2026-12-31")
+    let signs: [str; 12] = ["✅ 2026-12-30", "❌ 2026-01-02", "📅 2026-02-03", "⏳ 2026-02-30", "🛫 2026-03-04", "➕ 2025-01-01", "🆔 ab1", "⛔ x,y", "🔁 every week", "🏁 delete", "[completion:: 2026-01-01]", "@{2026-05-06}"]
+    let wraps: [(str, str); 9] = [("`", "`"), ("``a ", " b``"), ("[", "](n.md)"), ("[a](<", ">)"), ("[[n|", "]]"), ("**", "**"), ("", ", Ä"), ("(", ")"), ("%%", "%%")]
+    let ends: [str; 6] = [" 🔁 every day 📅 2026-12-31", " #t 📅 2026-12-31 🆔 n1 🔁 every day", " 🔁 every day 🏁 delete ⏳ 2026-12-31 ^n", " [repeat:: every day] [due:: 2026-12-31]", " ➕ 2026-01-01 🔁 every day 🏁 delete 📅 2026-12-31 ✅ 2026-12-30", " 🔁 every day @{2026-12-31}"]
+    for _ in 0..300 {
+        let words = "W"
+        for _ in 0..1 + r.below(4) {
+            let (a, b) = wraps[r.below(wraps.len())]
+            words.push(" $a${signs[r.below(signs.len())]}$b")
+        }
+        // A bracket right behind would belong to the words.
+        words.push(" end")
+        let line = "- [ ] $words${ends[r.below(ends.len())]}"
+        let all = with_all(line, tasks_of(line)[0].turn(today)).split("\n")
+        for l in all { if !l[6..].starts_with(words) || (l[3..4] == " " && !l.contains("2027-01-01")) { std.test.fail_msg("$line\n$l") } }
+        assert all.len() == if line.contains(" 🏁 delete ⏳ 2026-12-31") || line.contains(" 🏁 delete 📅 2026-12-31") { 1 } else { 2 }
+    }
+}
