@@ -566,7 +566,7 @@ priv fn State.lay_sheet(mut s: State, i: u64, wait: str) {
     let v = q.look()
     let kan = Kan {}
     let month = Month { day: q.month.day, week: q.month.week, deep: q.month.deep }
-    let why = if !q.trouble.is_empty() { q.trouble.clone() } else if v is .None { "This base has no views." } else if v is .Some(w) && w.trouble is .Some(t) { t.text() } else { wait.clone() }
+    let why = if !q.trouble.is_empty() { q.trouble.clone() } else if v is .None { "This base has no views." } else if v is .Some(w) && w.trouble is .Some(t) { t.text() } else if !q.table.stop.is_empty() { q.table.stop.clone() } else { wait.clone() }
     if !why.is_empty() {
         // Without views there are no tabs above it.
         if !tab && q.base.views.is_empty() { top = 0.0 }

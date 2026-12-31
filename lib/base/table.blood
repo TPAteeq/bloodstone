@@ -29,7 +29,12 @@ pub struct Table {
     /// How many files are missing because a filter could not be worked out for them, and why for the first of them.
     unsure: u64 = 0
     why: str = ""
+    /// Why nothing of it can be shown.
+    stop: str = ""
 }
+
+/// How many lanes a board that is cut across may have. More would be no help to anyone, and would hold the window up.
+pub const MOST_LANES: u64 = 1000
 
 /// What of a table is shown: the order of its rows after sorting and searching, and the groups.
 pub struct Shown { order: Vec<u64> = [], groups: Vec<Group> = [], sums: Vec<str> = [] }
@@ -66,6 +71,10 @@ pub fn World.table(w: World, b: Base, v: View, this: u64) -> Table {
     let keyed: Vec<(Row, Sorted, Vec<Sorted>, str)> = []
     let across: Option<Column> = if v.look is .Board { v.across } else { .None }
     let aside: Vec<Value> = []
+    let named = Known {}
+    // Where each different value first stands in `groupOrder`.
+    let place: Vec<u64> = []
+    if v.group is .Some(_) && v.groups is .Some(wanted) { for i in 0..wanted.len() { if w.know(mut named, wanted[i]) == place.len() { place.push(i) } } }
     for i in 0..w.files.len() {
         let ok = w.lets(mut t, b, b.filter, i, this) && w.lets(mut t, b, v.filter, i, this)
         if !ok { continue }
@@ -84,9 +93,8 @@ pub fn World.table(w: World, b: Base, v: View, this: u64) -> Table {
         for one in w.groups_of(value, v.split && !(v.look is .Month)) {
             let mine = row.clone()
             if across is .Some(_) { mine.band = aside.len() - 1 }
-            if v.groups is .Some(wanted) && v.group is .Some(_) {
-                let place = w.place(wanted, one) ?? continue
-                mine.part = place
+            if v.groups is .Some(_) && v.group is .Some(_) {
+                mine.part = place[w.known(named, one) ?? continue]
             }
             keyed.push((mine, w.for_sorting(one), by.clone(), index.name_key(bare_name(w.files[i].path))))
         }
@@ -126,23 +134,35 @@ priv fn World.groups_of(w: World, value: Value, split: bool) -> Vec<Value> {
     if value.is_empty() { return [.Nothing] }
     let .List { all } = value else { return [value.clone()] }
     if !split { return [value.clone()] }
-    let out: Vec<Value> = []
-    for one in all { if !one.is_empty() && !out.any({ o => w.same(o, one) }) { out.push(one.clone()) } }
-    if out.is_empty() { [.Nothing] } else { out }
+    let out = Known {}
+    for one in all { if !one.is_empty() { let _ = w.know(mut out, one) } }
+    if out.all.is_empty() { [.Nothing] } else { out.all.clone() }
 }
 
 /// Puts the rows of a board into rows of lanes. `Row.band` still counts in `aside`, the values of all files.
 priv fn World.cut_across(w: World, mut t: Table, aside: Vec<Value>) {
-    let bands: Vec<Value> = []
-    for r in t.rows { if !bands.any({ o => w.same(o, aside[r.band]) }) { bands.push(aside[r.band].clone()) } }
+    let lanes: Vec<Value> = if t.parts.is_empty() { [Value.Nothing] } else { t.parts.clone() }
+    let seen = Known {}
+    let own: Vec<u64> = []
+    for r in t.rows {
+        own.push(w.know(mut seen, aside[r.band]))
+        if seen.all.len() * lanes.len() > MOST_LANES {
+            t.stop = "This board would have more than $MOST_LANES lanes: ${lanes.len()} side by side, for each value of swimlaneBy. Choose a property with fewer different values for groupBy or swimlaneBy."
+            return
+        }
+    }
+    let bands = seen.all.clone()
     let keys = [w.for_sorting(one) for one in bands]
     let order = [i for i in 0..bands.len()]
     order.sort_by() { x, y => let o = w.placed(keys[x], keys[y], false); if o != .Equal { o } else if x < y { .Less } else { .Greater } }
     t.bands = [bands[i].clone() for i in order]
     if t.bands.is_empty() { return }
-    let lanes: Vec<Value> = if t.parts.is_empty() { [Value.Nothing] } else { t.parts.clone() }
+    let to: Vec<u64> = [0 for _ in order]
+    for i in 0..order.len() { to[order[i]] = i }
+    let next: u64 = 0
     for r in mut t.rows {
-        let band = w.place(t.bands, aside[r.band]) ?? 0
+        let band = to[own[next]]
+        next += 1
         r.part += band * lanes.len()
         r.band = band
     }
@@ -154,11 +174,6 @@ priv fn World.cut_across(w: World, mut t: Table, aside: Vec<Value>) {
         if p != q { if p < q { .Less } else { .Greater } } else if x < y { .Less } else { .Greater }
     }
     t.rows = [t.rows[i].clone() for i in at]
-}
-
-priv fn World.place(w: World, wanted: Vec<Value>, value: Value) -> Option<u64> {
-    for i in 0..wanted.len() { if w.same(wanted[i], value) { return .Some(i) } }
-    .None
 }
 
 /// Whether a filter lets a file through. Files it fails for are counted.
@@ -193,7 +208,8 @@ pub fn World.shown(w: World, b: Base, v: View, t: Table, sort: Option<(u64, bool
             if o != .Equal { o } else if x < y { .Less } else { .Greater }
         }
     }
-    if v.group is .Some(_) {
+    // A board that is cut across has lanes even without groups.
+    if v.group is .Some(_) || !t.bands.is_empty() {
         let at: u64 = 0
         for part in 0..t.parts.len() {
             let from = at
@@ -201,7 +217,7 @@ pub fn World.shown(w: World, b: Base, v: View, t: Table, sort: Option<(u64, bool
             // The lanes of a board stay where they are while someone searches.
             if at == from && !words.is_empty() && !(v.look is .Board) { continue }
             let name = w.cell_text(t.parts[part])
-            out.groups.push(Group { name: if t.parts[part].is_empty() { if v.look is .Board { "None" } else { "Nothing" } } else { name }, from, to: at, sums: w.sums(b, v, t, out.order, from, at, this) })
+            out.groups.push(Group { name: if v.group is .None { "All" } else if t.parts[part].is_empty() { if v.look is .Board { "None" } else { "Nothing" } } else { name }, from, to: at, sums: w.sums(b, v, t, out.order, from, at, this) })
         }
     }
     // A file that stands in several groups counts once for all of them.

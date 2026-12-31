@@ -1,0 +1,28 @@
+/// Boards with very many different values, and looking a value up.
+namespace base
+
+test "a board of 6,000 values in both directions stops with a reason" {
+    let w = World { files: [Fact { path: "n$i.md", props: [("status", .Text { text: "s$i" }), ("who", .Text { text: "w$i" })] } for i in 0u64..6000] }
+    let .Ok(b) = read_base("views:\n  - type: kanban\n    groupBy: status\n    swimlaneBy: who\n") else { assert false; return }
+    let t = w.table(b, b.views[0], 0)
+    assert t.stop.contains("more than 1000 lanes") && t.bands.is_empty() && t.parts.len() == 6000 && t.rows.len() == 6000
+    // In one direction alone it is a board.
+    let .Ok(one) = read_base("views:\n  - type: kanban\n    swimlaneBy: status\n    limit: 900\n") else { assert false; return }
+    let few = w.table(one, one.views[0], 0)
+    assert few.stop.is_empty() && few.bands.len() == 900 && w.shown(one, one.views[0], few, .None, "", 0).groups.len() == 900
+}
+
+test "a value is found as comparing with each one finds it" {
+    let w = World { files: [Fact { path: "A/Ann.md" }], index: index.Index.new(["A/Ann.md"]) }
+    let all: Vec<Value> = [.Text { text: "5" }, .Num { n: 5.0 }, .Num { n: 0.1 + 0.2 }, .Num { n: 0.3 }, .Num { n: 0.0 }, .Num { n: -0.0 }, .Text { text: "" }, .Nothing, .Yes { on: true }, .Text { text: "true" }, .Date { at: DAY, timed: false }, .Text { text: "1970-01-02" }, .Link { to: "Ann", shown: "", home: 0 }, .Link { to: "A/Ann", shown: "x", home: 0 }, .Link { to: "Bo", shown: "", home: 0 }, .Text { text: "[[Bo]]" }, .List { all: [.Num { n: 5.0 }] }, .List { all: [.Text { text: "5" }] }]
+    for turn in 0..all.len() {
+        let k = Known {}
+        let plain: Vec<Value> = []
+        for i in 0..all.len() {
+            let v = all[(i * 5 + turn) % all.len()].clone()
+            let at = plain.find_index({ o => w.same(o, v) }) ?? plain.len()
+            if at == plain.len() { plain.push(v.clone()) }
+            assert w.know(mut k, v) == at
+        }
+    }
+}

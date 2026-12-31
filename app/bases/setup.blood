@@ -175,7 +175,8 @@ fn State.setup_commands(s: State, mut out: Vec<Command>) {
     }
     if v.across is .Some(_) { out.push(command("Board: do not cut the lanes across", "", setup(.Word { key: "swimlaneBy", text: .None }))) }
     let seen: Vec<str> = []
-    for l in q.kan.lanes {
+    // Below the first row the same lanes come again, and nobody looks through hundreds.
+    for l in q.kan.lanes[0..std.num.min(q.kan.lanes.len(), std.num.min(q.kan.columns(), 200))] {
         if seen.contains(l.name) { continue }
         seen.push(l.name.clone())
         out.push(command("Board: limit the cards in the lane ${l.name}", "", setup(.Limit { lane: l.name.clone() })))
