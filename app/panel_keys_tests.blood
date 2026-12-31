@@ -52,7 +52,7 @@ priv fn shortcuts() -> Vec<(ui.KeyIn, ui.Mods)> {
     let out: Vec<(ui.KeyIn, ui.Mods)> = []
     let plain: Vec<u32> = ['o', 'p', 't', ',', '\\', 'g', 'f', 'n', 'd', 'e', ';', 'h', 'z', 'w']
     for ch in plain { out.push((.Char { ch }, ui.Mods { cmd: true })) }
-    let shifted: Vec<u32> = ['a', 'o', 'g', 'b', 'f', 'x', 'h', 'l', 'n', 'd', 'k', 'v', 'm']
+    let shifted: Vec<u32> = [';', ':', 'a', 'o', 'g', 'b', 'f', 'x', 'h', 'l', 'n', 'd', 'k', 'v', 'm']
     for ch in shifted { out.push((.Char { ch }, ui.Mods { cmd: true, shift: true })) }
     out.push((.F { n: 2 }, ui.Mods {}))
     out.push((.F { n: 5 }, ui.Mods {}))
