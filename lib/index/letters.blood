@@ -290,6 +290,17 @@ fn Walk.spot(mut w: Walk, odd: Vec<u8>, at: u64, end: bool) -> (u64, bool) {
     (w.own + at - w.low, false)
 }
 
+/// The other way round: the place in `low` of byte `own` of the text. Within a changed letter its start counts, or with `end` its end.
+fn Walk.low_at(mut w: Walk, odd: Vec<u8>, own: u64, end: bool) -> u64 {
+    while w.step is .Some(s) {
+        let start = w.own + s.low - w.low
+        if start >= own { break }
+        if start + s.own > own { return if end { s.low + s.long } else { s.low } }
+        w.pass(odd, s)
+    }
+    w.low + own - w.own
+}
+
 /// The text between two places of `low`, as it was written.
 fn Walk.part(mut w: Walk, low: str, caps: Vec<u8>, odd: Vec<u8>, from: u64, to: u64) -> str {
     let out: Vec<u8> = Vec.with_capacity<u8>(to - from)

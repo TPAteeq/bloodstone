@@ -22,7 +22,7 @@ pub struct Queries {
 }
 
 /// A query on its way.
-struct QueryJob { ask: Asked, rev: u64, run: Option<dataview.Run> = .None, chores: Option<dataview.ChoreRun> = .None }
+struct QueryJob { ask: Asked, rev: u64, run: Option<dataview.Run> = .None, chores: Option<dataview.ChoreRun> = .None, search: Option<index.Search> = .None }
 
 /// How much is worked out between two frames, and how long nothing must be typed before answers are made again.
 const QUERY_STEPS: u64 = 40000
@@ -147,7 +147,14 @@ fn State.work_on(mut s: State, mut j: QueryJob) -> Option<dataview.Answer> needs
     let more = false
     let out = dataview.Answer {}
     let code = note.Block { kind: .Code, start: 0, end: 0, text: note.Text { plain: j.ask.src.clone() }, info: j.ask.kind.clone() }
-    if j.run is .Some(_) {
+    if j.search is .Some(_) {
+        let taken: Option<index.Search> = .None
+        std.mem.swap(mut taken, mut j.search)
+        let search = move taken ?? return .None
+        more = search.work(s.books, std.perf.now_ns() + SEARCH_NS)
+        if !more { out = show_hits(search.hits(s.books), search.slow) }
+        j.search = .Some(move search)
+    } else if j.run is .Some(_) {
         let run: Option<dataview.Run> = .None
         std.mem.swap(mut run, mut j.run)
         let r = move run ?? return .None
@@ -173,7 +180,13 @@ fn State.begin_query(mut s: State, a: Asked, rev: u64) -> Option<dataview.Answer
     if a.kind == "query" {
         s.find.used = s.now
         s.sync_books()
-        return .Some(searched(a, s.books))
+        match search_for(a, s.books) {
+            .Ok(search) => {
+                s.queries.job = .Some(QueryJob { ask: a.clone(), rev, search: .Some(move search) })
+                return .None
+            }
+            .Err(answer) => return .Some(answer)
+        }
     }
     try {
         let job = QueryJob { ask: a.clone(), rev }
@@ -188,14 +201,27 @@ fn State.begin_query(mut s: State, a: Asked, rev: u64) -> Option<dataview.Answer
     } catch { dataview.Unclear { why } => .Some(dataview.refused("This query cannot be shown: $why.", code)) }
 }
 
-/// The answer to a search in these books.
+/// Begins a search, or says at once what is wrong with it.
+priv fn search_for(a: Asked, books: index.Books) -> Result<index.Search, dataview.Answer> {
+    let q = index.read_query(a.src)
+    let why = if q.trouble.is_empty() { q.hint } else { q.trouble }
+    if why.is_empty() { return .Ok(books.begin(q)) }
+    .Err(dataview.refused("This search cannot be shown. $why", note.Block { kind: .Code, start: 0, end: 0, text: note.Text { plain: a.src.clone() }, info: a.kind.clone() }))
+}
+
+/// The answer to a search in these books, at once.
 fn searched(a: Asked, books: index.Books) -> dataview.Answer {
-    if dataview.strange_search(a.src) is .Some(part) { return dataview.refused("This search cannot be shown: $part is not supported here.", note.Block { kind: .Code, start: 0, end: 0, text: note.Text { plain: a.src.clone() }, info: a.kind.clone() }) }
-    show_hits(books.search(index.read_query(a.src)))
+    match search_for(a, books) {
+        .Ok(search) => {
+            while search.work(books, std.u64.MAX) {}
+            show_hits(search.hits(books), search.slow)
+        }
+        .Err(answer) => answer
+    }
 }
 
 /// The notes that a search found, with their lines.
-priv fn show_hits(hits: Vec<index.Hit>) -> dataview.Answer {
+priv fn show_hits(hits: Vec<index.Hit>, slow: u64) -> dataview.Answer {
     let out = dataview.Answer {}
     if hits.is_empty() { out.blocks.push(dataview.say("This search found nothing.")) }
     for h in hits {
@@ -214,6 +240,7 @@ priv fn show_hits(hits: Vec<index.Hit>) -> dataview.Answer {
         }
     }
     if hits.len() >= index.NOTES_MAX { out.blocks.push(dataview.say("Only the first ${hits.len()} notes are shown.")) }
+    if slow > 0 { out.blocks.push(dataview.say(left_out(slow))) }
     out
 }
 

@@ -55,6 +55,10 @@ FROM "Diary"
 path:chores "pear tree"
 ```
 
+```query
+path:Seeds (sow OR water) -[kind:tool]
+```
+
 - A list with a query in it
 
   ```dataview
@@ -76,5 +80,5 @@ filter by function task.isDone
 ```
 
 ```query
-seeds -pears
+seeds match-case:Pears
 ```

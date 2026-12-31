@@ -1,0 +1,164 @@
+namespace index
+
+priv fn rack() -> Books {
+    let l = Books {}
+    l.take("Plan.md", "---\nstatus: Draft\nsize: 4\naliases: [Big Plan, 'x']\nnothing:\nday: 2026-12-31T10:00\nempty: \"\"\n---\nintro words\n\n# One\nmix the flour\nadd water\n\n- [ ] call Ann\n- [x] mail Bob\n- [-] call off\n\n# Two\nmix water #home/bath\n\n```\n# no heading: salt\n```\npepper 2026-12-30\n")
+    l.take("work/Log.md", "---\nstatus: published\nsize: 12\n---\nThe flour is Über gone\r\nonly water here\r\n\r\nLast Émile é 7 a/b\r\n")
+    l.take("work/Pay.md", "mix -word f(x) [[Plan]] or OR\n")
+    l
+}
+
+priv fn names_of(l: Books, text: str) -> str {
+    let q = read_query(text)
+    if !q.trouble.is_empty() { return "wrong: ${q.trouble}" }
+    let all = [without_md(last_part(h.path)) for h in l.search(q)]
+    all.sort()
+    let out = std.text.join(all, " ")
+    if q.hint.is_empty() { out } else { "$out (${q.hint})" }
+}
+
+/// All lines that are shown, each with what is marked in it in brackets.
+priv fn lines_of(l: Books, text: str) -> str {
+    let out: Vec<str> = []
+    for h in l.search(read_query(text)) {
+        for n in h.lines {
+            let line = ""
+            let at: u64 = 0
+            for m in n.marks {
+                if m.0 == m.1 { continue }
+                line.push(n.text[at..m.0].clone())
+                line.push("<${n.text[m.0..m.1]}>")
+                at = m.1
+            }
+            line.push(n.text[at..].clone())
+            out.push("${n.line}: $line")
+        }
+    }
+    std.text.join(out, " | ")
+}
+
+priv fn expect(l: Books, text: str, want: str) needs { std.test.Asserts } {
+    let got = names_of(l, text)
+    if got != want { std.test.fail_msg("$text found: $got") }
+}
+
+test "words can be left out, joined with OR and put in brackets" {
+    let l = rack()
+    for (text, want) in [
+        ("water", "Log Plan"), ("water -flour", ""), ("water -pepper", "Log"), ("-water", "Pay"), ("water -\"flour is\"", "Plan"), ("mix -[status]", "Pay")
+        ("salt OR gone", "Log Plan"), ("mix pepper OR gone", "Log Plan"), ("water (salt OR gone)", "Log Plan"), ("mix (salt OR gone)", "Plan"), ("mix (salt OR gone OR f(x))", "Pay Plan")
+        ("water -(flour pepper)", "Log"), ("water -(salt OR gone)", ""), ("-(-water)", "Log Plan"), ("((((mix))))", "Pay Plan"), ("mix -water -f(x)", "")
+    ] { expect(l, text, want) }
+}
+
+test "signs that are only text stay text" {
+    let l = rack()
+    for (text, want) in [("\"-word\"", "Pay"), ("f(x)", "Pay"), ("[[plan", "Pay"), ("(f(x) OR nix)", "Pay"), ("a/b", "Log"), ("\"or OR\"", "Pay"), ("or", "Pay Plan")] { expect(l, text, want) }
+    let q = read_query("a - b -- c -> d http://x 10:30 x: ->")
+    assert q.words == ["a", "-", "b", "--", "c", "->", "d", "http://x", "10:30", "x:", "->"] && q.ask.is_empty() && q.hint.is_empty()
+}
+
+test "a place narrows a search down" {
+    let l = rack()
+    for (text, want) in [
+        ("file:plan", "Plan"), ("file:work", ""), ("path:work", "Log Pay"), ("file:.md", "Log Pay Plan"), ("content:plan", "Pay Plan"), ("content:pay", ""), ("plan", "Pay Plan")
+        ("file:(plan OR log) water", "Log Plan"), ("-path:work", "Plan"), ("path:\"work/l\"", "Log"), ("FILE:Plan", "Plan"), ("ignore-case:WATER", "Log Plan")
+        ("tag:home", "Plan"), ("tag:#home/bath", "Plan"), ("tag:bath", ""), ("tag:(bath OR home)", "Plan"), ("-tag:home", "Log Pay")
+        ("line:(mix water)", "Plan"), ("line:(flour water)", ""), ("line:(mix -flour)", "Pay Plan"), ("-line:(mix water)", "Log Pay"), ("line:(flour gone)", "Log")
+        ("block:(mix add)", "Plan"), ("block:(mix salt)", ""), ("block:(call mail)", ""), ("section:(mix salt)", "Plan"), ("section:(flour salt)", ""), ("section:(two pepper)", "Plan"), ("section:(intro mix)", ""), ("section:(intro words)", "Plan")
+        ("task:call", "Plan"), ("task-todo:call", "Plan"), ("task-todo:mail", ""), ("task-done:mail", "Plan"), ("task-todo:off", ""), ("task:water", ""), ("task:\"\"", "Plan"), ("task-todo:(call -ann)", "")
+        ("section:(line:(mix flour) call)", "Plan"), ("section:(line:(mix flour) salt)", "")
+    ] { expect(l, text, want) }
+}
+
+test "properties and their values" {
+    let l = rack()
+    for (text, want) in [
+        ("[status]", "Log Plan"), ("[STATUS]", "Log Plan"), ("[stat]", ""), ("[status:draft]", "Plan"), ("[status:dra]", "Plan"), ("[status:\"dra\"]", ""), ("[status:\"Draft\"]", "Plan"), ("[status: Draft OR Published ]", "Log Plan")
+        ("[status:-draft]", "Log"), ("-[status:draft]", "Log Pay"), ("[status:/^p.*d$$/]", "Log"), ("[aliases:big plan]", "Plan"), ("[aliases:\"x\"]", "Plan"), ("[aliases:(x OR y)]", "Plan")
+        ("[size:<5]", "Plan"), ("[size:>5]", "Log"), ("[size:>=12]", "Log"), ("[size:> 4]", "Log"), ("[status:<5]", ""), ("[day:<2027-01-01]", "Plan"), ("[day:>2026-12-31]", ""), ("[day:>=2026-12-31]", "Plan")
+        ("[nothing:null]", "Plan"), ("[nothing]", "Plan"), ("[empty:null]", ""), ("[empty:\"\"]", "Plan"), ("[status:null]", ""), ("[/^s/:12]", "Log"), ("[(size OR status):draft]", "Plan"), ("[status:draft] water", "Plan"), ("([status:draft] OR f(x))", "Pay Plan")
+    ] { expect(l, text, want) }
+}
+
+test "expressions" {
+    let l = rack()
+    for (text, want) in [
+        ("/\\d{4}-\\d{2}-30/", "Plan"), ("/MIX (the|water)/", "Plan"), ("/^only.*here$$/", "Log"), ("/über/", "Log"), ("/uber/", ""), ("uber", "Log"), ("/a\\/b/", "Log"), ("/a/b/", "Log"), ("/é 7/", "Log")
+        ("file:/^p.*y/", "Pay"), ("path:/^work\\/l/", "Log"), ("line:(/m.x/ water)", "Plan"), ("-/water/", "Pay"), ("tag:/^home/", "Plan"), ("line:/^émile/", ""), ("line:/émile é \\d/", "Log")
+        ("/[A-Z]zz/", ""), ("/\\p{Lu}zz/", ""), ("/z*/", "Log Pay Plan")
+    ] { expect(l, text, want) }
+    assert lines_of(l, "/é \\d/") == "8: Last Émile <é 7> a/b "
+    assert lines_of(l, "line:(/é/ last)") == "8: <Last> <É>mil<é> <é> 7 a/b " || lines_of(l, "line:(/é/ last)") == "8: <Last> <É>mile <é> 7 a/b "
+}
+
+test "what is wrong or missing is said" {
+    let l = rack()
+    for text in ["\"abc", "file:", "tag:", "tag:#", "water (", "/abc", "/usr/bin", "OR", "[status", "[status:]", "[size:<]"] { assert !read_query(text).hint.is_empty() && read_query(text).trouble.is_empty() }
+    for text in ["[ ]", "[]", "match-case:Plan", "/(/", "/a(?=b)/", "/(a{900}){900}/", "[size:<abc]", "${"(".repeat(100)}a", "-${"a ".repeat(600)}"] { assert !read_query(text).trouble.is_empty() && l.search(read_query(text)).is_empty() }
+    // What is there already is searched while the rest is typed.
+    expect(l, "water (salt", "Plan (A ( has no ) yet.)")
+    expect(l, "water file:", "Log Plan (file: needs something right behind it.)")
+}
+
+test "the lines show what was found where" {
+    let l = rack()
+    assert lines_of(l, "task-todo:\"\"") == "15: - [ ] call Ann"
+    assert lines_of(l, "line:(mix water)") == "20: <mix> <water> #home/bath"
+    assert lines_of(l, "section:(two mix)") == "19: # <Two> | 20: <mix> water #home/bath"
+    assert lines_of(l, "gone OR flour -pepper") == "5: The <flour> is Über <gone> "
+    assert lines_of(l, "/flour\\nadd/") == "12: mix the <flour>"
+    assert lines_of(l, "[size:4]").is_empty()
+}
+
+test "a search in slices finds the same" {
+    let l = Books {}
+    for i in 0..300 { l.take("$i.md", "# A\n\nwater ${if i % 3 == 0 { "flour" } else { "salt" }}\n") }
+    let q = read_query("section:(water flour)")
+    let s = l.begin(q)
+    let slices: u64 = 1
+    while s.work(l, 0) { slices += 1 }
+    let hits = s.hits(l)
+    assert slices == 300 && hits == l.search(q) && hits.len() == NOTES_MAX
+    // Notes that came meanwhile count as well.
+    let again = l.begin(q)
+    let _ = again.work(l, 0)
+    l.drop("0.md")
+    assert again.hits(l).is_empty()
+    while again.work(l, 0) {}
+    assert again.hits(l) == l.search(q)
+}
+
+test "no expression keeps the app waiting" {
+    let l = Books {}
+    l.take("long.md", "a".repeat(400_000))
+    l.take("lines.md", "aaaa aaaa\n".repeat(40_000))
+    for src in ["/(a+)+$$b/", "/(a|aa)+c/", "/(a*)*b/", "/(.*)(.*)(.*)(.*)x/", "/([ab]|a.*c)+d/", "/(a?){200}a{200}b/", "/a.*b|a/", "/[\\s\\S]*b|a/", "/(a|b)*a(a|b){15}c/", "line:/(a|aa)+c/", "line:(/a/ -/b/)", "/(\\w+\\s?)*!/"] {
+        let from = std.perf.now_ns()
+        let q = read_query(src)
+        let s = l.begin(q)
+        while s.work(l, 0) {}
+        let _ = s.hits(l)
+        let took = (std.perf.now_ns() - from) / 1_000_000
+        if took > 3000 { std.test.fail_msg("$src took $took ms") }
+    }
+}
+
+test "strange searches end" {
+    let l = rack()
+    let parts = ["(", ")", "[", "]", "-", "OR", " ", "\"", "/", "\\", ":", "a", "é", "file:", "line:", "[a:", "<", "null", "task:", "🔥", "|", "tag:#", "*"]
+    let seed: u64 = 7
+    for _ in 0..3000 {
+        let text = ""
+        for _ in 0..seed % 13 + 1 {
+            seed = (seed * 1103515245 + 12345) % 2147483648
+            text.push(parts[seed / 65536 % parts.len()])
+        }
+        let q = read_query(text)
+        let _ = l.search(q)
+        // Nothing is left out without a word about it.
+        if q.is_empty() && q.hint.is_empty() && q.trouble.is_empty() {
+            for c in ["a", "é", "🔥", ":", "null", "file"] { if text.contains(c) { std.test.fail_msg("$text says nothing") } }
+        }
+    }
+}

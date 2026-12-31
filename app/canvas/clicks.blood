@@ -256,8 +256,11 @@ fn State.close_shelf(mut s: State) {
 }
 
 /// Notes and canvases that match, in the order of the search. Lines of a canvas have no number.
-fn State.search_all(s: State, q: index.Query) -> Vec<index.Hit> {
-    let all = s.books.search(q)
+fn State.search_all(s: State, q: index.Query) -> Vec<index.Hit> { s.with_boards(s.books.search(q), q) }
+
+/// Adds the canvases that match to the notes that were found.
+fn State.with_boards(s: State, found: Vec<index.Hit>, q: index.Query) -> Vec<index.Hit> {
+    let all = found.clone()
     let more = s.shelf.books.search(q)
     if more.is_empty() { return all }
     for h in more { all.push(without_numbers(h)) }
