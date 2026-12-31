@@ -1,0 +1,85 @@
+/// Clicks on boxes in cells and in `ad-` code change one sign, and undo takes it back.
+namespace bloodsidian
+
+/// Clicks a node, by the end of its name in the window.
+fn click_node(mut s: State, mut w: ui.Scene<Msg>, x: f32, y: f32) needs { std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    step_more(mut s, mut w, .Move { x, y })
+    step_more(mut s, mut w, .Down { x, y })
+    step_more(mut s, mut w, .Up { x, y })
+}
+
+/// Where the box `mark` of a cell is in the window.
+priv fn box_spot(s: State, cell: u64, mark: u64) -> (f32, f32) {
+    let r = s.pane.reader
+    let left = s.pane_box(false).0 + s.note_side(false)
+    for i in 0..r.rows.len() {
+        let b = r.page.note.blocks[r.rows[i].block].clone()
+        let .Table { cols } = b.kind else { continue }
+        if r.rows[i].line != cell / cols { continue }
+        let c = cell % cols
+        for q in r.rows[i].placed[c].runs {
+            if q.mark == .Some(mark.to_u32()) { return (left + r.sides(b, s.look).0 + r.rows[i].cols[c] + s.look.space.cell_x + q.x + 6.0, s.look.space.tabs + ui.engine.points(r.top_of(i) - r.list.offset()) + r.rows[i].above + r.rows[i].pad_top + s.look.space.cell_y + q.line.to_f32() * r.rows[i].placed[c].line + 10.0) }
+        }
+    }
+    (0.0, 0.0)
+}
+
+test "a click on a box in a table changes its sign alone, and undo brings it back" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            for ends in ["\n", "\r\n"] {
+                let src = "Text\n\n| é \\| [ ] one | b |\n|:--|--:|\n| [x] **two** [ ] | `[ ]` |\n\n> | c |\n> |---|\n> | [X] |\n".replace("\n", ends)
+                let s = desk(src)
+                let w = scene_of(mut s)
+                // The first in the head, two in one cell, and one in a quote.
+                for (cell, mark, from, to) in [(0u64, 0u64, "[ ] one", "[x] one"), (2, 0, "[x] **two", "[ ] **two"), (2, 2, "** [ ]", "** [x]")] {
+                    let (x, y) = box_spot(s, cell, mark)
+                    assert x > 0.0
+                    click_node(mut s, mut w, x, y)
+                    assert typed_in(s, "n.md") == src.replace(from, to)
+                    // The click put no cursor there.
+                    assert !s.pane.editing
+                    step_more(mut s, mut w, .Key { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } })
+                    assert typed_in(s, "n.md") == src
+                }
+                // Another program was faster: nothing changes.
+                let n = s.pane.reader.page.note.blocks[1].clone()
+                s.more.embeds.boxes.push(.Cell { path: "n.md", start: n.start, cell: 0, mark: 0, ticked: true })
+                turn(mut s)
+                assert typed_in(s, "n.md") == src && s.notice.starts_with("This box changed")
+            }
+        }
+    }
+}
+
+test "tasks in ad boxes are ticked where they are written, also in a box in a box and in another note" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            for ends in ["\n", "\r\n"] {
+                let src = "Text\n\n````ad-tip\ntitle: T\ncollapse: open\n\n- [ ] one\n  1. [x] two\n\n```ad-note\ntitle: In\n- [ ] three\n- [/] four\n```\n- [ ] five\n````\n\n- [ ] one\n\n> ```ad-tip\n> - [ ] six\n> ```\n".replace("\n", ends)
+                let s = desk(src)
+                turn(mut s)
+                for (words, from, to) in [("one", "- [ ] one$ends  1.", "- [x] one$ends  1."), ("two", "[x] two", "[ ] two"), ("three", "[ ] three", "[x] three"), ("four", "[/] four", "[ ] four"), ("five", "[ ] five", "[x] five"), ("six", "[ ] six", "[x] six")] {
+                    let p = s.pane.reader.page
+                    let i = p.note.blocks.find_index({ b => b.text.plain == words }) ?? 0
+                    let click = p.boxed_at(i) ?? BoxClick.Line { path: "", start: 0, line: 0, raw: "none" }
+                    tell(mut s, .More { act: .TickBox { click } })
+                    turn(mut s)
+                    assert typed_in(s, "n.md") == src.replace(from, to)
+                    s.add_op(.Undo)
+                    turn(mut s)
+                    assert typed_in(s, "n.md") == src
+                }
+            }
+            put("/e/In.md", "Top\n\n```ad-tip\n- [ ] deep\n```\n\n| [ ] cell |\n|---|\n")
+            let t = desk("![[In]]\n")
+            turn(mut t)
+            let p = t.pane.reader.page
+            let i = p.note.blocks.find_index({ b => b.text.plain == "deep" }) ?? 0
+            let click = p.boxed_at(i) ?? BoxClick.Line { path: "", start: 0, line: 0, raw: "none" }
+            tell(mut t, .More { act: .TickBox { click } })
+            turn(mut t)
+            assert typed_in(t, "In.md") == "Top\n\n```ad-tip\n- [x] deep\n```\n\n| [ ] cell |\n|---|\n" && typed_in(t, "n.md") == "![[In]]\n"
+        }
+    }
+}

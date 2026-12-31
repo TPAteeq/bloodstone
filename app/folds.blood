@@ -226,13 +226,9 @@ priv fn Reader.arrow_at(r: Reader, row: u64, gap: f32, look: theme.Theme) -> Opt
 }
 
 /// The row at a height of the view.
-fn Reader.row_under(r: Reader, y: f32) -> Option<u64> {
-    let at = r.list.shown()
-    let down = r.list.offset() + ui.engine.units(y)
-    for i in at.first..std.num.min(at.end, r.rows.len()) {
-        if r.list.rows.top(i) <= down && down < r.list.rows.top(i) + r.list.rows.height(i) { return .Some(i) }
-    }
-    .None
+fn Reader.row_under(r: Reader, x: f32, y: f32) -> Option<u64> {
+    let i = r.row_at(x, ui.engine.points(r.list.offset()) + y)
+    if y >= 0.0 && i < r.rows.len() { .Some(i) } else { .None }
 }
 
 /// What the pointer does to the arrows, before the text gets it. `x` starts at the text's side.
@@ -240,7 +236,7 @@ fn fold_input(p: Pane, e: ui.InputEvent, gap: f32, look: theme.Theme) -> Option<
     if !p.reader.message.is_empty() || p.press.held { return .None }
     match e.kind {
         .Move => {
-            let now: Option<u64> = match p.reader.row_under(e.y) {
+            let now: Option<u64> = match p.reader.row_under(e.x - gap, e.y) {
                 .Some(row) => if p.reader.arrow_at(row, gap, look) is .Some(_) { .Some(p.reader.rows[row].block) } else { .None }
                 .None => .None
             }
@@ -248,9 +244,9 @@ fn fold_input(p: Pane, e: ui.InputEvent, gap: f32, look: theme.Theme) -> Option<
         }
         .Leave => if p.pointed_fold is .Some(_) { .Some(.More { act: .PointFold { at: .None } }) } else { .None }
         .Down { button: .Left, .. } => {
-            let row = p.reader.row_under(e.y) ?? return .None
+            let row = p.reader.row_under(e.x - gap, e.y) ?? return .None
             let at = p.reader.arrow_at(row, gap, look) ?? return .None
-            let y = e.y - ui.engine.points(p.reader.list.rows.top(row) - p.reader.list.offset())
+            let y = e.y - ui.engine.points(p.reader.top_of(row) - p.reader.list.offset())
             let x = e.x - gap
             if x >= at.x && x < at.x + at.w && y >= at.y && y < at.y + at.h { .Some(.More { act: .Fold { block: p.reader.rows[row].block } }) } else { .None }
         }
@@ -263,13 +259,13 @@ fn draw_folds(s: State, p: Pane, gap: f32, mut v: ui.View<Msg>) {
     let r = p.reader
     if !r.message.is_empty() || p.reveal is .Some(_) { return }
     let look = s.look
-    let shown = r.list.shown()
+    let shown = r.on_show()
     for n in shown.first..std.num.min(shown.end, r.rows.len()) {
         let block = r.rows[n].block
         let shut = r.is_shut(block)
         if !shut && p.pointed_fold != .Some(block) { continue }
         let at = r.arrow_at(n, gap, look) ?? continue
-        let top = ui.engine.points(r.list.rows.top(n) - r.list.offset())
+        let top = ui.engine.points(r.top_of(n) - r.list.offset())
         let size = theme.TextSize { size: look.text.body.size, line: at.h }
         let ink = rgb(if shut { look.color.link } else { look.color.muted })
         let mark = mark_to(gap + at.x, at.w - 4.0, size, ink, .Bold, .Center)

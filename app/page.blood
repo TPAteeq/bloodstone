@@ -46,6 +46,8 @@ pub struct Page { path: str = "", note: note.Note = note.Note {}, sources: Vec<S
     live: Option<(u64, Vec<u64>)> = .None
     /// The table with the cursor, the cell that is shown as it is written, and where its bytes stand.
     cell: Option<(u64, u64, Vec<u64>)> = .None
+    /// The tasks in `ad-` boxes, and where they are written.
+    boxed: Vec<BoxedTask> = []
     /// The embed with the cursor.
     inner: Option<InnerAt> = .None
 }
@@ -181,6 +183,7 @@ priv fn put_written(mut page: Page, host: note.Block, v: InnerView, lib: Library
         if own.live is .Some((block, places)) && block == i { page.live = .Some((at, places.clone())) }
         if own.cell is .Some((block, nth, places)) && block == i { page.cell = .Some((at, nth, places.clone())) }
         if own.tick_at(i) is .Some(tick) { page.ticks.push(TickSpot { block: at, tick }) }
+        if own.boxed_at(i) is .Some(click) { page.boxed.push(BoxedTask { block: at, click }) }
         page.note.blocks.push(moved(b, host, first_group, group))
     }
 }
@@ -384,6 +387,7 @@ pub fn make_page(n: note.Note, path: str, lib: Library, raw: Option<RawPart>, mu
             page.note.blocks.push(move b)
         }
     }
+    page.put_beside()
     if strict { page.hush() }
     page
 }

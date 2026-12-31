@@ -198,7 +198,7 @@ fn Flaw.word(f: Flaw) -> str { f.text[f.at..f.at + f.to - f.from].clone() }
 /// Before a frame: finds the unknown words on show, and what has to be checked. Only when something changed.
 fn State.look_for_flaws(mut s: State, i: u64) {
     if !s.spell.works() { return }
-    let on = s.pane.reader.list.shown()
+    let on = s.pane.reader.on_show()
     // The part of the file on show, and of a long table the rows on show.
     let (low, high, top, bottom) = (u64.MAX, 0u64, u64.MAX, 0u64)
     for n in on.first..std.num.min(on.end, s.pane.reader.rows.len()) {
@@ -410,11 +410,11 @@ fn State.spell_commands(s: State, mut out: Vec<Command>) {
 }
 
 /// A quiet row of dots under each unknown word.
-fn draw_flaws(r: Reader, row: u64, look: theme.Theme, mut v: ui.View<Msg>) {
+fn draw_flaws(r: Reader, row: u64, look: theme.Theme, mut v: ui.View<Msg>, left: f32 = 0.0) {
     let ink = ui.Color.from_rgb(look.color.removed, 0.8)
     for m in r.flaws {
         if m.row != row { continue }
         let n = std.num.max(((m.at.w + 2.0) / 4.0).to_u64(), 1)
-        for k in 0..n { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: m.at.x + k.to_f32() * 4.0, y: m.at.y, w: 2.0, h: m.at.h }, fill: ink, radius: 1.0 }) }
+        for k in 0..n { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: m.at.x - left + k.to_f32() * 4.0, y: m.at.y, w: 2.0, h: m.at.h }, fill: ink, radius: 1.0 }) }
     }
 }

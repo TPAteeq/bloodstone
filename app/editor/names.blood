@@ -105,7 +105,7 @@ pub fn draw_names(s: State, n: Names, mut v: ui.View<Msg>) {
     let signs = if n.kind is .Slash { entries() } else { [] }
     let h = line * count.to_f32() + 2.0 * look.space.quick_pad
     let w = std.num.min(look.space.quick * if n.kind is .Slash | .Tag { 0.45 } else { 0.66 }, s.note_width())
-    let top = ui.engine.points(s.pane.reader.list.rows.top(m.row) - s.pane.reader.list.offset()) + m.at.y
+    let top = ui.engine.points(s.pane.reader.top_of(m.row) - s.pane.reader.list.offset()) + m.at.y
     let y = if top + m.at.h + h > s.note_view() && top > h { top - h } else { top + m.at.h }
     let x = std.num.min(m.at.x, s.note_width() - w)
     // Where the text itself begins: the note's corner, or that of the card being written.

@@ -11,6 +11,8 @@ pub struct Style {
     given: bool = false
     /// A line break that was asked for, with two spaces or `<br>`. Others may be read as a space.
     hard: bool = false
+    /// `[ ]` or `[x]` in a table cell, which is drawn as a box.
+    box: bool = false
 }
 
 /// What a stretch of code is, for its colour.
@@ -99,6 +101,9 @@ pub enum GroupKind {
     Feet
     /// What stands in the place of a query. It has no frame.
     Found
+    /// Things that stand beside each other, such as pictures in a row, and one of them.
+    Beside
+    Cell
 }
 
 /// Something that holds blocks. `depth` counts the lists around it.

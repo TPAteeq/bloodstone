@@ -127,7 +127,7 @@ fn note_input(s: State, p: Pane, e: ui.InputEvent, gap: f32) -> ui.Reply<Msg> {
     if sight_input(s, p, e, e.x - gap, e.y, s.look) is .Some(m) { return .Send(m.clone()) }
     if fold_input(p, e, gap, s.look) is .Some(m) { return .Send(m.clone()) }
     match e.kind {
-        .Wheel { dy, .. } => .Send(.ScrollNote { dy })
+        .Wheel { dy, .. } => if slide_input(p, e, e.x - gap) is .Some(m) { .Send(m.clone()) } else { .Send(.ScrollNote { dy }) }
         .Down { button: .Left, clicks } => if s.may_edit { .Send(.Edit { op: .Press { x: e.x - gap, y: e.y, clicks, extend: e.mods.shift } }) } else { .Pass }
         .Move => if p.press.held { .Send(.Edit { op: .Drag { x: e.x - gap, y: e.y } }) } else { .Pass }
         .Up { .. } | .Cancel => if p.press.held { .Send(.Edit { op: .Release }) } else { .Pass }
@@ -352,6 +352,7 @@ priv fn State.view_of(s: State, given: u64) -> (Shown, Option<RawPart>, Option<n
 pub fn State.run_ops(mut s: State) needs { vault.Files, Ruler, Board } {
     s.tick_cards()
     s.tick_embeds()
+    s.tick_boxes()
     if s.ops.is_empty() { return }
     let all: Vec<Wish> = []
     std.mem.swap(mut all, mut s.ops)
@@ -447,7 +448,7 @@ fn State.lay_draft(mut s: State, i: u64) needs { vault.Files, Ruler } {
 priv fn State.caret_height(mut s: State, i: u64) -> Option<f32> needs { Ruler } {
     if s.pane.reader.rows.is_empty() { return .None }
     let p = s.pane.reader.point_of(s.drafts[i].sel.caret, s.drafts[i].text(), s.pics, s.kind, s.look) ?? return .None
-    .Some(ui.engine.points(s.pane.reader.list.rows.top(p.row) - s.pane.reader.list.offset()) + p.y)
+    .Some(ui.engine.points(s.pane.reader.top_of(p.row) - s.pane.reader.list.offset()) + p.y)
 }
 
 /// Scrolls just far enough to show the cursor.

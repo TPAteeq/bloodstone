@@ -172,7 +172,7 @@ test "the bar never lies on the chosen words" {
                 let .Some(box) = s.bar_box() else { continue }
                 assert box.x >= 0.0 && box.x + box.w <= width && box.y + box.h <= height
                 for m in s.pane.reader.glow {
-                    let y = s.look.space.tabs + ui.engine.points(s.pane.reader.list.rows.top(m.row) - s.pane.reader.list.offset()) + m.at.y
+                    let y = s.look.space.tabs + ui.engine.points(s.pane.reader.top_of(m.row) - s.pane.reader.list.offset()) + m.at.y
                     assert box.y + box.h <= y || box.y >= y + m.at.h
                 }
             }

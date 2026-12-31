@@ -18,7 +18,7 @@ pub struct InnerAt { group: u64, first: u64, from: u64, to: u64 }
 pub struct InnerShown { nth: u64, from: u64, to: u64, raw: Option<(u64, u64)> = .None, live: Option<Opened> = .None, cell: Option<CellOpen> = .None }
 
 /// What waits for the next frame: boxes of tasks in embeds that were clicked, as the note and the byte.
-pub struct Embeds { ticks: Vec<(str, u64)> = [] }
+pub struct Embeds { ticks: Vec<(str, u64)> = [], boxes: Vec<BoxClick> = [] }
 
 const NOT_HERE: str = "This place is not shown here. Open the note to change it."
 const FOUND_BY: str = "The note finds this part by its heading or name, so that cannot be changed here. Open the note to change it."
@@ -214,8 +214,8 @@ priv fn Draft.part_stands(d: Draft, part: str) -> bool {
 }
 
 /// The embed at a height of the view, unless its name is there.
-priv fn Reader.embed_at(r: Reader, y: f32) -> Option<(u64, Inner)> {
-    let at = r.list.rows.seek(r.list.offset() + ui.engine.units(std.num.max(y, 0.0))).row
+priv fn Reader.embed_at(r: Reader, x: f32, y: f32) -> Option<(u64, Inner)> {
+    let at = r.row_at(x, ui.engine.points(r.list.offset()) + std.num.max(y, 0.0))
     let row = r.rows.get_view(at) ?? return .None
     let b = r.page.note.blocks.get_view(row.block) ?? return .None
     let g = r.page.note.embed_of(b)?
@@ -228,7 +228,7 @@ priv fn Reader.embed_at(r: Reader, y: f32) -> Option<(u64, Inner)> {
 /// anything opens or closes.
 fn State.choose_writer(mut s: State, x: f32, y: f32) needs { vault.Files, Ruler } {
     if !(s.pane.sheet() is .Note) || s.pane.reader.rows.is_empty() || s.open_draft() is .None { return }
-    let hit = s.pane.reader.embed_at(y)
+    let hit = s.pane.reader.embed_at(x, y)
     let want: Option<Inner> = if hit is .Some((_, n)) { .Some(n.clone()) } else { .None }
     if want == s.pane.inner { return }
     if want is .Some(n) {
@@ -337,8 +337,8 @@ fn draw_embed_arrow(r: Reader, g: u64, row: Row, look: theme.Theme, mut v: ui.Vi
 fn State.show_embed(mut s: State) {
     let r = s.pane.reader
     for i in 0..r.rows.len() {
-        let y = ui.engine.points(r.list.rows.top(i) - r.list.offset()) + r.rows[i].above + r.rows[i].pad_top + 8.0
-        if r.embed_at(y) is .None || r.rows[i].placed.is_empty() { continue }
+        let y = ui.engine.points(r.top_of(i) - r.list.offset()) + r.rows[i].above + r.rows[i].pad_top + 8.0
+        if r.embed_at(1.0, y) is .None || r.rows[i].placed.is_empty() { continue }
         let (left, _) = r.sides(r.page.note.blocks[r.rows[i].block], s.look)
         s.add_op(.Press { x: left + 60.0, y, clicks: 1, extend: false })
         s.add_op(.Release)

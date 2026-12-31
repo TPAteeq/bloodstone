@@ -1,0 +1,76 @@
+/// Tables that need more room than the note has. Their columns keep a width that can be read, and the table moves sideways.
+namespace bloodsidian
+
+/// A column is never squeezed below this, unless its words need less, and in a wide table it gets no more than the second.
+const LEAST_CELL: f32 = 120.0
+const MOST_CELL: f32 = 240.0
+
+/// Where the columns start in a table that may move sideways.
+fn roomy_edges(natural: Vec<f32>, width: f32, zoom: f32) -> Vec<f32> {
+    let tight = column_edges(natural, width)
+    let squeezed = false
+    for i in 0..natural.len() { if tight[i + 1] - tight[i] < std.num.min(natural[i], LEAST_CELL * zoom) - 0.5 { squeezed = true } }
+    if !squeezed { return tight }
+    let edges: Vec<f32> = [0.0]
+    let x: f32 = 0.0
+    for w in natural {
+        x += std.num.min(w, std.num.min(MOST_CELL * zoom, std.num.max(width - 24.0, LEAST_CELL)))
+        edges.push(x)
+    }
+    if x < width { tight } else { edges }
+}
+
+/// How much of the table in row `at` does not fit. Nothing for other rows.
+fn Reader.past_side(r: Reader, at: u64) -> f32 {
+    let row = r.rows.get_view(at) ?? return 0.0
+    if row.cols.is_empty() { return 0.0 }
+    let more = row.cols[row.cols.len() - 1] - std.num.max(row.room, 80.0)
+    if more > 0.5 { more } else { 0.0 }
+}
+
+/// How far the table in row `at` was moved.
+fn Reader.slid_by(r: Reader, at: u64) -> f32 {
+    let past = r.past_side(at)
+    if past == 0.0 || r.slid.is_empty() { return 0.0 }
+    std.num.clamp(r.slid.get_cloned(r.prints[r.rows[at].block]) ?? 0.0, 0.0, past)
+}
+
+fn Reader.slide_table(mut r: Reader, at: u64, dx: f32) {
+    let past = r.past_side(at)
+    if past == 0.0 { return }
+    let to = std.num.clamp(r.slid_by(at) + dx, 0.0, past)
+    r.slid.insert(r.prints[r.rows[at].block], to)
+}
+
+/// Moves a table so far that a cursor at `x` can be seen. True when it moved.
+fn Reader.slide_to(mut r: Reader, at: u64, x: f32, look: theme.Theme) -> bool {
+    if r.past_side(at) == 0.0 { return false }
+    let b = r.page.note.blocks.get_view(r.rows[at].block) ?? return false
+    let (left, right) = r.sides(b, look)
+    let was = r.slid_by(at)
+    let edge = r.width - right - 2.0 * look.space.cell_x
+    if x < left + look.space.cell_x { r.slide_table(at, x - left - 3.0 * look.space.cell_x) } else if x > edge { r.slide_table(at, x - edge + 2.0 * look.space.cell_x) }
+    r.slid_by(at) != was
+}
+
+/// A wheel that goes sideways over such a table moves it. With Shift every wheel does.
+fn wheel_aside(e: ui.InputEvent) -> f32 {
+    let .Wheel { dx, dy, .. } = e.kind else { return 0.0 }
+    if e.mods.shift && dx == 0.0 { return dy }
+    if std.f32.abs(dx) > std.f32.abs(dy) { dx } else { 0.0 }
+}
+
+fn slide_input(p: Pane, e: ui.InputEvent, x: f32) -> Option<Msg> {
+    let dx = wheel_aside(e)
+    if dx == 0.0 || !p.reader.message.is_empty() { return .None }
+    let row = p.reader.row_under(x, e.y) ?? return .None
+    if p.reader.past_side(row) == 0.0 { .None } else { .Some(.More { act: .SlideTable { row, dx } }) }
+}
+
+/// Shows which part of a wide table is on show.
+fn draw_table_bar(r: Reader, at: u64, y: f32, w: f32, look: theme.Theme, mut v: ui.View<Msg>) {
+    let past = r.past_side(at)
+    if past == 0.0 { return }
+    let long = std.num.max(w * w / (w + past), 24.0)
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: (w - long) * r.slid_by(at) / past, y: y - 2.0, w: long, h: 3.0 }, fill: rgb(look.color.strong_rule), radius: 1.5 })
+}

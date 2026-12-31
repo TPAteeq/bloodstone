@@ -5,7 +5,7 @@ namespace bloodsidian
 priv fn piled(s: State) -> str {
     let out: Vec<str> = []
     for (name, on) in [
-        ("graph", s.graph.on), ("looks", s.looks.on), ("settings", s.more.settings.on), ("slides", s.more.slides.on), ("mind", s.more.mind.on), ("drawer", s.drawer), ("around", s.around.over), ("quick", s.quick.on), ("find", s.find.on), ("tasks", s.tasks.on)
+        ("graph", s.graph.on), ("looks", s.looks.on), ("settings", s.more.settings.on), ("slides", s.more.slides.on), ("mind", s.more.mind.on), ("viewer", s.more.viewer.on), ("drawer", s.drawer), ("around", s.around.over), ("quick", s.quick.on), ("find", s.find.on), ("tasks", s.tasks.on)
         ("columns", s.bases.columns.on), ("git", s.git.on), ("past", s.more.past.on), ("inbox", s.inbox.on), ("menu", s.tidying.menu is .Some(_)), ("ask", s.ask.on is .Some(_)), ("large", s.large is .Some(_))
     ] { if on { out.push(name.clone()) } }
     std.text.join(out, " ")
@@ -164,9 +164,10 @@ test "the key for spelling works while writing, and never below a panel or a que
 test "over slides and the map no second panel opens, and the note below hears nothing" {
     provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
         provide { save.Notes.Disk("/e", "/b") } {
-            for (name, msg) in [("slides", Msg.More { act: .Slides { act: .Open } }), ("mind", Msg.More { act: .Mind { act: .Open } })] {
+            put("/e/a.png", "x")
+            for (name, msg) in [("slides", Msg.More { act: .Slides { act: .Open } }), ("mind", Msg.More { act: .Mind { act: .Open } }), ("viewer", viewer(.Open { path: "" }))] {
                 for (key, mods) in shortcuts() {
-                    let s = desk("# A\n\n- b\n\n---\n\n# C\n")
+                    let s = desk("# A\n\n- b\n\n---\n\n# C\n\n![[a.png]]\n")
                     tell(mut s, .Noted)
                     let w = ui.Scene.new<Msg>(1200.0, 800.0)
                     w.prefer(.Instant)
@@ -174,9 +175,9 @@ test "over slides and the map no second panel opens, and the note below hears no
                     press_once(mut s, mut w, .Move { x: 1.0, y: 1.0 })
                     assert piled(s) == name
                     press_once(mut s, mut w, .Key { key, mods })
-                    assert !piled(s).contains(" ") && typed_in(s, "n.md") == "# A\n\n- b\n\n---\n\n# C\n"
+                    assert !piled(s).contains(" ") && typed_in(s, "n.md") == "# A\n\n- b\n\n---\n\n# C\n\n![[a.png]]\n"
                 }
-                let s = desk("# A\n\n- b\n\n---\n\n# C\n")
+                let s = desk("# A\n\n- b\n\n---\n\n# C\n\n![[a.png]]\n")
                 tell(mut s, .Noted)
                 let w = ui.Scene.new<Msg>(1200.0, 800.0)
                 w.prefer(.Instant)

@@ -172,7 +172,7 @@ fn click_cell(mut s: State, line: u64, col: u64) needs { vault.Files, Ruler, Boa
     let r = s.pane.reader
     for i in 0..r.rows.len() {
         if !(r.page.note.blocks[r.rows[i].block].kind is .Table { .. }) || r.rows[i].line != line { continue }
-        let y = ui.engine.points(r.list.rows.top(i) - r.list.offset()) + r.rows[i].above + r.rows[i].pad_top + s.look.space.cell_y + 5.0
+        let y = ui.engine.points(r.top_of(i) - r.list.offset()) + r.rows[i].above + r.rows[i].pad_top + s.look.space.cell_y + 5.0
         let x = r.rows[i].cols[col] + s.look.space.cell_x + 3.0
         act(mut s, .Press { x, y, clicks: 1, extend: false })
         act(mut s, .Release)

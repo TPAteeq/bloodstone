@@ -22,7 +22,7 @@ priv fn embed_spot(s: State, nth: u64, words: str) -> (f32, f32) {
         if b.kind is .Table { cols } { for c in 0..cols { if b.cells[r.rows[i].line * cols + c].plain.contains(words) { here = true } } }
         if !here { continue }
         let (left, _) = r.sides(b, s.look)
-        return (left + 1.0, ui.engine.points(r.list.rows.top(i) - r.list.offset()) + r.rows[i].above + r.rows[i].pad_top + 8.0)
+        return (left + 1.0, ui.engine.points(r.top_of(i) - r.list.offset()) + r.rows[i].above + r.rows[i].pad_top + 8.0)
     }
     (-1.0, -1.0)
 }

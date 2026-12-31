@@ -1,0 +1,16 @@
+/// Columns in the form of the Multi-Column Markdown plugin: `> [!multi-column]` with a quote or callout for each column. Without that
+/// plugin they are callouts below each other.
+namespace note
+
+pub fn GroupKind.is_columns(k: GroupKind) -> bool { k is .Callout { style, .. } && style == "multi-column" }
+
+/// A callout that only holds others together. It has no frame.
+pub fn GroupKind.is_bare(k: GroupKind) -> bool { k is .Callout { style, .. } && (style == "multi-column" || style == "blank" || style == "blank-container") }
+
+/// Whether a block is the title of a callout without a frame that nobody gave a title.
+pub fn Note.is_blank_title(n: Note, b: Block) -> bool {
+    if !(b.kind is .Title) { return false }
+    let g = b.group ?? return false
+    if !n.groups[g].kind.is_bare() { return false }
+    n.groups[g].kind is .Callout { style, .. } && b.text.plain == title_of(style)
+}

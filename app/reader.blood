@@ -21,6 +21,7 @@ pub struct Row {
     /// How many step marks stand above it, or for a footnote above the place that calls it.
     step: u64 = 0
     extra: Extra = Extra {}
+    strip: Strip = Strip {}
 }
 
 /// What a row shows beside its text.
@@ -88,6 +89,12 @@ pub struct Reader {
     shown: PropsShown = PropsShown {}
     /// The text of a card: little space above and under it.
     snug: Option<f32> = .None
+    /// How wide the pictures in rows are for their height, and whether anything stands beside something else.
+    shapes: std.Map<str, f32> = std.Map.new()
+    beside: bool = false
+    /// How far wide tables were moved sideways, by their first cell, and the cursor that was followed there.
+    slid: std.Map<u32, f32> = std.Map.new()
+    followed: Option<u64> = .None
 }
 
 /// Something drawn at a place in a row.
@@ -99,14 +106,15 @@ pub fn Reader.say(message: str) -> Reader { Reader { list: empty_list(), message
 /// How many points beyond the visible part are kept ready.
 const AHEAD: f32 = 300.0
 
-fn is_box(k: note.GroupKind) -> bool { !(k is .Quote | .Feet | .Found) }
+fn is_box(k: note.GroupKind) -> bool { !(k is .Quote | .Feet | .Found | .Beside | .Cell) && !k.is_bare() }
 
 /// How far a group moves its blocks in, from the left and from the right.
 priv fn insets(k: note.GroupKind, look: theme.Theme) -> (f32, f32) {
     let s = look.space
     match k {
         .Quote => (s.quote_indent, 0.0)
-        .Feet | .Found => (0.0, 0.0)
+        .Feet | .Found | .Beside | .Cell => (0.0, 0.0)
+        .Callout { .. } if k.is_bare() => (0.0, 0.0)
         .Callout { .. } => (s.box_x + s.icon + s.icon_gap, s.box_x)
         .Embed => (s.box_x, s.box_x)
     }
@@ -130,7 +138,7 @@ priv fn space_above(b: note.Block, before: Option<note.Block>, look: theme.Theme
     std.num.max(below, above)
 }
 
-priv fn guess_height(b: note.Block, look: theme.Theme) -> f32 {
+fn guess_height(b: note.Block, look: theme.Theme) -> f32 {
     let t = look.text
     match b.kind {
         .Heading { level } => look.heading(level).line
@@ -243,14 +251,46 @@ priv fn Reader.hidden(r: Reader, b: note.Block) -> bool {
     false
 }
 
+/// The strip and the cell that a block stands in.
+priv fn slot_of(n: note.Note, b: note.Block, slots: std.Map<u64, Slot>) -> Option<(u64, u64)> {
+    let at = b.group
+    while at is .Some(g) {
+        if slots.get_cloned(g) is .Some(s) { return .Some((s.strip, g)) }
+        at = n.groups[g].parent
+    }
+    .None
+}
+
+/// Whether group `g` is `top` or in it.
+priv fn is_under(n: note.Note, g: u64, top: u64) -> bool {
+    let at: Option<u64> = .Some(g)
+    while at is .Some(i) {
+        if i == top { return true }
+        at = n.groups[i].parent
+    }
+    false
+}
+
+/// Whether a block has no row.
+fn Reader.skips(r: Reader, i: u64) -> bool {
+    let b = r.page.note.blocks.get_view(i) ?? return true
+    r.hidden(b) || r.is_tucked(i) || b.is_veiled() || r.is_unseen_title(i)
+}
+
+/// The title that a callout without a frame has only by its kind. It shows while the cursor is in it.
+fn Reader.is_unseen_title(r: Reader, i: u64) -> bool {
+    let b = r.page.note.blocks.get_view(i) ?? return false
+    b.kind is .Title && r.page.note.is_blank_title(b) && !(r.page.live is .Some((at, _)) && at == i)
+}
+
 /// Makes the rows from the blocks, after opening a note or folding a callout.
 fn Reader.build(mut r: Reader, view: f32, look: theme.Theme) {
     r.build_rows(look)
     r.build_list(view, look)
 }
 
-priv fn Reader.build_rows(mut r: Reader, look: theme.Theme) {
-    let rows: Vec<Row> = []
+/// The sides of every group. Those in `slots` stand beside others.
+priv fn Reader.set_spans(mut r: Reader, look: theme.Theme, slots: std.Map<u64, Slot>) {
     let groups = r.page.note.groups.len()
     let spans: Vec<Span> = [Span {} for _ in 0..groups]
     for g in 0..groups {
@@ -265,21 +305,48 @@ priv fn Reader.build_rows(mut r: Reader, look: theme.Theme) {
         }
         spans[g].left = left
         spans[g].right = right
+        if slots.get_cloned(g) is .Some(slot) {
+            spans[g].left = slot.left
+            spans[g].right = slot.right
+        }
     }
+    r.spans = move spans
+}
+
+priv fn Reader.build_rows(mut r: Reader, look: theme.Theme) {
+    let rows: Vec<Row> = []
+    let groups = r.page.note.groups.len()
     r.head = if r.snug is .Some(gap) { gap - look.space.note_top } else { props_height(r.props.len(), r.shown, look) }
     r.tuck()
+    r.set_spans(look, std.Map.new())
+    let slots = r.slots(look)
+    r.beside = r.page.note.groups.any({ g => g.kind.is_columns() || g.kind is .Beside })
+    if !slots.is_empty() { r.set_spans(look, slots) }
+    let spans: Vec<Span> = []
+    std.mem.swap(mut spans, mut r.spans)
     let before: Option<u64> = .None
     let step: u64 = 0
+    let strip_now: Option<u64> = .None
     let feet: Vec<Option<u64>> = if r.page.note.blocks.any({ b => is_step_mark(b) }) { foot_steps(r.page.note) } else { [] }
     for i in 0..r.page.note.blocks.len() {
         let b = r.page.note.blocks.get_view(i) ?? break
         if is_step_mark(b) { step += 1 }
-        if r.hidden(b) || r.is_tucked(i) || b.is_veiled() { continue }
+        if r.skips(i) { continue }
+        let slot: Option<(u64, u64)> = if slots.is_empty() { .None } else { slot_of(r.page.note, b, slots) }
         let above = space_above(b, match before { .Some(p) => r.page.note.blocks.get_cloned(p), .None => .None }, look) + if before is .None { r.head } else { 0.0 }
         before = .Some(i)
         let lines = if b.kind is .Table { cols } { b.cells.len() / std.num.max(cols, 1) } else { 1 }
         for line in 0..lines {
             let row = Row { block: i, line, step: if i < feet.len() { feet[i] ?? step } else { step }, above: if line == 0 { above } else { 0.0 } }
+            let inside = slot is .Some(_)
+            if slot is .Some((strip, cell)) {
+                let n = rows.len()
+                let goes_on = strip_now == .Some(strip)
+                strip_now = .Some(strip)
+                row.strip = Strip { on: true, cell, head: if goes_on { rows[n - 1].strip.head } else { n } }
+                // All columns begin at the same height.
+                if goes_on && rows[n - 1].strip.cell != cell { row.above = rows[row.strip.head].above }
+            } else { strip_now = .None }
             let at = b.group
             while at is .Some(g) {
                 if !spans[g].seen {
@@ -287,13 +354,26 @@ priv fn Reader.build_rows(mut r: Reader, look: theme.Theme) {
                     spans[g].first = rows.len()
                     if is_box(r.page.note.groups[g].kind) { row.pad_top += look.space.box_y }
                 }
-                spans[g].last = rows.len()
+                // What is around a strip ends at its first row, which stands for all of it.
+                spans[g].last = if row.strip.on && !inside { row.strip.head } else { rows.len() }
+                if slot is .Some((_, cell)) && cell == g { inside = false }
                 at = r.page.note.groups[g].parent
             }
             rows.push(move row)
         }
     }
-    for g in 0..groups { if spans[g].seen && is_box(r.page.note.groups[g].kind) { rows[spans[g].last].pad_bottom += look.space.box_y } }
+    let end = rows.len()
+    for k in 0..rows.len() {
+        let i = rows.len() - 1 - k
+        if !rows[i].strip.on { continue }
+        if i + 1 == rows.len() || !rows[i + 1].strip.on || rows[i + 1].strip.head != rows[i].strip.head { end = i + 1 }
+        rows[i].strip.end = end
+    }
+    for g in 0..groups {
+        if !spans[g].seen || !is_box(r.page.note.groups[g].kind) { continue }
+        let last = spans[g].last
+        if rows[last].strip.on && !is_under(r.page.note, g, rows[last].strip.cell) { rows[last].strip.foot += look.space.box_y } else { rows[last].pad_bottom += look.space.box_y }
+    }
     r.steps = step
     r.rows = move rows
     r.spans = move spans
@@ -301,7 +381,12 @@ priv fn Reader.build_rows(mut r: Reader, look: theme.Theme) {
 
 priv fn Reader.build_list(mut r: Reader, view: f32, look: theme.Theme) {
     let heights: Vec<i64> = []
-    for row in r.rows {
+    for i in 0..r.rows.len() {
+        if r.rows[i].strip.on {
+            heights.push(if r.rows[i].strip.head == i { ui.engine.units(r.settle_strip(i, look)) } else { 0 })
+            continue
+        }
+        let row = r.rows.get_view(i) ?? break
         let tall = if row.tall > 0.0 { row.tall } else { guess_height(r.page.note.blocks[row.block], look) }
         heights.push(ui.engine.units(row.above + row.pad_top + row.pad_bottom + tall))
     }
@@ -415,7 +500,7 @@ fn column_edges(natural: Vec<f32>, width: f32) -> Vec<f32> {
 }
 
 /// The columns of a table, from the widest cell of each.
-priv fn table_columns(b: note.Block, cols: u64, width: f32, kind: Type, look: theme.Theme) -> Vec<f32> {
+priv fn table_columns(b: note.Block, cols: u64, width: f32, kind: Type, look: theme.Theme, roomy: bool) -> Vec<f32> {
     let natural: Vec<f32> = [0.0 for _ in 0..cols]
     for i in 0..b.cells.len() {
         let cell = b.cells.get_view(i) ?? continue
@@ -425,7 +510,7 @@ priv fn table_columns(b: note.Block, cols: u64, width: f32, kind: Type, look: th
         let w = rich.place(cell, set, 100000.0, kind.kit.adv, wide).width * 1.02 + 2.0 * look.space.cell_x + 2.0
         natural[i % cols] = std.num.max(natural[i % cols], w)
     }
-    column_edges(natural, width)
+    if roomy { roomy_edges(natural, width, look.zoom) } else { column_edges(natural, width) }
 }
 
 fn points_in(s: str) -> f32 {
@@ -457,14 +542,14 @@ priv fn picture_note(b: note.Block, pics: Pictures) -> str {
 }
 
 /// Lays out a block, or row `line` of a table. `known` holds the table's columns if they were worked out before.
-priv fn lay(b: note.Block, line: u64, known: Vec<f32>, room: f32, pics: Pictures, kind: Type, look: theme.Theme) -> Laid needs { Ruler } {
+priv fn lay(b: note.Block, line: u64, known: Vec<f32>, room: f32, pics: Pictures, kind: Type, look: theme.Theme, roomy: bool = false) -> Laid needs { Ruler } {
     let width = std.num.max(room, 80.0)
     let set = setting_of(b, line, look)
     let out = Laid {}
     if b.kind is .Rule {
         out.height = look.space.rule
     } else if b.kind is .Table { cols } {
-        out.cols = if known.is_empty() { table_columns(b, cols, width, kind, look) } else { known.clone() }
+        out.cols = if known.is_empty() { table_columns(b, cols, width, kind, look, roomy) } else { known.clone() }
         for c in 0..cols {
             let inside = out.cols[c + 1] - out.cols[c] - 2.0 * look.space.cell_x
             let formulas = formulas_in(b.cells[line * cols + c], set, kind)
@@ -552,6 +637,13 @@ priv fn lay_raw(b: note.Block, room: f32, mut known: std.Map<str, rich.Placed>, 
 
 /// Lays out row `at` and gives the list its height.
 fn Reader.lay_row(mut r: Reader, at: u64, pics: Pictures, kind: Type, look: theme.Theme) needs { Ruler } {
+    if r.rows[at].strip.on { return r.lay_strip(at, pics, kind, look) }
+    r.lay_one(at, pics, kind, look)
+    let _ = r.list.resize(at, r.rows[at].full())
+}
+
+/// Lays out row `at` alone.
+fn Reader.lay_one(mut r: Reader, at: u64, pics: Pictures, kind: Type, look: theme.Theme) needs { Ruler } {
     let line = r.rows[at].line
     // A table's first row keeps the columns for all of them.
     let first = at - line
@@ -563,7 +655,7 @@ fn Reader.lay_row(mut r: Reader, at: u64, pics: Pictures, kind: Type, look: them
         let p = lay_panel(r.page, r.rows[at].block, std.num.max(room, 80.0), pics, kind, look)
         Laid { height: p.h, extra: Extra { panel: .Some(p) } }
     } else if draws_picture(b) { lay_picture(r.page, r.rows[at].block, room, pics, kind, look) }
-        else { lay(b, line, r.rows[first].cols, room, pics, kind, look) }
+        else { lay(b, line, r.rows[first].cols, room, pics, kind, look, r.snug is .None) }
     if can_run(b) && run_output(r.page, r.rows[at].block, pics) is .Some((how, said)) {
         let wide = std.num.max(room - 2.0 * look.space.code_pad, 80.0)
         let t = note.Text { plain: how }
@@ -588,13 +680,11 @@ fn Reader.lay_row(mut r: Reader, at: u64, pics: Pictures, kind: Type, look: them
     }
     r.rows[at].tall = laid.height
     r.rows[at].room = room
-    let height = laid.height + r.rows[at].above + r.rows[at].pad_top + r.rows[at].pad_bottom
     if r.rows[first].cols.is_empty() { r.rows[first].cols = laid.cols.clone() }
     r.rows[at].placed = move laid.placed
     r.rows[at].cols = move laid.cols
     r.rows[at].extra = move laid.extra
     r.rows[at].laid = true
-    let _ = r.list.resize(at, height)
 }
 
 /// Lays out the rows near the visible part and scrolls to the goal. Call it before every frame; it does nothing when
@@ -605,6 +695,7 @@ pub fn Reader.prepare(mut r: Reader, width: f32, view: f32, pics: Pictures, kind
         // The same words stay at the top.
         if r.width > 0.0 && r.goal is .None { r.goal = .Some(r.spot()) }
         r.width = width
+        if r.beside { r.build(view, look) }
         for row in mut r.rows {
             row.laid = false
             row.cols = []
@@ -629,7 +720,7 @@ priv fn Reader.lay_visible(mut r: Reader, pics: Pictures, kind: Type, look: them
     let changed = true
     while changed {
         changed = false
-        let at = r.list.shown()
+        let at = r.on_show()
         for i in at.first..std.num.min(at.end, r.rows.len()) {
             if r.rows[i].laid { continue }
             r.lay_row(i, pics, kind, look)
@@ -688,7 +779,7 @@ pub fn Reader.unfold_to(mut r: Reader, block: u64, view: f32, look: theme.Theme)
 
 /// Asks for the pictures near the visible part.
 pub fn Reader.want_pictures(r: Reader, mut pics: Pictures) {
-    let at = r.list.shown()
+    let at = r.on_show()
     for i in at.first..std.num.min(at.end, r.rows.len()) {
         let b = r.page.note.blocks.get_view(r.rows[i].block) ?? continue
         if b.kind is .Embed && !b.target.is_empty() && !is_base(b) && !is_drawing(b) { pics.want(b.target) }
@@ -702,7 +793,7 @@ pub fn Reader.spot(r: Reader) -> state.Spot {
     if r.rows.is_empty() { return state.Spot {} }
     let i = std.num.min(r.list.anchor.row, r.rows.len() - 1)
     let row = r.rows.get_view(i) ?? return state.Spot {}
-    let down = ui.engine.points(r.list.offset() - r.list.rows.top(i)) - row.above - row.pad_top
+    let down = ui.engine.points(r.list.offset() - r.top_of(i)) - row.above - row.pad_top
     let is_table = r.page.note.blocks[row.block].kind is .Table
     let at = row.line
     if !is_table && down > 0.0 && row.placed.len() == 1 {
@@ -727,7 +818,7 @@ priv fn Reader.go(mut r: Reader, spot: state.Spot, pics: Pictures, kind: Type, l
     // The very top stays the very top, whether the properties are open or not.
     if exact && i == 0 && spot.at == 0 && spot.down <= -look.space.note_top { y = 0.0 }
     if exact && !is_table && spot.at > 0 && row.placed.len() == 1 { y += row.placed[0].line_of(spot.at).to_f32() * row.placed[0].line }
-    let _ = r.list.scroll_to(r.list.rows.top(i) + ui.engine.units(y))
+    let _ = r.list.scroll_to(r.top_of(i) + ui.engine.units(y))
 }
 
 /// A spot that shows `block` near the top, with a little space above it.
@@ -753,7 +844,7 @@ pub fn Reader.section_now(r: Reader, sections: Vec<(u64, u64, str)>, look: theme
     let row: u64 = 0
     for i in 0..sections.len() {
         while row < r.rows.len() && r.rows[row].block < sections[i].0 { row += 1 }
-        if row == r.rows.len() || r.list.rows.top(row) + ui.engine.units(r.rows[row].above) > line { break }
+        if row == r.rows.len() || r.top_of(row) + ui.engine.units(r.rows[row].above) > line { break }
         now = .Some(i)
     }
     now

@@ -63,6 +63,11 @@ fn paint_runs(p: rich.Placed, text: note.Text, at: Pen, set: rich.Setting, kind:
             strike = mark.style.strike
         }
         if r.face is .Math && r.mark is .Some(m) {
+            if text.marks.get_view(m.to_u64()) is .Some(q) && q.style.box {
+                let side = set.size.size * 0.8
+                paint_sign_box(ui.Rect { x: at.x + r.x + 1.0, y: line_y + (p.line - side) / 2.0, w: side, h: side }, text.is_ticked(m.to_u64()), "", look, mut v)
+                continue
+            }
             let one: Option<draw.Formula> = formulas.get_cloned(m.to_u64()) ?? .None
             if one is .Some(f) { paint_formula(f, at.x + r.x + 1.0, line_y + p.line / 2.0 + kind.rise[base.index()] * set.size.size, color, kind, mut v) }
             continue
@@ -104,15 +109,7 @@ fn draw_marker(b: note.Block, right: f32, y: f32, look: theme.Theme, mut v: ui.V
         .Task { done } => {
             let side = size.size * 0.8
             let box = ui.Rect { x: right - w, y: y + (size.line - side) / 2.0, w: side, h: side }
-            let _ = v.paint_rect(ui.PaintRect {
-                    at: box, radius: look.space.row_corner, border_w: 1.5
-                    fill: if done { rgb(look.color.blue) } else { ui.Color.clear() }
-                    border_color: rgb(if done { look.color.blue } else { look.color.strong_rule })
-            })
-            if !b.state.is_empty() { let _ = v.paint_text(b.state, ui.PaintText { at: box, color: rgb(look.color.text), font: ui.Font.aligned(side * 0.8, slot(.Bold), .Center) }) }
-            if done {
-                let _ = v.paint_text("✓", ui.PaintText { at: box, color: rgb(look.color.on_blue), font: ui.Font.aligned(side * 0.85, slot(.Bold), .Center) })
-            }
+            paint_sign_box(box, done, b.state, look, mut v)
         }
     }
 }
@@ -127,18 +124,20 @@ fn draw_group(r: Reader, g: u64, at: u64, row: Row, height: f32, look: theme.The
     // Boxes around this one that end at the same row need their own space below it.
     let up = r.page.note.groups[g].parent
     while up is .Some(p) {
+        if r.is_around(at, p) && !r.is_around(at, g) { break }
         if r.spans[p].last == at && is_box(r.page.note.groups[p].kind) { bottom -= s.box_y }
         up = r.page.note.groups[p].parent
     }
     let w = r.width - span.left - span.right
     match r.page.note.groups[g].kind {
         .Quote => { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: span.left, y, w: s.quote_bar, h: bottom - y }, fill: rgb(c.rule) }) }
+        .Callout { .. } if r.page.note.groups[g].kind.is_bare() => ()
         .Callout { .. } => {
             // Inside another callout the ground changes, so that the inner one can be seen.
             let deep = false
             let p = r.page.note.groups[g].parent
             while p is .Some(i) {
-                if r.page.note.groups[i].kind is .Callout { deep = !deep }
+                if r.page.note.groups[i].kind is .Callout && !r.page.note.groups[i].kind.is_bare() { deep = !deep }
                 p = r.page.note.groups[i].parent
             }
             let fill = rgb(if deep { c.ground } else { c.panel })
@@ -147,7 +146,7 @@ fn draw_group(r: Reader, g: u64, at: u64, row: Row, height: f32, look: theme.The
             if span.first != at { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: span.left, y: 0.0, w, h: s.corner }, fill }) }
             if span.last != at { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: span.left, y: height - s.corner, w, h: s.corner }, fill }) }
         }
-        .Feet | .Found => ()
+        .Feet | .Found | .Beside | .Cell => ()
         .Embed => {
             // The one with the cursor has a frame in the accent colour.
             let edge = if r.page.inner is .Some(at) && at.group == g { c.blue } else { c.strong_rule }
@@ -205,19 +204,39 @@ priv fn heed_link(row: u64, cell: u64, mark: u64, over: bool, mut v: ui.View<Msg
             .Up { button: .Left } => if is_inside(e.x, e.y, e.rect) { .Send(.Follow { row, cell, mark, tab: e.mods.cmd }) } else { .Take }
             .Move => if over { .Pass } else { .Send(.Peek { act: .Rest { row, cell, mark, at: Spot { x: e.rect.x, y: e.rect.y, w: e.rect.w, h: e.rect.h }, held: e.mods.cmd } }) }
             .Leave => .Send(.Peek { act: .Off })
-            .Wheel { dy, .. } => .Send(.ScrollNote { dy })
+            .Wheel { dy, .. } => if wheel_aside(e) != 0.0 { .Pass } else { .Send(.ScrollNote { dy }) }
             _ => .Pass
         }
     }
 }
 
-priv fn draw_block(r: Reader, at: u64, row: Row, b: note.Block, s: State, p: Pane, look: theme.Theme, mut v: ui.View<Msg>) {
+/// One row of a table. `seen` is the width on show of one that moves sideways, or 0.
+priv fn draw_cells(r: Reader, at: u64, row: Row, b: note.Block, cols: u64, here: Pen, seen: f32, s: State, look: theme.Theme, mut v: ui.View<Msg>) {
+    let (c, sp) = (look.color.clone(), look.space.clone())
+    let set = setting_of(b, row.line, look)
+    let line = ui.engine.points(r.high_of(at)) - row.pad_bottom - row.strip.more - sp.rule
+    rule(here.x, line, row.cols[cols], if row.line == 0 { c.strong_rule } else { c.rule }, look, mut v)
+    if seen > 0.0 && (row.line + 1) * cols >= b.cells.len() { draw_table_bar(r, at, line, seen, look, mut v) }
+    let ink = if row.line == 0 { c.muted } else { here.ink }
+    let shows = [seen == 0.0 || (here.x + row.cols[i] < seen && here.x + row.cols[i + 1] > 0.0) for i in 0..row.placed.len()]
+    for i in 0..row.placed.len() {
+        if shows[i] { paint_runs(row.placed[i], b.cells[row.line * cols + i], Pen { x: here.x + row.cols[i] + sp.cell_x, y: here.y + sp.cell_y, ink, ..here }, set, s.kind, look, mut v, row.extra.formulas[i]) }
+    }
+    for i in 0..row.placed.len() {
+        let n = row.line * cols + i
+        if !shows[i] { continue }
+        if s.may_edit { put_boxes(r, row.placed[i], b, at, n, here.x + row.cols[i] + sp.cell_x, here.y + sp.cell_y, mut v) }
+        put_links(row.placed[i], b.cells[n], Pen { x: here.x + row.cols[i] + sp.cell_x, y: here.y + sp.cell_y, ..here }, at, n + 1, s.over, look, mut v)
+    }
+}
+
+fn draw_block(r: Reader, at: u64, row: Row, b: note.Block, s: State, p: Pane, look: theme.Theme, mut v: ui.View<Msg>) {
     let kind = s.kind
     let c = look.color
     let sp = look.space
-    let height = ui.engine.points(r.list.rows.height(at))
+    let height = ui.engine.points(r.high_of(at))
     // The visible part, measured from the top of this row.
-    let top = ui.engine.points(r.list.offset() - r.list.rows.top(at))
+    let top = ui.engine.points(r.list.offset() - r.top_of(at))
     let bottom = top + ui.engine.points(r.list.view)
     let y = row.above + row.pad_top
     let (x, right) = r.sides(b, look)
@@ -227,6 +246,8 @@ priv fn draw_block(r: Reader, at: u64, row: Row, b: note.Block, s: State, p: Pan
     let chain: Vec<u64> = []
     let g = b.group
     while g is .Some(i) {
+        // What is around a strip is there already.
+        if r.is_around(at, i) { break }
         chain.push(i)
         g = r.page.note.groups[i].parent
     }
@@ -241,14 +262,15 @@ priv fn draw_block(r: Reader, at: u64, row: Row, b: note.Block, s: State, p: Pan
         draw_marker(b, r.spans[own].left, y, look, mut v)
     } else { draw_marker(b, x, y, look, mut v) }
     let here = Pen { x, y, top, bottom, ink: if quoted || is_step_mark(b) || b.kind is .Html { c.muted } else if b.kind is .Heading { .. } || (b.kind is .Raw { level, .. } && level > 0) { c.heading } else { c.text } }
-    if !(b.kind is .Code || b.kind is .Raw { .. } || row.extra.picture is .Some(_)) { draw_glow(r, at, look, mut v) }
+    let wide = r.past_side(at) > 0.0
+    if !(b.kind is .Code || b.kind is .Raw { .. } || row.extra.picture is .Some(_) || wide) { draw_glow(r, at, look, mut v) }
     // A short line stands between the text and its footnotes.
     if b.is_foot() && r.starts_feet(at) { rule(0.0, row.above - sp.block / 2.0, sp.list_indent * 5.0, c.rule, look, mut v) }
     if b.kind is .Rule {
         rule(x, y, w, c.rule, look, mut v)
     } else if b.kind is .Raw { code, .. } {
         let pad = if code { sp.code_pad } else { 0.0 }
-        if code { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y, w, h: height - y - row.pad_bottom }, fill: rgb(c.code_ground), radius: sp.corner }) }
+        if code { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y, w, h: height - y - row.pad_bottom - row.strip.more }, fill: rgb(c.code_ground), radius: sp.corner }) }
         draw_glow(r, at, look, mut v)
         let line_y = y + pad
         let lines = b.text.plain.split("\n")
@@ -292,17 +314,21 @@ priv fn draw_block(r: Reader, at: u64, row: Row, b: note.Block, s: State, p: Pan
         paint_runs(row.placed[0], b.text, Pen { x: x + pad, y: y + pad, ..here }, set, kind, look, mut v)
         draw_copy(ui.Rect { x: x + w - 60.0, y: y + 2.0, w: 56.0, h: look.text.code.line }, row.block, p.copied, look, mut v)
         draw_run(ui.Rect { x: x + w - 114.0, y: y + 2.0, w: 50.0, h: look.text.code.line }, row.block, s, r.page, mut v)
+    } else if b.kind is .Table { cols } && wide {
+        // Nothing of it shows beside the note, so it is drawn in a node of its own.
+        let spot = ui.Rect { x, y: 0.0, w, h: height }
+        let clip = v.style(ui.Style { clip_children: true })
+        v.stack("wide", around(spot)) { mut v =>
+            v.stack("on", within(spot, clip)) { mut v =>
+                // What is painted right on a node is not cut off there.
+                v.stack("in", within(ui.Rect { x: 0.0, y: 0.0, w, h: height }, ui.StyleId.none())) { mut v =>
+                    draw_glow(r, at, look, mut v, x)
+                    draw_cells(r, at, row, b, cols, Pen { x: -r.slid_by(at), y, ..here }, w, s, look, mut v)
+                }
+            }
+        }
     } else if b.kind is .Table { cols } {
-        let line = height - row.pad_bottom - sp.rule
-        rule(x, line, row.cols[cols], if row.line == 0 { c.strong_rule } else { c.rule }, look, mut v)
-        let ink = if row.line == 0 { c.muted } else { here.ink }
-        for i in 0..row.placed.len() {
-            paint_runs(row.placed[i], b.cells[row.line * cols + i], Pen { x: x + row.cols[i] + sp.cell_x, y: y + sp.cell_y, ink, ..here }, set, kind, look, mut v, row.extra.formulas[i])
-        }
-        for i in 0..row.placed.len() {
-            let n = row.line * cols + i
-            put_links(row.placed[i], b.cells[n], Pen { x: x + row.cols[i] + sp.cell_x, y: y + sp.cell_y, ..here }, at, n + 1, s.over, look, mut v)
-        }
+        draw_cells(r, at, row, b, cols, here, 0.0, s, look, mut v)
     } else if b.kind is .Embed && !b.target.is_empty() {
         match s.pics.items.get_view(b.target) {
             .Some(.Ready { id, w: pw, h: ph }) => {
@@ -314,6 +340,7 @@ priv fn draw_block(r: Reader, at: u64, row: Row, b: note.Block, s: State, p: Pan
                     v.stack("on", within(spot, ui.StyleId.none())) { mut v =>
                         v.image("i", ui.Size { w: dw, h: dh }, picture)
                         draw_copy_words(b.target, dw, dh, s, mut v)
+                        if !b.linked { draw_enlarge(b.target, dw, dh, s, mut v) }
                     }
                     if b.linked { heed_link(at, 0, 0, s.over, mut v) }
                 }
@@ -324,7 +351,7 @@ priv fn draw_block(r: Reader, at: u64, row: Row, b: note.Block, s: State, p: Pan
     } else {
         let ink = if b.kind is .Embed { c.muted } else { here.ink }
         paint_runs(row.placed[0], b.text, Pen { ink, ..here }, set, kind, look, mut v, row.extra.formulas.get_cloned(0) ?? [])
-        if b.kind is .Title && b.group is .Some(own) && r.page.note.groups[own].kind is .Callout { style, folds, .. } {
+        if b.kind is .Title && b.group is .Some(own) && r.page.note.groups[own].kind is .Callout { style, folds, .. } && !r.page.note.groups[own].kind.is_bare() {
             draw_callout_title(r, own, style, folds, row, look, mut v)
         }
         if b.kind is .Title && b.group is .Some(own) && r.is_embed(own) { draw_embed_arrow(r, own, row, look, mut v) }
@@ -338,6 +365,12 @@ priv fn draw_block(r: Reader, at: u64, row: Row, b: note.Block, s: State, p: Pan
         let spot = ui.Rect { x: (if b.kind is .Title && b.group is .Some(own) { r.spans[own].left } else { x }) - sp.list_indent, y, w: sp.list_indent, h: look.text.body.line }
         v.stack("task", around(spot)) { mut v =>
             v.stack("on", within(spot, ui.StyleId.none())) { mut v => v.on_click(if own { .Tick { start } } else { .More { act: .TickIn { path: path.clone(), start } } }) }
+        }
+    }
+    if s.may_edit && b.marker is .Task { .. } && r.page.boxed_at(row.block) is .Some(click) {
+        let spot = ui.Rect { x: x - sp.list_indent, y, w: sp.list_indent, h: look.text.body.line }
+        v.stack("boxed", around(spot)) { mut v =>
+            v.stack("on", within(spot, ui.StyleId.none())) { mut v => v.on_click(.More { act: .TickBox { click: click.clone() } }) }
         }
     }
     if s.may_edit && !(b.marker is .None) && r.page.tick_at(row.block) is .Some(t) { draw_found_tick(t, ui.Rect { x: x - sp.list_indent, y, w: sp.list_indent + written_box(b, look), h: look.text.body.line }, mut v) }
@@ -390,11 +423,11 @@ priv fn draw_callout_title(r: Reader, g: u64, style: str, folds: bool, row: Row,
 
 /// Chosen text has a ground of its own, under the letters. The cursor is painted here too: Blood does not show what is
 /// painted after a node was put in the same place, such as a link.
-priv fn draw_glow(r: Reader, row: u64, look: theme.Theme, mut v: ui.View<Msg>) {
-    for m in r.near { if m.row == row { let _ = v.paint_rect(ui.PaintRect { at: m.at, fill: ui.Color.from_rgb(look.color.selection, 0.5) }) } }
-    for m in r.glow { if m.row == row { let _ = v.paint_rect(ui.PaintRect { at: m.at, fill: rgb(look.color.selection) }) } }
-    if !r.flaws.is_empty() { draw_flaws(r, row, look, mut v) }
-    if r.caret is .Some(m) && m.row == row { let _ = v.paint_rect(ui.PaintRect { at: m.at, fill: rgb(look.color.blue) }) }
+priv fn draw_glow(r: Reader, row: u64, look: theme.Theme, mut v: ui.View<Msg>, left: f32 = 0.0) {
+    for m in r.near { if m.row == row { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: m.at.x - left, ..m.at }, fill: ui.Color.from_rgb(look.color.selection, 0.5) }) } }
+    for m in r.glow { if m.row == row { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: m.at.x - left, ..m.at }, fill: rgb(look.color.selection) }) } }
+    if !r.flaws.is_empty() { draw_flaws(r, row, look, mut v, left) }
+    if r.caret is .Some(m) && m.row == row { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: m.at.x - left, ..m.at }, fill: rgb(look.color.blue) }) }
 }
 
 /// The bars beside what agents wrote. They stand left of the text, where the rows themselves cannot draw.
@@ -402,12 +435,12 @@ fn draw_agent_marks(s: State, p: Pane, gap: f32, mut v: ui.View<Msg>) {
     let i = s.draft_at(p.reader.page.path) ?? return
     if s.drafts[i].marked.is_empty() || !p.reader.message.is_empty() { return }
     let r = p.reader
-    let shown = r.list.shown()
+    let shown = r.on_show()
     for n in shown.first..std.num.min(shown.end, r.rows.len()) {
         let row = r.rows.get_view(n) ?? break
         let b = r.page.note.blocks.get_view(row.block) ?? break
         if !row.laid || r.page.note.is_embedded(b) || !s.is_by_agent(r.page.path, b) { continue }
-        let top = ui.engine.points(r.list.rows.top(n) - r.list.offset())
+        let top = ui.engine.points(r.top_of(n) - r.list.offset())
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: gap - s.look.space.agent_gap, y: top + row.above, w: s.look.space.quote_bar, h: row.pad_top + row.tall }, fill: ui.Color.from_rgb(s.look.color.blue, 0.55) })
     }
 }
@@ -430,7 +463,7 @@ pub fn draw_reader(s: State, p: Pane, mut v: ui.View<Msg>, worn: Option<theme.Th
             let see = seen_in_steps(p, i, s)
             let style = if see > 0.0 && see < 1.0 { v.style(ui.Style { opacity: see }) } else { ui.StyleId.none() }
             v.stack("b$i", ui.Box { h: .Fixed(ui.engine.points(r.list.rows.height(i))), style }) { mut v =>
-                if see > 0.0 && i < r.rows.len() && r.rows[i].laid { draw_block(r, i, r.rows[i], r.page.note.blocks[r.rows[i].block], s, p, look, mut v) }
+                if see > 0.0 { draw_note_row(r, i, s, p, look, mut v) }
                 if i == 0 && r.snug is .None { draw_props(s, r, 0.0, mut v) }
             }
         }

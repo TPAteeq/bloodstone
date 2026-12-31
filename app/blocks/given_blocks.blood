@@ -31,7 +31,7 @@ const BOXES_DEEP: u64 = 4
 /// note's name when that is shown inside another one.
 fn put_given(mut page: Page, host: note.Block, n: note.Note, name: str, path: str, lib: Library) -> bool {
     if is_admonition(host) {
-        put_box(mut page, host, path, lib, 0)
+        put_box(mut page, host, path, lib, 0, 0)
         return true
     }
     if is_contents(host) {
@@ -56,7 +56,7 @@ priv fn stand_in(host: note.Block, move b: note.Block, group: u64, first: bool) 
     b
 }
 
-priv fn put_box(mut page: Page, host: note.Block, path: str, lib: Library, deep: u64) {
+priv fn put_box(mut page: Page, host: note.Block, path: str, lib: Library, deep: u64, line: u64) {
     let (set, body) = settings_in(host.text.plain, ["title", "collapse", "icon", "color"])
     let style = std.text.lower(host.info[3..].trim())
     let folds = (set.get_cloned("collapse") ?? "none") != "none"
@@ -70,6 +70,8 @@ priv fn put_box(mut page: Page, host: note.Block, path: str, lib: Library, deep:
     page.note.blocks.push(stand_in(host, note.Block { kind: .Title, start: 0, end: 0, quote: 1, text: if head.blocks.is_empty() { note.Text { plain: title } } else { head.blocks[0].text.clone() } }, group, true))
     // Read as for others, so that a remark without an end does not show what follows it.
     let n = note.read(body, true)
+    // How many lines of the note come before the first one in it, counted from the outermost code.
+    let above = line + 1 + host.text.plain.count("\n") - body.count("\n")
     let first = page.note.groups.len()
     for g in n.groups { page.note.groups.push(note.Group { kind: g.kind.clone(), parent: .Some(match g.parent { .Some(p) => p + first, .None => group }), depth: g.depth + host.depth }) }
     for x in n.blocks {
@@ -79,7 +81,7 @@ priv fn put_box(mut page: Page, host: note.Block, path: str, lib: Library, deep:
         check_links(mut b.text, path, lib)
         for c in mut b.cells { check_links(mut c, path, lib) }
         if is_admonition(b) && deep < BOXES_DEEP {
-            put_box(mut page, b, path, lib, deep + 1)
+            put_box(mut page, b, path, lib, deep + 1, above + body[0..std.num.min(x.start, body.len())].count("\n"))
             continue
         }
         // Nothing in it runs or asks: only pictures are drawn, and all other code is words.
@@ -91,6 +93,10 @@ priv fn put_box(mut page: Page, host: note.Block, path: str, lib: Library, deep:
                 .Outside { path: p } => name_instead(mut b, p)
                 .Nothing { why } => say_instead(mut b, why)
             }
+        }
+        if b.marker is .Task { .. } {
+            let (from, to) = note.line_around(body, x.start)
+            page.boxed.push(BoxedTask { block: page.note.blocks.len(), click: .Line { path: path.clone(), start: host.start, line: above + body[0..from].count("\n"), raw: body[from..to].trim() } })
         }
         page.note.blocks.push(move b)
     }

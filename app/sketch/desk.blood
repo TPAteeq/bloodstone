@@ -231,7 +231,7 @@ priv struct Shows { path: str, place: str, seen: sketch.Area, z: f32 }
 /// Everything a side needs, and whether each is on screen.
 priv fn State.sketches_of(s: State, r: Reader, place: str) -> Vec<(str, Option<Shows>)> {
     let out: Vec<(str, Option<Shows>)> = []
-    let (first, end) = (r.list.shown().first, r.list.shown().end)
+    let (first, end) = (r.on_show().first, r.on_show().end)
     for i in 0..r.rows.len() {
         let block = r.rows[i].block
         let b = r.page.note.blocks.get_view(block) ?? break

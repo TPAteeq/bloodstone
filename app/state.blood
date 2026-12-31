@@ -1120,6 +1120,7 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
     if !s.in_page { for ch in [0x61u32, 0x41] { v.key(.Char { ch }, ctrl_shift, inbox(.Open)) } }
     if s.more.slides.on { return draw_slides_keys(mut v) }
     if s.more.mind.on { return draw_mind_keys(mut v) }
+    if s.more.viewer.on { return draw_viewer_keys(mut v) }
     if s.large is .Some(_) {
         v.key(.Escape, plain, .Shrink)
         return
@@ -1391,6 +1392,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         if s.more.settings.on { draw_settings(s, mut v) }
         if s.more.slides.on { draw_slides(s, mut v) }
         if s.more.mind.on { draw_mind(s, mut v) }
+        if s.more.viewer.on { draw_viewer(s, mut v) }
         if s.drawer { draw_drawer(s, mut v) }
         if s.around.over { draw_around_over(s, mut v) }
         draw_count(s, mut v)

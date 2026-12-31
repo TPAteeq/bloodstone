@@ -130,7 +130,7 @@ test "the search finds a line and opens the note there" {
         assert !s.find.on && s.path() == "long.md" && !s.pane.reader.folded[0]
         assert !s.pane.reader.glow.is_empty() && s.pane.reader.list.offset() > 0
         let mark = s.pane.reader.glow[0]
-        let y = ui.engine.points(s.pane.reader.list.rows.top(mark.row) - s.pane.reader.list.offset()) + mark.at.y
+        let y = ui.engine.points(s.pane.reader.top_of(mark.row) - s.pane.reader.list.offset()) + mark.at.y
         assert y > 0.0 && y < s.note_view()
         // In a table.
         ask_for(mut s, .FindOpen)

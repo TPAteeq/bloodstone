@@ -4,7 +4,7 @@ namespace bloodsidian
 const PLAIN: str = "# Day\n\nThe *north* bed gets **tomatoes** and [[Beans]].\n\n- Seeds\n- A hose\n    - and a tap\n\n1. First\n\n- [ ] Call Ana\n\n> A quote.\n\n```go\nx := 1\n```\n\nLast line."
 
 /// How high each row is, and what stands in it.
-priv fn heights(s: State) -> Vec<i64> { [s.pane.reader.list.rows.top(i) for i in 0..s.pane.reader.rows.len()] }
+priv fn heights(s: State) -> Vec<i64> { [s.pane.reader.top_of(i) for i in 0..s.pane.reader.rows.len()] }
 
 test "a click moves nothing: every row stays where it was" {
     provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {

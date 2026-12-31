@@ -1,0 +1,228 @@
+/// Things beside each other: the columns of a callout and pictures in a row. Each keeps its rows in the list, one for each block. The first
+/// row of such a strip is as high as all of it and draws it, and the list gives the others no height.
+namespace bloodsidian
+
+/// Where a row stands in its strip. `down` counts from the top of the strip, and `more` is the room below it down to the longest column.
+@derive(Copy)
+pub struct Strip { on: bool = false, head: u64 = 0, end: u64 = 0, cell: u64 = 0, down: f32 = 0.0, more: f32 = 0.0
+    /// For the first row: what boxes around the strip need below it.
+    foot: f32 = 0.0
+}
+
+/// Which strip a group stands in.
+@derive(Copy)
+struct Slot { strip: u64, left: f32, right: f32 }
+
+/// Below this no column is easy to read, and they stand below each other.
+const LEAST_COLUMN: f32 = 190.0
+const LEAST_PICTURE: f32 = 150.0
+const MOST_PICTURES: u64 = 4
+
+/// The rows on show, with all rows of the strips there.
+@derive(Copy)
+struct OnShow { first: u64, end: u64 }
+
+fn Reader.on_show(r: Reader) -> OnShow {
+    let at = r.list.shown()
+    let out = OnShow { first: at.first, end: at.end }
+    if at.first < r.rows.len() && r.rows[at.first].strip.on { out.first = r.rows[at.first].strip.head }
+    if at.end > 0 && at.end <= r.rows.len() && r.rows[at.end - 1].strip.on { out.end = r.rows[at.end - 1].strip.end }
+    out
+}
+
+/// Where a row begins, and how high it is, in the units of the list.
+fn Reader.top_of(r: Reader, at: u64) -> i64 {
+    if at >= r.rows.len() || !r.rows[at].strip.on { return r.list.rows.top(at) }
+    r.list.rows.top(r.rows[at].strip.head) + ui.engine.units(r.rows[at].strip.down)
+}
+
+fn Reader.high_of(r: Reader, at: u64) -> i64 {
+    if at >= r.rows.len() || !r.rows[at].strip.on { return r.list.rows.height(at) }
+    ui.engine.units(r.rows[at].full() + r.rows[at].strip.more)
+}
+
+/// The height of a row with the space around its content.
+fn Row.full(w: Row) -> f32 { w.above + w.pad_top + w.tall + w.pad_bottom }
+
+/// The row at a point of the note.
+fn Reader.row_at(r: Reader, x: f32, y: f32) -> u64 {
+    let at = r.list.rows.seek(ui.engine.units(std.num.max(y, 0.0))).row
+    if at >= r.rows.len() || !r.rows[at].strip.on { return at }
+    let q = r.rows[at].strip
+    let down = y - ui.engine.points(r.list.rows.top(q.head))
+    let cell = q.cell
+    for i in q.head..q.end { if r.spans[r.rows[i].strip.cell].left <= x || i == q.head { cell = r.rows[i].strip.cell } }
+    let best = q.head
+    for i in q.head..q.end {
+        let t = r.rows[i].strip
+        if t.cell == cell && (t.down <= down || r.rows[best].strip.cell != cell) { best = i }
+    }
+    best
+}
+
+/// Which groups stand beside others, now that every group knows its own sides.
+fn Reader.slots(r: Reader, look: theme.Theme) -> std.Map<u64, Slot> {
+    let out: std.Map<u64, Slot> = std.Map.new()
+    let n = r.page.note
+    // In a card there is no room.
+    if r.width <= 0.0 || r.snug is .Some(_) || !n.groups.any({ g => g.kind.is_columns() || g.kind is .Beside }) { return out }
+    let strips: u64 = 0
+    let run: Vec<u64> = []
+    for i in 0..n.blocks.len() + 1 {
+        let cell: Option<u64> = .None
+        if i < n.blocks.len() {
+            let b = n.blocks.get_view(i) ?? break
+            if r.skips(i) { continue }
+            // Columns in a column stand below each other, so the outermost counts.
+            let at = b.group
+            while at is .Some(g) {
+                let up = n.groups[g].parent
+                if up is .Some(p) && (n.groups[p].kind.is_columns() || n.groups[p].kind is .Beside) { cell = .Some(g) }
+                at = up
+            }
+        }
+        if cell is .Some(g) && !run.is_empty() {
+            if run[run.len() - 1] == g { continue }
+            if n.groups[run[0]].parent != n.groups[g].parent {
+                strips = r.set_beside(run, strips, look, mut out)
+                run = []
+            }
+        }
+        if cell is .Some(g) { run.push(g) } else if !run.is_empty() {
+            strips = r.set_beside(run, strips, look, mut out)
+            run = []
+        }
+    }
+    out
+}
+
+/// Shares the room between the cells in `run`. Returns how many strips there are now.
+priv fn Reader.set_beside(r: Reader, run: Vec<u64>, strips: u64, look: theme.Theme, mut out: std.Map<u64, Slot>) -> u64 {
+    if run.len() < 2 { return strips }
+    let n = r.page.note
+    let host = n.groups[run[0]].parent ?? return strips
+    let shows = n.groups[host].kind is .Beside
+    let left = r.spans[run[0]].left
+    let right = r.spans[host].right
+    let room = r.width - left - right
+    let gap = look.space.block
+    let least = (if shows { LEAST_PICTURE } else { LEAST_COLUMN }) * look.zoom
+    let fit = std.num.max((room + gap) / (least + gap), 1.0).to_u64()
+    if !shows && fit < run.len() || fit < 2 { return strips }
+    let each = if shows { std.num.min(fit, MOST_PICTURES) } else { run.len() }
+    let lines = (run.len() + each - 1) / each
+    let at: u64 = 0
+    for line in 0..lines {
+        // So that no picture is left alone in the last line.
+        let count = (run.len() - at + lines - line - 1) / (lines - line)
+        let shares: Vec<f32> = []
+        let all: f32 = 0.0
+        for k in at..at + count {
+            let share = if shows { r.shape_in(run[k]) } else { 1.0 }
+            shares.push(share)
+            all += share
+        }
+        let x = left
+        for k in 0..count {
+            let w = (room - gap * (count - 1).to_f32()) * shares[k] / all
+            out.insert(run[at + k], Slot { strip: strips + line, left: x, right: r.width - x - w })
+            x += w + gap
+        }
+        at += count
+    }
+    strips + lines
+}
+
+/// How wide the picture in a cell is for its height.
+priv fn Reader.shape_in(r: Reader, cell: u64) -> f32 {
+    for b in r.page.note.blocks { if b.group == .Some(cell) { return std.num.clamp(r.shapes.get_cloned(b.target) ?? 1.5, 0.4, 3.0) } }
+    1.5
+}
+
+/// Works out where the rows of a strip are, from what is known of their heights, and returns the height of all of it.
+fn Reader.settle_strip(mut r: Reader, head: u64, look: theme.Theme) -> f32 {
+    let end = r.rows[head].strip.end
+    let most: f32 = 0.0
+    let down: f32 = 0.0
+    for i in head..end {
+        if i > head && r.rows[i].strip.cell != r.rows[i - 1].strip.cell { down = 0.0 }
+        if r.rows[i].tall <= 0.0 { r.rows[i].tall = guess_height(r.page.note.blocks[r.rows[i].block], look) }
+        r.rows[i].strip.down = down
+        r.rows[i].strip.more = 0.0
+        down += r.rows[i].full()
+        most = std.num.max(most, down)
+    }
+    // The boxes of all columns end at the same height.
+    for i in head..end {
+        if i + 1 < end && r.rows[i + 1].strip.cell == r.rows[i].strip.cell { continue }
+        r.rows[i].strip.more = most - r.rows[i].strip.down - r.rows[i].full()
+    }
+    most + r.rows[head].strip.foot
+}
+
+/// Lays out what is not laid out yet in the strip of row `at`, and `at` itself.
+fn Reader.lay_strip(mut r: Reader, at: u64, pics: Pictures, kind: Type, look: theme.Theme) needs { Ruler } {
+    let q = r.rows[at].strip
+    r.rows[at].laid = false
+    // The shape of a picture is known once it is there.
+    let news = false
+    for i in q.head..q.end {
+        let b = r.page.note.blocks.get_view(r.rows[i].block) ?? continue
+        let host = r.page.note.groups[r.rows[i].strip.cell].parent ?? continue
+        if !(r.page.note.groups[host].kind is .Beside) { continue }
+        let (w, h) = pics.size_of(b.target) ?? continue
+        let shape = w / std.num.max(h, 1.0)
+        if r.shapes.get_cloned(b.target) == .Some(shape) { continue }
+        r.shapes.insert(b.target.clone(), shape)
+        news = true
+    }
+    if news {
+        let slots = r.slots(look)
+        for i in q.head..q.end {
+            let cell = r.rows[i].strip.cell
+            let slot = slots.get_cloned(cell) ?? continue
+            r.spans[cell].left = slot.left
+            r.spans[cell].right = slot.right
+            r.rows[i].laid = false
+        }
+    }
+    for i in q.head..q.end { if !r.rows[i].laid { r.lay_one(i, pics, kind, look) } }
+    let all = r.settle_strip(q.head, look)
+    let _ = r.list.resize(q.head, all)
+}
+
+/// Whether a group stands around the strip of row `at`, and not in it.
+fn Reader.is_around(r: Reader, at: u64, group: u64) -> bool {
+    if !r.rows[at].strip.on { return false }
+    let g: Option<u64> = .Some(group)
+    while g is .Some(i) {
+        if i == r.rows[at].strip.cell { return false }
+        g = r.page.note.groups[i].parent
+    }
+    true
+}
+
+/// Draws a row, or a whole strip at its first row.
+fn draw_note_row(r: Reader, at: u64, s: State, p: Pane, look: theme.Theme, mut v: ui.View<Msg>) {
+    let row = r.rows.get_view(at) ?? return
+    if !row.strip.on {
+        if row.laid { draw_block(r, at, row, r.page.note.blocks[row.block], s, p, look, mut v) }
+        return
+    }
+    if row.strip.head != at { return }
+    let height = ui.engine.points(r.list.rows.height(at))
+    let chain: Vec<u64> = []
+    let g = r.page.note.groups[row.strip.cell].parent
+    while g is .Some(i) {
+        chain.push(i)
+        g = r.page.note.groups[i].parent
+    }
+    for i in 0..chain.len() { draw_group(r, chain[chain.len() - 1 - i], at, row, height, look, mut v) }
+    for i in at..row.strip.end {
+        let one = r.rows.get_view(i) ?? break
+        if !one.laid || seen_in_steps(p, i, s) == 0.0 { continue }
+        v.stack("m$i", ui.Box { h: .Fill, pad: ui.Insets { top: one.strip.down } }) { mut v =>
+            v.stack("on", ui.Box { h: .Fixed(ui.engine.points(r.high_of(i))) }) { mut v => draw_block(r, i, one, r.page.note.blocks[one.block], s, p, look, mut v) }
+        }
+    }
+}

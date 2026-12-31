@@ -10,7 +10,7 @@ fn State.takes_letters(s: State) -> bool {
 /// Where the cursor is in the window.
 fn State.caret_place(s: State) -> Option<ui.Rect> {
     let .Some(m) = s.pane.reader.caret else { return .None }
-    let top = ui.engine.points(s.pane.reader.list.rows.top(m.row) - s.pane.reader.list.offset()) + m.at.y
+    let top = ui.engine.points(s.pane.reader.top_of(m.row) - s.pane.reader.list.offset()) + m.at.y
     let (left, down): (f32, f32) = match s.card_text() { .Some(at) => (at.x, at.y), .None => (s.note_side(s.right), 0.0) }
     .Some(ui.Rect { x: m.at.x + s.pane_box(s.right).0 + left, y: top + s.look.space.tabs + down, w: m.at.w, h: m.at.h })
 }
@@ -129,7 +129,7 @@ fn State.aim_ahead(mut s: State, ops: Vec<(str, Op)>) -> Vec<bool> needs { Ruler
 priv fn State.on_letters(s: State, i: u64, x: f32, y: f32) -> bool {
     if s.drafts[i].composing.is_empty() { return false }
     let m = s.pane.reader.caret ?? return false
-    let top = ui.engine.points(s.pane.reader.list.rows.top(m.row) - s.pane.reader.list.offset()) + m.at.y
+    let top = ui.engine.points(s.pane.reader.top_of(m.row) - s.pane.reader.list.offset()) + m.at.y
     x >= m.at.x && x < m.at.x + s.kind.kit.width(s.drafts[i].composing, m.at.h * 0.62, .Body) && y >= top && y < top + m.at.h
 }
 

@@ -1,0 +1,90 @@
+/// Boxes that are no tasks of the note: those in table cells and in `ad-` code. A click changes the one sign between the brackets.
+namespace bloodsidian
+
+/// A box that was clicked. The next frame turns it, once the note is there.
+@derive(Eq)
+pub enum BoxClick {
+    Cell { path: str, start: u64, cell: u64, mark: u64, ticked: bool }
+    /// A task on line `line` behind the one where the code at `start` begins. It reads `raw`.
+    Line { path: str, start: u64, line: u64, raw: str }
+}
+
+/// Where a task in an `ad-` box is written.
+pub struct BoxedTask { block: u64, click: BoxClick }
+
+fn paint_sign_box(at: ui.Rect, done: bool, state: str, look: theme.Theme, mut v: ui.View<Msg>) {
+    let _ = v.paint_rect(ui.PaintRect {
+            at, radius: look.space.row_corner, border_w: 1.5
+            fill: if done { rgb(look.color.blue) } else { ui.Color.clear() }
+            border_color: rgb(if done { look.color.blue } else { look.color.strong_rule })
+    })
+    if !state.is_empty() { let _ = v.paint_text(state, ui.PaintText { at, color: rgb(look.color.text), font: ui.Font.aligned(at.h * 0.8, slot(.Bold), .Center) }) }
+    if done { let _ = v.paint_text("✓", ui.PaintText { at, color: rgb(look.color.on_blue), font: ui.Font.aligned(at.h * 0.85, slot(.Bold), .Center) }) }
+}
+
+/// The nodes that take the clicks on the boxes of a cell.
+fn put_boxes(r: Reader, p: rich.Placed, b: note.Block, row: u64, cell: u64, x: f32, y: f32, mut v: ui.View<Msg>) {
+    if r.page.note.is_answer(b) || !b.cells[cell].marks.any({ m => m.style.box }) { return }
+    let path = r.page.path_of(r.rows[row].block)
+    for i in 0..p.runs.len() {
+        let .Some(m) = p.runs[i].mark else { continue }
+        let mark = m.to_u64()
+        if mark >= b.cells[cell].marks.len() || !b.cells[cell].marks[mark].style.box { continue }
+        let spot = ui.Rect { x: x + p.runs[i].x - 2.0, y: y + p.runs[i].line.to_f32() * p.line, w: p.runs[i].w + 4.0, h: p.line }
+        let click: BoxClick = .Cell { path: path.clone(), start: b.start, cell, mark, ticked: b.cells[cell].is_ticked(mark) }
+        v.stack("x$cell-$i", around(spot)) { mut v =>
+            v.stack("on", within(spot, ui.StyleId.none())) { mut v => v.on_click(.More { act: .TickBox { click } }) }
+        }
+    }
+}
+
+fn Page.boxed_at(p: Page, block: u64) -> Option<BoxClick> {
+    for t in p.boxed { if t.block == block { return .Some(t.click.clone()) } }
+    .None
+}
+
+/// The byte of the sign that a click means, or nothing when the note says something else by now.
+fn BoxClick.sign_in(c: BoxClick, n: note.Note, src: view str) -> Option<u64> {
+    match c {
+        .Cell { start, cell, mark, ticked, .. } => {
+            let b = n.blocks.find({ b => b.start == start && b.kind is .Table })?
+            if cell >= b.cells.len() || mark >= b.cells[cell].marks.len() || b.cells[cell].is_ticked(mark) != ticked { return .None }
+            b.cell_box(src, cell, mark)
+        }
+        .Line { start, line, raw, .. } => {
+            if start > src.len() || !n.blocks.any({ b => b.start == start && b.kind is .Code }) { return .None }
+            let at = note.line_around(src, start).0
+            for _ in 0..line { at = note.next_line(src, at) }
+            let (_, to) = note.line_around(src, at)
+            if !src[at..to].clone().replace("\t", "    ").trim().ends_with(raw) { return .None }
+            note.box_on_line(src, at)
+        }
+    }
+}
+
+/// Turns the boxes that were clicked. Every one is a step of its own for undo.
+fn State.tick_boxes(mut s: State) needs { vault.Files } {
+    if s.more.embeds.boxes.is_empty() { return }
+    for c in std.mem.take(mut s.more.embeds.boxes) {
+        let path = match c { .Cell { path, .. } | .Line { path, .. } => path.clone() }
+        if !s.may_edit { continue }
+        let i = s.fresh_draft(path) ?? {
+            s.notice = "${file_title(path)} cannot be changed now. Open it to see why."
+            continue
+        }
+        let src = s.drafts[i].doc.to_str()
+        let at = c.sign_in(s.drafts[i].note, src) ?? {
+            s.notice = "This box changed in the meantime, so it was left alone."
+            continue
+        }
+        let to = at + 1
+        while !src.is_char_boundary(to) { to += 1 }
+        let edits: Vec<index.Edit> = [index.Edit { from: at, to, text: if src.byte(at) == ' ' { "x" } else { " " } }]
+        s.drafts[i].change(edits)
+        s.changed_draft(i)
+        // As with tasks in answers: the undo of the open note, or the one for changes elsewhere.
+        if path == s.path() { continue }
+        s.may_go_back(Swept { notes: [Followed { path: path.clone(), after: s.drafts[i].doc.to_str(), back: index.back(src, edits) }] })
+        s.notice = keys("Changed in ${file_title(path)}. Ctrl+Z takes it back.")
+    }
+}

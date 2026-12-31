@@ -40,7 +40,7 @@ test "a click enlarges a picture, Escape closes it, and the pointer is told numb
         let shell = ui.FakeShell {}
         let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
         let row = row_with(s, "chart")
-        let y = s.look.space.tabs + ui.engine.points(s.pane.reader.list.rows.top(row)) + s.pane.reader.rows[row].above + 100.0
+        let y = s.look.space.tabs + ui.engine.points(s.pane.reader.top_of(row)) + s.pane.reader.rows[row].above + 100.0
         let x = s.side_width() + s.look.space.side + 200.0
         w.input_with(mut s, .Move { x, y }, draw, update)
         assert s.pane.pointed == .Some((row, 0))

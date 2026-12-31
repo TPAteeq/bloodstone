@@ -102,7 +102,7 @@ priv fn State.make_slides(mut s: State) needs { vault.Files } {
         s.more.slides.said.push(std.text.join(said, "\n"))
     }
     // It begins where the note is being read.
-    let top = s.pane.reader.list.shown().first
+    let top = s.pane.reader.on_show().first
     s.more.slides.at = std.num.min(s.more.slides.at, std.num.max(s.more.slides.pages.len(), 1) - 1)
     if top > 0 && top < s.pane.reader.rows.len() {
         let block = s.pane.reader.rows[top].block

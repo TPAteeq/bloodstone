@@ -1,0 +1,88 @@
+/// `[ ]` and `[x]` in the cells of a table: boxes to tick, where Markdown knows none. The text of the cell stays as it is.
+namespace note
+
+/// Marks the boxes in a cell. `src` is the cell as it is written.
+fn mark_boxes(mut t: Text, src: [u8]) {
+    if !may_have_box(t.plain) { return }
+    // A bracket with a backslash was meant as a sign, and which one that is cannot be told in the text.
+    if std.text.from_utf8_lossy(src).contains("\\[") { return }
+    let b = Builder {}
+    let at: u64 = 0
+    let i: u64 = 0
+    while i + 2 < t.plain.len() {
+        if !is_box_at(t.plain, i) || (i > 0 && t.plain.byte(i - 1) == '[') || (i + 3 < t.plain.len() && (t.plain.byte(i + 3) == '(' || t.plain.byte(i + 3) == ']')) {
+            i += 1
+            continue
+        }
+        let k = t.mark_from(i)
+        let style = Style {}
+        if k < t.marks.len() && t.marks[k].start < i + 3 {
+            let m = t.marks.get_view(k) ?? break
+            // Code, formulas and links are what they are.
+            if m.start > i || m.end < i + 3 || m.style.code || m.style.math || !(m.link is .None) {
+                i += 1
+                continue
+            }
+            style = m.style
+        }
+        copy_part(mut b, t, at, i)
+        b.add_as(t.plain[i..i + 3], Style { box: true, ..style }, .None)
+        i += 3
+        at = i
+    }
+    if at == 0 { return }
+    copy_part(mut b, t, at, t.plain.len())
+    t.marks = move b.marks
+}
+
+priv fn may_have_box(s: str) -> bool { s.contains("[ ]") || s.contains("[x]") || s.contains("[X]") }
+
+fn is_box_at(s: view str, i: u64) -> bool { i + 2 < s.len() && s.byte(i) == '[' && s.byte(i + 2) == ']' && (s.byte(i + 1) == ' ' || s.byte(i + 1) == 'x' || s.byte(i + 1) == 'X') }
+
+/// Whether the box at `mark` is ticked.
+pub fn Text.is_ticked(t: Text, mark: u64) -> bool { mark < t.marks.len() && t.plain.byte(t.marks[mark].start + 1) != ' ' }
+
+pub fn Text.is_ticked_at(t: Text, start: u64) -> bool { t.plain.byte(start + 1) != ' ' }
+
+/// Where the sign in box `mark` of cell `cell` stands in `src`, when it is certain.
+pub fn Block.cell_box(b: Block, src: view str, cell: u64, mark: u64) -> Option<u64> {
+    if !(b.kind is .Table) || cell >= b.cells.len() || mark >= b.cells[cell].marks.len() || !b.cells[cell].marks[mark].style.box { return .None }
+    let places = b.trace(src, cell)
+    let i = b.cells[cell].marks[mark].start
+    if i + 2 >= places.len() { return .None }
+    let at = places[i]
+    if places[i + 1] != at + 1 || places[i + 2] != at + 2 || !is_box_at(src, at) || (at > 0 && src.byte(at - 1) == '\\') { return .None }
+    .Some(at + 1)
+}
+
+/// Where the sign in the box of the task on the line at `from` stands.
+pub fn box_on_line(src: view str, from: u64) -> Option<u64> {
+    let (_, to) = line_around(src, from)
+    let i = from
+    while i < to && (is_blank(src.byte(i)) || src.byte(i) == '>') { i += 1 }
+    let j = i
+    while j < to && std.text.is_ascii_digit(src.byte(j)) { j += 1 }
+    if j < to && (if j > i { src.byte(j) == '.' || src.byte(j) == ')' } else { src.byte(j) == '-' || src.byte(j) == '*' || src.byte(j) == '+' }) { j += 1 } else { return .None }
+    while j < to && is_blank(src.byte(j)) { j += 1 }
+    let end = box_end(src, j, to)?
+    if end == j + 3 { .Some(j + 1) } else { .None }
+}
+
+test "boxes in cells are marked, and the text stays" {
+    let n = read("| [ ] a | **[x]** b [X] | `[ ]` | [x](y) | \\[ ] c | [[x]] |\n|---|---|---|---|---|---|\n| [ ] | | | | | |")
+    let cells = n.blocks[0].cells.clone()
+    let boxes = [[m.start for m in c.marks if m.style.box] for c in cells]
+    assert boxes[0] == [0u64] && boxes[1] == [0u64, 6] && boxes[2].is_empty() && boxes[3].is_empty() && boxes[4].is_empty() && boxes[5].is_empty() && boxes[6] == [0u64]
+    assert cells[1].plain == "[x] b [X]" && cells[1].marks[0].style.bold && cells[1].is_ticked(0) && !cells[0].is_ticked(0)
+}
+
+test "the sign of a box is found in the file, also behind other signs" {
+    let src = "x\n\n> | [ ] a [x] | é \\| [ ] |\r\n> |---|---|\r\n> | **b** [ ] | |\r\n"
+    let n = read(src)
+    let b = n.blocks[1].clone()
+    for (cell, nth) in [(0u64, 0u64), (0, 1), (1, 0), (2, 0)] {
+        let all = [k for k in 0..b.cells[cell].marks.len() if b.cells[cell].marks[k].style.box]
+        assert b.cell_box(src, cell, all[nth]) is .Some(at) && src.byte(at - 1) == '[' && src.byte(at + 1) == ']'
+    }
+    assert box_on_line("> - [ ] a", 0) == .Some(5) && box_on_line("1. [x] a", 0) == .Some(4) && box_on_line("[ ] a", 0) is .None && box_on_line("- a", 0) is .None
+}

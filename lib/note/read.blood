@@ -469,10 +469,16 @@ priv fn code_text(bytes: [u8]) -> Text {
     Text { plain: s.replace("\t", "    ") }
 }
 
+priv fn Reader.cell(mut r: Reader, mut inl: md.Inlines, bytes: [u8], src: md.Span) -> Text {
+    let t = r.words(mut inl, bytes, true, src)
+    mark_boxes(mut t, bytes)
+    t
+}
+
 priv fn Reader.table(mut r: Reader, mut inl: md.Inlines, b: md.Batch, table: [u8], layout: md.TableLayout, src: md.Span) -> Vec<Text> {
     let cols = layout.end - layout.start
     let cells: Vec<Text> = []
-    for c in b.columns[layout.start..layout.end] { cells.push(r.words(mut inl, c.cell.slice(table), true, src)) }
+    for c in b.columns[layout.start..layout.end] { cells.push(r.cell(mut inl, c.cell.slice(table), src)) }
     let spans: Vec<md.Span> = []
     let at = layout.body
     while at < table.len {
@@ -480,7 +486,7 @@ priv fn Reader.table(mut r: Reader, mut inl: md.Inlines, b: md.Batch, table: [u8
         let row = table[at..end]
         md.split_table_row(row, mut spans)
         for c in 0..cols {
-            if c < spans.len() { cells.push(r.words(mut inl, spans[c].slice(row), true, src)) } else { cells.push(Text {}) }
+            if c < spans.len() { cells.push(r.cell(mut inl, spans[c].slice(row), src)) } else { cells.push(Text {}) }
         }
         at = end + 1
     }
