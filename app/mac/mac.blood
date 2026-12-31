@@ -222,7 +222,7 @@ priv fn State.look_up(mut s: State) {
 
 fn State.hear_mac(mut s: State, a: MacSaid) {
     match a.kind {
-        "text" => if s.may_edit { s.hear_captured(a.text) } else { s.notice = "This vault is open for reading only, so the text was not added." }
+        "text" => if s.may_edit { s.hear_captured(note.as_plain_words(a.text)) } else { s.notice = "This vault is open for reading only, so the text was not added." }
         "open" => { s.mac.opens.push(a.text.clone()) }
         "silent" => {
             s.mac.speaks = false
@@ -291,11 +291,11 @@ priv fn State.hear_events(mut s: State, a: MacSaid) {
     s.fit_tree()
 }
 
-/// Before a frame. True when something changed.
-fn State.run_mac(mut s: State) -> bool needs { vault.Files, std.sys.Clock } {
+/// Before a frame. `name` is that of the vault's own lists. True when something changed.
+fn State.run_mac(mut s: State, name: str) -> bool needs { vault.Files, state.Shelf, Turns, std.sys.Clock } {
     if !s.mac.may || s.days.today == 0 { return false }
     let news = s.run_events()
-    if s.mac.bells.on && s.run_bells(local_seconds() / 60) { news = true }
+    if s.mac.bells.on && s.run_bells(name, local_seconds() / 60) { news = true }
     for path in std.mem.take(mut s.mac.opens) {
         s.open_from_finder(path)
         news = true
@@ -356,8 +356,20 @@ priv fn Bells.place_of(b: Bells, path: str, raw: str) -> Option<(u64, u64)> {
     .None
 }
 
+/// What rang in some window of this vault in the last two days.
+@derive(std.Json)
+priv struct RangList { all: Vec<Rang> = [] }
+@derive(std.Json)
+priv struct Rang { id: str, at: i64 }
+const RANG_KEPT: i64 = 2880
+
+priv fn read_rang(file: str) -> RangList needs { state.Shelf } {
+    let text = list_text(file) ?? return RangList {}
+    try { std.json.decode<RangList>(text)? } catch { std.json.Bad { .. } => RangList {} }
+}
+
 /// Reads a few notes, and rings for what is due by `minute`.
-fn State.run_bells(mut s: State, minute: i64) -> bool needs { vault.Files } {
+fn State.run_bells(mut s: State, name: str, minute: i64) -> bool needs { vault.Files, state.Shelf, Turns, std.sys.Clock } {
     if s.mac.bells.since == 0 { s.mac.bells.since = minute }
     if !s.mac.bells.asked {
         s.mac.bells.asked = true
@@ -379,20 +391,39 @@ fn State.run_bells(mut s: State, minute: i64) -> bool needs { vault.Files } {
     }
     if !s.mac.bells.look.is_empty() || minute <= s.mac.bells.since { return false }
     let since = s.mac.bells.since
-    s.mac.bells.since = minute
     let due: Vec<(str, note.Bell)> = []
     for path in s.mac.bells.known.keys() {
         for b in s.mac.bells.known.get_cloned(path) ?? [] { if b.at > since && b.at <= minute { due.push((path.clone(), b.clone())) } }
     }
+    if due.is_empty() {
+        s.mac.bells.since = minute
+        return false
+    }
+    // Every window of this vault finds the same tasks. The first that has the turn rings, and the others see that on the list.
+    let key: i64 = if s.mac.bells.inside { TURN_BROKEN } else { s.take_turn(name, false) }
+    if key == TURN_TAKEN { return false }
+    s.mac.bells.since = minute
+    let file = "rang-$name"
+    let list = if key < 0 { RangList {} } else { read_rang(file) }
+    list.all.retain() { r => r.at > minute - RANG_KEPT }
     let rang = false
     for (path, b) in due {
         // It may be done by now, or the note may have moved.
         s.mac.bells.read(s.lib.root, path)
         if s.mac.bells.place_of(path, b.raw) is .None { continue }
+        // The line has the time in it, so another time is another name.
+        let id = "${state.name_for(s.lib.root)}\n$path\n${b.raw}"
+        if list.all.any({ r => r.id == id && r.at == b.at }) { continue }
+        list.all.push(Rang { id: id.clone(), at: b.at })
         rang = true
         if s.mac.bells.inside { s.ring_inside(b.raw) } else {
-            s.mac.ask(MacAsk { kind: "ring", title: if b.words.is_empty() { "A task" } else { b.words.clone() }, text: file_title(path), id: "${state.name_for(s.lib.root)}\n$path\n${b.raw}" })
+            s.mac.ask(MacAsk { kind: "ring", title: if b.words.is_empty() { "A task" } else { b.words.clone() }, text: file_title(path), id })
         }
+    }
+    if key >= 0 {
+        // Without the list macOS still shows one, because both have the same name.
+        if rang { let _ = save_list(file, std.json.encode(list)) }
+        let _ = Turns.give(key)
     }
     rang
 }

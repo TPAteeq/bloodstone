@@ -651,7 +651,7 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
         if s.tend_captured(name, false) { w.invalidate() }
         if s.tend_spelling() { w.invalidate() }
         if s.tend_mac() { w.invalidate() }
-        if s.run_mac() { w.invalidate() }
+        if s.run_mac(name) { w.invalidate() }
         if s.mac.window.clone() is .Some((folder, name)) {
             s.mac.window = .None
             if program_path() is .Some(exe) && bundle_of(exe) is .Some(app) { if name.is_empty() { Browser.open_vault(app, folder) } else { Browser.open_note(app, folder, name) } }

@@ -178,7 +178,8 @@ static void ring(NSDictionary *ask) {
     what.body = word(ask, @"text");
     what.sound = [NSClassFromString(@"UNNotificationSound") defaultSound];
     what.userInfo = @{ @"id": id_ };
-    UNNotificationRequest *r = [NSClassFromString(@"UNNotificationRequest") requestWithIdentifier:NSUUID.UUID.UUIDString content:what trigger:nil];
+    // The name is made of the task and its time, so the same one from another window takes the place of the first.
+    UNNotificationRequest *r = [NSClassFromString(@"UNNotificationRequest") requestWithIdentifier:id_ content:what trigger:nil];
     [c addNotificationRequest:r withCompletionHandler:^(NSError *e) { if (e != nil) bloodstone_mac_say(@{ @"kind": @"ring", @"why": @"no", @"id": id_ }); }];
 }
 
