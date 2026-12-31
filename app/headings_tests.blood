@@ -1,0 +1,104 @@
+/// Renaming a heading with all links to it, with real keys on a vault in memory.
+namespace bloodsidian
+
+const RETITLED: str = "# Garden\r\n\r\nSee [[#Beds]].\r\n\r\n## Beds ^b\r\n\r\n### South\r\n\r\n## Paths\r\n\r\n### South\r\nEnd"
+const LEADING: str = "[[n#Beds]] ![[n#Beds#South]] [x](n.md#Beds) [[n#Paths#South]] [[other#Beds]] `[[n#Beds]]`\n"
+const LED_BOARD: str = "{\n\t\"nodes\":[\n\t\t{\"id\":\"a\",\"type\":\"text\",\"text\":\"Go to [[n#beds|them]]\",\"x\":0,\"y\":0,\"width\":200,\"height\":100, \"later\": 1},\n\t\t{\"id\":\"b\",\"type\":\"file\",\"file\":\"n.md\",\"subpath\":\"#Beds#South\",\"x\":300,\"y\":0,\"width\":200,\"height\":100},\n\t\t{\"id\":\"c\",\"type\":\"file\",\"file\":\"other.md\",\"subpath\":\"#Beds\",\"x\":600,\"y\":0,\"width\":200,\"height\":100}\n\t],\n\t\"edges\":[]\n}"
+
+/// Input from the window, and all that the loop does behind it.
+priv fn keyed(mut s: State, mut w: ui.Scene<Msg>, move input: ui.Input) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+    w.input_with(mut s, input, draw, update)
+    for _ in 0..4 {
+        while s.run_ask() {}
+        turn(mut s)
+        for job in s.take_saves(false) {
+            let outcome = save.Notes.write(job.path, job.base, job.text, job.keep)
+            s.save_done(job, outcome)
+        }
+        let _ = s.run_jobs()
+        s.now += 1_000_000_000
+    }
+    s.was_shown()
+    w.invalidate()
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+}
+
+priv fn heading_keys(mut s: State, mut w: ui.Scene<Msg>, words: str) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    keyed(mut s, mut w, .Key { key: .Char { ch: 'p' }, mods: ui.Mods { cmd: true } })
+    keyed(mut s, mut w, .Commit { text: "rename the heading" })
+    keyed(mut s, mut w, .Key { key: .Enter })
+    if s.ask.on is .None { return }
+    keyed(mut s, mut w, .Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } })
+    keyed(mut s, mut w, .Commit { text: words.clone() })
+}
+
+test "a heading is renamed with all links to it, and one key takes everything back" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, save.Notes.Disk("/e", "/b") } {
+        put("/e/deep/Leads.md", LEADING)
+        put("/e/b.canvas", LED_BOARD)
+        put("/e/other.md", "## Beds")
+        let s = desk(RETITLED)
+        let w = ui.Scene.new<Msg>(1200.0, 800.0)
+        w.prefer(.Instant)
+        keyed(mut s, mut w, .Move { x: 1.0, y: 1.0 })
+        tap(mut s, "Beds ^b", 1)
+        heading_keys(mut s, mut w, "Raised beds")
+        assert s.ask.on is .Some(.Heading { was, .. }) && was == "Beds" && s.ask.text == "Raised beds"
+        // It is said before anything happens.
+        assert s.heading_hint() == "Enter renames it, and changes 6 links in 3 notes." && s.ask.trouble.is_empty()
+        assert file("/e/n.md") == RETITLED && file("/e/deep/Leads.md") == LEADING
+        keyed(mut s, mut w, .Key { key: .Enter })
+        assert s.ask.on is .None && s.notice.starts_with("Renamed the heading, and changed 6 links in 3 notes.")
+        assert file("/e/n.md") == RETITLED.replace("[[#Beds]]", "[[#Raised beds]]").replace("## Beds ^b", "## Raised beds ^b")
+        assert file("/e/deep/Leads.md") == "[[n#Raised beds]] ![[n#Raised beds#South]] [x](n.md#Raised%20beds) [[n#Paths#South]] [[other#Beds]] `[[n#Beds]]`\n"
+        assert file("/e/b.canvas") == LED_BOARD.replace("n#beds|", "n#Raised beds|").replace("\"#Beds#South\"", "\"#Raised beds#South\"")
+        keyed(mut s, mut w, .Key { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } })
+        assert file("/e/n.md") == RETITLED && file("/e/deep/Leads.md") == LEADING && file("/e/b.canvas") == LED_BOARD
+        assert s.notice.contains("taken back")
+    }
+}
+
+test "a heading keeps its words when links could not follow, or when it changed meanwhile" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, save.Notes.Disk("/e", "/b") } {
+        put("/e/Leads.md", "[[n#Beds]]")
+        let s = desk("# Paths\n\n# Beds\n\nWords")
+        let w = ui.Scene.new<Msg>(1200.0, 800.0)
+        w.prefer(.Instant)
+        keyed(mut s, mut w, .Move { x: 1.0, y: 1.0 })
+        // The cursor is under the heading.
+        tap(mut s, "Words", 1)
+        for (words, says) in [("Paths", "1 link would lead to another"), ("a ^b", "not be the same heading"), ("??", "a letter or a number")] {
+            heading_keys(mut s, mut w, words)
+            assert s.ask.on is .Some(.Heading { .. })
+            keyed(mut s, mut w, .Key { key: .Enter })
+            if !s.ask.trouble.contains(says) { std.test.fail_msg("$words says ${s.ask.trouble}") }
+            assert s.ask.on is .Some(_) && file("/e/n.md") == "# Paths\n\n# Beds\n\nWords" && file("/e/Leads.md") == "[[n#Beds]]"
+            keyed(mut s, mut w, .Key { key: .Escape })
+        }
+        // What is typed while the box is open is not lost, and the heading is looked for again.
+        s.jobs.push(.Heading { path: "n.md", start: 9, was: "Bed", to: "Soil" })
+        keyed(mut s, mut w, .Move { x: 2.0, y: 1.0 })
+        assert s.notice.contains("changed in the meantime") && file("/e/Leads.md") == "[[n#Beds]]"
+        // Without a heading there is nothing to rename.
+        let t = desk("no heading")
+        turn(mut t)
+        assert t.heading_here() is .None && !t.commands().any({ c => c.name.starts_with("Rename the heading") })
+    }
+}
+
+test "while reading, the heading of the part on show is renamed" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, save.Notes.Disk("/e", "/b") } {
+        let words: Vec<str> = [""]
+        for i in 0..60 { words.push("Words $i") }
+        let s = desk("# One\n\n[^1]: foot\n\nx[^1]\n${std.text.join(words, "\n\n")}\n\n## Two\n\nEnd")
+        turn(mut s)
+        send(mut s, .ScrollNote { dy: 200.0 })
+        turn(mut s)
+        assert s.heading_here() is .Some(h) && h.words == "One" && h.start == 0
+        send(mut s, .ScrollNote { dy: 100000.0 })
+        turn(mut s)
+        assert s.heading_here() is .Some(h) && h.words == "Two" && draft_text(s)[h.start..].starts_with("## Two")
+    }
+}

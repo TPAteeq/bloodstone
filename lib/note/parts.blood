@@ -117,10 +117,22 @@ pub fn Note.headings(n: Note) -> Headings {
 
 /// The heading that `part` names, such as `Beds` or `Beds#South`, in the note `inside`, or in the note itself.
 pub fn Headings.find(h: Headings, part: str, inside: Option<u64>) -> Option<u64> {
+    let steps = h.steps(part.split("#"), inside)
+    for i in 0..steps.len() { if steps[steps.len() - 1 - i] is .Some(at) { return .Some(at) } }
+    .None
+}
+
+/// The heading that each of these names means, each one behind the one before it. A name without letters means none. Empty when one is
+/// not found.
+pub fn Headings.steps(h: Headings, names: Vec<str>, inside: Option<u64>) -> Vec<Option<u64>> {
+    let out: Vec<Option<u64>> = []
     let found: Option<u64> = .None
-    for name in part.split("#") {
+    for name in names {
         let want = plain_words(name)
-        if want.is_empty() { continue }
+        if want.is_empty() {
+            out.push(.None)
+            continue
+        }
         // The first one behind the one above it.
         let least = (heading_key(inside, want), match found { .Some(f) => f + 1, .None => 0 })
         let (lo, hi) = (0u64, h.all.len())
@@ -128,10 +140,11 @@ pub fn Headings.find(h: Headings, part: str, inside: Option<u64>) -> Option<u64>
             let mid = (lo + hi) / 2
             if h.all[mid] < least { lo = mid + 1 } else { hi = mid }
         }
-        if lo == h.all.len() || h.all[lo].0 != least.0 { return .None }
+        if lo == h.all.len() || h.all[lo].0 != least.0 { return [] }
         found = .Some(h.all[lo].1)
+        out.push(found)
     }
-    found
+    out
 }
 
 /// What a link can name in a note: a heading, or a block with a name of its own, whose `level` is 0. `name` is what follows `#` in the
@@ -143,7 +156,7 @@ pub struct Part { name: str, shown: str, level: u64, start: u64, end: u64 }
 const TWINS_MAX: u64 = 100
 
 /// A heading without the signs that mean something in a link.
-priv fn link_words(s: str) -> str {
+pub fn link_words(s: str) -> str {
     let out = s.replace("%%", " ")
     for sign in ["#", "|", "^", ":", "[", "]", "\\", "\n", "\r", "\t"] { out = out.replace(sign, " ") }
     std.text.join([w.clone() for w in out.split(" ") if !w.is_empty()], " ")

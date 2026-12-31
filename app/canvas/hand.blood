@@ -268,6 +268,10 @@ priv fn State.open_node(mut s: State, n: u64) {
     match s.pane.canvas.board.nodes[n].what.clone() {
         .File { path, part } => {
             if vault.is_picture(path) { return }
+            if s.lib.hidden.contains(path) {
+                s.sight.opens = path
+                return
+            }
             if s.tree.find(path) is .None {
                 s.notice = "There is no file $path in this vault."
                 return

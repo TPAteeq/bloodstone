@@ -1,0 +1,52 @@
+/// The words of a heading as they are written, so that they can be changed and nothing else.
+namespace note
+
+/// Where the words of heading `at` stand in the file: without the signs before and behind them, and without a `^name`. Nothing for a
+/// heading whose words go over more than one line.
+pub fn Note.heading_words(n: Note, src: str, at: u64) -> Option<(u64, u64)> {
+    let b = n.blocks.get_view(at) ?? return .None
+    let .Heading { level } = b.kind else { return .None }
+    let (_, stop) = line_around(src, b.start)
+    let to = std.num.min(stop, b.end)
+    let i = b.start
+    // In front may stand the signs of an item or a quote.
+    while i < to && !is_marks_start(src, i, to, level) && (is_blank(src.byte(i)) || is_lead(src.byte(i))) { i += 1 }
+    let from = i
+    if is_marks_start(src, i, to, level) { from += level } else {
+        // With a line below it. Between the two nothing else may stand.
+        let next = next_line(src, b.start)
+        let line = src[next..std.num.max(line_around(src, next).1, next)].clone().replace(">", " ").trim()
+        if next >= b.end || line.is_empty() || !(line.replace("=", "").is_empty() || line.replace("-", "").is_empty()) { return .None }
+        from = b.start
+        while from < to && (is_blank(src.byte(from)) || src.byte(from) == '>') { from += 1 }
+    }
+    while from < to && is_blank(src.byte(from)) { from += 1 }
+    let (kept, _) = cut_id(src[from..to])
+    let end = from + kept.trim_end_view().len()
+    // `## Words ##` may be closed as well.
+    let last = end
+    while last > from && src.byte(last - 1) == '#' { last -= 1 }
+    if last < end && (last == from || is_blank(src.byte(last - 1))) { end = last }
+    while end > from && is_blank(src.byte(end - 1)) { end -= 1 }
+    if from < end { .Some((from, end)) } else { .None }
+}
+
+priv fn is_lead(c: u8) -> bool { c == '>' || c == '-' || c == '+' || c == '*' || c == '.' || c == ')' || std.text.is_ascii_digit(c) }
+
+/// Whether exactly `level` signs of a heading stand at `at`.
+priv fn is_marks_start(src: str, at: u64, to: u64, level: u64) -> bool {
+    let n: u64 = 0
+    while at + n < to && src.byte(at + n) == '#' { n += 1 }
+    n == level && (at + n == to || is_blank(src.byte(at + n)))
+}
+
+test "the words of a heading are found without its signs" {
+    for (src, want) in [
+        ("# One", "One"), ("##  Two *and* more ##  ", "Two *and* more"), ("## C# ^id", "C#"), ("x\r\n\r\n### Three\r\ny", "Three"), ("- # In a list", "In a list"), ("> 1. ## Quoted #", "Quoted")
+        ("Under\n===\ntext", "Under"), ("Über größe\r\n---\r\n", "Über größe"), ("# 🌱 مرحبا", "🌱 مرحبا"), ("## 3. Third", "3. Third"), ("two\nlines\n===", ""), ("#", ""), ("# #", "")
+    ] {
+        let n = read(src)
+        let at = n.blocks.find_index() { b => b.kind is .Heading { .. } } ?? 0
+        assert (match n.heading_words(src, at) { .Some((a, b)) => src[a..b].clone(), .None => "" }) == want
+    }
+}

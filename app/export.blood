@@ -36,6 +36,7 @@ fn State.page_for_others(mut s: State, most: u64 = OTHERS_NS, raw: bool = false)
     let own = note.read(src, true)
     let inside: std.Map<str, note.Note> = std.Map.new()
     let page = make_page(own, path, s.lib, .None, mut inside, .None, true)
+    page.feet_last()
     let answers = s.answers_for_others(page.asks, most, raw)
     if !page.asks.is_empty() { page = s.page_with(own, path, mut answers.own, mut inside) }
     let other_src = own.disguised(src)
@@ -65,6 +66,7 @@ fn State.page_for_others(mut s: State, most: u64 = OTHERS_NS, raw: bool = false)
 priv fn State.page_with(mut s: State, n: note.Note, path: str, mut answers: std.Map<str, dataview.Answer>, mut inside: std.Map<str, note.Note>) -> Page needs { vault.Files } {
     std.mem.swap(mut s.lib.answers, mut answers)
     let page = make_page(n, path, s.lib, .None, mut inside, .None, true)
+    page.feet_last()
     std.mem.swap(mut s.lib.answers, mut answers)
     page
 }

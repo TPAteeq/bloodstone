@@ -1,0 +1,83 @@
+/// Expressions such as `/\d{4}-\d{2}/` in a search. They come from the user or from a note, so none may keep the app waiting: the engine never
+/// goes back in a text, each one is sized up before it is read, and a search with one stops after a while.
+namespace index
+
+/// An expression that was read. It is as good as another one that is written the same.
+pub struct Pattern { src: str, cost: u64
+    /// It finds the same in small letters, so the text need not be put together first.
+    any_case: bool, m: regex.Matcher
+}
+
+impl std.Eq for Pattern {
+    fn eq(a: Pattern, b: Pattern) -> bool { a.src == b.src }
+}
+
+/// An expression with more parts than this is not run. For a search in all notes at once it is `SEARCH_PARTS`.
+pub const PARTS_MAX: u64 = 20000
+const SEARCH_PARTS: u64 = 2000
+
+/// About how many parts a pattern has once every `{2,50}` is written out. It is never much less than that.
+pub fn pattern_cost(src: str) -> u64 {
+    // Where brackets may stand for themselves, a `)` closes all that came before it, so that nothing is missed.
+    let sure = !src.contains("[") && !src.contains("#") && !src.contains("\\Q")
+    let open: Vec<u64> = [0]
+    // What the sign that comes next repeats.
+    let last: u64 = 0
+    let i: u64 = 0
+    while i < src.len() {
+        let top = open.len() - 1
+        let c = src.byte(i)
+        i += 1
+        match c {
+            '\\' => {
+                i += 1
+                last = 1
+                open[top] += 1
+            }
+            '(' => {
+                open.push(1)
+                last = 1
+            }
+            ')' => {
+                let all: u64 = 0
+                for n in open { all += n }
+                last = (if sure { open[top] } else { all }) + 1
+                if top > 0 {
+                    open[top - 1] += open[top] + 1
+                    open.truncate(top)
+                }
+            }
+            '{' => {
+                let most: u64 = 0
+                let n: u64 = 0
+                while i < src.len() && (std.text.is_ascii_digit(src.byte(i)) || src.byte(i) == ',' || src.byte(i) == ' ') {
+                    let d = src.byte(i)
+                    if std.text.is_ascii_digit(d) { n = std.num.min(n * 10 + (d - '0').to_u64(), PARTS_MAX + 1) } else if d == ',' { n = 0 }
+                    most = std.num.max(most, n)
+                    i += 1
+                }
+                last *= most
+                open[top] += last + 1
+            }
+            _ => {
+                last = if c == '*' || c == '+' || c == '?' { last } else { 1 }
+                open[top] += 1
+            }
+        }
+        if open[open.len() - 1] > PARTS_MAX || last > PARTS_MAX { return PARTS_MAX + 1 }
+    }
+    let sum: u64 = 0
+    for n in open { sum += n }
+    sum
+}
+
+
+/// Reads an expression, or says why it cannot be used. As in Obsidian large and small letters count as the same. `^` and `$` stand for
+/// the start and the end of a line.
+fn read_pattern(src: str) -> Result<Pattern, str> {
+    let cost = pattern_cost(src)
+    if cost > SEARCH_PARTS { return .Err("The expression /$src/ is too long to be used here.") }
+    let any_case = !src.contains("(?") && !src.contains("\\p") && !src.contains("\\P") && !src.contains("[:")
+    try { .Ok(Pattern { src: src.clone(), cost, any_case, m: regex.Matcher.compile("(?imR)$src", regex.CompileOptions { budget: .Runtime })? }) }
+    catch { regex.Refused { why, .. } => .Err("The expression /$src/ cannot be used: $why.") }
+}

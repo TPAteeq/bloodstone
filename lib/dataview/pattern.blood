@@ -4,64 +4,8 @@ namespace dataview
 /// A pattern that was read, and about how many parts it has. No matcher when it is not understood.
 pub struct Pattern { src: str, cost: u64, matcher: Option<regex.Matcher> }
 
-/// A pattern with more parts than this is not run.
-const PARTS_IN_PATTERN: u64 = 20000
+const PARTS_IN_PATTERN: u64 = index.PARTS_MAX
 const PATTERNS_KEPT: u64 = 20
-
-/// About how many parts a pattern has once every `{2,50}` is written out. It is never much less than that.
-fn pattern_cost(src: str) -> u64 {
-    // Where brackets may stand for themselves, a `)` closes all that came before it, so that nothing is missed.
-    let sure = !src.contains("[") && !src.contains("#") && !src.contains("\\Q")
-    let open: Vec<u64> = [0]
-    // What the sign that comes next repeats.
-    let last: u64 = 0
-    let i: u64 = 0
-    while i < src.len() {
-        let top = open.len() - 1
-        let c = src.byte(i)
-        i += 1
-        match c {
-            '\\' => {
-                i += 1
-                last = 1
-                open[top] += 1
-            }
-            '(' => {
-                open.push(1)
-                last = 1
-            }
-            ')' => {
-                let all: u64 = 0
-                for n in open { all += n }
-                last = (if sure { open[top] } else { all }) + 1
-                if top > 0 {
-                    open[top - 1] += open[top] + 1
-                    open.truncate(top)
-                }
-            }
-            '{' => {
-                let most: u64 = 0
-                let n: u64 = 0
-                while i < src.len() && (std.text.is_ascii_digit(src.byte(i)) || src.byte(i) == ',' || src.byte(i) == ' ') {
-                    let d = src.byte(i)
-                    if std.text.is_ascii_digit(d) { n = std.num.min(n * 10 + (d - '0').to_u64(), PARTS_IN_PATTERN + 1) } else if d == ',' { n = 0 }
-                    most = std.num.max(most, n)
-                    i += 1
-                }
-                last *= most
-                open[top] += last + 1
-            }
-            _ => {
-                last = if c == '*' || c == '+' || c == '?' { last } else { 1 }
-                open[top] += 1
-            }
-        }
-        if open[open.len() - 1] > PARTS_IN_PATTERN || last > PARTS_IN_PATTERN { return PARTS_IN_PATTERN + 1 }
-    }
-    let sum: u64 = 0
-    for n in open { sum += n }
-    sum
-}
 
 /// The place of a pattern among those that were read. Nothing when it cannot be used, and then the query ends.
 priv fn Spot.pattern(mut s: Spot, src: str) -> Option<u64> {
@@ -70,7 +14,7 @@ priv fn Spot.pattern(mut s: Spot, src: str) -> Option<u64> {
         if s.patterns[i].matcher is .Some(_) { return .Some(i) }
         break
     }
-    let cost = pattern_cost(src)
+    let cost = index.pattern_cost(src)
     if cost > PARTS_IN_PATTERN {
         let _ = s.halt("a pattern has too many parts to be run here")
         return .None

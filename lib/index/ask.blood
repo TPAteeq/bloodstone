@@ -1,0 +1,369 @@
+/// Reads a search with signs such as `-word`, `OR`, `file:`, `[status:done]` and `/regex/`. They mean what Obsidian says they mean.
+namespace index
+
+/// Where something must be found. `Task` with `done` is only a task that is done, or one that is not.
+@derive(Copy, Eq, Show)
+pub enum Where { File, Path, Content, Tag, Line, Block, Section, Task { done: Option<bool> } }
+
+/// What a search asks for. The parts of a list are asked one after the other, the quick ones first.
+@derive(Eq, Show)
+pub enum Ask {
+    All { of: Vec<Ask> }
+    Any { of: Vec<Ask> }
+    Not { one: Vec<Ask> }
+    /// `""` behind a sign: whatever is there.
+    Anything
+    /// In small letters without accents. With `whole`, a value of a property is just that.
+    Word { word: str, whole: bool = false }
+    /// Its place in `Query.patterns`.
+    Regex { at: u64 }
+    In { place: Where, one: Vec<Ask> }
+    /// A property, and what is asked of its value, or nothing.
+    Has { name: Vec<Ask>, value: Vec<Ask> }
+    /// A value of a property that is empty.
+    Empty
+    /// A value that is less than this, or more.
+    Than { less: bool, same: bool, text: str }
+}
+
+priv struct Asker { s: str, i: u64 = 0, depth: u64 = 0, count: u64 = 0, patterns: Vec<Pattern> = [], hint: str = "", trouble: str = "" }
+
+/// How deep brackets may lie in each other, and how many parts a search may have.
+const ASK_DEEP: u64 = 40
+const ASK_PARTS: u64 = 500
+
+/// Which bracket the part that is being read stands in.
+@derive(Copy, Eq)
+priv enum Within { Nothing, Round, Square }
+
+/// What it was asked before stays: a second mistake is often only a part of the first.
+priv fn Asker.wrong(mut a: Asker, why: str) { if a.trouble.is_empty() { a.trouble = why.clone() } }
+priv fn Asker.unready(mut a: Asker, why: str) { if a.hint.is_empty() { a.hint = why.clone() } }
+
+priv fn Asker.byte(a: Asker, at: u64) -> u8 { if at < a.s.len() { a.s.byte(at) } else { 0 } }
+
+priv fn Asker.skip(mut a: Asker) { while a.i < a.s.len() && a.s.byte(a.i) <= 32 { a.i += 1 } }
+
+priv fn closes(c: u8, within: Within) -> bool { (within is .Round && c == ')') || (within is .Square && c == ']') }
+
+/// Whether a word ends at `at`.
+priv fn Asker.stops(a: Asker, at: u64, within: Within) -> bool { at >= a.s.len() || a.s.byte(at) <= 32 || closes(a.s.byte(at), within) }
+
+/// The parts of a list as one, or nothing.
+priv fn joined_by(move all: Vec<Ask>, or: bool) -> Option<Ask> {
+    if all.len() < 2 {
+        for one in move all { return .Some(move one) }
+        return .None
+    }
+    .Some(if or { .Any { of: all } } else { .All { of: all } })
+}
+
+/// Reads up to the end or to the bracket that closes this part. `value` is inside `[name:…]`.
+priv fn Asker.any(mut a: Asker, within: Within, value: bool) -> Option<Ask> {
+    let groups: Vec<Ask> = []
+    let here: Vec<Ask> = []
+    let wants = false
+    loop {
+        a.skip()
+        if a.i >= a.s.len() || closes(a.s.byte(a.i), within) || !a.trouble.is_empty() { break }
+        if a.s[a.i..].starts_with("OR") && a.stops(a.i + 2, within) {
+            a.i += 2
+            if joined_by(move here, false) is .Some(g) { groups.push(move g) } else { a.unready("OR needs something on both sides.") }
+            here = []
+            wants = true
+            continue
+        }
+        wants = false
+        if a.one(within, value) is .Some(p) { here.push(move p) }
+    }
+    if wants { a.unready("OR needs something on both sides.") }
+    if joined_by(move here, false) is .Some(g) { groups.push(move g) }
+    joined_by(move groups, true)
+}
+
+/// Up to the quote that closes the one here. `\"` is a quote in the words themselves.
+priv fn Asker.quoted(mut a: Asker) -> str {
+    let out = ""
+    a.i += 1
+    let from = a.i
+    while a.i < a.s.len() && a.s.byte(a.i) != '"' {
+        if a.s.byte(a.i) == '\\' && a.byte(a.i + 1) == '"' {
+            out.push(a.s[from..a.i].clone())
+            from = a.i + 1
+            a.i += 1
+        }
+        a.i += 1
+    }
+    out.push(a.s[from..std.num.min(a.i, a.s.len())].clone())
+    if a.i >= a.s.len() { a.unready("The words in quotes have no \" at their end yet.") }
+    a.i = std.num.min(a.i + 1, a.s.len())
+    out
+}
+
+/// Whether the `-` at `at` leaves something out. In `a - b`, `--` and `->` it is only a sign.
+priv fn Asker.leaves_out(a: Asker, at: u64, value: bool) -> bool {
+    let c = a.byte(at + 1)
+    a.byte(at) == '-' && (c >= 128 || c == '"' || c == '(' || c == '[' || c == '/' || c == '#' || c == '_' || (std.text.is_ascii_alnum(c) && !(value && std.text.is_ascii_digit(c))))
+}
+
+/// The sign in front of a `:` at `at`, and how long it is with the `:`.
+priv fn Asker.sign(a: Asker, at: u64) -> (str, u64) {
+    let i = at
+    while i < a.s.len() && i < at + 12 && (std.text.is_ascii_alnum(a.s.byte(i)) || a.s.byte(i) == '-') { i += 1 }
+    if a.byte(i) == ':' { (std.text.ascii_lower_str(a.s[at..i].clone()), i + 1 - at) } else { ("", 0) }
+}
+
+priv fn place_called(sign: str) -> Option<Where> {
+    match sign {
+        "file" => .Some(.File)
+        "path" => .Some(.Path)
+        "content" => .Some(.Content)
+        "tag" => .Some(.Tag)
+        "line" => .Some(.Line)
+        "block" => .Some(.Block)
+        "section" => .Some(.Section)
+        "task" => .Some(.Task { done: .None })
+        "task-todo" => .Some(.Task { done: .Some(false) })
+        "task-done" => .Some(.Task { done: .Some(true) })
+        _ => .None
+    }
+}
+
+/// Reads one part. Nothing when it says nothing.
+priv fn Asker.one(mut a: Asker, within: Within, value: bool) -> Option<Ask> {
+    a.count += 1
+    a.depth += 1
+    if a.count > ASK_PARTS { a.wrong("This search has too many parts.") }
+    if a.depth > ASK_DEEP { a.wrong("Too many brackets lie in each other here.") }
+    let out: Option<Ask> = if a.trouble.is_empty() { a.part(within, value) } else { .None }
+    a.depth -= 1
+    out
+}
+
+priv fn Asker.part(mut a: Asker, within: Within, value: bool) -> Option<Ask> {
+    if a.leaves_out(a.i, value) {
+        a.i += 1
+        return .Some(.Not { one: [a.one(within, value)?] })
+    }
+    let c = a.s.byte(a.i)
+    if c == '"' {
+        let text = a.quoted()
+        if text.trim_view().is_empty() { return if value { .Some(.Word { word: "", whole: true }) } else { .None } }
+        return .Some(.Word { word: plain(text), whole: true })
+    }
+    if c == '(' {
+        a.i += 1
+        let out = a.any(.Round, value)
+        if a.byte(a.i) == ')' { a.i += 1 } else if a.i >= a.s.len() { a.unready("A ( has no ) yet.") }
+        return out
+    }
+    if c == '/' { return a.regex(within) }
+    if c == '[' && a.byte(a.i + 1) != '[' && !value { return a.property() }
+    let (sign, long) = if value { ("", 0u64) } else { a.sign(a.i) }
+    if sign == "match-case" {
+        a.wrong("match-case: is not known here. Large and small letters always count as the same.")
+        return .None
+    }
+    let place = place_called(sign)
+    if place is .Some(_) || sign == "ignore-case" {
+        a.i += long
+        if a.stops(a.i, within) {
+            a.unready("$sign: needs something right behind it.")
+            return .None
+        }
+        let empty = a.s[a.i..].starts_with("\"\"")
+        let of = a.one(within, false)
+        if of is .None && empty && place is .Some(.Line | .Block | .Section | .Task { .. }) { of = .Some(.Anything) }
+        let .Some(part) = move of else {
+            a.unready("$sign: needs something right behind it.")
+            return .None
+        }
+        let .Some(p) = place else { return .Some(part) }
+        // A tag is written with or without its sign.
+        if p is .Tag && part is .Word { word, whole } && word.starts_with("#") {
+            if word.len() == 1 {
+                a.unready("tag: needs the name of a tag behind it.")
+                return .None
+            }
+            return .Some(.In { place: p, one: [.Word { word: word[1..].clone(), whole }] })
+        }
+        return .Some(.In { place: p, one: [part] })
+    }
+    let from = a.i
+    // A word may have brackets of its own, as in `f(x)`.
+    let open: u64 = 0
+    while a.i < a.s.len() && a.s.byte(a.i) > 32 {
+        let d = a.s.byte(a.i)
+        if closes(d, within) && open == 0 { break }
+        if within is .Round && d == '(' { open += 1 } else if within is .Round && d == ')' { open -= 1 }
+        a.i += 1
+    }
+    let word = a.s[from..a.i].clone()
+    if value {
+        if word == "null" { return .Some(.Empty) }
+        if word.starts_with("<") || word.starts_with(">") {
+            let same = word.len() > 1 && word.byte(1) == '='
+            let text = word[if same { 2 } else { 1 }..].clone()
+            // `[size:< 5]` means the same.
+            if text.is_empty() {
+                a.skip()
+                let at = a.i
+                while !a.stops(a.i, within) { a.i += 1 }
+                text = a.s[at..a.i].clone()
+            }
+            if number(text) is .None && !starts_as_day(text) {
+                if text.is_empty() { a.unready("< and > need a number or a day behind them.") } else { a.wrong("< and > need a number or a day behind them, and “$text” is neither.") }
+                return .None
+            }
+            return .Some(.Than { less: word.starts_with("<"), same, text })
+        }
+    }
+    .Some(.Word { word: plain(word) })
+}
+
+/// `/…/`. The one that ends it has nothing but a space or a bracket behind it.
+priv fn Asker.regex(mut a: Asker, within: Within) -> Option<Ask> {
+    let j = a.i + 1
+    while j < a.s.len() {
+        if a.s.byte(j) == '\\' { j += 2 } else if a.s.byte(j) == '/' && j > a.i + 1 && a.stops(j + 1, within) { break } else { j += 1 }
+    }
+    if j >= a.s.len() {
+        let rest = a.s[a.i..].clone()
+        a.i = a.s.len()
+        a.unready("An expression starts with / and must end with one. To look for the sign itself, write it in quotes: \"${rest.trim()}\".")
+        return .None
+    }
+    // In JavaScript `\/` is the sign itself.
+    let src = a.s[a.i + 1..j].clone().replace("\\/", "/")
+    a.i = j + 1
+    if a.patterns.find_index({ p => p.src == src }) is .Some(at) { return .Some(.Regex { at }) }
+    match read_pattern(src) {
+        .Ok(p) => {
+            a.patterns.push(move p)
+            .Some(.Regex { at: a.patterns.len() - 1 })
+        }
+        .Err(why) => {
+            a.wrong(why)
+            .None
+        }
+    }
+}
+
+/// `[name]` or `[name:value]`.
+priv fn Asker.property(mut a: Asker) -> Option<Ask> {
+    a.i += 1
+    // The name goes up to the first `:` outside of quotes and expressions.
+    let j = a.i
+    let quote: u8 = 0
+    while j < a.s.len() {
+        let c = a.s.byte(j)
+        if quote != 0 { if c == '\\' { j += 1 } else if c == quote { quote = 0 } }
+        else if c == '"' || (c == '/' && (j == a.i || a.s.byte(j - 1) <= 32 || a.s.byte(j - 1) == '(')) { quote = c } else if c == ':' || c == ']' { break }
+        j += 1
+    }
+    if j >= a.s.len() {
+        a.i = a.s.len()
+        a.unready("A [ has no ] yet. To look for the sign itself, write it in quotes.")
+        return .None
+    }
+    let words = a.s[a.i..j].trim()
+    if words.is_empty() {
+        a.wrong("[ ] needs the name of a property. For tasks write task-todo:\"\", and for the signs themselves \"[ ]\".")
+        return .None
+    }
+    let name: Ask = .Word { word: plain(words), whole: true }
+    let plain_name = !words.starts_with("\"") && !words.starts_with("/") && !words.starts_with("(") && !words.contains(" OR ")
+    if !plain_name {
+        let b = Asker { s: words.clone(), depth: a.depth, count: a.count }
+        std.mem.swap(mut a.patterns, mut b.patterns)
+        let read = b.any(.Nothing, true)
+        std.mem.swap(mut a.patterns, mut b.patterns)
+        a.count = b.count
+        if !b.trouble.is_empty() { a.wrong(b.trouble) }
+        if !b.hint.is_empty() { a.unready(b.hint) }
+        name = move read ?? return .None
+    }
+    a.i = j + 1
+    if a.s.byte(j) == ']' { return .Some(.Has { name: [name], value: [] }) }
+    let value = a.any(.Square, true)
+    if a.byte(a.i) == ']' { a.i += 1 } else if a.i >= a.s.len() { a.unready("A [ has no ] yet. To look for the sign itself, write it in quotes.") }
+    let .Some(v) = move value else {
+        a.unready("[$words:] needs a value behind the sign. [$words] finds every note with this property.")
+        return .Some(.Has { name: [name], value: [] })
+    }
+    .Some(.Has { name: [name], value: [v] })
+}
+
+/// How much work a part is.
+priv fn Ask.effort(k: Ask) -> u64 {
+    match k {
+        .All { of } | .Any { of } | .Not { one: of } => {
+            let most: u64 = 0
+            for p in of { most = std.num.max(most, p.effort()) }
+            most
+        }
+        .In { place, one } => std.num.max(one[0].effort(), match place { .Section | .Block | .Task { .. } => 4, .Line => 2, _ => 0 })
+        .Regex { .. } => 3
+        .Has { .. } => 1
+        _ => 0
+    }
+}
+
+/// The quick parts first: most notes are ruled out by them.
+priv fn Ask.in_order(k: Ask) -> Ask {
+    match k {
+        .All { of } => {
+            let out = [p.in_order() for p in of]
+            out.sort_by { a, b => std.Ord.cmp(a.effort(), b.effort()) }
+            .All { of: out }
+        }
+        .Any { of } => {
+            let out = [p.in_order() for p in of]
+            out.sort_by { a, b => std.Ord.cmp(a.effort(), b.effort()) }
+            .Any { of: out }
+        }
+        .Not { one } => .Not { one: [one[0].in_order()] }
+        .In { place, one } => .In { place, one: [one[0].in_order()] }
+        _ => k.clone()
+    }
+}
+
+/// Puts a part among the plain ones, which are searched as quickly as ever. False when it is none.
+priv fn Query.take(mut q: Query, k: Ask) -> bool {
+    match k {
+        .Word { word, .. } => q.words.push(word.clone())
+        .In { place, one } => {
+            let .Word { word, .. } = one[0] else { return false }
+            match place {
+                .Path => q.paths.push(word.clone())
+                .Tag => q.tags.push(word.clone())
+                _ => return false
+            }
+        }
+        _ => return false
+    }
+    true
+}
+
+/// Reads what somebody typed, or what stands in a `query` block: `two words "exact words" path:folder tag:name`, and all other signs.
+pub fn read_query(text: str) -> Query {
+    let a = Asker { s: text.clone() }
+    let read = a.any(.Nothing, false)
+    if !a.trouble.is_empty() { return Query { trouble: a.trouble } }
+    let Asker { patterns, hint, .. } = move a
+    let .Some(k) = move read else { return Query { hint } }
+    let q = Query { hint }
+    let easy = if k is .All { of } { of.all({ p => q.take(p) }) } else { q.take(k) }
+    if easy { return q }
+    Query { ask: [k.in_order()], patterns, hint: q.hint }
+}
+
+/// A number at the start of a value, such as `5` or `-2.5`.
+fn number(text: str) -> Option<f64> { try { .Some(std.num.parse_f64(text.trim())?) } catch { std.Malformed { .. } => .None } }
+
+/// `2026-12-31`, with or without a time.
+fn starts_as_day(text: str) -> bool {
+    if text.len() < 10 { return false }
+    for i in 0u64..10 { if if i == 4 || i == 7 { text.byte(i) != '-' } else { !std.text.is_ascii_digit(text.byte(i)) } { return false } }
+    true
+}

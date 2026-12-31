@@ -12,6 +12,14 @@ const PLAYED: [str; 12] = [".mp3", ".wav", ".m4a", ".mp4", ".mov", ".m4v", ".3gp
 
 priv fn ends_with_one_of(low: str, all: [str]) -> bool { all.any({ e => low.ends_with(e) }) }
 
+const HEARD: [str; 6] = [".mp3", ".wav", ".m4a", ".ogg", ".oga", ".flac"]
+
+/// What a file is that another program can open, with its article. Empty for all others.
+pub fn kind_outside(path: str) -> str {
+    let low = std.text.lower(path)
+    if is_pdf(low) { "a PDF" } else if ends_with_one_of(low, HEARD) { "a sound" } else if ends_with_one_of(low, PLAYED) { "a video" } else if is_picture(low) { "a picture" } else { "" }
+}
+
 /// Whether sound or video begins as its name says.
 priv fn is_played(low: str, b: [u8]) -> bool {
     if low.ends_with(".mp3") { return begins(b, "ID3") || (b.len > 2 && b[0] == 255 && b[1] >= 224) }

@@ -133,3 +133,26 @@ test "a line break stays unless it is to be a space" {
         assert t.plain == kept && u.plain == joined && !t.marks.any({ m => m.style.hard })
     }
 }
+
+priv fn shown_apart(src: str) -> Vec<str> {
+    [if b.kind is .Embed { "<${b.target}|${b.text.plain}|${b.info}>" } else { b.text.plain.clone() } for b in read("$src\n\n[p]: p.png\n[Big one]: <a b.png> \"t\"\n").blocks]
+}
+
+test "pictures whose address stands elsewhere are shown in place" {
+    assert shown_apart("![im][p]") == ["<p.png|im|>"]
+    assert shown_apart("7 ![im][p] ![im2|60](p.png)") == ["7", "<p.png|im|>", "<p.png|im2|60|60>"]
+    assert shown_apart("![im|80][P] and ![p][] or ![big ONE], ![x][big one]")[0..3].to_vec() == ["<p.png|im|80|80>", "and", "<p.png|p|>"]
+    assert shown_apart("![big ONE]")[0].contains("b.png|big ONE|>")
+    assert shown_apart("- [ ] ![im][p]\n- b") == ["<p.png|im|>", "b"]
+    // One in a link leads where the link does.
+    let l = read("[![im][p]](https://a.org)\n\n[p]: p.png").blocks[0].clone()
+    assert l.kind is .Embed && l.linked && l.target == "p.png" && l.text.marks[0].link == (Link.Web { url: "https://a.org" })
+    // Nothing is made of what has no address, of code, and of a sign that is only a sign.
+    assert shown_apart("![im][q] ![no]") == ["![im][q] ![no]"]
+    assert shown_apart("`![im][p]` a") == ["![im][p] a"] && !shown_apart("\\![im][p]")[0].starts_with("<")
+    assert shown_apart("![im][p] %%x%% b") == ["<p.png|im|>", "b"]
+    // Each block still knows its bytes.
+    let src = "é ![im][p] z\r\n\r\n[p]: p.png"
+    let n = read(src)
+    assert src[n.blocks[1].start..n.blocks[1].end].trim() == "![im][p]" && n.blocks.len() == 3
+}

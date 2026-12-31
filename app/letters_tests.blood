@@ -47,7 +47,7 @@ test "queries never cut a letter" (seed: u64) {
         let q = r.text(signs, 12)
         let _ = try { dataview.read_query(q)?; true } catch { dataview.Unclear { .. } => false }
         let _ = try { dataview.read_expr(q)?; true } catch { dataview.Unclear { .. } => false }
-        let _ = (dataview.asks_inline(q), dataview.strange_search(q), dataview.tidy(q))
+        let _ = (dataview.asks_inline(q), index.read_query(q), dataview.tidy(q))
         let c = r.text(chores, 8)
         let _ = try { dataview.read_chores(c, "a.md", 20000, dataview.Habits {})?.trim(q); true } catch { dataview.Unclear { .. } => false }
         let t = r.text(words, 10)

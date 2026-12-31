@@ -83,11 +83,13 @@ priv fn Reader.row_of(r: Reader, block: u64) -> u64 {
 /// Where byte `at` of the file is drawn.
 fn Reader.point_of(mut r: Reader, at: u64, src: view str, pics: Pictures, kind: Type, look: theme.Theme) -> Option<Point> needs { Ruler } {
     let found: Option<u64> = .None
+    let start: u64 = 0
     for i in 0..r.page.note.blocks.len() {
         let b = r.page.note.blocks.get_view(i) ?? break
         // Blocks from other notes count their places in those.
-        if b.start > at || (r.page.note.is_embedded(b) && !(b.kind is .Title && r.host(i) is .Some(h) && h == b.start)) { continue }
+        if b.start > at || b.start < start || (r.page.note.is_embedded(b) && !(b.kind is .Title && r.host(i) is .Some(h) && h == b.start)) { continue }
         found = .Some(i)
+        start = b.start
     }
     let block = found ?? 0
     let row = r.row_of(block)

@@ -333,9 +333,9 @@ priv fn dates_in(s: str, from: u64) -> Option<(Vec<Written>, Vec<(u64, u64)>)> {
     .Some((days, gone))
 }
 
-/// The line of the task that comes after this one, still to do. All its days move together, as far as the first of due, planned
-/// and begins moves. Nothing when it does not come again, or its rule or a day of it is not understood.
-pub fn Task.next_line(t: Task, today: i64) -> Option<str> {
+/// What changes in the line of a task to make the one that comes after it, in order. All its days move together, as far as the first
+/// of due, planned and begins moves. Nothing when it does not come again, or its rule or a day of it is not understood.
+priv fn Task.next_edits(t: Task, today: i64) -> Option<Vec<(u64, u64, str)>> {
     if t.signs.repeats.is_empty() || today <= 0 { return .None }
     let rule = read_rule(t.signs.repeats)?
     let (words, _) = item_at(t.raw)?
@@ -355,18 +355,37 @@ pub fn Task.next_line(t: Task, today: i64) -> Option<str> {
         edits.push((at, to, ""))
     }
     edits.sort_by { a, b => std.Ord.cmp(a.0, b.0) }
+    let out: Vec<(u64, u64, str)> = []
+    let at: u64 = 0
+    for (from, to, text) in edits {
+        if from < at || to > words_end(t.raw) { continue }
+        out.push((from, to, text.clone()))
+        at = to
+    }
+    .Some(out)
+}
+
+/// The line of the task that comes after this one, still to do. A name for links, such as ^plan, stays with the old one.
+pub fn Task.next_line(t: Task, today: i64) -> Option<str> {
     let out = ""
     let at: u64 = 0
-    // A name for links, such as ^plan, stays with the old one.
-    let end = words_end(t.raw)
-    for (from, to, text) in edits {
-        if from < at || to > end { continue }
+    for (from, to, text) in t.next_edits(today)? {
         out.push(t.raw[at..from].clone())
         out.push(text)
         at = to
     }
-    out.push(t.raw[at..std.num.max(end, at)].clone())
+    out.push(t.raw[at..std.num.max(words_end(t.raw), at)].clone())
     .Some(out)
+}
+
+/// Whether the next one takes the place of this one once it is done, because it says `🏁 delete`.
+pub fn Task.becomes_next(t: Task, today: i64) -> bool { !t.done && t.signs.vanishes && t.next_edits(today) is .Some(_) }
+
+/// The changes that make this line the next task. What belongs to it, such as its name and the lines below, goes on with it.
+fn Task.next_patches(t: Task, today: i64) -> Vec<Patch> {
+    let out: Vec<Patch> = []
+    for (from, to, text) in t.next_edits(today) ?? return out { if t.raw[from..to] != text { out.push(Patch { from: t.start + from, to: t.start + to, text: text.clone() }) } }
+    out
 }
 
 /// Whether ticking this task should make a new one but cannot, because its rule is not understood.

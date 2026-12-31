@@ -15,6 +15,8 @@ pub struct Signs {
     rank: u64 = 4
     /// `every week`, as it is written.
     repeats: str = ""
+    /// `🏁 delete`: once it is done it goes away.
+    vanishes: bool = false
     /// The plugin's signs are used, and not only words.
     signed: bool = false
 }
@@ -84,6 +86,11 @@ fn Signs.take_field(mut g: Signs, s: view str, at: u64) -> Option<u64> {
             g.repeats = value
             return .Some(end + 1)
         }
+        "oncompletion" => {
+            if at_the_end(value, 0) is .None { return .None }
+            g.vanishes = std.text.lower(value) == "delete"
+            return .Some(end + 1)
+        }
         "priority" => {
             g.rank = match std.text.lower(value) { "highest" => 1, "high" => 2, "medium" => 3, "low" => 5, "lowest" => 6, _ => return .None }
             return .Some(end + 1)
@@ -92,6 +99,21 @@ fn Signs.take_field(mut g: Signs, s: view str, at: u64) -> Option<u64> {
     }
     g.take(sign, read_day(value) ?? return .None)
     .Some(end + 1)
+}
+
+/// Where the word ends that says what becomes of a done task, `delete` or `keep`, when it stands at `at`.
+priv fn at_the_end(s: view str, at: u64) -> Option<u64> {
+    let to = at
+    while to < s.len() && to < at + 7 && std.text.is_ascii_alnum(s.byte(to)) { to += 1 }
+    let word = std.text.lower(s[at..to].clone())
+    if word == "delete" || word == "keep" { .Some(to) } else { .None }
+}
+
+/// Where `🏁 delete` or `🏁 keep` at `at` ends, and where its word stands.
+fn completion_at(s: view str, at: u64) -> Option<(u64, u64)> {
+    if s.byte(at) != 0xf0 || !has(s, at, "🏁") { return .None }
+    let word = past_spaces(s, at + if has(s, at + 4, "\u{fe0f}") { 7 } else { 4 })
+    .Some((at_the_end(s, word)?, word))
 }
 
 /// Takes the signs out of a task's words. What cannot be read stays as it is written.
@@ -108,6 +130,10 @@ pub fn read_signs(s: view str) -> Signs {
         else if c == '@' && s[i..].starts_with("@{") && i + 13 <= s.len() && s.byte(i + 12) == '}' && read_day(s[i + 2..]) is .Some(day) {
             g.due = .Some(day)
             end = .Some(i + 13)
+        } else if completion_at(s, i) is .Some((to, word)) {
+            g.vanishes = std.text.lower(s[word..to].clone()) == "delete"
+            g.signed = true
+            end = .Some(to)
         } else if sign_at(s, i) is .Some((sign, after)) {
             let at = past_spaces(s, after)
             match sign {
@@ -253,9 +279,10 @@ pub fn find_task(src: str, raw: str, start: u64) -> Option<Task> {
 }
 
 /// What ticks a task or takes the tick away. Only a task with the plugin's signs gets the day, or loses it. One that comes again
-/// gets the next one above it. `eol` is how the note ends its lines.
+/// gets the next one above it, or becomes the next one when it says `🏁 delete`. `eol` is how the note ends its lines.
 pub fn Task.turn(t: Task, today: i64, eol: str = "\n") -> Vec<Patch> {
     let out: Vec<Patch> = []
+    if t.becomes_next(today) { return t.next_patches(today) }
     if !t.done && t.next_line(today) is .Some(line) { out.push(Patch { from: t.start, to: t.start, text: "$line$eol" }) }
     out.push(Patch { from: t.mark, to: t.mark + t.letter.len(), text: if t.done { " " } else { "x" } })
     if !t.signs.signed { return out }

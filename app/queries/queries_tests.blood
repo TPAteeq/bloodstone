@@ -139,12 +139,12 @@ test "queries that make no sense say so, and scripts are only shown" {
     provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
         provide { save.Notes.Disk("/v", "/b") } {
             let s = query_shelf()
-            put("/v/Bad.md", "```dataviewjs\ndv.list()\n```\n\n```dataview\nLIST WHERE hash(1)\n```\n\n```query\na OR b\n```\n\n```query\nclay\n```\n\n```tasks\nnot done\nshort\n```\n\n`= hash(this.x)` `= 1 + 1`\n")
+            put("/v/Bad.md", "```dataviewjs\ndv.list()\n```\n\n```dataview\nLIST WHERE hash(1)\n```\n\n```query\na [b OR c\n```\n\n```query\nclay\n```\n\n```tasks\nnot done\nshort\n```\n\n`= hash(this.x)` `= 1 + 1`\n")
             s.refresh(vault.list_all("/v"))
             s.open("Bad.md", "", false)
             settle_query(mut s)
             let all = seen(s)
-            assert all.starts_with("This is a script for the Dataview plugin. Scripts in notes are not run here.|dv.list()|This query cannot be shown: the function hash() is not supported here.|LIST WHERE hash(1)|This search cannot be shown: “OR” is not supported here.|a OR b|")
+            assert all.starts_with("This is a script for the Dataview plugin. Scripts in notes are not run here.|dv.list()|This query cannot be shown: the function hash() is not supported here.|LIST WHERE hash(1)|This search cannot be shown. A [ has no ] yet. To look for the sign itself, write it in quotes.|a [b OR c|")
             assert all.contains("|Bad|") && all.contains("|Pots|") && all.contains("|2 tasks|") && all.ends_with("= hash(this.x) (the function hash() is not supported here) = 1 + 1")
             assert s.web_page().contains("Buy clay") && s.web_page().contains("dv.list()")
         }

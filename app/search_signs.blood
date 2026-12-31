@@ -1,0 +1,79 @@
+/// The part of the search in all notes that deals with signs such as `file:` and `OR`: it is done in slices, and a list says what there is.
+namespace bloodsidian
+
+/// How long a search may take between two frames.
+const SEARCH_NS: u64 = 10_000_000
+
+/// What the list shows while nothing is typed.
+const SIGNS: [(str, str); 9] = [
+    ("-word", "leaves out notes with this word")
+    ("one OR two", "one of them is enough, and ( ) keeps parts together")
+    ("\"two words\"", "just these words together")
+    ("file: path: tag:", "in the name, in the path, or a tag")
+    ("line:(a b)", "all of it in one line, also block: and section:")
+    ("task: task-todo: task-done:", "in tasks, or only in open or done ones")
+    ("[status]", "notes with this property")
+    ("[status:done]", "and with this value, also [size:>5]")
+    ("/\\d{4}-\\d{2}/", "a regular expression")
+]
+
+fn left_out(n: u64) -> str { if n == 1 { "One long note was left out, because the expression takes too long in it." } else { "$n long notes were left out, because the expression takes too long in them." } }
+
+/// Begins to look for what is typed now.
+fn State.begin_find(mut s: State) {
+    s.find.q = index.read_query(s.find.text)
+    s.find.work = .Some(s.books.begin(s.find.q))
+}
+
+/// Goes on with the search, and lists what was found when it is done. Until then the last results stay. True when there is more to do.
+fn State.work_on_find(mut s: State) -> bool {
+    let taken: Option<index.Search> = .None
+    std.mem.swap(mut taken, mut s.find.work)
+    let .Some(w) = move taken else {
+        s.stand_as_before()
+        return false
+    }
+    if w.work(s.books, std.perf.now_ns() + SEARCH_NS) {
+        s.find.work = .Some(move w)
+        return true
+    }
+    s.find.slow = w.slow
+    s.find.hits = s.with_boards(w.hits(s.books), s.find.q)
+    s.add_sight_hits(s.find.q)
+    s.find.rows = []
+    s.find.placed = []
+    for h in 0..s.find.hits.len() {
+        s.find.rows.push(FindRow { hit: h })
+        for l in 0..s.find.hits[h].lines.len() { s.find.rows.push(FindRow { hit: h, line: .Some(l) }) }
+    }
+    for _ in s.find.rows { s.find.placed.push(.None) }
+    s.find.top = 0
+    s.find.chosen = 0
+    while s.find.chosen < s.find.rows.len() && !s.find.may_choose(s.find.chosen) { s.find.chosen += 1 }
+    s.stand_as_before()
+    false
+}
+
+priv fn State.stand_as_before(mut s: State) {
+    if s.find.stood is .Some(p) { s.find.back_to(p) }
+    s.find.stood = .None
+}
+
+/// The signs that a search knows, small and quiet.
+fn draw_signs(s: State, w: f32, mut v: ui.View<Msg>) {
+    let c = s.look.color
+    let small = theme.TextSize { size: s.look.text.small.size, line: 24.0 }
+    // In a small window the words go below their sign.
+    let slim = w < 460.0
+    let h: f32 = if slim { 2.0 * small.line - 6.0 } else { small.line }
+    let room = s.height * 0.8 - s.look.text.field.line - 2.0 * s.look.text.small.line - 2.0 * s.look.space.quick_pad
+    let n = std.num.min((std.num.max(room, 0.0) / h).to_u64(), SIGNS.len())
+    for i in 0..n {
+        let (sign, says) = SIGNS[i]
+        v.stack("sign$i", ui.Box { h: .Fixed(h) }) { mut v =>
+            let _ = v.paint_text(sign, mark_at(12.0, if slim { w - 24.0 } else { 200.0 }, small, rgb(c.text), .Body))
+            let at = mark_at(if slim { 12.0 } else { 216.0 }, if slim { w - 24.0 } else { w - 228.0 }, small, rgb(c.muted), .Body)
+            let _ = v.paint_text(says, if slim { ui.PaintText { at: ui.Rect { y: at.at.y + small.line - 6.0, ..at.at }, ..at } } else { at })
+        }
+    }
+}

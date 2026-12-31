@@ -266,6 +266,16 @@ fn State.read_canvas(mut s: State, path: str) needs { vault.Files } {
     }
 }
 
+/// Whether a card means a note by this name. A name without an ending is one too.
+priv fn path_is_note(path: str) -> bool { std.text.lower(path).ends_with(".md") || !(std.path.file_name(path) ?? "").contains(".") }
+
+/// What a card says that leads to a file which no tab shows, or to none.
+priv fn State.says_of_file(s: State, path: str) -> str {
+    if !s.lib.hidden.contains(path) { return "This file is not in the vault." }
+    let kind = vault.kind_outside(path)
+    if kind.is_empty() { "This file is in the vault, but it cannot be shown here." } else { "${note.with_capital(kind)}. Click its name to open it in its own app." }
+}
+
 /// Reads what the visible cards show. A canvas may hold hundreds of notes, so the others wait.
 fn State.tend_canvas(mut s: State) needs { vault.Files } {
     if !(s.pane.sheet() is .Canvas) || !s.pane.canvas.ready { return }
@@ -278,9 +288,17 @@ fn State.tend_canvas(mut s: State) needs { vault.Files } {
         s.pane.canvas.cards[i].made = true
         let what = s.pane.canvas.cards[i].what.clone()
         match what {
-            .Text { text } => s.fill_card(i, make_page(note.read(text), home, s.lib, .None, mut s.inside))
+            .Text { text } => {
+                let page = make_page(note.read(text), home, s.lib, .None, mut s.inside)
+                page.feet_last()
+                s.fill_card(i, move page)
+            }
             .File { path, part } => {
                 if vault.is_picture(path) { continue }
+                if s.lib.hidden.contains(path) || (s.tree.find(path) is .None && !path_is_note(path)) {
+                    s.pane.canvas.cards[i].why = s.says_of_file(path)
+                    continue
+                }
                 if !(sheet_of(path) is .Note) {
                     s.pane.canvas.cards[i].why = "A ${sheet_sign(path)}. Click its name to open it."
                     continue
@@ -288,8 +306,8 @@ fn State.tend_canvas(mut s: State) needs { vault.Files } {
                 let src = if s.draft_at(path) is .Some(d) { s.drafts[d].doc.to_str() } else {
                     match vault.read_note(s.lib.root, path) {
                         .Ok(text) => text
-                        .Err(_) => {
-                            s.pane.canvas.cards[i].why = "This note is not in the vault."
+                        .Err(why) => {
+                            s.pane.canvas.cards[i].why = if why is .Missing { .. } && s.tree.find(path) is .None { "This note is not in the vault." } else { cannot_show(why) }
                             continue
                         }
                     }
@@ -308,6 +326,7 @@ fn State.tend_canvas(mut s: State) needs { vault.Files } {
                 // The name of the note stands above it already.
                 let twice = page.note.blocks.len() > 1 && page.note.blocks[0].kind is .Heading { level } && level == 1 && page.note.blocks[0].text.plain == file_title(path)
                 if twice { page.keep_blocks(1, page.note.blocks.len()) }
+                page.feet_last()
                 s.fill_card(i, move page)
             }
             _ => ()

@@ -1,0 +1,426 @@
+/// Answers searches with signs. Reading Markdown for all notes takes a moment, so they are answered in slices.
+namespace index
+
+/// A search that is being answered.
+pub struct Search { q: Query, names: bool, most: u64, rev: u64, at: u64 = 0, found: Vec<Found> = []
+    /// How many notes were left out because an expression takes too long in them.
+    slow: u64 = 0
+}
+
+/// How long one note may take. Only an expression can take that long, and only in a very long note.
+const NOTE_NS: u64 = 300_000_000
+/// How many letters times parts one look with a slow expression may take. That is about a tenth of a second.
+const LOOK_MAX: u64 = 10_000_000
+
+/// What is looked at: the whole note, a part of its small letters, its name or path, its tags, or the value of a property.
+priv enum Hay { Whole, Span { from: u64, to: u64 }, Name { own: str }, Tags, Values { all: Vec<str>, empty: bool } }
+
+/// What is known about the note that is being looked at, and the places that were found in its small letters.
+priv struct Look {
+    names: bool
+    gather: bool = false
+    got: Vec<(u64, u64)> = []
+    until: u64
+    slow: bool = false
+    /// The text as it is written, for expressions, and how far it was gone along.
+    own: Option<str> = .None
+    way: Walk = Walk {}
+    been: u64 = 0
+    props: Option<Vec<note.Prop>> = .None
+    /// Sections, blocks and tasks, once they were asked for.
+    sections: Option<Vec<Part>> = .None
+    blocks: Option<Vec<Part>> = .None
+    tasks: Option<Vec<Part>> = .None
+}
+
+/// A part of a note. `done` is for tasks.
+@derive(Copy, Eq, Show)
+struct Part { from: u64, to: u64, done: bool = false }
+
+/// Plain words are answered in one go, and everything else in slices.
+pub fn Books.begin(l: Books, q: Query) -> Search { Search { q: q.clone(), names: true, most: NOTES_MAX, rev: l.rev } }
+
+/// Looks at more notes until the clock says `until`, at one at least. True when there are more. Books that changed are begun again.
+pub fn Search.work(mut s: Search, l: Books, until: u64) -> bool {
+    if s.rev != l.rev {
+        s.rev = l.rev
+        s.at = 0
+        s.slow = 0
+        s.found = []
+    }
+    if s.q.ask.is_empty() { return false }
+    while s.at < l.docs.len() {
+        let i = s.at
+        s.at += 1
+        let look = Look { names: s.names, until: std.perf.now_ns() + NOTE_NS }
+        let known = l.docs[i].count_asked(s.q, mut look)
+        if look.slow { s.slow += 1 } else if known is .Some((total, named)) { if s.names || total > 0 { s.found.push(Found { doc: i, total, named }) } }
+        if std.perf.now_ns() >= until { break }
+    }
+    s.at < l.docs.len()
+}
+
+/// What was found, the best notes first.
+pub fn Search.hits(mut s: Search, l: Books) -> Vec<Hit> {
+    if s.q.ask.is_empty() { return l.best(s.q, s.names, s.most) }
+    if s.rev != l.rev { return [] }
+    l.in_order(mut s.found)
+    [l.docs[f.doc].show_asked(s.q, f, s.names) for f in s.found[0..std.num.min(s.found.len(), s.most)]]
+}
+
+fn Books.answer(l: Books, q: Query, names: bool, most: u64) -> Vec<Hit> {
+    let s = Search { q: q.clone(), names, most, rev: l.rev }
+    while s.work(l, std.u64.MAX) {}
+    s.hits(l)
+}
+
+/// The words that the note itself must have, outside of `-`, `OR` and other signs.
+priv fn plain_words_of(k: Ask) -> Vec<str> {
+    match k {
+        .Word { word, .. } => [word.clone()]
+        .All { of } => {
+            let out: Vec<str> = []
+            for p in of { if p is .Word { word, .. } { out.push(word.clone()) } }
+            out
+        }
+        _ => []
+    }
+}
+
+/// Whether the note is one that is asked for: if so, how often, and whether all words are in its name.
+priv fn Doc.count_asked(d: Doc, q: Query, mut l: Look) -> Option<(u64, bool)> {
+    let k = q.ask[0]
+    if !d.holds(q, k, .Whole, mut l) || l.slow { return .None }
+    let words = plain_words_of(k)
+    let name = std.path.file_name(d.low_path) ?? d.low_path.clone()
+    l.gather = true
+    l.got = []
+    let _ = d.holds(q, k, .Whole, mut l)
+    l.got.sort()
+    l.got.dedup()
+    .Some((std.num.min(l.got.len(), COUNT_MAX), l.names && !words.is_empty() && words.all({ w => name.contains(w) })))
+}
+
+/// The lines that show what was found in this note.
+priv fn Doc.show_asked(d: Doc, q: Query, f: Found, names: bool) -> Hit {
+    let l = Look { names, gather: true, until: std.perf.now_ns() + NOTE_NS }
+    let _ = d.holds(q, q.ask[0], .Whole, mut l)
+    l.got.sort()
+    let hit = Hit { path: d.path.clone(), lines: [], total: f.total, named: f.named }
+    let w = walk_along(d.odd)
+    let i: u64 = 0
+    while i < l.got.len() && hit.lines.len() < LINES_MAX {
+        let at = l.got[i].0
+        let end = line_end(d.low, at)
+        let marks: Vec<(u64, u64)> = []
+        while i < l.got.len() && l.got[i].0 <= end {
+            // What goes on in the next line is shown up to the end of this one.
+            if l.got[i].0 < end { marks.push((l.got[i].0, std.num.min(l.got[i].1, end))) }
+            i += 1
+        }
+        hit.lines.push(d.line_with(at, marks, mut w))
+    }
+    hit
+}
+
+/// Whether `k` is true for what is looked at. When `l` gathers, it also puts the places there.
+priv fn Doc.holds(d: Doc, q: Query, k: Ask, hay: Hay, mut l: Look) -> bool {
+    if l.slow { return false }
+    let had = l.got.len()
+    let yes = match k {
+        .Anything => {
+            if hay is .Span { from, .. } { l.got.push((from, from)) }
+            true
+        }
+        .All { of } => {
+            let every = true
+            for p in of {
+                if !d.holds(q, p, hay, mut l) {
+                    every = false
+                    break
+                }
+            }
+            every
+        }
+        .Any { of } => {
+            let some = false
+            for p in of {
+                if some && !l.gather { break }
+                if d.holds(q, p, hay, mut l) { some = true }
+            }
+            some
+        }
+        .Not { one } => {
+            let gather = l.gather
+            l.gather = false
+            let out = !d.holds(q, one[0], hay, mut l)
+            l.gather = gather
+            out
+        }
+        .Word { word, whole } => d.has_word(word, whole, hay, mut l)
+        .Regex { at } => d.fits(q.patterns[at], hay, mut l)
+        .In { place, one } => d.holds_in(q, place, one[0], hay, mut l)
+        .Has { name, value } => {
+            let some = false
+            for p in d.props_of(mut l) {
+                if some { break }
+                if p.name.is_empty() || !d.holds(q, name[0], .Values { all: [p.name.clone()], empty: false }, mut l) { continue }
+                some = value.is_empty() || d.holds(q, value[0], values_of(p, d.low), mut l)
+            }
+            some
+        }
+        .Empty => hay is .Values { empty, .. } && empty
+        .Than { less, same, text } => hay is .Values { all, .. } && all.any({ v => compares(v, text, less, same) })
+    }
+    if !yes || !l.gather { l.got.truncate(had) }
+    yes && !l.slow
+}
+
+/// The properties, in small letters.
+priv fn Doc.props_of(d: Doc, mut l: Look) -> Vec<note.Prop> {
+    if l.props is .None { l.props = .Some(note.read_props(d.low, note.front_end(d.low))) }
+    match l.props { .Some(all) => all.clone(), .None => [] }
+}
+
+/// Quotes with nothing between them are a value, as in Obsidian.
+priv fn values_of(p: note.Prop, src: str) -> Hay {
+    let raw = src[p.start..p.end].trim()
+    let all: Vec<str> = match p.value {
+        .Text { text } | .Date { text } => [text.clone()]
+        .YesNo { on } => [if on { "true" } else { "false" }]
+        .List { items } => items.clone()
+        .Raw { text } => p.value.items() ?? [text.clone()]
+    }
+    .Values { all, empty: raw.is_empty() || raw == "null" || raw == "~" }
+}
+
+priv fn compares(value: str, text: str, less: bool, same: bool) -> bool {
+    if starts_as_day(text) {
+        if !starts_as_day(value) { return false }
+        // Only as much of it as was asked for, so that a day is not less than its own evening.
+        let v = value[0..value.floor_char_boundary(std.num.min(value.len(), text.len()))].clone().replace(" ", "t")
+        let t = std.text.lower(text).replace(" ", "t")
+        return (same && v == t) || (if less { v < t } else { v > t })
+    }
+    let v = number(value) ?? return false
+    let t = number(text) ?? return false
+    (same && v == t) || (if less { v < t } else { v > t })
+}
+
+priv fn Doc.has_word(d: Doc, word: str, whole: bool, hay: Hay, mut l: Look) -> bool {
+    match hay {
+        .Whole => {
+            let there = d.has_in(word, 0, d.low.len(), mut l)
+            there || (l.names && (std.path.file_name(d.low_path) ?? d.low_path.clone()).contains(word))
+        }
+        .Span { from, to } => d.has_in(word, from, to, mut l)
+        .Name { own } => plain(own).contains(word)
+        .Tags => has_tag(d, word)
+        .Values { all, .. } => all.any({ v => if whole { plain(v) == word } else { plain(v).contains(word) } })
+    }
+}
+
+/// Looks for a word between two places of the small letters.
+priv fn Doc.has_in(d: Doc, word: str, from: u64, to: u64, mut l: Look) -> bool {
+    let part = d.low[from..to]
+    if !l.gather { return part.contains(word) }
+    let (i, n) = (0u64, 0u64)
+    while n < COUNT_MAX {
+        let m = try { part.find_from(word, i)? } catch { std.NotFound { .. } => break }
+        l.got.push((from + m, from + m + word.len()))
+        i = m + word.len()
+        n += 1
+    }
+    n > 0
+}
+
+/// Looks with an expression. It sees the text as it is written, with its accents.
+priv fn Doc.fits(d: Doc, p: Pattern, hay: Hay, mut l: Look) -> bool {
+    let (from, to) = match hay {
+        .Whole => (0u64, d.low.len())
+        .Span { from, to } => (from, to)
+        .Name { own } => return regex.is_match(p.m, own)
+        .Tags => return d.tags.any({ t => regex.is_match(p.m, t) })
+        .Values { all, .. } => return all.any({ v => regex.is_match(p.m, v) })
+    }
+    if std.perf.now_ns() > l.until || (p.m.uses_pike() && (to - from) * p.cost > LOOK_MAX) {
+        l.slow = true
+        return false
+    }
+    // Without other letters than those of ASCII, the places are the same in both texts.
+    if p.any_case && d.odd.is_empty() { return look_with(p, d.low, from, to, mut l) }
+    let own: Option<str> = .None
+    std.mem.swap(mut own, mut l.own)
+    let text = move own ?? d.text()
+    if from < l.been || l.been == 0 { l.way = walk_along(d.odd) }
+    l.been = from
+    let a = l.way.spot(d.odd, from, false).0
+    let ahead = l.way.clone()
+    let b = ahead.spot(d.odd, to, true).0
+    let first = l.got.len()
+    let yes = look_with(p, text, a, b, mut l)
+    l.own = .Some(move text)
+    // Back to places in the small letters.
+    let (starts, ends) = (l.way.clone(), l.way.clone())
+    for i in first..l.got.len() { l.got[i] = (starts.low_at(d.odd, l.got[i].0, false), ends.low_at(d.odd, l.got[i].1, true)) }
+    yes
+}
+
+/// Looks with an expression between two places of a text.
+priv fn look_with(p: Pattern, text: str, from: u64, to: u64, mut l: Look) -> bool {
+    let part = text[from..to]
+    if !l.gather { return regex.is_match(p.m, part) }
+    let (at, n) = (0u64, 0u64)
+    let any = false
+    while n < COUNT_MAX && at <= part.len() && regex.find_at(p.m, part, at) is .Some(m) {
+        any = true
+        at = m.hi
+        if m.hi > m.lo {
+            l.got.push((from + m.lo, from + m.hi))
+            n += 1
+        } else {
+            // It may also find nothing at all, as `a*` does.
+            at += 1
+            while at < part.len() && !part.is_char_boundary(at) { at += 1 }
+        }
+        if std.perf.now_ns() > l.until { break }
+    }
+    any
+}
+
+/// Asks for something in a certain place.
+priv fn Doc.holds_in(d: Doc, q: Query, place: Where, k: Ask, hay: Hay, mut l: Look) -> bool {
+    let (from, to) = match hay { .Span { from, to } => (from, to), .Whole => (0u64, d.low.len()), _ => return false }
+    match place {
+        .File => return d.holds(q, k, .Name { own: last_part(d.path) }, mut l)
+        .Path => return d.holds(q, k, .Name { own: d.path.clone() }, mut l)
+        .Tag => return d.holds(q, k, .Tags, mut l)
+        .Content => return d.holds(q, k, .Span { from, to }, mut l)
+        _ => ()
+    }
+    // Most notes are ruled out without being read.
+    if !d.may_hold_ask(k, from, to) { return false }
+    if place is .Line { return d.holds_in_line(q, k, from, to, mut l) }
+    let which: Option<bool> = if place is .Task { done } { done } else { .None }
+    let n = l.look_for(d, place)
+    let some = false
+    for i in 0..n {
+        let part = l.part(place, i)
+        if part.from < from || part.to > to || (which is .Some(done) && done != part.done) { continue }
+        if d.holds_there(q, k, part.from, part.to, mut l) { some = true }
+        if (some && !l.gather) || l.slow || l.got.len() >= COUNT_MAX { break }
+    }
+    some
+}
+
+/// The same for one part. Where nothing can be marked, its start says where it is.
+priv fn Doc.holds_there(d: Doc, q: Query, k: Ask, from: u64, to: u64, mut l: Look) -> bool {
+    let had = l.got.len()
+    if !d.holds(q, k, .Span { from, to }, mut l) { return false }
+    if l.gather && l.got.len() == had { l.got.push((from, from)) }
+    true
+}
+
+/// A word that every line that is asked for must have.
+priv fn word_needed(k: Ask) -> str {
+    let best = ""
+    for w in plain_words_of(k) { if w.len() > best.len() { best = w.clone() } }
+    best
+}
+
+priv fn Doc.holds_in_line(d: Doc, q: Query, k: Ask, from: u64, to: u64, mut l: Look) -> bool {
+    let word = word_needed(k)
+    let some = false
+    let at = from
+    while at < to {
+        if !word.is_empty() {
+            at = next_match(d.low, word, at) ?? break
+            if at >= to { break }
+            while at > from && d.low.byte(at - 1) != '\n' { at -= 1 }
+        }
+        let end = std.num.min(line_end(d.low, at), to)
+        let stop = if end > at && d.low.byte(end - 1) == '\r' { end - 1 } else { end }
+        // Between its lines a note has nothing.
+        if stop > at && d.holds_there(q, k, at, stop, mut l) { some = true }
+        if (some && !l.gather) || l.slow || l.got.len() >= COUNT_MAX { break }
+        at = end + 1
+    }
+    some
+}
+
+/// Whether it is worth reading the note for `k`: false only when it cannot be there.
+priv fn Doc.may_hold_ask(d: Doc, k: Ask, from: u64, to: u64) -> bool {
+    match k {
+        .All { of } => of.all({ p => d.may_hold_ask(p, from, to) })
+        .Any { of } => of.any({ p => d.may_hold_ask(p, from, to) })
+        .Word { word, .. } => d.low[from..to].contains(word)
+        .In { place, one } => match place { .Line | .Section | .Block | .Task { .. } | .Content => d.may_hold_ask(one[0], from, to), _ => true }
+        _ => true
+    }
+}
+
+priv fn Look.part(l: Look, place: Where, i: u64) -> Part {
+    let all = match place { .Section => l.sections, .Block => l.blocks, _ => l.tasks }
+    match all { .Some(parts) => parts[i], .None => Part { from: 0, to: 0 } }
+}
+
+/// Reads the note for its parts, and says how many there are.
+priv fn Look.look_for(mut l: Look, d: Doc, place: Where) -> u64 {
+    match place {
+        .Section => {
+            if l.sections is .None { l.sections = .Some(sections_of(d.low)) }
+            match l.sections { .Some(all) => all.len(), .None => 0 }
+        }
+        .Block => {
+            if l.blocks is .None { l.blocks = .Some(blocks_of(d.low)) }
+            match l.blocks { .Some(all) => all.len(), .None => 0 }
+        }
+        _ => {
+            if l.tasks is .None { l.tasks = .Some([Part { from: t.start, to: t.start + t.raw.len(), done: t.done } for t in note.tasks_of(d.low)]) }
+            match l.tasks { .Some(all) => all.len(), .None => 0 }
+        }
+    }
+}
+
+/// Whether the part of a note at `from..to` is a heading.
+priv fn is_heading(text: str, from: u64, to: u64) -> bool {
+    let n = run_of(text, from, '#')
+    if n > 0 && n <= 6 && (from + n >= to || text.byte(from + n) <= 32) { return true }
+    // The other kind has a line of `=` or `-` below.
+    let end = to
+    while end > from && text.byte(end - 1) <= 32 { end -= 1 }
+    let c: u8 = if end > from { text.byte(end - 1) } else { 0 }
+    if c != '=' && c != '-' { return false }
+    while end > from && text.byte(end - 1) == c { end -= 1 }
+    while end > from && (text.byte(end - 1) == ' ' || text.byte(end - 1) == '\t' || text.byte(end - 1) == '>') { end -= 1 }
+    end > from && text.byte(end - 1) == '\n'
+}
+
+/// From each heading to the next one, and what stands in front of the first.
+fn sections_of(text: str) -> Vec<Part> {
+    let front = note.front_end(text)
+    let out: Vec<Part> = []
+    let from = front
+    for g in note.stretches(text, front).all {
+        if !(g.kind is .Words) || !is_heading(text, g.from, g.to) { continue }
+        if g.from > from { out.push(Part { from, to: g.from }) }
+        from = g.from
+    }
+    if from < text.len() { out.push(Part { from, to: text.len() }) }
+    out
+}
+
+/// Paragraphs, headings, points of lists, tables and pieces of code.
+fn blocks_of(text: str) -> Vec<Part> {
+    let front = note.front_end(text)
+    let out: Vec<Part> = []
+    let row = false
+    for g in note.stretches(text, front).all {
+        if g.kind is .Between { continue }
+        // The rows of a table are parts of their own, without a gap.
+        let is_row = g.kind is .Words && text[g.from..g.to].contains("|") && !is_heading(text, g.from, g.to)
+        if is_row && row && out[out.len() - 1].to == g.from { out[out.len() - 1].to = g.to } else { out.push(Part { from: g.from, to: g.to }) }
+        row = is_row
+    }
+    out
+}

@@ -1,0 +1,49 @@
+/// The search in all notes with its signs, typed through the window.
+namespace bloodsidian
+
+test "signs are typed, mistakes are named, and Enter opens the line" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        put("/q/Beans.md", "---\nstatus: open\n---\n# Bed\n\n- [ ] water the beans\n- [x] buy string\n")
+        put("/q/Peas.md", "# Bed\n\nwater the peas on 2026-12-31\n")
+        put("/q/Ask.md", "```query\nwater -beans\n```\n\n```query\nwater (\n```\n")
+        let kind = Type { kit: draw.Kit { adv: rich.Advances.fixed(0.5), look: theme.Theme.plain() }, rise: [0.3 for _ in 0..rich.FACES] }
+        let s = State.new("/q", vault.list_all("/q"), move kind, 1200.0, 800.0)
+        let w = ui.Scene.new<Msg>(1200.0, 800.0)
+        let shell = ui.FakeShell {}
+        let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+        w.input_with(mut s, .Key { key: .Char { ch: 'f' }, mods: ui.Mods { cmd: true, shift: true } }, draw, update)
+        assert s.find.on
+        let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+        w.input_with(mut s, .Tick { now_ns: 40_000_000 }, draw, update)
+        for (typed, text, notes) in [("wat", "wat", 3u64), ("er -beans -file:ask", "water -beans -file:ask", 1u64)] {
+            w.input_with(mut s, .Commit { text: typed.clone() }, draw, update)
+            while s.run_find() {}
+            w.invalidate()
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+            assert s.find.text == text && s.find.hits.len() == notes
+        }
+        assert s.find.hits[0].path == "Peas.md" && s.find.hits[0].lines[0].marks == [(0, 5)]
+        w.input_with(mut s, .Key { key: .Enter }, draw, update)
+        s.prepare()
+        assert !s.find.on && s.path() == "Peas.md"
+        let _ = update(mut s, .FindOpen, ui.Cmds.new<Msg>())
+        for (text, says) in [("", "Words can stand"), ("/(/", "cannot be used"), ("[ ]", "name of a property"), ("water (peas", "in 1 note. A ( has no )"), ("task-done:string", "1 match in 1 note."), ("[status:open] zz", "Nothing was found."), ("tag:", "needs something")] {
+            let _ = update(mut s, .FindType { text: text.clone() }, ui.Cmds.new<Msg>())
+            while s.run_find() {}
+            let said = s.find.summary()
+            if !said.contains(says) { std.test.fail_msg("$text says $said") }
+        }
+        // A block in a note asks in the same way.
+        let _ = update(mut s, .FindClose, ui.Cmds.new<Msg>())
+        s.open("Ask.md", "", false)
+        for _ in 0..50 { 
+            let _ = s.load()
+            s.prepare()
+            let _ = s.run_bases()
+            let _ = s.run_queries()
+        }
+        let shown = std.text.join([b.text.plain.clone() for b in s.pane.reader.page.note.blocks], "|")
+        if !shown.starts_with("Peas|water the peas") { std.test.fail_msg(shown) }
+        assert shown.contains("This search cannot be shown. A ( has no ) yet.|water (")
+    }
+}

@@ -139,6 +139,19 @@ pub fn bench_vault(args: Args) -> bool needs { std.sys.Env, std.sys.Clock, ui.Wi
         }
     }
     b.tell("search all notes")
+    for text in ["bean -water", "bean OR zzzz", "/\\d{4}-\\d{2}/", "/b[a-e]+n w/", "line:(bean water)", "section:(bean call)", "block:(bean call)", "task-todo:call", "[status:done] bean"] {
+        let search = s.books.begin(index.read_query(text))
+        loop {
+            b.begin()
+            let more = search.work(s.books, std.perf.now_ns() + SEARCH_NS)
+            b.end()
+            if !more { break }
+        }
+        b.begin()
+        let _ = search.hits(s.books)
+        b.end()
+        b.tell("search $text, per slice")
+    }
     s.act_on_graph(.Open)
     b.begin()
     while s.run_graph() {}

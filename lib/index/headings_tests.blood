@@ -1,0 +1,57 @@
+/// Links to a heading that gets other words.
+namespace index
+
+/// What `text` says after heading `was` of `src`, the `nth` with these words, is called `to`. The note is called `T`.
+priv fn led(src: str, was: str, to: str, text: str, nth: u64 = 0) -> str {
+    let n = note.read(src)
+    let all = [b.start for b in n.blocks if b.kind is .Heading { .. } && n.heading_words(src, n.blocks.find_index() { x => x.start == b.start } ?? 0) is .Some((f, t)) && src[f..t] == was]
+    match NewHeading.read(src, all[nth], was, to) {
+        .Ok(h) => {
+            let l = h.edits(text) { name => name == "T" || name == "T.md" || name.is_empty() }
+            if l.lost > 0 { "lost ${l.lost}" } else { "${l.links} ${apply(text, l.edits)}" }
+        }
+        .Err(why) => why
+    }
+}
+
+const BEDS: str = "# Garden\n\n## Beds\n\n### South\n\n## Paths\n\n### South\n\n## Water *well*\n"
+
+test "links to a heading get its new words, and nothing else in them changes" {
+    for (text, want) in [
+        ("[[T#Beds]] ![[T#beds|the beds]] [[#Beds]] [[T# Beds |x]]", "4 [[T#Soil]] ![[T#Soil|the beds]] [[#Soil]] [[T# Soil |x]]")
+        // The heading above the one that is meant.
+        ("[[T#Beds#South]] [[T#Garden#Beds#South|a]] [[T#Paths#South]] [[T#South]]", "2 [[T#Soil#South]] [[T#Garden#Soil#South|a]] [[T#Paths#South]] [[T#South]]")
+        ("[a](T.md#Beds) [b](#beds \"Beds\") [c](<T.md#Beds>)\n\n[d]: T.md#Beds", "4 [a](T.md#Soil) [b](#Soil \"Beds\") [c](<T.md#Soil>)\n\n[d]: T.md#Soil")
+        ("| [[T#Beds\\|x]] |\n|---|\n", "1 | [[T#Soil\\|x]] |\n|---|\n")
+        // Other notes, other parts, code, and links that led nowhere.
+        ("[[U#Beds]] [[T]] [[T#^beds]] `[[T#Beds]]` [[T#Nope#Beds]] [[T#Beds#Nope]] [[Beds]]\r\n```\n[[T#Beds]]\n```", "0 [[U#Beds]] [[T]] [[T#^beds]] `[[T#Beds]]` [[T#Nope#Beds]] [[T#Beds#Nope]] [[Beds]]\r\n```\n[[T#Beds]]\n```")
+        ("---\nup: \"[[T#Beds]]\"\n---\n%% [[T#Beds]] %%", "2 ---\nup: \"[[T#Soil]]\"\n---\n%% [[T#Soil]] %%")
+    ] { assert led(BEDS, "Beds", "Soil", text) == want }
+}
+
+test "new words are written as each kind of link needs them" {
+    assert led(BEDS, "Beds", "100% *new* | [x] & “ü” #1", "[[T#Beds]] [a](T.md#Beds) [b](<T.md#Beds>)") == "3 [[T#100% new x & “ü” 1]] [a](T.md#100%25%20new%20x%20&%20“ü”%201) [b](<T.md#100%25 new x & “ü” 1>)"
+    assert led(BEDS, "Beds", "Say \"it's\"", "---\na: '[[T#Beds]]'\n---\n[[T#Beds]]") == "2 ---\na: '[[T#Say it s]]'\n---\n[[T#Say \"it's\"]]"
+    // Only the case changes: links that say it in another way follow.
+    assert led(BEDS, "Water *well*", "water well", "[[T#Water well]] [[T#water well]]") == "2 [[T#water well]] [[T#water well]]"
+}
+
+test "of headings with the same words only the links to the renamed one change" {
+    // The first South, and then the second.
+    assert led(BEDS, "South", "Sun", "[[T#South]] [[T#Beds#South]] [[T#Paths#South]]") == "2 [[T#Sun]] [[T#Beds#Sun]] [[T#Paths#South]]"
+    assert led(BEDS, "South", "Sun", "[[T#South]] [[T#Beds#South]] [[T#Paths#South]]", 1) == "1 [[T#South]] [[T#Beds#South]] [[T#Paths#Sun]]"
+    // The new words are those of a heading further up: the link names what is above as well.
+    assert led("# A\n## X\n# B\n## Y\n", "Y", "X", "[[T#Y]] [[T#X]]") == "1 [[T#B#X]] [[T#X]]"
+    // Or of one further down, to which links lead: those must not lead here now.
+    assert led("# A\n## Y\n# B\n## X\n", "Y", "X", "[[T#Y]] [[T#X]]") == "2 [[T#X]] [[T#B#X]]"
+    // No name can tell the two apart.
+    assert led("# X\n# Y\n", "Y", "X", "[[T#Y]] [[T#X]]") == "lost 1" && led("# X\n# Y\n", "Y", "X", "[[T#X]]") == "0 [[T#X]]"
+}
+
+test "words that would make something else of the heading are refused" {
+    for bad in ["", "  ", "a ^b", "a #", "?!", "%% a %%"] { assert !led(BEDS, "Beds", bad, "[[T#Beds]]").starts_with("1 ") }
+    assert led("Under\n===\n", "Under", "- x", "").contains("not be the same") && led("Under\n===\n", "Under", "Over", "[[#Under]]") == "1 [[#Over]]"
+    assert NewHeading.read(BEDS, 0, "Garten", "x") is .Err(_)
+    let .Ok(h) = NewHeading.read(BEDS, 10, "Beds", "Soil") else { assert false; return }
+    assert h.part("#Beds#South") == (.Some("#Soil#South"), true, true) && h.part("#^beds").2 == false && h.part("") == (.None, true, false)
+}

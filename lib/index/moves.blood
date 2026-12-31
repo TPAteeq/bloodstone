@@ -56,7 +56,7 @@ pub fn Move.count(m: Move, names: Vec<str>, home: str) -> u64 {
     n
 }
 
-priv fn without_md(path: str) -> str { if std.text.lower(path).ends_with(".md") { path[0..path.len() - 3].clone() } else { path.clone() } }
+fn without_md(path: str) -> str { if std.text.lower(path).ends_with(".md") { path[0..path.len() - 3].clone() } else { path.clone() } }
 
 /// The way from the folder of `home` to `path`.
 priv fn way_to(path: str, home: str) -> str {

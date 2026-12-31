@@ -8,6 +8,12 @@ pub struct FindRow { hit: u64, line: Option<u64> = .None }
 pub struct Find {
     on: bool = false
     text: str = ""
+    /// What was typed, as it was read for the last search.
+    q: index.Query = index.Query {}
+    /// A search that is not done yet, what was left out of the last one, and where the list stood before it.
+    work: Option<index.Search> = .None
+    slow: u64 = 0
+    stood: Option<(FindRow, str, u64)> = .None
     hits: Vec<index.Hit> = []
     rows: Vec<FindRow> = []
     /// The lines on show, laid out. They have the same places as `rows`.
@@ -54,7 +60,7 @@ pub fn State.heard(mut s: State, paths: Vec<str>) {
 }
 
 /// A row can be chosen when it leads to a place: a line, or a note that was found without one.
-priv fn Find.may_choose(f: Find, row: u64) -> bool { f.rows[row].line is .Some(_) || f.hits[f.rows[row].hit].lines.is_empty() }
+fn Find.may_choose(f: Find, row: u64) -> bool { f.rows[row].line is .Some(_) || f.hits[f.rows[row].hit].lines.is_empty() }
 
 pub fn Find.step(mut f: Find, down: bool, shown: u64) {
     let i = f.chosen
@@ -113,20 +119,10 @@ pub fn State.run_find(mut s: State) -> bool needs { vault.Files, Ruler } {
         s.find.stale = false
         // What was typed and is not saved yet counts as well, and what was undone no longer does.
         s.sync_books()
-        s.find.hits = s.search_all(index.read_query(s.find.text))
-        s.add_sight_hits(index.read_query(s.find.text))
-        s.find.rows = []
-        s.find.placed = []
-        for h in 0..s.find.hits.len() {
-            s.find.rows.push(FindRow { hit: h })
-            for l in 0..s.find.hits[h].lines.len() { s.find.rows.push(FindRow { hit: h, line: .Some(l) }) }
-        }
-        for _ in s.find.rows { s.find.placed.push(.None) }
-        s.find.top = 0
-        s.find.chosen = 0
-        while s.find.chosen < s.find.rows.len() && !s.find.may_choose(s.find.chosen) { s.find.chosen += 1 }
+        s.begin_find()
     }
-    if stood is .Some(p) { s.find.back_to(p) }
+    if stood is .Some(_) { s.find.stood = stood }
+    if s.work_on_find() { more = true }
     let end = std.num.min(s.find.top + s.find_rows(), s.find.rows.len())
     s.find_homes(s.find.top, end)
     let room = s.find_width()
@@ -182,12 +178,7 @@ fn State.show_found(mut s: State, from: u64, to: u64) {
         let _ = s.pane.reader.list.scroll_to(0)
         return
     }
-    let found: Option<u64> = .None
-    for i in 0..s.pane.reader.page.note.blocks.len() {
-        let b = s.pane.reader.page.note.blocks.get_view(i) ?? break
-        if b.start <= from && !s.pane.reader.page.note.is_embedded(b) { found = .Some(i) }
-    }
-    let block = found ?? return
+    let block = note_block_at(s.pane.reader.page.note, from) ?? return
     s.open_fold(block)
     let b = s.pane.reader.page.note.blocks.get_view(block) ?? return
     let at = if b.kind is .Table { .. } {
@@ -244,6 +235,7 @@ pub fn draw_find(s: State, f: Find, mut v: ui.View<Msg>) {
                 v.on_key(.Escape, ui.Mods {}, .FindClose)
             }
             for i in f.top..std.num.min(f.top + s.find_rows(), f.rows.len()) { draw_found(s, f, i, inner, mut v) }
+            if f.text.trim_view().is_empty() { draw_signs(s, inner, mut v) }
             v.stack("say", ui.Box { h: .Fixed(look.text.small.line) }) { mut v =>
                 let _ = v.paint_text(s.sight_summary(f.summary()), mark_at(12.0, inner - 24.0, look.text.small, rgb(c.muted), .Body))
             }
@@ -254,10 +246,14 @@ pub fn draw_find(s: State, f: Find, mut v: ui.View<Msg>) {
 }
 
 /// The line under the results.
-priv fn Find.summary(f: Find) -> str {
-    if index.read_query(f.text).is_empty() { return "Words can stand anywhere in a note. \"These words\" must stand together. path:folder and tag:name narrow it down." }
+fn Find.summary(f: Find) -> str {
+    if !f.q.trouble.is_empty() { return f.q.trouble.clone() }
+    if f.q.is_empty() { return if f.q.hint.is_empty() { "Words can stand anywhere in a note." } else { f.q.hint.clone() } }
     if !f.unread.is_empty() { return "Reading the notes…" }
-    if f.hits.is_empty() { return "Nothing was found." }
+    if f.work is .Some(_) { return "Searching…" }
+    let more = if f.slow > 0 { " ${left_out(f.slow)}" } else { "" }
+    if !f.q.hint.is_empty() { more = " ${f.q.hint}$more" }
+    if f.hits.is_empty() { return "Nothing was found.$more" }
     let total: u64 = 0
     let most = false
     for h in f.hits {
@@ -265,8 +261,8 @@ priv fn Find.summary(f: Find) -> str {
         if h.total >= index.COUNT_MAX { most = true }
     }
     let notes = say_found_files(f.hits)
-    if total == 0 { return "$notes." }
-    "${if most { "More than " } else { "" }}$total ${if total == 1 { "match" } else { "matches" }} in $notes."
+    if total == 0 { return "$notes.$more" }
+    "${if most { "More than " } else { "" }}$total ${if total == 1 { "match" } else { "matches" }} in $notes.$more"
 }
 
 priv fn draw_found(s: State, f: Find, i: u64, w: f32, mut v: ui.View<Msg>) {

@@ -1,0 +1,161 @@
+/// Renaming a heading together with all links to it. The box says how many links change, and one step takes it all back.
+namespace bloodsidian
+
+/// A heading of the open note: where its block starts, and its words as they are written.
+pub struct HeadingSpot { start: u64, words: str }
+
+/// What a renaming would do.
+struct HeadingPlan { plans: Vec<Planned>, links: u64 = 0, notes: u64 = 0, lost: u64 = 0 }
+
+/// The heading the cursor is in or under, or while reading the one that is being read.
+fn State.heading_here(s: State) -> Option<HeadingSpot> {
+    let path = s.path()
+    if !s.may_edit || path.is_empty() || s.pane.reader.page.path != path || !(sheet_of(path) is .Note) || s.pane.board.on { return .None }
+    let i = s.draft_at(path) ?? return .None
+    let n: view note.Note = s.drafts[i].note
+    let at: u64 = if s.pane.editing { s.drafts[i].sel.caret } else {
+        let all = s.pane.reader.sections()
+        let k = s.pane.reader.section_now(all, s.look) ?? return .None
+        s.pane.reader.page.note.blocks[all[k].0].start
+    }
+    let found: Option<u64> = .None
+    for k in 0..n.blocks.len() { if n.blocks[k].kind is .Heading { .. } && n.blocks[k].start <= at { found = .Some(k) } }
+    let block = found ?? return .None
+    let src = s.drafts[i].doc.to_str()
+    let (from, to) = n.heading_words(src, block) ?? return .None
+    .Some(HeadingSpot { start: n.blocks[block].start, words: src[from..to].clone() })
+}
+
+/// What a file says now, with what was typed in it.
+priv fn State.text_now(s: State, path: str) -> Option<str> needs { vault.Files } {
+    if s.draft_at(path) is .Some(i) { return .Some(s.drafts[i].doc.to_str()) }
+    match vault.read_note(s.lib.root, path) { .Ok(t) => .Some(t), .Err(_) => .None }
+}
+
+/// Whether the name in a link of the note at `home` means the note at `path`.
+priv fn State.means(s: State, name: str, home: str, path: str) -> bool { s.lib.path_for(name, home) is .Some(p) && p == path }
+
+/// Whether a canvas shows a part of the note, or has a link to it.
+priv fn State.canvas_names(s: State, home: str, text: str, path: str) -> bool {
+    let .Ok(b) = canvas.read(text) else { return false }
+    b.nodes.any({ n => match n.what {
+        .Text { text: said } => said.contains("[") && index.links_in(said).any({ name => s.means(name, home, path) })
+        .File { path: shown, part } => shown == path && !part.is_empty()
+        _ => false
+    } })
+}
+
+/// The changes for a canvas: in the text of its cards, and for cards that show the note from this heading on.
+priv fn State.led_canvas(s: State, h: index.NewHeading, home: str, text: str, path: str) -> index.Led {
+    let out = index.Led {}
+    let .Ok(b) = canvas.read(text) else { return out }
+    for i in 0..b.nodes.len() {
+        match b.nodes[i].what {
+            .Text { text: said } => {
+                let l = h.edits(said) { name => s.means(name, home, path) }
+                out.links += l.links
+                out.lost += l.lost
+                if !l.edits.is_empty() { for e in b.say(i, index.apply(said, l.edits)) { out.edits.push(e.clone()) } }
+            }
+            .File { path: shown, part } => {
+                if shown != path { continue }
+                let (now, fits, about) = h.part(part)
+                if about { out.links += 1 }
+                if !fits { out.lost += 1 }
+                if now is .Some(p) && p != part { for e in b.show_part(i, p) { out.edits.push(e.clone()) } }
+            }
+            _ => ()
+        }
+    }
+    out.edits.sort_by { x, y => std.Ord.cmp(x.from, y.from) }
+    out
+}
+
+/// Works out all changes. The note itself comes first.
+priv fn State.plan_heading(mut s: State, path: str, start: u64, was: str, to: str) -> Result<HeadingPlan, str> needs { vault.Files } {
+    let src = s.text_now(path) ?? return .Err("This note cannot be read.")
+    let h = match index.NewHeading.read(src, start, was, to) { .Ok(x) => x, .Err(why) => return .Err(why) }
+    let out = HeadingPlan { plans: [] }
+    let own = h.edits(src) { name => s.means(name, path, path) }
+    // A link in the heading itself goes with its words.
+    let edits = [e.clone() for e in own.edits if e.to <= h.edit.from || e.from >= h.edit.to]
+    edits.push(h.edit.clone())
+    edits.sort_by { x, y => std.Ord.cmp(x.from, y.from) }
+    out.plans.push(Planned { path: path.clone(), print: print_all(src), edits, ticked: [], linked: own.links })
+    out.links = own.links
+    out.lost = own.lost
+    if own.links > 0 { out.notes = 1 }
+    let homes = [d.path.clone() for d in s.books.docs if d.path != path && d.links.any({ l => s.means(l, d.path, path) })]
+    // Canvases are not in the books. Once is enough to see which have to do with this note.
+    if s.ask.boards is .None {
+        let some: Vec<str> = []
+        for p in s.lib.others { if sheet_of(p) is .Canvas && s.text_now(p) is .Some(t) && s.canvas_names(p, t, path) { some.push(p.clone()) } }
+        s.ask.boards = .Some(some)
+    }
+    for p in s.ask.boards ?? [] { homes.push(p.clone()) }
+    for home in homes {
+        let text = s.text_now(home) ?? continue
+        let l = if sheet_of(home) is .Canvas { s.led_canvas(h, home, text, path) } else { h.edits(text) { name => s.means(name, home, path) } }
+        out.links += l.links
+        out.lost += l.lost
+        if l.links > 0 { out.notes += 1 }
+        if !l.edits.is_empty() { out.plans.push(Planned { path: home.clone(), print: print_all(text), edits: l.edits.clone(), ticked: [], linked: l.links }) }
+    }
+    .Ok(out)
+}
+
+priv fn lost_words(n: u64) -> str { "${count_of(n, "link")} would lead to another heading with these words." }
+
+/// Counts the links while the new words are typed. True when another frame is needed.
+fn State.count_heading(mut s: State) -> bool needs { vault.Files } {
+    let .Some(.Heading { path, start, was }) = s.ask.on.clone() else { return false }
+    s.find.used = s.now
+    if s.read_books() { return true }
+    let now = "=${s.ask.text}"
+    if s.ask.counted == now { return false }
+    s.ask.counted = now
+    s.sync_books()
+    match s.plan_heading(path, start, was, s.ask.text.clone()) {
+        .Ok(p) => {
+            s.ask.links = .Some((p.links, p.notes))
+            s.ask.trouble = if p.lost > 0 { lost_words(p.lost) } else { "" }
+        }
+        .Err(why) => { s.ask.trouble = why }
+    }
+    true
+}
+
+/// What the box says about the links.
+fn State.heading_hint(s: State) -> str {
+    let .Some((links, notes)) = s.ask.links else { return "Looking for links to this heading…" }
+    if links == 0 { "Enter renames it. No link leads to it." } else { "Enter renames it, and changes ${count_of(links, "link")} in ${count_of(notes, "note")}." }
+}
+
+/// Renames the heading and changes the links. The work itself is that of all changes in many notes.
+fn State.rename_heading(mut s: State, path: str, start: u64, was: str, to: str) needs { vault.Files } {
+    if s.sweep.work is .Some(_) {
+        s.notice = "Other notes are being changed just now. Try again in a moment."
+        return
+    }
+    if s.draft_at(path) is .Some(i) && s.drafts[i].needs_care() {
+        s.notice = "This note has a conflict, so its heading keeps its words."
+        return
+    }
+    s.find.used = s.now
+    while s.read_books() {}
+    s.sync_books()
+    s.ask.boards = .None
+    let planned = s.plan_heading(path, start, was, to)
+    s.ask.boards = .None
+    match planned {
+        .Err(why) => { s.notice = "The heading was not renamed. $why" }
+        .Ok(p) => {
+            if p.lost > 0 {
+                s.notice = "The heading was not renamed. ${lost_words(p.lost)}"
+                return
+            }
+            let told = if p.links == 0 { keys("Renamed the heading. Ctrl+Z takes it back.") } else { keys("Renamed the heading, and changed ${count_of(p.links, "link")} in ${count_of(p.notes, "note")}. Ctrl+Z takes it back.") }
+            s.begin_sweep(SweepWork { plans: p.plans, told, leads: true })
+        }
+    }
+}

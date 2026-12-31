@@ -207,8 +207,7 @@ priv fn State.agent_writes(mut s: State, i: u64, from: u64, to: u64, text: str, 
 /// Goes to the block at byte `at`, unless it is on screen or the user is writing.
 fn State.show_change(mut s: State, at: u64) {
     if s.pane.editing || s.pane.reader.rows.is_empty() { return }
-    let block: u64 = 0
-    for b in 0..s.pane.reader.page.note.blocks.len() { if s.pane.reader.page.note.blocks[b].start <= at + 2 && !s.pane.reader.page.note.is_embedded(s.pane.reader.page.note.blocks[b]) { block = b } }
+    let block = note_block_at(s.pane.reader.page.note, at + 2) ?? 0
     let on = s.pane.reader.list.shown()
     for i in on.first..std.num.min(on.end, s.pane.reader.rows.len()) { if s.pane.reader.rows[i].block == block { return } }
     s.open_fold(block)
