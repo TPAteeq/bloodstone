@@ -38,7 +38,7 @@ priv fn wait(mut s: State) needs { vault.Files, Ruler, Board, save.Notes, std.sy
 
 priv fn unknown(s: State) -> str { std.text.join([draft_text(s)[f.from..f.to].clone() for f in s.spell.flaws], " ") }
 
-priv fn shown_words(src: str) -> str {
+priv fn words_on_show(src: str) -> str {
     let n = note.read(src)
     let out: Vec<str> = []
     for b in n.blocks {
@@ -48,13 +48,13 @@ priv fn shown_words(src: str) -> str {
 }
 
 test "only words of a language are checked" {
-    assert shown_words("Plain **bold** and `code` here") == "Plain bold and here"
-    assert shown_words("A `git`ignored $$x^2$$ sum, #tag/below and # 5") == "A sum, and # 5"
-    assert shown_words("[words](https://a.example/wrng) and [[Nte]] and [[Nte|alias]] and [t](Nte.md)") == "words and and alias and t"
-    assert shown_words("See https://a.example/x, (www.b.example) or me@c.example.") == "See , ( or"
-    assert shown_words("A file_name in ~/notes or notes.md, really. End.") == "A in or really. End."
-    assert shown_words("Press <kbd>Ctrl</kbd> if 3 < 4 and grün 🌱 نص") == "Press Ctrl if 3 < 4 and grün 🌱 نص"
-    assert shown_words("| a `b` | [[N]] |\n|---|---|\n| c | #d |") == "a c"
+    assert words_on_show("Plain **bold** and `code` here") == "Plain bold and here"
+    assert words_on_show("A `git`ignored $$x^2$$ sum, #tag/below and # 5") == "A sum, and # 5"
+    assert words_on_show("[words](https://a.example/wrng) and [[Nte]] and [[Nte|alias]] and [t](Nte.md)") == "words and and alias and t"
+    assert words_on_show("See https://a.example/x, (www.b.example) or me@c.example.") == "See , ( or"
+    assert words_on_show("A file_name in ~/notes or notes.md, really. End.") == "A in or really. End."
+    assert words_on_show("Press <kbd>Ctrl</kbd> if 3 < 4 and grün 🌱 نص") == "Press Ctrl if 3 < 4 and grün 🌱 نص"
+    assert words_on_show("| a `b` | [[N]] |\n|---|---|\n| c | #d |") == "a c"
 }
 
 test "what was known of a paragraph stays while it is written in" {
