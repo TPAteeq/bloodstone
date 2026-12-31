@@ -136,7 +136,29 @@ test "what cannot move is named and stays chosen, and undo takes back only what 
     }
 }
 
+/// A disk that cannot move `B.md`.
+priv layer Stubborn: save.Notes needs { save.Notes } {
+    fn rename(from: str, to: str) -> save.Outcome { if from == "B.md" { .Failed { why: "the disk said no" } } else { save.Notes.rename(from, to) } }
+    ..
+}
+
 test "a move that the disk refuses halfway leaves the rest moved, and says so" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } { provide { Stubborn } {
+            let s = full_shelf()
+            let before = on_shelf()
+            choose_rows(mut s, ["A.md", "B.md", "Home.md"])
+            answer_box(mut s, .AskMove, "Den")
+            assert s.notice.contains("the disk said no") && s.notice.contains("Not moved: B (") && s.notice.contains("Moved to Den: A, Home") && s.several() == ["B.md"]
+            assert on_disk("/e/B.md") is .Some(_) && on_disk("/e/Den/B.md") is .None && on_disk("/e/Den/A.md") is .Some(_) && on_disk("/e/Den/Home.md") is .Some(_)
+            tell(mut s, .Unrename)
+            for _ in 0..4 { tell(mut s, .Noted) }
+            assert same_files(on_shelf(), before) && on_disk("/e/Den/A.md") is .None
+        } }
+    }
+}
+
+test "a name that another program took meanwhile stays, and the rest moves" {
     provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
         provide { save.Notes.Disk("/e", "/b") } {
             let s = full_shelf()
