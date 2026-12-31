@@ -54,7 +54,7 @@ fn State.place_for(s: State, name: str, from: str) -> str {
 }
 
 /// Makes the note that a link asks for, and opens it. True when it was made.
-fn State.grow(mut s: State, from: str, name: str, spot: Option<LinkSpot>) -> bool needs { save.Notes, vault.Files } {
+fn State.grow(mut s: State, from: str, name: str, spot: Option<LinkSpot>) -> bool needs { save.Notes, vault.Files, std.sys.Clock } {
     let want = name.clone()
     if spot is .Some(at) {
         let .Some(n) = s.name_at(from, at) else {
@@ -94,8 +94,9 @@ fn State.grow(mut s: State, from: str, name: str, spot: Option<LinkSpot>) -> boo
             return false
         }
     }
+    let text = s.fresh_text(s.fresh_template(path), path, local_seconds(), .Some(.Grow { from: from.clone(), name: want.clone(), spot: .None })) ?? return false
     let _ = save.Notes.folder(std.path.parent(path) ?? "")
-    let outcome = save.Notes.create(path, "")
+    let outcome = save.Notes.create(path, text)
     let there = outcome is .Failed { why } && why.contains("exists")
     if !(outcome is .Done) && !there {
         s.say_failed("Cannot make this note", outcome)
@@ -105,5 +106,6 @@ fn State.grow(mut s: State, from: str, name: str, spot: Option<LinkSpot>) -> boo
     s.show_in_tree(path)
     s.open(path, "", false)
     s.add_op(.Begin)
+    s.go_to_stops()
     true
 }

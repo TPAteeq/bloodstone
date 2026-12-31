@@ -1,0 +1,34 @@
+/// Places that Tab goes to, one after the other, in a text that was just put in.
+namespace bloodsidian
+
+/// `at` has the places that are left, each a part of the text or an empty one. They count while the cursor is in `from..=to`.
+@derive(Eq, Show)
+pub struct Hop { at: Vec<(u64, u64)>, from: u64, to: u64 }
+
+/// Goes to the first of these places, and leaves the others for Tab. `from..to` is the text that they belong to.
+fn Draft.hop_to(mut d: Draft, places: Vec<(u64, u64)>, from: u64, to: u64) {
+    d.hop = .None
+    if places.is_empty() { return }
+    d.go(places[0].0, false)
+    if places[0].1 > places[0].0 { d.go(places[0].1, true) }
+    if places.len() > 1 { d.hop = .Some(Hop { at: places[1..].to_vec(), from, to }) }
+}
+
+fn Draft.hop_through(mut d: Draft, places: Vec<u64>, from: u64, to: u64) { d.hop_to([(p, p) for p in places], from, to) }
+
+/// Tab: the next place. False when there is none, or the cursor is somewhere else by now.
+fn Draft.hop_on(mut d: Draft) -> bool {
+    let h = std.mem.take(mut d.hop) ?? return false
+    if d.low() < h.from || d.high() > h.to || h.to > d.doc.len() { return false }
+    d.hop_to(h.at, h.from, h.to)
+    true
+}
+
+/// `from..to` became `n` bytes. What is typed at the edge of the text still belongs to it.
+fn Draft.carry_hop(mut d: Draft, from: u64, to: u64, n: u64) {
+    let h = std.mem.take(mut d.hop) ?? return
+    if from < h.from && to > h.from || from < h.to && to > h.to { return }
+    let inside = from >= h.from && from <= h.to
+    let last = if inside || to <= h.from { h.to - (to - from) + n } else { h.to }
+    d.hop = .Some(Hop { at: [(behind(p.0, from, to, n), behind(p.1, from, to, n)) for p in h.at], from: if inside { h.from } else { behind(h.from, from, to, n) }, to: last })
+}

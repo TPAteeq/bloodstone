@@ -1,0 +1,106 @@
+/// Short words that grow while they are typed. The user's own are in the note `Snippets.md`, a set for formulas is in
+/// `lib/note/snippets.blood`. Both are off until the user turns them on.
+namespace bloodsidian
+
+/// The note with the user's own short words.
+pub const SHORT_NOTE: str = "Snippets.md"
+
+pub struct ShortWords {
+    /// The user's own, and the set for formulas. Both are remembered for each vault.
+    own: bool = false
+    math: bool = false
+    list: Vec<note.Snippet> = []
+    /// What the list was read for: the note that is written in, and the text of the list when it is open here.
+    read_for: str = ""
+    rev: Option<u64> = .None
+    stale: bool = true
+}
+
+const FIRST_WORDS: str = r#"# Snippets
+
+Each line in a block below is a short word, an arrow and what it becomes. A short word of letters grows when a space
+or a sign follows it. One that starts with a sign, such as ;sig, grows at once.
+
+`$1`, `$2` are places for the cursor, and Tab goes to the next one. `$0` is the last one. `${1:words}` has words in it.
+`\n` begins a new line, and `\$` is the sign itself.
+
+```snippets
+;sig => Kind regards,\n${1:Name}
+;todo => - [ ] $0
+btw => by the way
+;m => $$1$$0
+```
+
+These grow only between the signs of a formula:
+
+```snippets math
+abs => \left| $1 \right|$0
+```
+"#
+
+/// Opens the user's list, and makes it if there is none.
+fn State.open_short_words(mut s: State) {
+    if !s.may_edit { return }
+    s.more.assist.short.own = true
+    s.touched = true
+    if s.tree.find(SHORT_NOTE) is .Some(_) { s.open(SHORT_NOTE, "", false) } else { s.jobs.push(.WriteNew { path: SHORT_NOTE, text: FIRST_WORDS }) }
+}
+
+/// Reads the list when another note is written in, or when it was changed here.
+priv fn State.read_short_words(mut s: State, path: str) needs { vault.Files } {
+    let w = s.more.assist.short
+    let at = s.draft_at(SHORT_NOTE)
+    let rev: Option<u64> = if at is .Some(i) { .Some(s.drafts[i].doc.rev()) } else { .None }
+    if !w.stale && w.read_for == path && w.rev == rev { return }
+    let src = if at is .Some(i) { s.drafts[i].doc.to_str() } else if s.tree.find(SHORT_NOTE) is .Some(_) && vault.read_note(s.lib.root, SHORT_NOTE) is .Ok(t) { t } else { "" }
+    let list = if w.own { note.read_snippets(src).0 } else { [] }
+    if w.math { for f in note.formula_snippets() { if !list.any({ o => o.math && o.short == f.short }) { list.push(f.clone()) } } }
+    s.more.assist.short = ShortWords { own: w.own, math: w.math, list, read_for: path.clone(), rev, stale: false }
+}
+
+/// A letter was typed: what stands before it may grow. That is a step of its own for undo.
+fn State.grow_word(mut s: State, i: u64, typed: str) needs { vault.Files } {
+    if !s.more.assist.short.own && !s.more.assist.short.math || std.text.char_count(typed) != 1 { return }
+    let path = s.drafts[i].path.clone()
+    if path == SHORT_NOTE || s.drafts[i].has_selection() { return }
+    s.read_short_words(path)
+    if s.drafts[i].in_code() { return }
+    let at = s.drafts[i].sel.caret
+    let g = note.grow_at(s.drafts[i].text(), at, s.more.assist.short.list, { => s.drafts[i].in_formula() }) ?? return
+    s.drafts[i].grow_to(at, g)
+}
+
+/// Whether the cursor is inside a formula.
+fn Draft.in_formula(d: Draft) -> bool {
+    let p = match d.note.piece_at(d.sel.caret) { .Ok(p) => p, .Err(_) => return false }
+    let (from, to) = (d.note.pieces[p].start, d.note.pieces[p].end)
+    // A cell of a table ends its formula.
+    let (a, z) = if d.cell_at(d.sel.caret) is .Some((_, _, _, x, y)) { (x, y) } else { (from, to) }
+    note.in_formula(d.text()[a..z], d.sel.caret - a)
+}
+
+fn Draft.grow_to(mut d: Draft, at: u64, g: note.Growth) {
+    let many = g.text.contains("\n")
+    // More lines, or a bar, would break the table.
+    if d.grid() is .Some(_) && (many || g.text.contains("|")) { return }
+    let (text, stops) = (g.text.clone(), g.stops.clone())
+    if many {
+        // Further lines stay in the quote or the item that the first one is in.
+        let (line, _) = note.line_around(d.text(), g.from)
+        let lead = d.text()[line..g.from].clone()
+        let next = "${d.line_break()}${lead[0..sign_of(lead).quote]}"
+        stops = [(p.0 + grown_by(g.text, p.0 - g.from, next), p.1 + grown_by(g.text, p.1 - g.from, next)) for p in stops]
+        text = text.replace("\n", next)
+    }
+    d.swap(g.from, at, text)
+    let end = g.from + text.len()
+    if stops.is_empty() { d.go(end, false) } else { d.hop_to(stops, g.from, end) }
+    if d.trail.len() > 0 { d.trail[d.trail.len() - 1].after = d.sel }
+}
+
+/// How much longer the first `n` bytes become when each line break in them is `next`.
+priv fn grown_by(text: str, n: u64, next: str) -> u64 {
+    let lines: u64 = 0
+    for i in 0..n { if text.byte(i) == '\n' { lines += 1 } }
+    lines * (next.len() - 1)
+}

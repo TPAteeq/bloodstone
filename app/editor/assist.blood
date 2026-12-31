@@ -1,0 +1,124 @@
+/// Joins the helpers for writing to the shared files: one message (`MoreAct.Assist`), one op (`Op.Write`) and one field
+/// (`More.assist`). Each helper lives in a file of its own.
+namespace bloodsidian
+
+@derive(Eq, Show)
+pub enum AssistAct {
+    /// Chooses the template for new notes.
+    FreshTemplate
+    /// Gives the field of a question the keyboard, when it came up between frames.
+    AnswerHere
+    Turn { key: AssistKey }
+    /// Opens the note with the user's own short words.
+    ShortWords
+}
+
+/// The switches of these helpers.
+@derive(Copy, Eq, Show)
+pub enum AssistKey { ShortWords, MathWords }
+
+/// What they do to a note, at the cursor.
+@derive(Eq, Show)
+pub enum WriteAct {
+    /// Goes to the first of these places, and Tab to the next ones.
+    Hop { at: Vec<u64> }
+}
+
+pub struct Assist {
+    fresh: Fresh = Fresh {}
+    short: ShortWords = ShortWords {}
+}
+
+fn State.assist(mut s: State, act: AssistAct, mut cmds: ui.Cmds<Msg>) {
+    match act {
+        .FreshTemplate => { if s.ask_fresh_rule() { cmds.focus(ask_field()) } }
+        .Turn { key } => s.turn_assist(key)
+        .ShortWords => s.open_short_words()
+        .AnswerHere => {
+            s.more.assist.fresh.calls = false
+            if s.ask.on is .Some(q) && !q.is_still() { cmds.focus(ask_field()) }
+        }
+    }
+}
+
+fn State.write_act(mut s: State, i: u64, act: WriteAct) needs { vault.Files, Ruler, Board } {
+    match act {
+        .Hop { at } => {
+            s.pane.editing = true
+            let end = s.drafts[i].doc.len()
+            s.drafts[i].hop_through(at, 0, end)
+        }
+    }
+}
+
+/// No keyboard has this key. The window sends it to itself, as only a message can move the keyboard to a field.
+pub const CALL_KEY: ui.KeyIn = .F { n: 24 }
+
+fn State.draw_call_key(s: State, mut v: ui.View<Msg>) {
+    if s.more.assist.fresh.calls { v.key(CALL_KEY, ui.Mods {}, .More { act: .Assist { act: .AnswerHere } }) }
+}
+
+/// A question that came up between frames is on the screen now, so its field can get the keyboard.
+fn State.call_field(mut s: State, mut w: ui.Scene<Msg>) {
+    if s.more.assist.fresh.calls { w.input_with(mut s, .Key { key: CALL_KEY, mods: ui.Mods {} }, draw, update) }
+}
+
+/// One switch: its name, whether it is on, and what it does.
+struct AssistRow { key: AssistKey, name: str, on: bool, about: str }
+
+priv fn assist_row(key: AssistKey, name: str, on: bool, about: str) -> AssistRow { AssistRow { key, name: name.clone(), on, about: about.clone() } }
+
+/// All switches, for the settings and the palette.
+fn State.assist_rows(s: State) -> Vec<AssistRow> {
+    if !s.may_edit { return [] }
+    let a = s.more.assist
+    [
+        assist_row(.ShortWords, "Short words that grow", a.short.own, "Your own, from the note $SHORT_NOTE. The command \"Edit my short words\" opens it.")
+        assist_row(.MathWords, "Short words in formulas", a.short.math, "Between dollar signs, // becomes a fraction, @a an alpha, and so on. Tab goes to the next place.")
+    ]
+}
+
+fn State.turn_assist(mut s: State, key: AssistKey) {
+    match key {
+        .ShortWords => {
+            s.more.assist.short.own = !s.more.assist.short.own
+            s.more.assist.short.stale = true
+            if s.more.assist.short.own && s.tree.find(SHORT_NOTE) is .None { s.notice = "There is no note $SHORT_NOTE yet. The command “Edit my short words” makes it." }
+        }
+        .MathWords => {
+            s.more.assist.short.math = !s.more.assist.short.math
+            s.more.assist.short.stale = true
+        }
+    }
+    s.touched = true
+}
+
+fn assist(move act: AssistAct) -> Msg { .More { act: .Assist { act } } }
+
+fn State.assist_commands(s: State, mut out: Vec<Command>) {
+    if !s.may_edit { return }
+    out.push(command("Choose the template for new notes", "", assist(.FreshTemplate)))
+    out.push(command("Edit my short words", "", assist(.ShortWords)))
+    for r in s.assist_rows() { out.push(command("${r.name}: turn ${if r.on { "off" } else { "on" }}", "", assist(.Turn { key: r.key }))) }
+}
+
+fn Assist.to_save(a: Assist, mut saved: state.Saved) {
+    saved.fresh = [state.ForFolder { folder: r.folder.clone(), template: r.template.clone() } for r in a.fresh.rules]
+    saved.short_words = a.short.own
+    saved.math_words = a.short.math
+}
+
+fn Assist.restore(mut a: Assist, saved: state.Saved) {
+    a.fresh.rules = [vault.FolderTemplate { folder: r.folder.clone(), template: r.template.clone() } for r in saved.fresh]
+    a.short.own = saved.short_words
+    a.short.math = saved.math_words
+}
+
+fn State.show_assist(mut s: State, name: str) -> bool {
+    match name {
+        "fresh-template" => { let _ = s.ask_fresh_rule() }
+        "template-asks" => s.ask(.TemplateWords { ask: note.TemplateAsk { words: "Which boat is it about?", first: "Swallow" } })
+        _ => return false
+    }
+    true
+}

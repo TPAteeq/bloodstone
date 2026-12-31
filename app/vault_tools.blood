@@ -183,7 +183,8 @@ priv fn State.make_unique(mut s: State) -> bool needs { save.Notes, vault.Files,
         let path = if d.folder.is_empty() { name } else { "${d.folder}/$name" }
         if s.tree.find(path) is .Some(_) { continue }
         let _ = save.Notes.folder(std.path.parent(path) ?? "")
-        let outcome = save.Notes.create(path, s.text_from(d.template, path))
+        let text = s.fresh_text(if d.template.is_empty() { s.fresh_template(path) } else { d.template.clone() }, path, local_seconds(), .Some(.Vault { job: .Unique })) ?? return false
+        let outcome = save.Notes.create(path, text)
         if outcome is .Failed { why } && why.contains("exists") { continue }
         if !(outcome is .Done) {
             s.say_failed("Cannot make this note", outcome)
@@ -193,6 +194,7 @@ priv fn State.make_unique(mut s: State) -> bool needs { save.Notes, vault.Files,
         s.show_in_tree(path)
         s.open(path, "", false)
         s.add_op(.Begin)
+        s.go_to_stops()
         return true
     }
     s.notice = "There is a note for every minute of this hour."

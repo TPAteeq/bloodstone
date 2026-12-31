@@ -9,6 +9,10 @@ pub struct Reading { path: str, spot: Spot }
 @derive(Eq, Show, std.Json)
 pub struct Folds { path: str, shut: Vec<u32> }
 
+/// The template that new notes in a folder start with.
+@derive(Eq, Show, std.Json)
+pub struct ForFolder { folder: str = "", template: str = "" }
+
 @derive(Eq, Show, std.Json)
 pub struct Saved {
     version: u64 = 1
@@ -51,6 +55,11 @@ pub struct Saved {
     capture: bool = false
     /// Unknown words are not marked in this vault.
     unspelled: bool = false
+    /// The user's own templates for new notes.
+    fresh: Vec<ForFolder> = []
+    /// Short words grow: the user's own, and those for formulas.
+    short_words: bool = false
+    math_words: bool = false
 }
 
 /// The only code in the app that writes. It takes a name, not a path, so it cannot reach another folder.

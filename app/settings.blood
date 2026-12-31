@@ -3,7 +3,7 @@
 namespace bloodsidian
 
 @derive(Copy, Eq, Show)
-pub enum SetKey { Colors, TextSize, NoteWidth, Side, Week, Motion, Sidebar, Calendar, Props, Counts, Bar, Order, Spelling, Capture, Spotlight, Obsidian }
+pub enum SetKey { Colors, TextSize, NoteWidth, Side, Week, Motion, Sidebar, Calendar, Props, Counts, Bar, Order, Spelling, Capture, Spotlight, Assist { key: AssistKey }, Obsidian }
 
 @derive(Copy, Eq, Show)
 pub enum SettingsAct {
@@ -81,6 +81,10 @@ fn State.setting_rows(s: State) -> Vec<SetRow> {
     if s.spell.may { out.push(turned(.Spelling, "Spell check", !s.spell.off, "Marks unknown words while you write, with this Mac's dictionaries.")) }
     if s.capture_key.may { out.push(turned(.Capture, "Quick capture", s.capture_key.on, "$CAPTURE_KEY in any app adds a line to today's note.")) }
     if s.spot.may { out.push(turned(.Spotlight, "Notes in Spotlight", s.spot.on, "Asks before it puts anything there.")) }
+    if s.may_edit {
+        out.push(heading("While writing"))
+        for r in s.assist_rows() { out.push(turned(.Assist { key: r.key }, r.name, r.on, r.about)) }
+    }
     let v = s.vault
     out.push(heading("From Obsidian, to read only"))
     out.push(read_only_row("Daily notes", diary_words(v.day), "daily-notes.json"))
@@ -229,6 +233,7 @@ priv fn State.put_setting(mut s: State, key: SetKey, to: u64) -> Option<Msg> {
         .Spelling => return .Some(.More { act: .Spelling })
         .Capture => return .Some(.More { act: .QuickCapture })
         .Spotlight => return .Some(.Spot { act: if to == 1 { .Ask } else { .Stop } })
+        .Assist { key } => return .Some(assist(.Turn { key }))
         .Obsidian => ()
     }
     .None

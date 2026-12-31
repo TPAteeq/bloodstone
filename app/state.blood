@@ -544,6 +544,7 @@ pub fn State.refresh(mut s: State, move all: vault.Listing) needs { vault.Files 
     s.find.check = true
     s.calendar.stale = true
     s.around.stale = true
+    s.more.assist.short.stale = true
     s.bases.check = true
     s.aliases.check = true
     s.pics.asked = std.Map.new()
@@ -1032,10 +1033,12 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .AskType { text } => {
             s.ask.text = text
             if !s.ask.unseen { s.ask.trouble = "" }
+            s.follow_folder()
         }
         .AskStep { down } => s.step_ask(down)
         .AskPick { at } => {
             s.ask.kind = at
+            s.more.assist.fresh.picked = true
             cmds.focus(ask_field())
         }
         .Diary { week } => {
@@ -1058,6 +1061,7 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .AskClose => {
             if !s.keep_drawn_words() { return cmds }
             s.ask.on = .None
+            s.more.assist.fresh.give_up()
             if s.pane.editing { cmds.focus(s.note_field()) }
         }
         .Settle { choice } => s.settle(choice)
@@ -1088,6 +1092,7 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
     if s.ask.on is .Some(_) {
         v.key(.Escape, plain, .AskClose)
         v.key(.Enter, plain, .AskEnter)
+        s.draw_call_key(mut v)
         v.key(.Up, plain, .AskStep { down: false })
         v.key(.Down, plain, .AskStep { down: true })
         return

@@ -93,6 +93,7 @@ fn Draft.hear_late(mut d: Draft, text: str, done: bool) {
 
 /// `from..to` became `n` bytes: the places that wait go along with the words behind them.
 fn Draft.carry_places(mut d: Draft, from: u64, to: u64, n: u64) {
+    d.carry_hop(from, to, n)
     for a in mut d.aims { a = behind(a, from, to, n) }
     if d.aim is .Some(a) { d.aim = .Some(behind(a, from, to, n)) }
     if d.late is .Some((a, b)) {
@@ -102,7 +103,7 @@ fn Draft.carry_places(mut d: Draft, from: u64, to: u64, n: u64) {
     }
 }
 
-priv fn behind(at: u64, from: u64, to: u64, n: u64) -> u64 { if at < from { at } else if at >= to { at - (to - from) + n } else { from + n } }
+fn behind(at: u64, from: u64, to: u64, n: u64) -> u64 { if at < from { at } else if at >= to { at - (to - from) + n } else { from + n } }
 
 /// A click means the text that was on show. So the places of clicks behind other changes are taken now, before any of it is
 /// done, and go along with the words. Says which ops have such a place.

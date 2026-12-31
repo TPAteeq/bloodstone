@@ -69,7 +69,9 @@ pub enum Op {
     Suggest { from: u64, to: u64, word: str, picks: Vec<SpellPick> }
     /// Shows the templates at the cursor, or puts a filled one there.
     Templates
-    Fill { text: str }
+    Fill { text: str, stops: Vec<u64> = [] }
+    /// What the helpers for writing do: see `assist.blood`.
+    Write { act: WriteAct }
     Begin
     Leave
     /// The unfinished letters are put in the note as they are.
@@ -83,7 +85,7 @@ pub enum Op {
 /// Whether it changes the text, and needs to know nothing about where letters are on the screen.
 fn Op.is_writing(op: Op) -> bool {
     match op {
-        .Type { .. } | .Commit { .. } | .EndCompose | .Late { .. } | .Enter | .Erase { .. } | .Kill | .Indent { .. } | .Shift { .. } | .Table { .. } | .DropTable | .NextHeading | .Wrap { .. } | .Check | .DropLines | .Link | .Cut | .Paste | .Undo | .Redo | .Tick { .. } | .SetProp { .. } | .AddProp { .. } | .DropProp { .. } | .Replace { .. } | .Put { .. } | .KeepValues { .. } | .Rewrite { .. } | .AddBlock { .. } | .Fill { .. } => true
+        .Type { .. } | .Commit { .. } | .EndCompose | .Late { .. } | .Enter | .Erase { .. } | .Kill | .Indent { .. } | .Shift { .. } | .Table { .. } | .DropTable | .NextHeading | .Wrap { .. } | .Check | .DropLines | .Link | .Cut | .Paste | .Undo | .Redo | .Tick { .. } | .SetProp { .. } | .AddProp { .. } | .DropProp { .. } | .Replace { .. } | .Put { .. } | .KeepValues { .. } | .Rewrite { .. } | .AddBlock { .. } | .Fill { .. } | .Write { .. } => true
         _ => false
     }
 }
@@ -481,7 +483,8 @@ fn State.run_op(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, Board 
         .Templates => s.offer_templates(i)
         .Fill { .. } if s.drafts[i].grid() is .Some(_) => { s.notice = "A template does not fit into a table. Choose a place outside of it." }
         .Suggest { from, to, word, picks } => s.offer_words(i, from, to, word, picks)
-        .Fill { text } => { if !s.drafts[i].fill(text) { s.notice = "This note has properties of its own, so those of the template were left out." } }
+        .Write { act } => s.write_act(i, act)
+        .Fill { text, stops } => { if !s.drafts[i].fill(text, stops) { s.notice = "This note has properties of its own, so those of the template were left out." } }
         .Press { x, y, clicks, extend } => {
             s.lay_draft(i)
             let at = std.mem.take(mut s.drafts[i].aim) ?? s.byte_under(i, x, y)
@@ -525,10 +528,11 @@ fn State.run_op(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, Board 
         .Type { text } | .Commit { text } => {
             s.drafts[i].composing = ""
             if !s.drafts[i].type_in_cell(text, false) { s.drafts[i].type_text(text) }
+            s.grow_word(i, text)
         }
         .Enter => { if !s.drafts[i].enter_in_table() { s.drafts[i].enter() } }
         .Erase { back, word } => { if !s.drafts[i].erase_in_cell(back, if word { .Word } else { .Letter }) { s.drafts[i].erase(back, if word { .Word } else { .Letter }) } }
-        .Indent { back } => { if !s.drafts[i].tab_in_table(back) { s.drafts[i].indent(back) } }
+        .Indent { back } => { if !(!back && s.drafts[i].hop_on()) && !s.drafts[i].tab_in_table(back) { s.drafts[i].indent(back) } }
         .Shift { way, alone } => s.say_why(s.drafts[i].shift(way, alone))
         .Table { act } => s.say_why(s.drafts[i].change_table(act))
         .DropTable => s.drafts[i].drop_table()
@@ -590,7 +594,10 @@ fn State.run_op(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, Board 
             let same = note.read_props(src, front).get_cloned(at) is .Some(p) && p.name == name
             if same && note.drop_prop(src, front, at) is .Some(p) { s.drafts[i].swap(p.from, p.to, p.text) } else { s.notice = "The property $name changed in the meantime, so it was left alone." }
         }
-        .Undo => s.drafts[i].undo()
+        .Undo => {
+            s.drafts[i].hop = .None
+            s.drafts[i].undo()
+        }
         .Redo => s.drafts[i].redo()
         .Tick { start } => {
             let found = s.drafts[i].note.blocks.find_index() { b => b.start == start && b.marker is .Task { .. } }
