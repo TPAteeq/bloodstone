@@ -4,7 +4,9 @@ namespace bloodsidian
 
 pub struct Aside {
     filters: Vec<str> = []
-    /// Every file that was looked at, and whether it is excluded.
+    /// Those that take too much work. The settings panel names them.
+    slow: Vec<str> = []
+    /// Every file that was looked at.
     known: std.Map<str, bool> = std.Map.new()
     out: std.Map<str, bool> = std.Map.new()
 }
@@ -12,24 +14,22 @@ pub struct Aside {
 /// Looks at the files that are new. All of them, when the setting changed.
 fn State.set_aside(mut s: State) {
     if s.vault.excluded != s.aside.filters {
-        s.aside = Aside { filters: s.vault.excluded.clone() }
+        s.aside = Aside { filters: s.vault.excluded.clone(), slow: vault.Excluded.new(s.vault.excluded, []).slow }
         s.find.stale = true
         s.around.stale = true
         s.graph.rev = .None
-        s.queries.tied = 0
+        // Answers of `query` blocks are made again.
+        s.bases.rev += 1
     }
     if s.aside.filters.is_empty() { return }
-    let x: Option<vault.Excluded> = .None
-    for p in s.lib.index.paths { s.set_one_aside(p, mut x) }
-    for p in s.lib.hidden { s.set_one_aside(p, mut x) }
-}
-
-priv fn State.set_one_aside(mut s: State, path: str, mut x: Option<vault.Excluded>) {
-    if s.aside.known.contains(path) { return }
-    if x is .None { x = .Some(vault.Excluded.new(s.aside.filters)) }
-    let hit = x is .Some(e) && e.has(path)
-    s.aside.known.insert(path.clone(), hit)
-    if hit { s.aside.out.insert(path.clone(), true) }
+    let new = [p.clone() for p in s.lib.index.paths if !s.aside.known.contains(p)]
+    for p in s.lib.hidden { if !s.aside.known.contains(p) { new.push(p.clone()) } }
+    if new.is_empty() { return }
+    let x = vault.Excluded.new(s.aside.filters, s.aside.slow)
+    let hits = x.sift(new)
+    s.aside.slow = x.slow.clone()
+    for p in new { s.aside.known.insert(p.clone(), true) }
+    for p in hits { s.aside.out.insert(p.clone(), true) }
 }
 
 /// The same as `search`, with the notes in `out` behind all others. One whose whole name was typed always has a place.

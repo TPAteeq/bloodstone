@@ -303,6 +303,11 @@ priv fn take_shot(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, st
         }
         break
     }
+    // The rows that the window has.
+    if show.starts_with("settings") {
+        s.capture_key.may = on_mac() && s.may_edit
+        s.spell.may = s.capture_key.may
+    }
     if show == "commands" { s.search_commands("") } else { show_box(mut s, show) }
     provide { export.Outbox.Disk(export_folder()) } { let _ = s.run_export() }
     if show == "spelling" || show == "suggest" {

@@ -12,7 +12,7 @@ priv fn query_shelf() -> State needs { std.sys.Fs, vault.Files } {
     s
 }
 
-priv fn settle_query(mut s: State) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+fn settle_query(mut s: State) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
     for _ in 0..60 {
         let _ = s.run_jobs()
         s.run_ops()
@@ -31,7 +31,7 @@ priv fn settle_query(mut s: State) needs { vault.Files, Ruler, Board, save.Notes
 }
 
 /// The words on show, a line for each block.
-priv fn seen(s: State) -> str {
+fn seen(s: State) -> str {
     let out: Vec<str> = []
     for b in s.pane.reader.page.note.blocks { out.push(if b.cells.is_empty() { b.text.plain.clone() } else { std.text.join([c.plain.clone() for c in b.cells], " ") }) }
     std.text.join(out, "|")

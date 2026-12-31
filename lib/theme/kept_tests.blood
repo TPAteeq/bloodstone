@@ -59,3 +59,14 @@ test "any mix of changes gives exactly what was asked for" {
         }
     }
 }
+
+test "a file with only comments gets the settings below them" {
+    let want: Vec<Change> = [set("size.body", "20"), set("layout.sidebar_side", "right")]
+    for start in ["// my look\n", "// my look", "/* } { */", "\r\n// é 🚤 {}\r\n", "// a\n\n\t/* b\n */  "] {
+        let text = rewrite(start, want)
+        assert text.starts_with(start) && read(text) == want && rewrite(text, [want[0].clone()]).starts_with(start)
+        assert !start.contains("\r") || !text.replace("\r\n", "").contains("\n")
+    }
+    assert rewrite("// my look\n", [want[0].clone()]) == "// my look\n{\n  \"size.body\": 20\n}\n"
+    assert rewrite("// my look\n", []) == "// my look\n"
+}

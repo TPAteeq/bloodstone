@@ -195,6 +195,12 @@ pub fn State.tend_look(mut s: State, now: u64) -> bool needs { state.LookFile, s
             s.refuse_look("The file is too large.")
         } else { s.hear_look(disk) }
     }
+    // What is worn is in the file again, so nothing is wrong any more.
+    if !s.looks.trouble.is_empty() && disk == s.looks.text {
+        s.looks.disk = disk.clone()
+        s.looks.trouble = ""
+        s.notice = ""
+    }
     if s.looks.unsaved && s.looks.trouble.is_empty() {
         s.looks.unsaved = false
         let kept = try {

@@ -100,7 +100,8 @@ priv fn added(text: str, line: str) -> str {
     let bare = without_comments(text)
     let all = members(bare)
     let eol = if text.contains("\r\n") { "\r\n" } else { "\n" }
-    let close = bare.rfind("}") ?? return text.clone()
+    // Only comments so far.
+    let close = bare.rfind("}") ?? return "$text${if text.ends_with("\n") { "" } else { eol }}{$eol  $line$eol}$eol"
     let end = close
     while end > 0 && is_gap(text.byte(end - 1)) { end -= 1 }
     if all.is_empty() { return "${text[0..end]}$eol  $line$eol${text[close..]}" }

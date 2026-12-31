@@ -3,7 +3,7 @@
 namespace bloodsidian
 
 @derive(Copy, Eq, Show)
-pub enum SetKey { Colors, TextSize, NoteWidth, Side, Week, Motion, Sidebar, Calendar, Props, Counts, Order, Capture, Spotlight, Obsidian }
+pub enum SetKey { Colors, TextSize, NoteWidth, Side, Week, Motion, Sidebar, Calendar, Props, Counts, Bar, Order, Spelling, Capture, Spotlight, Obsidian }
 
 @derive(Copy, Eq, Show)
 pub enum SettingsAct {
@@ -73,10 +73,12 @@ fn State.setting_rows(s: State) -> Vec<SetRow> {
     out.push(turned(.Calendar, "Calendar", s.wants_calendar(), "The month in the sidebar."))
     out.push(turned(.Props, "Properties", s.props, "The properties at the top of a note."))
     out.push(turned(.Counts, "Word count", !s.more.uncounted, "The number of words of the open note."))
+    if s.may_edit { out.push(turned(.Bar, "Bar over chosen words", !s.more.bar.off, "Bold, a link and more, over words chosen with the pointer.")) }
     let order: Option<u64> = .None
     for i in 0..ORDERS.len() { if ORDERS[i].0 == s.tools.order { order = .Some(i) } }
     if !s.in_page { out.push(one_of(.Order, "Order of notes", [name.clone() for (_, name) in ORDERS], order, "How the sidebar is sorted.")) }
-    if s.capture_key.may || s.spot.may { out.push(heading("On this Mac")) }
+    if s.spell.may || s.capture_key.may || s.spot.may { out.push(heading("On this Mac")) }
+    if s.spell.may { out.push(turned(.Spelling, "Spell check", !s.spell.off, "Marks unknown words while you write, with this Mac's dictionaries.")) }
     if s.capture_key.may { out.push(turned(.Capture, "Quick capture", s.capture_key.on, "$CAPTURE_KEY in any app adds a line to today's note.")) }
     if s.spot.may { out.push(turned(.Spotlight, "Notes in Spotlight", s.spot.on, "Asks before it puts anything there.")) }
     let v = s.vault
@@ -87,6 +89,7 @@ fn State.setting_rows(s: State) -> Vec<SetRow> {
     out.push(read_only_row("New notes", if v.fresh_beside { "Beside the open note" } else { folder_or(v.fresh, "Top of the vault") }, "app.json"))
     out.push(read_only_row("Pictures", if v.beside { if v.pictures.is_empty() { "Beside the note" } else { "${v.pictures}, beside the note" } } else { folder_or(v.pictures, "Top of the vault") }, "app.json"))
     out.push(read_only_row("Excluded files", if v.excluded.is_empty() { "None" } else { std.text.join(v.excluded, ", ") }, "app.json"))
+    if !s.aside.slow.is_empty() { out.push(SetRow { key: .Some(.Obsidian), name: "Too slow to follow", value: std.text.join(s.aside.slow, ", "), about: "These excluded files need too much work, so nothing is left out for them." }) }
     out.push(read_only_row("Strict line breaks", if v.joins { "On" } else { "Off" }, "app.json"))
     out.push(read_only_row("Show open note in tree", if v.reveals { "On" } else { "Off" }, "workspace.json"))
     out
@@ -222,6 +225,8 @@ priv fn State.put_setting(mut s: State, key: SetKey, to: u64) -> Option<Msg> {
         .Props => return .Some(.Props)
         .Counts => return .Some(.More { act: .Counts })
         .Order => return .Some(.Vault { act: .Sort { order: ORDERS[to].0 } })
+        .Bar => return .Some(.More { act: .Bar { act: .Turn } })
+        .Spelling => return .Some(.More { act: .Spelling })
         .Capture => return .Some(.More { act: .QuickCapture })
         .Spotlight => return .Some(.Spot { act: if to == 1 { .Ask } else { .Stop } })
         .Obsidian => ()

@@ -225,3 +225,33 @@ test "without settings of the Tasks plugin ticks do what they always did" {
         }
     }
 }
+
+test "a calendar in a note follows the first day of the week, and a query the excluded files" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            put("/v/2026-12-16.md", "beans\n")
+            put("/v/Month.md", "```dataview\nCALENDAR file.day\n```\n\n```query\nbeans\n```\n")
+            let kind = Type { kit: draw.Kit { adv: rich.Advances.fixed(0.5), look: theme.Theme.plain() }, rise: [0.3 for _ in 0..rich.FACES] }
+            let s = State.new("/v", vault.list_all("/v"), move kind, 1200.0, 800.0)
+            s.may_edit = true
+            assert s.change_look("You", [theme.Change { name: "calendar.week_start", value: "monday" }]) is .Ok(_)
+            s.open("Month.md", "", false)
+            settle_query(mut s)
+            let monday = seen(s)
+            assert monday.contains("2026-12-16")
+            assert s.change_look("You", [theme.Change { name: "calendar.week_start", value: "sunday" }]) is .Ok(_)
+            settle_query(mut s)
+            assert seen(s) != monday
+            let sunday = seen(s)
+            s.vault.excluded = ["2026"]
+            s.set_aside()
+            settle_query(mut s)
+            assert seen(s) != sunday
+            s.vault.excluded = []
+            s.set_aside()
+            assert s.change_look("You", [theme.Change { name: "calendar.week_start", value: "monday" }]) is .Ok(_)
+            settle_query(mut s)
+            assert seen(s) == monday
+        }
+    }
+}
