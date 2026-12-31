@@ -1,0 +1,63 @@
+namespace note
+
+/// Friday, 1 January 2027, 09:05:03.
+priv fn facts() -> TemplateFacts {
+    let day = day_number(2027, 1, 1) ?? 0
+    TemplateFacts { title: "Boat", folder: "Projects/Sea", path: "Projects/Sea/Boat.md", seconds: day * 86400 + 9 * 3600 + 5 * 60 + 3, made: (day - 3) * 86400, changed: (day - 1) * 86400 + 60 }
+}
+
+test "Templater's harmless signs are filled in" {
+    for (src, want) in [
+        ("<% tp.date.now() %>", "2027-01-01"), ("<%tp.date.now('YYYY-MM-DD', 1)%>", "2027-01-02"), ("<% tp.date.now(\"dddd\", -1) %>", "Thursday")
+        ("<% tp.date.now(\"YYYY-MM-DD\", \"P1M\") %> <% tp.date.now(\"YYYY-MM-DD\", \"P-1W\") %>", "2027-02-01 2026-12-25"), ("<% tp.date.now(\"YYYY\", \"P-1Y\") %>", "2026")
+        ("<% tp.date.now(\"YYYY-MM-DD\", 1, \"2028-02-28\", \"YYYY-MM-DD\") %>", "2028-02-29")
+        ("<% tp.date.tomorrow(\"D MMM\") %>, <% tp.date.yesterday() %>", "2 Jan, 2026-12-31"), ("# <% tp.file.title %>", "# Boat")
+        ("<% tp.file.folder() %>|<% tp.file.folder(true) %>|<% tp.file.path(true) %>", "Sea|Projects/Sea|Projects/Sea/Boat.md")
+        ("<% tp.file.creation_date() %> <% tp.file.last_modified_date(\"HH:mm\") %>", "2026-12-29 00:00 00:01")
+        ("<% \"[[\" + tp.date.now(\"YYYY\") + \"]]\" %>", "[[2027]]"), ("{{title}} <% tp.file.title %> {{date}} {{time}}", "Boat Boat 2027-01-01 09:05")
+        ("a\n<%- tp.file.title -%>\nb", "aBoatb"), ("a \n\n<%_ tp.file.title _%> \n\n b", "aBoatb"), ("ü<% tp.date.now(\"[→] YYYY\") %>🌱", "ü→ 2027🌱")
+        ("100 % and <b> stay", "100 % and <b> stay"), ("<% \"a %> b\" %>", "a %> b")
+    ] {
+        let f = fill_signs(src, facts())
+        assert f.text == want
+        assert f.unknown.is_empty() && f.asks is .None
+    }
+}
+
+test "what is not known stays as it is written, and is named" {
+    for src in [
+        "<%* let x = 1; tR += x %>", "<% tp.user.mine() %>", "<% tp.web.daily_quote() %>", "<% tp.file.title.split(' ')[0] %>", "<% tp.date.now(\"SSS\") %>", "<% `$${1}` %>", "<% tp.system.clipboard() %>"
+        "<% tp.date.now(\"YYYY\", x) %>", "<% tp.date.now( %>", "<% %>", "<% tp.file.title tp.file.title %>", "<% tp.date.now(\"YYYY-MM-DD\", 1, \"1 May\", \"D MMM\") %>", "<%+ tp.file.title %>"
+        "<% tp.system.prompt(\"Who?\") %>", "<% tp.date.now(\"YYYY-MM-DD\", 99999999999) %>", "<% it's %>"
+    ] {
+        let f = fill_signs("a $src b", facts())
+        assert f.text == "a $src b"
+        assert f.unknown == [src.clone()]
+    }
+    let open = fill_signs("a <% tp.file.title", facts())
+    assert open.text == "a <% tp.file.title" && open.unknown.is_empty()
+    // Text that was filled in is not read again.
+    let f = fill_signs("<% tp.file.title %>", TemplateFacts { title: "<% x %>{{date}}", ..facts() })
+    assert f.text == "<% x %>{{date}}" && f.unknown.is_empty()
+}
+
+test "the places for the cursor are in the order of their numbers" {
+    let f = fill_signs("ä<% tp.file.cursor(2) %>b<% tp.file.cursor(1) %>c\n<% tp.file.cursor() %>", facts())
+    assert f.text == "äbc\n" && f.stops == [5u64, 3, 2]
+}
+
+test "questions come one after the other, and their answers are only text" {
+    let src = "<% tp.system.prompt(\"Who?\", \"me\") %> and <% tp.system.prompt(\"What?\") %>"
+    let first = fill_signs(src, TemplateFacts { may_ask: true, ..facts() })
+    assert first.asks == .Some(TemplateAsk { words: "Who?", first: "me" })
+    let next = fill_signs(src, TemplateFacts { may_ask: true, answers: ["<% tp.file.title %>"], ..facts() })
+    assert next.asks == .Some(TemplateAsk { words: "What?" })
+    let done = fill_signs(src, TemplateFacts { may_ask: true, answers: ["<% tp.file.title %>", ""], ..facts() })
+    assert done.asks is .None && done.text == "<% tp.file.title %> and " && done.unknown.is_empty()
+}
+
+test "a month later is never a day too far" {
+    assert months_on(day_number(2027, 1, 31) ?? 0, 1) == day_number(2027, 2, 28)
+    assert months_on(day_number(2027, 12, 31) ?? 0, 2) == day_number(2028, 2, 29)
+    assert months_on(day_number(2027, 1, 15) ?? 0, -13) == day_number(2025, 12, 15)
+}

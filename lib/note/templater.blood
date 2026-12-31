@@ -1,0 +1,288 @@
+/// The harmless part of Templater's signs: `<% tp.date.now("YYYY") %>` and a few more. They are read, never run: there is no
+/// JavaScript here. A sign with anything else in it stays as it is written, and is named.
+namespace note
+
+/// What the signs may ask for. Times count seconds from 1970 on the clock in the room.
+@derive(Eq, Show)
+pub struct TemplateFacts {
+    title: str
+    /// The note's folder and its path in the vault.
+    folder: str = ""
+    path: str = ""
+    seconds: i64
+    /// When the note was made and last changed.
+    made: i64 = 0
+    changed: i64 = 0
+    /// What was answered to the questions so far, in order. With `may_ask` false questions stay as they are.
+    answers: Vec<str> = []
+    may_ask: bool = false
+    /// How Obsidian's own `{{date}}` and `{{time}}` are written.
+    date: str = "YYYY-MM-DD"
+    time: str = "HH:mm"
+}
+
+/// A question that a template wants to ask before it can be filled in, and what the field says at first.
+@derive(Eq, Show)
+pub struct TemplateAsk { words: str, first: str = "" }
+
+@derive(Eq, Show)
+pub struct Filled {
+    text: str = ""
+    /// Where the cursor may go, the first place first.
+    stops: Vec<u64> = []
+    /// The signs that are not known here.
+    unknown: Vec<str> = []
+    /// The next question. The text is not complete then.
+    asks: Option<TemplateAsk> = .None
+}
+
+/// What an expression comes to.
+priv enum Worth { Text { text: str }, Number { n: i64 }, Yes { on: bool }, Stop { order: i64 }, Ask { ask: TemplateAsk } }
+
+priv struct SignReader { facts: TemplateFacts, src: str, at: u64 = 0, asked: u64 = 0, deep: u64 = 0 }
+
+priv fn SignReader.spaces(mut s: SignReader) { while s.at < s.src.len() && s.src.byte(s.at) <= 32 { s.at += 1 } }
+
+priv fn SignReader.takes(mut s: SignReader, c: u8) -> bool {
+    s.spaces()
+    if s.at >= s.src.len() || s.src.byte(s.at) != c { return false }
+    s.at += 1
+    true
+}
+
+/// Text in quotes. One with `${` in it would have to be worked out.
+priv fn SignReader.quoted(mut s: SignReader) -> Option<str> {
+    let end = s.src.byte(s.at)
+    let i = s.at + 1
+    let out = ""
+    while i < s.src.len() {
+        let c = s.src.byte(i)
+        if c == end {
+            s.at = i + 1
+            return if end == '`' && out.contains("$${") { .None } else { .Some(out) }
+        }
+        if c == '\\' {
+            if i + 1 >= s.src.len() { return .None }
+            let next = s.src.byte(i + 1)
+            let put = match next { 'n' => "\n", 't' => "\t", '\\' => "\\", '\'' => "'", '"' => "\"", '`' => "`", _ => return .None }
+            out.push(put)
+            i += 2
+            continue
+        }
+        let z = i + 1
+        while z < s.src.len() && !s.src.is_char_boundary(z) { z += 1 }
+        out.push(s.src[i..z].clone())
+        i = z
+    }
+    .None
+}
+
+/// One value, or several with `+` between them.
+priv fn SignReader.value(mut s: SignReader) -> Option<Worth> {
+    let first = s.single()?
+    if first is .Ask { .. } { return .Some(first) }
+    while s.takes('+') {
+        let next = s.single()?
+        if next is .Ask { .. } { return .Some(next) }
+        let .Text { text: a } = first else { return .None }
+        first = match next { .Text { text } => .Text { text: "$a$text" }, .Number { n } => .Text { text: "$a$n" }, _ => return .None }
+    }
+    .Some(first)
+}
+
+priv fn SignReader.single(mut s: SignReader) -> Option<Worth> {
+    s.spaces()
+    if s.at >= s.src.len() || s.deep > 8 { return .None }
+    let c = s.src.byte(s.at)
+    if c == '"' || c == '\'' || c == '`' { return .Some(.Text { text: s.quoted()? }) }
+    let from = s.at
+    if c == '-' || std.text.is_ascii_digit(c) {
+        s.at += 1
+        while s.at < s.src.len() && std.text.is_ascii_digit(s.src.byte(s.at)) { s.at += 1 }
+        return try { .Some(.Number { n: std.num.parse_i64(s.src[from..s.at].clone())? }) } catch { std.Malformed { .. } => .None, std.Overflow { .. } => .None }
+    }
+    while s.at < s.src.len() && (std.text.is_ascii_alnum(s.src.byte(s.at)) || s.src.byte(s.at) == '.' || s.src.byte(s.at) == '_') { s.at += 1 }
+    let name = s.src[from..s.at].clone()
+    if name == "true" || name == "false" { return .Some(.Yes { on: name == "true" }) }
+    if !s.takes('(') { return if name == "tp.file.title" { .Some(.Text { text: s.facts.title.clone() }) } else { .None } }
+    let with: Vec<Worth> = []
+    s.deep += 1
+    if !s.takes(')') {
+        loop {
+            let v = s.value()?
+            if v is .Ask { .. } { return .Some(v) }
+            with.push(v)
+            if s.takes(')') { break }
+            if !s.takes(',') { return .None }
+        }
+    }
+    s.deep -= 1
+    s.call(name, with)
+}
+
+priv fn words_at(with: Vec<Worth>, i: u64, usual: str) -> Option<str> {
+    if i >= with.len() { return .Some(usual.clone()) }
+    if with[i] is .Text { text } { .Some(text.clone()) } else { .None }
+}
+
+/// A time in this format. Nothing when a sign in it is not known.
+priv fn dated(seconds: i64, format: str) -> Option<Worth> {
+    if seconds < 0 { return .None }
+    let (text, odd) = write_date(seconds, format)
+    if odd is .None { .Some(.Text { text }) } else { .None }
+}
+
+/// The day `by` away from `days`: a number of days, or `P1W`, `P-2M` and the like.
+priv fn moved_day(days: i64, by: Worth) -> Option<i64> {
+    match by {
+        .Number { n } => if n > 1_000_000 || n < 0 - 1_000_000 { .None } else { .Some(days + n) }
+        .Text { text } => {
+            if text.len() < 3 || text.len() > 8 || text.byte(0) != 'P' { return .None }
+            let n = try { std.num.parse_i64(text[1..text.len() - 1].clone())? } catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+            match text.byte(text.len() - 1) {
+                'D' => .Some(days + n)
+                'W' => .Some(days + 7 * n)
+                'M' => months_on(days, n)
+                'Y' => months_on(days, 12 * n)
+                _ => .None
+            }
+        }
+        _ => .None
+    }
+}
+
+/// The same day `n` months later, or that month's last day.
+pub fn months_on(days: i64, n: i64) -> Option<i64> {
+    let (year, month, day) = date_of(days)
+    let all = year * 12 + month - 1 + n
+    if all < 12 { return .None }
+    for d in [day, 31, 30, 29, 28] { if d <= day && day_number(all / 12, all % 12 + 1, d) is .Some(out) { return .Some(out) } }
+    .None
+}
+
+priv fn SignReader.call(mut s: SignReader, name: str, with: Vec<Worth>) -> Option<Worth> {
+    let f = s.facts
+    let (day, rest) = (f.seconds / 86400, f.seconds % 86400)
+    match name {
+        "tp.date.now" => {
+            let format = words_at(with, 0, "YYYY-MM-DD")?
+            let start = day
+            // A day of its own to start from is read only in the one form that cannot be misread.
+            if with.len() > 2 {
+                if with.len() != 4 || words_at(with, 3, "")? != "YYYY-MM-DD" { return .None }
+                start = read_day(words_at(with, 2, "")?)?
+            }
+            let at = if with.len() > 1 { moved_day(start, with[1])? } else { start }
+            dated(at * 86400 + if with.len() > 2 { 0 } else { rest }, format)
+        }
+        "tp.date.tomorrow" | "tp.date.yesterday" => {
+            if with.len() > 1 { return .None }
+            dated(f.seconds + if name == "tp.date.tomorrow" { 86400 } else { -86400 }, words_at(with, 0, "YYYY-MM-DD")?)
+        }
+        "tp.file.creation_date" | "tp.file.last_modified_date" => {
+            if with.len() > 1 { return .None }
+            dated(if name == "tp.file.creation_date" { f.made } else { f.changed }, words_at(with, 0, "YYYY-MM-DD HH:mm")?)
+        }
+        "tp.file.folder" => {
+            if with.len() > 1 || with.len() == 1 && !(with[0] is .Yes { .. }) { return .None }
+            let whole = with.len() == 1 && with[0] is .Yes { on: true }
+            .Some(.Text { text: if whole { f.folder.clone() } else { std.path.file_name(f.folder) ?? "" } })
+        }
+        // Without `true` it is a path on this computer, which says nothing in a note.
+        "tp.file.path" => if with.len() == 1 && with[0] is .Yes { on: true } { .Some(.Text { text: f.path.clone() }) } else { .None }
+        "tp.file.cursor" => {
+            if with.is_empty() { return .Some(.Stop { order: 0 }) }
+            if with.len() == 1 && with[0] is .Number { n } { .Some(.Stop { order: n }) } else { .None }
+        }
+        "tp.system.prompt" => {
+            if !f.may_ask || with.is_empty() || with.len() > 4 { return .None }
+            for i in 2..with.len() { if !(with[i] is .Yes { .. }) { return .None } }
+            let ask = TemplateAsk { words: words_at(with, 0, "")?, first: words_at(with, 1, "")? }
+            s.asked += 1
+            if s.asked > f.answers.len() { return .Some(.Ask { ask }) }
+            .Some(.Text { text: f.answers[s.asked - 1].clone() })
+        }
+        _ => .None
+    }
+}
+
+/// The end of a sign that starts at `from`: the place of its `%>`, which may stand in quotes as text.
+priv fn sign_end(src: str, from: u64) -> Option<u64> {
+    let quote: u8 = 0
+    let i = from
+    while i + 1 < src.len() {
+        let c = src.byte(i)
+        if quote != 0 {
+            if c == '\\' { i += 1 } else if c == quote || c == '\n' && quote != '`' { quote = 0 }
+        } else if c == '"' || c == '\'' || c == '`' { quote = c } else if c == '%' && src.byte(i + 1) == '>' { return .Some(i) }
+        i += 1
+    }
+    // A quote that never ends, as in a remark with an apostrophe.
+    try { .Some(src.find_from("%>", from)?) } catch { std.NotFound { .. } => .None }
+}
+
+/// The start of what is left after spaces and one line break went, or with `all` all of them.
+priv fn after_break(src: str, at: u64, all: bool) -> u64 {
+    let i = at
+    if all {
+        while i < src.len() && src.byte(i) <= 32 { i += 1 }
+        return i
+    }
+    if src[i..].starts_with("\r\n") { i + 2 } else if src[i..].starts_with("\n") { i + 1 } else { i }
+}
+
+/// Fills in Obsidian's own places and Templater's signs.
+pub fn fill_signs(src: str, facts: TemplateFacts) -> Filled {
+    let own = Filling { title: facts.title.clone(), seconds: facts.seconds, date: facts.date.clone(), time: facts.time.clone() }
+    let out = Filled {}
+    let stops: Vec<(i64, u64)> = []
+    let s = SignReader { facts: facts.clone(), src: "" }
+    let at: u64 = 0
+    loop {
+        let from = try { src.find_from("<%", at)? } catch { std.NotFound { .. } => break }
+        let end = sign_end(src, from + 2) ?? break
+        let (a, z) = (from + 2, end)
+        let lead: u8 = if a < z { src.byte(a) } else { 0 }
+        let tail: u8 = if z > a { src.byte(z - 1) } else { 0 }
+        let before = fill_template(src[at..from].clone(), own)
+        if lead == '-' || lead == '_' { a += 1 }
+        if (tail == '-' || tail == '_') && z > a { z -= 1 }
+        s.src = src[a..z].clone()
+        s.at = 0
+        s.deep = 0
+        let asked = s.asked
+        let got = s.value()
+        s.spaces()
+        if s.at < s.src.len() && !(got is .Some(.Ask { .. })) { got = .None }
+        let put: Option<str> = match got {
+            .Some(.Text { text }) => .Some(text.clone())
+            .Some(.Number { n }) => .Some("$n")
+            .Some(.Stop { .. }) => .Some("")
+            .Some(.Ask { ask }) => {
+                out.asks = .Some(ask.clone())
+                return out
+            }
+            _ => .None
+        }
+        let .Some(text) = put else {
+            s.asked = asked
+            let sign = src[from..end + 2].clone()
+            if !out.unknown.contains(sign) { out.unknown.push(sign.clone()) }
+            out.text.push(before)
+            out.text.push(sign)
+            at = end + 2
+            continue
+        }
+        if lead == '_' { before = before.trim_end() } else if lead == '-' {
+            if before.ends_with("\r\n") { before = before[0..before.len() - 2].clone() } else if before.ends_with("\n") { before = before[0..before.len() - 1].clone() }
+        }
+        out.text.push(before)
+        if got is .Some(.Stop { order }) { stops.push((order, out.text.len())) }
+        out.text.push(text)
+        at = if tail == '-' || tail == '_' { after_break(src, end + 2, tail == '_') } else { end + 2 }
+    }
+    out.text.push(fill_template(src[at..].clone(), own))
+    stops.sort_by() { a, b => if a.0 != b.0 { a.0.cmp(b.0) } else { a.1.cmp(b.1) } }
+    out.stops = [p.1 for p in stops]
+    out
+}
