@@ -50,7 +50,6 @@ priv fn typing_op(key: str) -> Option<Op> {
 
 /// Does `op` when it is one of Vim's. False when it is not.
 fn State.vim_op(mut s: State, i: u64, op: Op) -> bool needs { vault.Files, Ruler, Board } {
-    if op is .Leave { s.more.assist.vim.rest() }
     let .Write { act } = op else { return false }
     if !(act is .VimText { .. } | .VimKey { .. }) { return false }
     if s.more.assist.vim.path != s.drafts[i].path {
@@ -78,8 +77,13 @@ fn State.vim_op(mut s: State, i: u64, op: Op) -> bool needs { vault.Files, Ruler
 }
 
 /// A choice made with the pointer is visual mode, and a click ends it.
-priv fn Vim.meet(mut v: Vim, sel: ui.doc.Selection, src: str) {
+priv fn Vim.meet(mut v: Vim, sel: ui.doc.Selection, src: str, rev: u64) {
     if v.mode is .Insert { return }
+    // Something else changed the text, so half a command and the ends of a choice mean nothing any more.
+    if v.rev != rev {
+        v.keys = []
+        v.shown = .None
+    }
     let (low, high) = (std.num.min(sel.anchor, sel.caret), std.num.max(sel.anchor, sel.caret))
     if !(v.mode is .Normal) && v.shown == .Some((low, high)) { return }
     if low == high {
@@ -102,7 +106,7 @@ priv fn State.vim_press(mut s: State, i: u64, key: str) needs { vault.Files, Rul
     s.notice = ""
     s.names.on = false
     let src = s.drafts[i].doc.to_str()
-    s.more.assist.vim.meet(s.drafts[i].sel, src)
+    s.more.assist.vim.meet(s.drafts[i].sel, src, s.drafts[i].version())
     let v = s.more.assist.vim
     let typed = v.mode is .Insert
     let start = if v.mode is .Normal { on_letter(src, s.drafts[i].sel.caret) } else if typed { s.drafts[i].sel.caret } else { v.head }
@@ -110,8 +114,9 @@ priv fn State.vim_press(mut s: State, i: u64, key: str) needs { vault.Files, Rul
     let plain = v.mode is .Normal && v.keys.is_empty() && v.line.is_empty() && VIM_GOES_ON.any({ k => k == key })
     let all = s.more.assist.vim.key(key, src, start, first)
     if !typed && s.more.assist.vim.mode is .Insert { s.more.assist.vim.group = group }
-    for x in all { if !s.vim_do(i, x) { return } }
-    if !plain { return }
+    let went = all.all({ x => s.vim_do(i, x) })
+    s.more.assist.vim.rev = s.drafts[i].version()
+    if !went || !plain { return }
     // Behind hidden signs, the same key goes on from there.
     let at = match all.get_view(0) { .Some(.Go { at }) => at, _ => return }
     for _ in 0..8 {
@@ -148,18 +153,26 @@ priv fn State.vim_do(mut s: State, i: u64, x: VimDo) -> bool needs { vault.Files
                 s.drafts[i].end_step(steps)
             } else { s.drafts[i].go(at, false) }
         }
-        .Indent { from, to, back, at } => {
+        .Indent { from, to, back, at, times } => {
             if from == to { return true }
             let steps = s.drafts[i].trail.len()
             s.drafts[i].go(from, false)
             s.drafts[i].go(to, true)
-            s.run_guarded(i, .Indent { back })
+            for _ in 0..std.num.min(times, 100) {
+                let rev = s.drafts[i].doc.rev()
+                s.run_guarded(i, .Indent { back })
+                if s.drafts[i].doc.rev() == rev { break }
+            }
             s.drafts[i].vim_go(first_letter(s.drafts[i].doc.to_str(), std.num.min(s.drafts[i].low(), s.drafts[i].doc.len())))
             if s.drafts[i].trail.len() > steps { s.drafts[i].trail[steps].before = ui.doc.Selection { anchor: at, caret: at } }
             s.drafts[i].end_step(steps)
         }
-        .Undo | .Redo => {
-            s.run_guarded(i, if x is .Undo { .Undo } else { .Redo })
+        .Undo { times } | .Redo { times } => {
+            for _ in 0..times {
+                let rev = s.drafts[i].doc.rev()
+                s.run_guarded(i, if x is .Undo { .. } { .Undo } else { .Redo })
+                if s.drafts[i].doc.rev() == rev { break }
+            }
             let to = on_letter(s.drafts[i].doc.to_str(), s.drafts[i].low())
             s.drafts[i].go(to, false)
             s.drafts[i].vim_go(to)
@@ -174,13 +187,17 @@ priv fn State.vim_do(mut s: State, i: u64, x: VimDo) -> bool needs { vault.Files
         }
         .Screen { .. } | .Page { .. } => {
             let (way, times): (Way, u64) = match x {
-                .Page { down } => (if down { .PageDown } else { .PageUp }, 1)
-                .Screen { down, lines } => (if down { .Down } else { .Up }, if lines > 0 { std.num.min(lines, 200) } else { std.num.max((s.note_view() / s.look.text.body.line / 2.0).to_u64(), 1) })
+                .Page { down, times } => (if down { .PageDown } else { .PageUp }, times)
+                .Screen { down, lines } => (if down { .Down } else { .Up }, if lines > 0 { lines } else { std.num.max((s.note_view() / s.look.text.body.line / 2.0).to_u64(), 1) })
                 _ => return true
             }
             let chosen = !(s.more.assist.vim.mode is .Normal)
             if chosen { s.drafts[i].go(s.more.assist.vim.head, false) }
-            for _ in 0..times { s.go(i, way, false, false) }
+            for _ in 0..times {
+                let was = s.drafts[i].sel.caret
+                s.go(i, way, false, false)
+                if s.drafts[i].sel.caret == was { break }
+            }
             s.stay_in_zoom(i)
             let src = s.drafts[i].doc.to_str()
             let at = on_letter(src, s.drafts[i].sel.caret)
