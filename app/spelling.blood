@@ -57,9 +57,10 @@ pub struct Flaw { from: u64, to: u64, text: str, at: u64 }
 @derive(Eq, Show)
 pub enum SpellPick { Word { word: str }, Ignore, Learn, Forget }
 
-/// What the last look at the note was made of. While it is the same, so is what it found.
+/// What the last look at the note was made of. While it is the same, so is what it found. `text` is the part on show: the number of a
+/// text says little, as it begins anew when another program changed the file.
 @derive(Eq)
-priv struct SpellLook { path: str = "", rev: u64 = 0, caret: u64 = 0, first: u64 = 0, end: u64 = 0, made: u64 = 0 }
+priv struct SpellLook { path: str = "", text: str = "", rev: u64 = 0, caret: u64 = 0, first: u64 = 0, end: u64 = 0, made: u64 = 0 }
 
 pub struct Spelling {
     /// This is a Mac, and notes may be changed.
@@ -178,17 +179,26 @@ fn carried(was: (str, Vec<(u64, u64)>), now: str) -> Vec<(u64, u64)> {
     out
 }
 
+/// The bytes from `low` to `high`, as far as there are any. Of very much text the start is enough: each word is compared again before it changes.
+priv fn bytes_on_show(src: view str, low: u64, high: u64) -> str {
+    let from = std.num.min(low, src.len())
+    let to = std.num.min(std.num.min(high, src.len()), from + 100_000)
+    while from > 0 && !src.is_char_boundary(from) { from -= 1 }
+    while to > from && !src.is_char_boundary(to) { to -= 1 }
+    if from < to { src[from..to].clone() } else { "" }
+}
+
+/// Whether `word` stands at `from..to`.
+priv fn stands(src: view str, from: u64, to: u64, word: str) -> bool {
+    from < to && to <= src.len() && src.is_char_boundary(from) && src.is_char_boundary(to) && src[from..to] == word
+}
+
+fn Flaw.word(f: Flaw) -> str { f.text[f.at..f.at + f.to - f.from].clone() }
+
 /// Before a frame: finds the unknown words on show, and what has to be checked. Only when something changed.
 fn State.look_for_flaws(mut s: State, i: u64) {
     if !s.spell.works() { return }
     let on = s.pane.reader.list.shown()
-    let now = SpellLook { path: s.drafts[i].path.clone(), rev: s.drafts[i].doc.rev(), caret: s.drafts[i].sel.caret, first: on.first, end: on.end, made: s.spell.made }
-    let was = std.mem.replace(mut s.spell.seen, now.clone())
-    if now == was { return }
-    if now.path != was.path { s.spell.typing = false } else if now.rev != was.rev { s.spell.typing = true } else if now.caret != was.caret { s.spell.typing = false }
-    if now.path != was.path || now.rev != was.rev || now.first != was.first || now.end != was.end { s.spell.since = s.now }
-    s.spell.flaws = []
-    s.spell.missing = []
     // The part of the file on show, and of a long table the rows on show.
     let (low, high, top, bottom) = (u64.MAX, 0u64, u64.MAX, 0u64)
     for n in on.first..std.num.min(on.end, s.pane.reader.rows.len()) {
@@ -201,6 +211,13 @@ fn State.look_for_flaws(mut s: State, i: u64) {
             bottom = std.num.max(bottom, s.pane.reader.rows[n].line + 1)
         }
     }
+    let now = SpellLook { path: s.drafts[i].path.clone(), text: bytes_on_show(s.drafts[i].text(), low, high), rev: s.drafts[i].doc.rev(), caret: s.drafts[i].sel.caret, first: on.first, end: on.end, made: s.spell.made }
+    let was = std.mem.replace(mut s.spell.seen, now.clone())
+    if now == was { return }
+    if now.path != was.path { s.spell.typing = false } else if now.rev != was.rev { s.spell.typing = now.rev > was.rev } else if now.caret != was.caret { s.spell.typing = false }
+    if now.path != was.path || now.rev != was.rev || now.text != was.text || now.first != was.first || now.end != was.end { s.spell.since = s.now }
+    s.spell.flaws = []
+    s.spell.missing = []
     let near = s.spell.near.clone()
     let flaws: Vec<Flaw> = []
     let missing: Vec<str> = []
@@ -229,7 +246,7 @@ fn State.look_for_flaws(mut s: State, i: u64) {
                 let word = text[a..z]
                 // Only where the word stands in the file letter by letter.
                 let at = places[a]
-                if at + z - a > src.len() || places[z - 1] != at + z - 1 - a || !src.is_char_boundary(at) || !src.is_char_boundary(at + z - a) || src[at..at + z - a] != word { continue }
+                if places[z - 1] != at + z - 1 - a || !stands(src, at, at + z - a, word) { continue }
                 if s.spell.typing && at <= now.caret && now.caret <= at + z - a { continue }
                 if s.spell.skip.contains(word.clone()) { continue }
                 flaws.push(Flaw { from: at, to: at + z - a, text: text.clone(), at: a })
@@ -312,17 +329,18 @@ priv fn State.suggest(mut s: State) needs { Speller } {
     let i = s.open_draft() ?? return
     if !s.pane.editing { return }
     let at = s.drafts[i].sel.caret
-    let rev = s.drafts[i].doc.rev()
-    let hit = s.spell.flaws.find() { f => f.from <= at && at <= f.to }
+    // Another program may have changed the note since the last frame.
+    let there = [f.clone() for f in s.spell.flaws if stands(s.drafts[i].text(), f.from, f.to, f.word())]
+    let hit = there.find() { f => f.from <= at && at <= f.to }
     if hit is .None {
         let (a, z) = s.drafts[i].word_at(at)
         let own = s.drafts[i].text()[a..z].trim()
         if a < z && !own.is_empty() && Speller.word(own, 0) {
-            s.add_op(.Suggest { from: a, to: z, rev, picks: [.Forget] })
+            s.add_op(.Suggest { from: a, to: z, word: s.drafts[i].text()[a..z].clone(), picks: [.Forget] })
             return
         }
-        hit = s.spell.flaws.find() { f => f.from > at }
-        if hit is .None && !s.spell.flaws.is_empty() { hit = .Some(s.spell.flaws[0].clone()) }
+        hit = there.find() { f => f.from > at }
+        if hit is .None && !there.is_empty() { hit = .Some(there[0].clone()) }
     }
     let .Some(f) = hit else {
         s.notice = "There is no unknown word here."
@@ -332,14 +350,14 @@ priv fn State.suggest(mut s: State) needs { Speller } {
     picks.truncate(5)
     picks.push(.Ignore)
     picks.push(.Learn)
-    s.add_op(.Suggest { from: f.from, to: f.to, rev, picks })
+    s.add_op(.Suggest { from: f.from, to: f.to, word: f.word(), picks })
 }
 
-/// Shows the list at the word, if the note still says the same.
-fn State.offer_words(mut s: State, i: u64, from: u64, to: u64, rev: u64, picks: Vec<SpellPick>) {
-    if s.drafts[i].doc.rev() != rev || !s.pane.editing { return }
+/// Shows the list at the word, if it still stands there.
+fn State.offer_words(mut s: State, i: u64, from: u64, to: u64, word: str, picks: Vec<SpellPick>) {
+    if !s.pane.editing || !stands(s.drafts[i].text(), from, to, word) { return }
     if s.drafts[i].has_selection() || s.drafts[i].sel.caret < from || s.drafts[i].sel.caret > to { s.drafts[i].go(to, false) }
-    s.spell.word = s.drafts[i].text()[from..to].clone()
+    s.spell.word = word.clone()
     s.spell.to = to
     s.spell.picks = picks.clone()
     s.names.kind = .Spelling
@@ -363,6 +381,7 @@ fn State.put_word(mut s: State, i: u64, hit: u64) {
     let word = s.spell.word.clone()
     match pick {
         .Word { word: right } => {
+            if !stands(s.drafts[i].text(), s.names.from, s.spell.to, word) { return }
             s.drafts[i].swap(s.names.from, s.spell.to, right)
             s.drafts[i].go(s.names.from + right.len(), false)
         }
