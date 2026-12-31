@@ -137,6 +137,8 @@ pub enum Msg {
     Side { right: bool }
     /// Folding, stars and the other helpers in `more.blood`.
     More { act: MoreAct }
+    /// The sidebar, names and tabs, in `way.blood`.
+    Way { act: WayAct }
     /// The line between the sides was dragged to `x`.
     Divide { x: f32 }
 }
@@ -227,6 +229,7 @@ pub struct State {
     /// The names on offer while a link is typed.
     names: Names = Names {}
     more: More = More {}
+    way: Ways = Ways {}
     sight: Sight = Sight {}
     spot: Spotlight = Spotlight {}
     git: Git = Git {}
@@ -331,7 +334,7 @@ pub fn State.note_view(s: State) -> f32 {
 /// Roughly how wide a tab's title is.
 pub fn State.title_width(s: State, title: str) -> f32 { rich.plain_width(title, .Body, s.kind.kit.adv) * s.look.text.tab.size }
 
-fn State.tree_view(s: State) -> f32 { std.num.max(s.height - 2.0 * s.look.space.sidebar_pad - s.look.text.vault.line - s.look.space.vault_gap - s.calendar_high() - s.stars_height(), 0.0) }
+fn State.tree_view(s: State) -> f32 { std.num.max(s.height - 2.0 * s.look.space.sidebar_pad - s.look.text.vault.line - s.look.space.vault_gap - s.calendar_high() - s.stars_height() - s.views_high(), 0.0) }
 
 fn State.fit_tree(mut s: State) {
     let view = s.tree_view()
@@ -350,6 +353,7 @@ pub fn State.resize(mut s: State, width: f32, height: f32) {
     s.height = height
     s.touched = true
     if !s.is_slim() { s.drawer = false }
+    s.fit_crumbs()
     if s.may_show_sections() { s.around.over = false }
     s.fit_tree()
 }
@@ -365,6 +369,7 @@ fn State.keep_reading(mut s: State) -> Place {
 
 /// Opens a note, in a new tab if `tab`. `part` is a heading or `^name`; without one, reading goes on where it stopped.
 pub fn State.open(mut s: State, path: str, part: str, tab: bool) {
+    if s.turned_to(path, part) { return }
     let here = s.keep_reading()
     s.stop_writing()
     s.touched = true
@@ -372,7 +377,7 @@ pub fn State.open(mut s: State, path: str, part: str, tab: bool) {
     if s.pane.tabs.is_empty() {
         s.pane.tabs.push(Tab { path: path.clone() })
         s.pane.active = 0
-    } else if tab {
+    } else if tab || (s.is_pinned(here.path) && here.path != path) {
         s.pane.active += 1
         try { s.pane.tabs.insert(s.pane.active, Tab { path: path.clone() })? } catch { std.NotFound { .. } => return }
     } else {
@@ -390,7 +395,7 @@ fn State.want_active(mut s: State) {
 }
 
 priv fn State.travel(mut s: State, back: bool) {
-    if s.pane.tabs.is_empty() { return }
+    if s.pane.tabs.is_empty() || s.is_pinned(s.path()) { return }
     let here = s.keep_reading()
     s.stop_writing()
     let .Some(to) = s.pane.tabs[s.pane.active].travel(move here, back) else { return }
@@ -400,7 +405,7 @@ priv fn State.travel(mut s: State, back: bool) {
     s.pane.wanted = .Some(Goal { path: to.path.clone(), spot: .Some(to.spot) })
 }
 
-priv fn State.switch_to(mut s: State, at: u64) {
+fn State.switch_to(mut s: State, at: u64) {
     if at >= s.pane.tabs.len() || at == s.pane.active { return }
     let _ = s.keep_reading()
     s.stop_writing()
@@ -457,7 +462,7 @@ priv fn State.follow_link(mut s: State, row: u64, cell: u64, mark: u64, tab: boo
         .Note { target } => {
             let t = index.split_target(target)
             let .Some(path) = s.lib.path_for(t.name, from) else { return s.want_outside(t.name, from) }
-            if !vault.is_picture(path) { s.open(path, t.part, tab) }
+            if !vault.is_picture(path) { s.open(path, t.part, s.link_tab(tab)) }
         }
         .Missing => s.want_missing(row, cell, mark)
         _ => ()
@@ -553,7 +558,9 @@ pub fn State.refresh(mut s: State, move all: vault.Listing) needs { vault.Files 
     s.lib.joins = s.vault.joins
     s.lib.look = dataview.read_look(vault.read_plugin(s.lib.root, "dataview"))
     s.set_aside()
-    s.tree = Tree.new(vault.in_order(s.lib.root, move all.entries, s.tools.order))
+    s.way.glances.check = true
+    s.way.views.stale = true
+    s.tree = Tree.new(s.in_my_order(move all.entries))
     s.tree.set_open(folders)
     if s.tree.find(at) is .Some(e) && s.tree.row_of(e) is .Some(row) { s.tree.cursor = row }
     s.fit_tree()
@@ -631,6 +638,7 @@ pub fn State.to_save(mut s: State) -> state.Saved {
     saved.capture = s.capture_key.on
     saved.unspelled = s.spell.off
     s.more.to_save(exists, mut saved)
+    saved.way = s.save_way()
     saved
 }
 
@@ -652,14 +660,16 @@ pub fn State.restore(mut s: State, saved: state.Saved) {
     s.props = saved.props
     s.pics.still = saved.still
     s.calendar.wish = if saved.calendar == 0 { .None } else { .Some(saved.calendar == 1) }
+    let sorted = s.tools.order == vault.order_from(saved.order) && s.way.keep.mixed == saved.way.mixed
     s.tools.order = vault.order_from(saved.order)
-    if s.tools.order != .Name { s.jobs.push(.Vault { job: .Sort }) }
+    if !sorted { s.jobs.push(.Vault { job: .Sort }) }
     s.side = if saved.side > 0.0 { .Some(s.side_within(saved.side)) } else { .None }
     s.recent = saved.recent.clone()
     for r in saved.readings { s.readings.insert(r.path.clone(), r.spot) }
     s.capture_key.on = saved.capture
     s.spell.off = saved.unspelled
     s.more.restore(saved)
+    s.restore_way(saved.way)
     s.pane.restore(saved.tabs, saved.active, s.tree)
     if !s.pane.tabs.is_empty() { s.want_active() }
     s.share = std.num.clamp(saved.share, 0.1, 0.9)
@@ -691,7 +701,7 @@ fn State.search(mut s: State, text: str) {
     let recent = [p.clone() for p in s.recent if p != here]
     s.quick.on = true
     s.aliases.wanted = true
-    s.quick.search_with(text, notes, recent, s.aliases_now(), false, s.aside.out)
+    s.quick.search_with(text, notes, recent, s.titles_too(s.aliases_now()), false, s.aside.out)
 }
 
 /// Shows the open note's properties, or hides them.
@@ -735,6 +745,7 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             s.tree.cursor = row
             s.tidying.held = .None
             s.choose_folder()
+            if s.enter_folder(row, tab) { return cmds }
             s.stop_writing()
             if s.tree.step(.Enter) is .Some(entry) {
                 let path = s.tree.entries[entry].path.clone()
@@ -745,6 +756,7 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             s.fit_tree()
         }
         .Tree { step } => {
+            if s.step_view(step) || (step is .Enter && s.enter_folder(s.tree.cursor, false)) { return cmds }
             defer { s.choose_folder() }
             if s.tree.step(step) is .Some(entry) {
                 let path = s.tree.entries[entry].path.clone()
@@ -755,6 +767,7 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         }
         .ScrollTree { dy } => {
             s.tree.opened = .None
+            if !(s.way.views.on is .Files) { return cmds }
             let _ = s.tree.list.scroll_by(dy)
         }
         .ScrollNote { dy } => {
@@ -882,7 +895,7 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             let n = s.pane.tabs.len()
             if n > 1 { s.switch_to((s.pane.active + if back { n - 1 } else { 1 }) % n) }
         }
-        .CloseTab => s.close_tab()
+        .CloseTab => { if s.is_pinned(s.path()) { s.notice = "This tab is pinned. The command “Unpin this tab” lets it close." } else { s.close_tab() } }
         .Reopen => s.reopen()
         .LastTab => { if !s.pane.tabs.is_empty() { s.switch_to(s.pane.tabs.len() - 1) } }
         .NewTab => {
@@ -1067,6 +1080,7 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .Side { right } => s.turn_to(right)
         .Divide { x } => s.divide(x)
         .More { act } => s.act_on_more(act, mut cmds)
+        .Way { act } => s.act_on_way(act, mut cmds)
     }
     cmds
 }
@@ -1154,6 +1168,7 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
     }
     if s.more.past.on { return draw_past_keys(s.more.past, mut v) }
     if s.inbox.on { return draw_inbox_keys(s.inbox, mut v) }
+    if s.way.bin.on { return draw_bin_keys(mut v) }
     if s.git.on {
         v.key(.Escape, plain, .Git { act: .Close })
         v.key(.Up, plain, .Git { act: .Step { down: false } })
@@ -1323,9 +1338,12 @@ priv fn draw_sidebar(s: State, side: f32, mut v: ui.View<Msg>) {
     v.col("side", ui.Box { w: .Fixed(side - sp.grip), h: .Fill, pad: ui.Insets.all(sp.sidebar_pad), style: appears }) { mut v =>
         if s.buttons && !s.look.layout.sidebar_right { v.stack("buttons", ui.Box { h: .Fixed(BUTTONS_HIGH) }) { mut _v => () } }
         draw_vault_name(s, inside, mut v)
-        draw_stars(s, inside, mut v)
-        let here = s.path()
-        draw_tree(s, s.tree, if here.is_empty() { .None } else { s.tree.find(here) }, inside, s.tree_row(), s.look, mut v)
+        draw_view_names(s, mut v)
+        if s.way.views.on is .Files {
+            draw_stars(s, inside, mut v)
+            let here = s.path()
+            draw_tree(s, s.tree, if here.is_empty() { .None } else { s.tree.find(here) }, inside, s.tree_row(), s.look, mut v)
+        } else { draw_side_view(s, inside, mut v) }
         draw_calendar(s, inside, mut v)
     }
     v.on_input() { move e => match e.kind { .Wheel { dy, .. } => .Send(.ScrollTree { dy }), .Down { button: .Right, .. } => .Send(.Folder { act: .Open { path: "", x: e.rect.x + e.x, y: e.rect.y + e.y } }), _ => .Pass } }
@@ -1392,6 +1410,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         if s.git.on { draw_git(s, s.git, mut v) }
         if s.more.past.on { draw_past(s, s.more.past, mut v) }
         if s.inbox.on { draw_inbox(s, s.inbox, mut v) }
+        if s.way.bin.on { draw_bin(s, mut v) }
         draw_folders(s, mut v)
         if s.ask.on is .Some(q) { draw_ask(s, q, mut v) }
         if s.large is .Some(d) { draw_large(s, d, mut v) }

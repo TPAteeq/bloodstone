@@ -60,13 +60,22 @@ pub fn tab_width(room: f32, count: u64, look: theme.Theme) -> f32 {
     std.num.clamp(room / std.num.max(count, 1).to_f32() - look.space.tab_gap, 40.0, look.space.tab_max)
 }
 
+/// The strip above a note, with the trail to it when that is on.
 pub fn draw_tabs(s: State, p: Pane, right: bool, mut v: ui.View<Msg>) {
+    if !s.way.widened || s.more.focus { return draw_tab_row(s, p, right, s.look.space.tabs, mut v) }
+    v.col("strip", ui.Box { h: .Fixed(s.look.space.tabs) }) { mut v =>
+        draw_tab_row(s, p, right, s.look.space.tabs - CRUMBS_HIGH, mut v)
+        draw_crumbs(s, if p.active < p.tabs.len() { p.tabs[p.active].path } else { "" }, right, mut v)
+    }
+}
+
+priv fn draw_tab_row(s: State, p: Pane, right: bool, high: f32, mut v: ui.View<Msg>) {
     let look = s.look
     let c = look.color
     let sp = look.space
     // Alone with the note, the strip stays empty, so that the text does not move.
     if s.more.focus {
-        v.stack("tabs", ui.Box { h: .Fixed(sp.tabs) }) { mut _v => }
+        v.stack("tabs", ui.Box { h: .Fixed(high) }) { mut _v => }
         return
     }
     // Of two sides, the right one has the button for the panel beside the note.
@@ -76,25 +85,31 @@ pub fn draw_tabs(s: State, p: Pane, right: bool, mut v: ui.View<Msg>) {
     let room = s.pane_box(right).1 - under - 2.0 * sp.tab_gap - (if right { 0.0 } else { sp.side_button }) - (if shows_button && p.sheet() is .Note { sp.side_button } else { 0.0 }) - (if p.reader.steps > 0 && s.shows("step-by-step") { STEPS_WIDE } else { 0.0 }) - (if p.board.on { BOARD_WIDE } else { 0.0 }) - (if shows_inbox { INBOX_WIDE } else { 0.0 })
     // Of two sides, only the one with the keyboard shows the accent line.
     let has_keys = s.other is .None || s.right == right
-    v.row("tabs", ui.Box { h: .Fixed(sp.tabs), pad: ui.Insets { left: if right { sp.tab_gap } else { sp.tight + under }, top: sp.tight, right: sp.sidebar_pad } }) { mut v =>
+    v.row("tabs", ui.Box { h: .Fixed(high), pad: ui.Insets { left: if right { sp.tab_gap } else { sp.tight + under }, top: sp.tight, right: sp.sidebar_pad } }) { mut v =>
         if !right { draw_side_button(s, mut v) }
         v.row("list", ui.Box { h: .Fill, gap: sp.tab_gap }) { mut v =>
             for i in 0..p.tabs.len() {
                 let on = i == p.active
                 // A small window has room for one name.
                 if s.is_slim() && !on { continue }
-                let title = file_title(p.tabs[i].path)
+                let title = s.name_of(p.tabs[i].path)
+                let face = s.face_of(p.tabs[i].path, false)
+                let pin = s.is_pinned(p.tabs[i].path)
+                let first = if pin { look.text.tab.size + 3.0 } else { 0.0 }
+                let lead = first + face.wide(look.text.tab.size)
                 // A dot tells that something is not saved yet; it turns red when that needs the user.
                 let dot: Option<u32> = if s.draft_at(p.tabs[i].path) is .Some(d) { if s.drafts[d].needs_care() { .Some(c.removed) } else if s.drafts[d].is_dirty() { .Some(c.blue) } else { .None } } else { .None }
                 let mark = if dot is .Some(_) { sp.dot * 2.0 } else { 0.0 }
-                let w = std.num.min(tab_width(room, if s.is_slim() { 1 } else { p.tabs.len() }, look), s.title_width(title) + 2.0 + mark)
+                let w = std.num.min(tab_width(room, if s.is_slim() { 1 } else { p.tabs.len() }, look), s.title_width(title) + 2.0 + mark + lead)
                 let size = look.text.tab
                 v.stack("t$i", ui.Box { w: .Fixed(w), h: .Fixed(size.line + sp.tab_line) }) { mut v =>
-                    let _ = v.paint_text(title, mark_at(0.0, w - mark, size, rgb(if on { c.text } else { c.muted }), .Body))
+                    let _ = v.paint_text(title, mark_at(lead, std.num.max(w - mark - lead, 1.0), size, rgb(face.ink ?? (if on { c.text } else { c.muted })), .Body))
                     if dot is .Some(ink) { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: w - sp.dot, y: (size.line - sp.dot) / 2.0, w: sp.dot, h: sp.dot }, fill: rgb(ink), radius: sp.dot / 2.0 }) }
                     let lit = on && has_keys
                     let line = if lit { sp.tab_line } else { sp.rule }
                     let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 0.0, y: size.line, w, h: line }, fill: rgb(if lit { c.blue } else { c.strong_rule }) })
+                    draw_face(face, first, size.size, size.line, c.muted, mut v)
+                    if pin { v.stack("pin", ui.Box { h: .Fixed(size.line) }) { mut v => draw_face(Face { icon: "pin" }, 0.0, size.size * 0.8, size.line, c.muted, mut v) } }
                     v.on_click(.Tab { at: i })
                 }
             }

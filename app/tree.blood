@@ -132,12 +132,12 @@ pub fn draw_tree(s: State, t: Tree, open: Option<u64>, width: f32, line: f32, lo
         for r in at.first..at.end {
             let i = t.rows[r]
             let here = open is .Some(o) && o == i
-            draw_tree_row(s, r, t.entries[i], t.open[i], here, r == t.cursor, t.is_fresh(i), width, line, look, mut v)
+            draw_tree_row(s, r, i, t.entries[i], t.open[i], here, r == t.cursor, t.is_fresh(i), width, line, look, mut v)
         }
     }
 }
 
-priv fn draw_tree_row(s: State, row: u64, e: vault.Entry, open: bool, here: bool, cursor: bool, fresh: bool, width: f32, line: f32, look: theme.Theme, mut v: ui.View<Msg>) {
+priv fn draw_tree_row(s: State, row: u64, entry: u64, e: vault.Entry, open: bool, here: bool, cursor: bool, fresh: bool, width: f32, line: f32, look: theme.Theme, mut v: ui.View<Msg>) {
     let c = look.color
     let size = theme.TextSize { size: look.text.sidebar.size, line }
     let folder = e.kind is .Folder
@@ -154,7 +154,7 @@ priv fn draw_tree_row(s: State, row: u64, e: vault.Entry, open: bool, here: bool
         fade_enter: fresh, enter_dy: if fresh { -look.space.quick_drop } else { 0.0 }
     })
     let ink = if here || marked || (folder && open) { c.text } else { c.muted }
-    let face: rich.Face = if here || folder { .Bold } else { .Body }
+    let weight: rich.Face = if here || folder { .Bold } else { .Body }
     v.stack("r${e.path}", ui.Box { h: .Fixed(size.line), style }) { mut v =>
         let left = look.space.row_corner * 2.0 + e.depth.to_f32() * look.space.row_indent
         let text = left + look.space.row_indent
@@ -164,12 +164,16 @@ priv fn draw_tree_row(s: State, row: u64, e: vault.Entry, open: bool, here: bool
         if folder {
             let _ = v.paint_text(if open { "⌄" } else { "›" }, mark_at(left, look.space.row_indent, size, rgb(ink), .Bold))
         }
-        let name = if e.error.is_empty() { e.name.clone() } else { "${e.name} (${e.error})" }
-        let sign = if folder { "" } else { sheet_sign(e.path) }
+        let face = s.face_of(e.path, folder)
+        let lead = face.wide(size.size)
+        let name = if e.error.is_empty() { if e.kind is .Note { s.title_of(e.path) ?? e.name } else { e.name.clone() } } else { "${e.name} (${e.error})" }
+        let sign = if folder { if s.way.keep.counts && e.error.is_empty() { "${s.files_in(entry)}" } else { "" } } else { sheet_sign(e.path) }
+        draw_slot(s, row, width, size.line, mut v)
         let dots = folder && s.shows_dots(e.path)
         let tag: f32 = if dots { DOTS } else if sign.is_empty() { 0.0 } else { 54.0 }
-        let _ = v.paint_text(name, mark_at(text, std.num.max(width - text - tag, 1.0), size, rgb(ink), face))
+        let _ = v.paint_text(name, mark_at(text + lead, std.num.max(width - text - tag - lead, 1.0), size, rgb(face.ink ?? ink), weight))
         if dots { draw_dots(width, size.line, look, mut v) } else if tag > 0.0 { let _ = v.paint_text(sign, mark_to(width - tag, tag - look.space.row_corner, theme.TextSize { size: look.text.small.size - 1.5, line }, rgb(c.muted), .Body, .Right)) }
+        draw_face(face, text, size.size, size.line, c.muted, mut v)
     }
     let path = e.path.clone()
     v.on_input() { move e => tree_input(s, row, path, e) }

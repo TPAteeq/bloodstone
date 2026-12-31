@@ -101,6 +101,7 @@ pub fn State.pictures(s: State) -> Vec<str> {
     let out = s.pane.pictures()
     if s.peek.on { for p in s.peek.pane.reader.pictures() { if !out.contains(p) { out.push(p.clone()) } } }
     if s.unused_picture() is .Some(p) { out.push(p) }
+    for p in s.view_pictures() { if !out.contains(p) { out.push(p.clone()) } }
     for p in s.bases.covers { if !out.contains(p) { out.push(p.clone()) } }
     if s.other is .Some(o) { for p in o.pictures() { if !out.contains(p) { out.push(p.clone()) } } }
     out

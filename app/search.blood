@@ -50,6 +50,8 @@ pub fn State.heard(mut s: State, paths: Vec<str>) {
         s.books.drop(p)
         s.bases.heard(p)
         s.aliases.heard(p)
+        s.way.glances.heard(p)
+        s.way.times = std.Map.new()
         s.shelf.books.drop(p)
     }
     s.find.check = true

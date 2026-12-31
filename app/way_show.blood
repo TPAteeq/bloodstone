@@ -1,0 +1,61 @@
+/// Puts what `way.blood` joins on show for a picture without a window.
+namespace bloodsidian
+
+fn State.show_way(mut s: State, name: str) -> bool {
+    match name {
+        "titles" => {
+            s.way.keep.titles = 2
+            s.way.keep.icons = true
+            s.way.keep.counts = true
+            s.way.keep.crumbs = true
+            s.way.keep.pinned = [s.path()]
+            s.way.keep.searches = ["tag:garden modified:7d"]
+            s.fit_crumbs()
+            // A row on its way between two others.
+            if s.tree.rows.len() > 3 { s.way.slot = .Some(Slot { folder: "", before: "", line: 3, depth: 0 }) }
+            s.fit_tree()
+        }
+        "faces" | "sorting" => {
+            s.tidying.menu = .Some(TreeMenu { path: "Projects", folder: true, x: 150.0, y: 90.0 })
+            let rows = if s.tidying.menu is .Some(m) { m.rows() } else { [] }
+            let at = rows.find_index() { r => r.0 == (if name == "faces" { "Icon and colour" } else { "Sort this folder" }) } ?? return true
+            let _ = s.act_on_folder(.Pick { at })
+        }
+        "siblings" => {
+            s.way.keep.crumbs = true
+            s.fit_crumbs()
+            s.tidying.menu = .Some(TreeMenu { path: s.path(), folder: false, x: 400.0, y: 72.0, items: s.beside_items(s.path()) })
+        }
+        "tagview" => {
+            s.way.keep.views = true
+            s.show_tags_of("garden")
+        }
+        "listview" => {
+            s.way.keep.views = true
+            s.way.keep.titles = 2
+            s.more.stars = ["Garden plan.md"]
+            s.show_list(std.path.parent(s.path()) ?? "")
+            s.now += 1_000_000_000
+        }
+        "recentview" => {
+            s.recent = ["Garden plan.md", "Home.md", "Projects/Boat/Notes.md"]
+            s.act_on_view(.Show { view: .Recent })
+            s.now += 1_000_000_000
+        }
+        "trash" => {
+            s.act_on_bin(.Open)
+            s.now += 1_000_000_000
+        }
+        "workspace" => {
+            s.ask(.Way { ask: .Space })
+            s.now += 1_000_000_000
+        }
+        _ => return false
+    }
+    true
+}
+
+priv fn State.show_tags_of(mut s: State, name: str) {
+    s.act_on_view(.Show { view: .Tags })
+    s.act_on_view(.Tag { name: name.clone() })
+}

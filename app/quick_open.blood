@@ -119,8 +119,8 @@ pub fn draw_quick(s: State, q: Quick, mut v: ui.View<Msg>) {
             }
             let list = if q.commands { s.commands() } else { [] }
             for i in 0..q.hits.len() {
-                let (name, side) = if q.commands { (q.hits[i].clone(), if list.find({ c => c.name == q.hits[i] }) is .Some(c) { c.key.clone() } else { "" }) } else { q.label(i) ?? (file_title(q.hits[i]), quick_side(q.hits[i])) }
-                draw_hit(name, side, i, i == q.chosen, w - 2.0 * sp.quick_pad, look, mut v)
+                let (name, side) = if q.commands { (q.hits[i].clone(), if list.find({ c => c.name == q.hits[i] }) is .Some(c) { c.key.clone() } else { "" }) } else { q.label(i) ?? s.quick_words(q.hits[i]) }
+                draw_hit(name, side, if q.commands { Face {} } else { s.face_of(q.hits[i], false) }, i, i == q.chosen, w - 2.0 * sp.quick_pad, look, mut v)
             }
             if q.hits.is_empty() {
                 v.stack("none", ui.Box { h: .Fixed(look.text.hit.line) }) { mut v =>
@@ -135,18 +135,19 @@ pub fn draw_quick(s: State, q: Quick, mut v: ui.View<Msg>) {
 }
 
 /// The folder of a file, and what it is when it is no note.
-priv fn quick_side(path: str) -> str { std.text.join([t.clone() for t in [std.path.parent(path) ?? "", sheet_sign(path)] if !t.is_empty()], " · ") }
+fn quick_side(path: str) -> str { std.text.join([t.clone() for t in [std.path.parent(path) ?? "", sheet_sign(path)] if !t.is_empty()], " · ") }
 
 /// `side` stands on the right: the folder of a note, or the key of a command.
-priv fn draw_hit(name: str, side: str, i: u64, chosen: bool, w: f32, look: theme.Theme, mut v: ui.View<Msg>) {
+priv fn draw_hit(name: str, side: str, face: Face, i: u64, chosen: bool, w: f32, look: theme.Theme, mut v: ui.View<Msg>) {
     let c = look.color
     let style = v.style(ui.Style {
         radius: look.space.row_corner, bg: if chosen { .Some(rgb(c.chosen)) } else { .None }, hover_bg: .Some(rgb(c.chosen))
     })
     v.stack("h$i", ui.Box { h: .Fixed(look.text.hit.line), style }) { mut v =>
-        let _ = v.paint_text(name, mark_at(12.0, w * 0.62 - 12.0, look.text.hit, rgb(c.text), .Body))
+        let _ = v.paint_text(name, mark_at(12.0 + face.wide(look.text.hit.size), w * 0.62 - 12.0 - face.wide(look.text.hit.size), look.text.hit, rgb(face.ink ?? c.text), .Body))
         let size = theme.TextSize { size: look.text.small.size, line: look.text.hit.line }
         let _ = v.paint_text(side, mark_to(w * 0.64, w * 0.36 - 12.0, size, rgb(c.muted), .Body, .Right))
+        draw_face(face, 12.0, look.text.hit.size, look.text.hit.line, c.muted, mut v)
         v.on_click(.QuickPick { hit: i })
     }
 }
