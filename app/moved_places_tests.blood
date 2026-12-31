@@ -24,6 +24,11 @@ test "a tick in a table goes to the row that was clicked, or nowhere" {
                 ("$head| [ ] Alpha | |\n| [ ] Beta | |\n", 4, "$head| [ ] Alpha | |\n| [ ] Beta | y |\n", "")
                 ("$head| [ ] Same | |\n| [ ] Same | |\n", 4, "$head| [ ] Same | |\n", "")
                 ("$head| [ ] Same | |\n", 2, "$head| [ ] Same | |\n| [ ] Same | |\n", "")
+                // The same letters at the same places, with another box, and with other signs around them.
+                ("| [ ] A `[ ]` B |\n|---|\n", 0, "| `[ ]` A [ ] B |\n|---|\n", "")
+                ("| [ ] A `[ ]` B |\n|---|\n", 0, "Up\n\n| `[ ]` A [ ] B |\n|---|\n", "")
+                ("| [ ] A **B** |\n|---|\n", 0, "| [ ] **A** B |\n|---|\n", "")
+                ("| [ ] A **B** |\n|---|\n", 0, "Up\n\n| [ ] A __B__ |\n|---|\n", "")
             ] {
                 let s = desk(was)
                 let w = scene_of(mut s)
@@ -49,6 +54,14 @@ test "a tick in an ad box goes to the task that was clicked, or nowhere" {
                 // It ends alike, and is another one.
                 ("```ad-tip\n- [ ] a\n- [ ] b\n```\n", "```ad-tip\n- [ ] a\n- - [ ] b\n```\n", "")
                 ("```ad-tip\n- [ ] a\n- [ ] b\n```\n", "- [ ] a\n- [ ] b\n", "")
+                // What looks like a task is now code, or hidden.
+                ("~~~ad-note\n- [ ] Beta\n~~~\n", "~~~ad-note\n```text\n- [ ] Beta\n```\n~~~\n", "")
+                ("~~~ad-note\n- [ ] Beta\n~~~\n", "~~~ad-note\nx\n\n    - [ ] Beta\n~~~\n", "")
+                ("~~~ad-note\n- [ ] Beta\n~~~\n", "~~~ad-note\n%%\n- [ ] Beta\n%%\n~~~\n", "")
+                ("~~~~ad-note\n```ad-tip\n- [ ] Beta\n```\n~~~~\n", "~~~~ad-note\n```text\n- [ ] Beta\n```\n~~~~\n", "")
+                ("~~~ad-note\n- [ ] Beta\n~~~\n", "Up\n\n~~~~ad-note\n```ad-tip\ntitle: T\n- [ ] Beta\n```\n~~~~\n", "- [ ] Beta")
+                // Only the first is a box, and the other one is words.
+                ("~~~ad-note\n- [ ] - [ ] Beta\n~~~\n", "~~~ad-note\n- [ ] - [ ] Beta\n~~~\n", "- [ ] - ")
             ] {
                 let s = desk(was)
                 turn(mut s)

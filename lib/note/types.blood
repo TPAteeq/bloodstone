@@ -64,6 +64,8 @@ pub struct Block {
     text: Text = Text {}
     /// A table's cells, row by row, the head first.
     cells: Vec<Text> = []
+    /// The rows of a table that have a box in them, and how each is written.
+    boxed: Vec<(u64, str)> = []
     /// How each column of a table is aligned.
     aligns: Vec<Align> = []
     /// What an embed shows: a link target or an address.

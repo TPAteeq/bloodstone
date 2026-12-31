@@ -39,10 +39,9 @@ const SLIDE_FOOT: f32 = 34.0
 
 /// The blocks from `from` up to `to`, as a page of their own.
 fn Page.part_of(p: Page, from: u64, to: u64) -> Page {
-    let n = note.Note { blocks: [p.note.blocks[i].clone() for i in from..to], groups: p.note.groups.clone(), feet: p.note.feet.clone() }
-    let out = Page { path: p.path.clone(), note: n, sources: p.sources.clone() }
-    out.carry(p, places_kept(p.note.blocks.len(), from, to))
-    out
+    let steps: u64 = 0
+    let all = p.split([(from, to)], mut steps)
+    all.pop() ?? Page {}
 }
 
 fn Page.has_slides(p: Page) -> bool { p.note.slides().len() > 1 }
@@ -91,8 +90,10 @@ priv fn State.make_slides(mut s: State) needs { vault.Files } {
     let path = s.path()
     let src = s.source_of(path) ?? (match vault.read_note(s.lib.root, path) { .Ok(t) => t, .Err(_) => "" })
     let page = make_page(note.read(src), path, s.lib, .None, mut s.inside)
-    for x in page.note.slides() {
-        s.more.slides.pages.push(page.part_of(x.from, x.speech))
+    let all = page.note.slides()
+    let steps: u64 = 0
+    s.more.slides.pages = page.split([(x.from, x.speech) for x in all], mut steps)
+    for x in all {
         let said: Vec<str> = []
         for i in x.speech..x.to {
             let words = page.note.blocks[i].text.plain.clone()
@@ -106,7 +107,6 @@ priv fn State.make_slides(mut s: State) needs { vault.Files } {
     s.more.slides.at = std.num.min(s.more.slides.at, std.num.max(s.more.slides.pages.len(), 1) - 1)
     if top > 0 && top < s.pane.reader.rows.len() {
         let block = s.pane.reader.rows[top].block
-        let all = page.note.slides()
         for i in 0..all.len() { if all[i].from <= block { s.more.slides.at = i } }
     }
 }
