@@ -650,7 +650,7 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
         while calls.try_recv() is .Ok(c) { asked.push((c.clone(), now)) }
         for a in std.mem.take(mut asked) {
             // Another window may have the list of changes. Then the agent waits a little, and the window does not.
-            if asked.is_empty() && hear_agent(mut s, name, sh, a.0, now > a.1 + AGENT_WAITS_NS) is .Some(r) {
+            if asked.is_empty() && hear_agent(mut s, name, sh, a.0, now > a.1 + if is_from_cli(a.0.method) { CLI_WAITS_NS } else { AGENT_WAITS_NS }) is .Some(r) {
                 let _ = replies.send(move r)
                 w.invalidate()
             } else { asked.push((a.0.clone(), a.1)) }

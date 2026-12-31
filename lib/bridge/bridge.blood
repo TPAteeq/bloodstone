@@ -161,6 +161,9 @@ priv fn answer(line: str, id: u64, calls: std.sync.Channel<Call>, replies: std.s
     }
 }
 
+/// What is said when the app is there and gives no answer in time.
+pub const SILENT: str = "Bloodstone did not answer."
+
 /// Asks the open app something, and waits for the answer.
 pub fn ask(path: str, method: str, params: str, wait_ms: u64) -> Result<str, Trouble> needs { std.os.Libc, std.sys.Unix, std.sys.Clock } {
     let away = Trouble { code: CLOSED, message: "Bloodstone is not open. Ask the user to open it." }
@@ -169,7 +172,7 @@ pub fn ask(path: str, method: str, params: str, wait_ms: u64) -> Result<str, Tro
     let fd = try { std.sys.Unix.connect(path)? } catch { std.sys.IoError { .. } => return .Err(away) }
     let one: Option<str> = if send_line(fd, line) { read_line(fd, wait_ms) } else { .None }
     std.os.close_quiet(move fd)
-    let said = one ?? return .Err(Trouble { code: REFUSED, message: "Bloodstone did not answer." })
+    let said = one ?? return .Err(Trouble { code: REFUSED, message: SILENT })
     try {
         if raw_field(said, "result")? is .Some(r) { return .Ok(r) }
         let e = raw_field(said, "error")? ?? "{}"

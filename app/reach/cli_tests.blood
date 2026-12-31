@@ -83,3 +83,55 @@ test "with the app open, the app writes: what is typed stays, and Undo takes it 
         }
     }
 }
+
+/// A call that adds `text` to the open note, and `n` steps of the window.
+priv fn added(id: u64, text: str) -> bridge.Call { bridge.Call { id, method: "cli_write", params: "{\"root\":\"/e\",\"path\":\"n.md\",\"text\":${std.json.encode(text)},\"add\":true,\"only\":false}" } }
+
+priv fn trouble_of(r: Option<bridge.Reply>) -> str { match r { .None => "waits", .Some(a) => match a.answer { .Ok(_) => "done", .Err(t) => t.message.clone() } } }
+
+test "the command line says done only when the text is on the disk" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = desk("One\n")
+            let w = reach_scene(mut s)
+            tell(mut s, .Begin)
+            s.add_op(.Type { text: "typed " })
+            turn(mut s)
+            assert trouble_of(s.answer_cli(added(1, "captured text"), false)) == "waits" && s.drafts.len() == 1
+            let _ = s.run_jobs()
+            assert trouble_of(s.answer_cli(added(1, "captured text"), false)) == "waits"
+            // The time is over, and nothing is saved yet.
+            let late = trouble_of(s.answer_cli(added(1, "captured text"), true))
+            assert late.contains("not on the disk") && on_disk("/e/n.md") == .Some("One\n")
+            // The disk is full.
+            for job in s.take_saves(true) { s.save_done(job, .Failed { why: "the disk is full" }) }
+            for l in [false, true] {
+                let full = trouble_of(s.answer_cli(added(1, "captured text"), l))
+                assert full.contains("the disk is full") && full.contains("not on the disk")
+            }
+            // It works again later.
+            s.now += 60_000_000_000
+            for job in s.take_saves(true) { s.save_done(job, save.Notes.write(job.path, job.base, job.text, job.keep)) }
+            assert trouble_of(s.answer_cli(added(1, "captured text"), false)) == "done" && (on_disk("/e/n.md") ?? "").contains("captured text")
+        }
+    }
+}
+
+test "a call that took too long is not written twice by the next one" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = desk("One\n")
+            s.may_edit = true
+            assert trouble_of(s.answer_cli(added(1, "first"), false)) == "waits"
+            assert trouble_of(s.answer_cli(added(1, "first"), true)).contains("before you try again")
+            assert trouble_of(s.answer_cli(added(2, "second"), false)) == "waits"
+            for _ in 0..6 {
+                let _ = s.run_jobs()
+                for job in s.take_saves(true) { s.save_done(job, save.Notes.write(job.path, job.base, job.text, job.keep)) }
+                let _ = s.answer_cli(added(2, "second"), false)
+            }
+            let now = on_disk("/e/n.md") ?? ""
+            assert now.count("first") == 1 && now.count("second") == 1
+        }
+    }
+}

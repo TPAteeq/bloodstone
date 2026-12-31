@@ -201,7 +201,8 @@ fn State.link_commands(s: State, mut out: Vec<Command>) {
 /// Writes what a link asked for, and says what came of it. True when files changed.
 fn State.write_from_link(mut s: State, w: LinkWrite) -> bool needs { save.Notes, vault.Files, std.sys.Clock } {
     let said = if w.add { s.add_from_link(w) } else { s.make_from_link(w) }
-    if w.call > 0 { s.more.reach.cli = CliTurn { call: w.call, done: .Some(said.clone()) } }
+    // Another call may have its turn already.
+    if w.call > 0 && s.more.reach.cli.call == w.call { s.more.reach.cli.done = .Some(said.clone()) }
     match said {
         .Ok(path) => {
             s.notice = keys(if w.text.is_empty() && w.add { "" } else if w.add { "Added to ${file_title(path)}. Ctrl+Z takes it back." } else { "${file_title(path)} is a new note. Ctrl+Z takes it back.${if w.cut { " The page's text was too long for a link, so its end is missing." } else { "" }}" })
