@@ -26,7 +26,9 @@ priv struct Look {
     own: Option<str> = .None
     way: Walk = Walk {}
     been: u64 = 0
+    /// The properties, and the text they stand in, both as they are written.
     props: Option<Vec<note.Prop>> = .None
+    front: str = ""
     /// Sections, blocks and tasks, once they were asked for.
     sections: Option<Vec<Part>> = .None
     blocks: Option<Vec<Part>> = .None
@@ -165,7 +167,7 @@ priv fn Doc.holds(d: Doc, q: Query, k: Ask, hay: Hay, mut l: Look) -> bool {
             for p in d.props_of(mut l) {
                 if some { break }
                 if p.name.is_empty() || !d.holds(q, name[0], .Values { all: [p.name.clone()], empty: false }, mut l) { continue }
-                some = value.is_empty() || d.holds(q, value[0], values_of(p, d.low), mut l)
+                some = value.is_empty() || d.holds(q, value[0], values_of(p, l.front), mut l)
             }
             some
         }
@@ -176,9 +178,13 @@ priv fn Doc.holds(d: Doc, q: Query, k: Ask, hay: Hay, mut l: Look) -> bool {
     yes && !l.slow
 }
 
-/// The properties, in small letters.
+/// The properties, with their accents, which an expression looks for.
 priv fn Doc.props_of(d: Doc, mut l: Look) -> Vec<note.Prop> {
-    if l.props is .None { l.props = .Some(note.read_props(d.low, note.front_end(d.low))) }
+    if l.props is .None {
+        let w = walk_along(d.odd)
+        l.front = w.part(d.low, d.caps, d.odd, 0, note.front_end(d.low))
+        l.props = .Some(note.read_props(l.front, l.front.len()))
+    }
     match l.props { .Some(all) => all.clone(), .None => [] }
 }
 
@@ -191,14 +197,14 @@ priv fn values_of(p: note.Prop, src: str) -> Hay {
         .List { items } => items.clone()
         .Raw { text } => p.value.items() ?? [text.clone()]
     }
-    .Values { all, empty: raw.is_empty() || raw == "null" || raw == "~" }
+    .Values { all, empty: raw.is_empty() || std.text.lower(raw) == "null" || raw == "~" }
 }
 
 priv fn compares(value: str, text: str, less: bool, same: bool) -> bool {
     if starts_as_day(text) {
         if !starts_as_day(value) { return false }
         // Only as much of it as was asked for, so that a day is not less than its own evening.
-        let v = value[0..value.floor_char_boundary(std.num.min(value.len(), text.len()))].clone().replace(" ", "t")
+        let v = std.text.lower(value[0..value.floor_char_boundary(std.num.min(value.len(), text.len()))]).replace(" ", "t")
         let t = std.text.lower(text).replace(" ", "t")
         return (same && v == t) || (if less { v < t } else { v > t })
     }
@@ -234,19 +240,30 @@ priv fn Doc.has_in(d: Doc, word: str, from: u64, to: u64, mut l: Look) -> bool {
     n > 0
 }
 
+/// Whether an expression may look at so many letters. If not, the note is left out.
+priv fn Look.has_time(mut l: Look, p: Pattern, letters: u64) -> bool {
+    if std.perf.now_ns() > l.until || (p.m.uses_pike() && letters * p.cost > LOOK_MAX) { l.slow = true }
+    !l.slow
+}
+
+priv fn Look.fits_one(mut l: Look, p: Pattern, all: Vec<str>) -> bool {
+    for v in all {
+        if !l.has_time(p, v.len()) { return false }
+        if regex.is_match(p.m, v) { return true }
+    }
+    false
+}
+
 /// Looks with an expression. It sees the text as it is written, with its accents.
 priv fn Doc.fits(d: Doc, p: Pattern, hay: Hay, mut l: Look) -> bool {
     let (from, to) = match hay {
         .Whole => (0u64, d.low.len())
         .Span { from, to } => (from, to)
-        .Name { own } => return regex.is_match(p.m, own)
-        .Tags => return d.tags.any({ t => regex.is_match(p.m, t) })
-        .Values { all, .. } => return all.any({ v => regex.is_match(p.m, v) })
+        .Name { own } => return l.fits_one(p, [own.clone()])
+        .Tags => return l.fits_one(p, d.tags)
+        .Values { all, .. } => return l.fits_one(p, all)
     }
-    if std.perf.now_ns() > l.until || (p.m.uses_pike() && (to - from) * p.cost > LOOK_MAX) {
-        l.slow = true
-        return false
-    }
+    if !l.has_time(p, to - from) { return false }
     // Without other letters than those of ASCII, the places are the same in both texts.
     if p.any_case && d.odd.is_empty() { return look_with(p, d.low, from, to, mut l) }
     let own: Option<str> = .None
@@ -306,7 +323,9 @@ priv fn Doc.holds_in(d: Doc, q: Query, place: Where, k: Ask, hay: Hay, mut l: Lo
     let some = false
     for i in 0..n {
         let part = l.part(place, i)
-        if part.from < from || part.to > to || (which is .Some(done) && done != part.done) { continue }
+        // Of a task, a line may ask for its first one alone.
+        if place is .Task { .. } { part.to = std.num.min(part.to, to) }
+        if part.from < from || part.from >= to || part.to > to || (which is .Some(done) && done != part.done) { continue }
         if d.holds_there(q, k, part.from, part.to, mut l) { some = true }
         if (some && !l.gather) || l.slow || l.got.len() >= COUNT_MAX { break }
     }
@@ -376,7 +395,7 @@ priv fn Look.look_for(mut l: Look, d: Doc, place: Where) -> u64 {
             match l.blocks { .Some(all) => all.len(), .None => 0 }
         }
         _ => {
-            if l.tasks is .None { l.tasks = .Some([Part { from: t.start, to: t.start + t.raw.len(), done: t.done } for t in note.tasks_of(d.low)]) }
+            if l.tasks is .None { l.tasks = .Some(todos_of(d.low)) }
             match l.tasks { .Some(all) => all.len(), .None => 0 }
         }
     }
@@ -407,6 +426,21 @@ fn sections_of(text: str) -> Vec<Part> {
         from = g.from
     }
     if from < text.len() { out.push(Part { from, to: text.len() }) }
+    out
+}
+
+/// Tasks with all lines of their words, but without what stands below them on its own.
+priv fn todos_of(text: str) -> Vec<Part> {
+    let all = note.stretches(text, note.front_end(text)).all
+    let out: Vec<Part> = []
+    let i: u64 = 0
+    for t in note.tasks_of(text) {
+        // Its words may begin behind the box.
+        while i < all.len() && (all[i].to <= t.mark || all[i].kind is .Between) { i += 1 }
+        let end = t.start + t.raw.len()
+        if i < all.len() && all[i].from < end && all[i].kind is .Words { end = std.num.max(end, all[i].to) }
+        out.push(Part { from: t.start, to: end, done: t.done })
+    }
     out
 }
 
