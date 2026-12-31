@@ -1,0 +1,45 @@
+/// A link to the web on a line of its own, shown as a card: its words, and below them where it leads. Nothing is fetched. Off by default.
+namespace bloodsidian
+
+const LINK_CARD_X: f32 = 14.0
+const LINK_CARD_Y: f32 = 9.0
+
+/// Whether a paragraph is nothing but one link to the web.
+fn is_lone_link(b: note.Block) -> bool {
+    if !(b.kind is .Para) || !(b.marker is .None) || !b.info.is_empty() || b.text.marks.len() != 1 || b.is_foot() { return false }
+    let m = b.text.marks.get_view(0) ?? return false
+    m.start == 0 && m.end == b.text.plain.len() && !m.style.code && !m.style.math && !b.text.plain.contains("\n") && m.link is .Web { url } && (url.starts_with("https://") || url.starts_with("http://"))
+}
+
+fn is_link_card(b: note.Block) -> bool { b.kind is .Para && b.info == "card" }
+
+/// What stands below the words: the address, or for a link that shows it already only the name of the site.
+fn card_address(b: note.Block) -> str {
+    let m = b.text.marks.find({ m => m.link is .Web { .. } }) ?? return ""
+    let .Web { url } = m.link else { return "" }
+    let rest = url.strip_prefix("https://") ?? url.strip_prefix("http://") ?? url.clone()
+    if b.text.plain.contains("://") || b.text.plain.starts_with("www.") {
+        let end = rest.len()
+        for sign in ["/", "?", "#"] { end = std.num.min(end, rest.find(sign) ?? end) }
+        return rest[0..end].clone()
+    }
+    if rest.ends_with("/") { rest[0..rest.len() - 1].clone() } else { rest }
+}
+
+fn Reader.is_card(r: Reader, b: note.Block) -> bool { r.cards && is_link_card(b) && r.snug is .None }
+
+fn card_foot(look: theme.Theme) -> f32 { look.text.small.size * 1.5 + 2.0 }
+
+/// The box, and the address in it. The words are drawn like those of every paragraph.
+fn draw_link_card(b: note.Block, x: f32, y: f32, w: f32, tall: f32, s: State, look: theme.Theme, mut v: ui.View<Msg>) {
+    let c = look.color
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: x - LINK_CARD_X, y: y - LINK_CARD_Y, w: w + 2.0 * LINK_CARD_X, h: tall + 2.0 * LINK_CARD_Y + card_foot(look) }, fill: rgb(c.panel), radius: look.space.corner, border_w: look.space.rule, border_color: rgb(c.strong_rule) })
+    let size = look.text.small.size
+    say_at(s.kind.kit.cut(card_address(b), size, .Body, w), ui.Rect { x, y: y + tall, w: w + 4.0, h: card_foot(look) }, size, c.muted, .Body, mut v)
+}
+
+/// Turns the cards on or off.
+fn State.turn_cards(mut s: State) {
+    s.pics.cards = !s.pics.cards
+    s.touched = true
+}

@@ -89,6 +89,8 @@ pub struct Reader {
     shown: PropsShown = PropsShown {}
     /// The text of a card: little space above and under it.
     snug: Option<f32> = .None
+    /// Links on lines of their own are cards.
+    cards: bool = false
     /// How wide the pictures in rows are for their height, and whether anything stands beside something else.
     shapes: std.Map<str, f32> = std.Map.new()
     beside: bool = false
@@ -128,7 +130,7 @@ priv fn space_above(b: note.Block, before: Option<note.Block>, look: theme.Theme
         .Raw { level, .. } => if level == 0 { s.block } else if level == 1 { s.title_below } else if level == 2 { s.heading2_below } else { s.heading3_below }
         // A title belongs to what follows it, unless its callout is folded.
         .Title => if b.group == p.group || b.quote > p.quote { s.tight } else { s.block }
-        _ => if (p.tight || b.tight) && b.depth > 0 { s.tight } else { s.block }
+        _ => if b.is_definition() || b.is_term() && p.is_term() || (p.tight || b.tight) && b.depth > 0 { s.tight } else { s.block }
     }
     let above = match b.kind {
         .Heading { level } => if p.kind is .Title { 0.0 } else if level <= 2 { s.heading2_above } else { s.heading3_above }
@@ -171,7 +173,7 @@ priv fn print_of_block(b: note.Block) -> u32 { state.print_of(if b.cells.is_empt
 
 /// Whether two blocks are drawn alike. Where they stand in the file does not matter.
 priv fn is_alike(a: note.Block, b: note.Block) -> bool {
-    a.kind == b.kind && a.marker == b.marker && a.state == b.state && a.linked == b.linked && a.depth == b.depth && a.quote == b.quote && a.tight == b.tight && a.target == b.target && a.info == b.info
+    a.kind == b.kind && a.marker == b.marker && a.state == b.state && a.linked == b.linked && a.depth == b.depth && a.quote == b.quote && a.tight == b.tight && a.target == b.target && a.info == b.info && a.said == b.said && a.tag == b.tag
         && a.is_veiled() == b.is_veiled() && a.text == b.text && a.cells == b.cells && a.aligns == b.aligns
 }
 
@@ -338,6 +340,10 @@ priv fn Reader.build_rows(mut r: Reader, look: theme.Theme) {
         let lines = if b.kind is .Table { cols } { b.cells.len() / std.num.max(cols, 1) } else { 1 }
         for line in 0..lines {
             let row = Row { block: i, line, step: if i < feet.len() { feet[i] ?? step } else { step }, above: if line == 0 { above } else { 0.0 } }
+            if r.is_card(b) {
+                row.pad_top += LINK_CARD_Y
+                row.pad_bottom += LINK_CARD_Y + card_foot(look)
+            }
             let inside = slot is .Some(_)
             if slot is .Some((strip, cell)) {
                 let n = rows.len()
@@ -417,11 +423,13 @@ pub fn Reader.fold(mut r: Reader, group: u64, view: f32, look: theme.Theme) {
 
 /// The left and right side of a block's content, measured from the sides of the note.
 fn Reader.sides(r: Reader, b: note.Block, look: theme.Theme) -> (f32, f32) {
-    let .Some(g) = b.group else { return (b.depth.to_f32() * look.space.list_indent, 0.0) }
+    let card = if r.is_card(b) { LINK_CARD_X } else { 0.0 }
+    let aside = if b.is_definition() { look.space.list_indent } else { card }
+    let .Some(g) = b.group else { return (b.depth.to_f32() * look.space.list_indent + aside, card) }
     let group = r.page.note.groups.get_view(g) ?? return (0.0, 0.0)
     let (left, right) = insets(group.kind, look)
     let lists = b.depth - std.num.min(group.depth, b.depth)
-    (r.spans[g].left + left + lists.to_f32() * look.space.list_indent, r.spans[g].right + right)
+    (r.spans[g].left + left + lists.to_f32() * look.space.list_indent + aside, r.spans[g].right + right + card)
 }
 
 fn setting_of(b: note.Block, line: u64, look: theme.Theme) -> rich.Setting {
@@ -433,6 +441,7 @@ fn setting_of(b: note.Block, line: u64, look: theme.Theme) -> rich.Setting {
         .Code => rich.Setting { size: look.text.code, code: true, inline_code }
         .Raw { level, code } => if code { rich.Setting { size: look.text.code, code: true, inline_code } } else if level > 0 { rich.Setting { size: look.heading(level), bold: true, inline_code } } else { rich.Setting { size: look.text.body, inline_code } }
         .Table { .. } => rich.Setting { size: look.text.table, bold: line == 0, inline_code }
+        .Para if b.is_term() => rich.Setting { size: look.text.body, bold: true, inline_code }
         _ => rich.Setting { size: if b.is_foot() { look.text.comment } else { look.text.body }, inline_code }
     }
 }
@@ -444,7 +453,8 @@ fn formulas_in(text: note.Text, set: rich.Setting, kind: Type) -> Vec<Option<dra
     if !any { return out }
     for m in text.marks {
         out.push(if !m.style.math { .None } else {
-            match draw.formula(text.plain[m.start..m.end].clone(), set.size.size, false, draw.ink(kind.kit.look.color.text), kind.kit) { .Ok(f) => .Some(f), .Err(_) => .None }
+            let color = kind.kit.look.color
+            match draw.formula(if m.shown.is_empty() { text.plain[m.start..m.end].clone() } else { "\\text{${m.shown}}" }, set.size.size, false, draw.ink(if m.link is .None { color.text } else { color.link }), kind.kit) { .Ok(f) => .Some(f), .Err(_) => .None }
         })
     }
     out
@@ -691,6 +701,13 @@ fn Reader.lay_one(mut r: Reader, at: u64, pics: Pictures, kind: Type, look: them
 /// all is ready.
 pub fn Reader.prepare(mut r: Reader, width: f32, view: f32, pics: Pictures, kind: Type, look: theme.Theme) needs { Ruler } {
     if r.rows.is_empty() { return }
+    if pics.cards != r.cards {
+        r.cards = pics.cards
+        if r.page.note.blocks.any({ b => is_link_card(b) }) {
+            if r.width > 0.0 && r.goal is .None { r.goal = .Some(r.spot()) }
+            r.build(view, look)
+        }
+    }
     if width != r.width {
         // The same words stay at the top.
         if r.width > 0.0 && r.goal is .None { r.goal = .Some(r.spot()) }

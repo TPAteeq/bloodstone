@@ -104,7 +104,7 @@ priv fn first_in(n: note.Note, from: u64) -> u64 { n.blocks.find_index({ b => b.
 priv fn State.art_for(s: State, shown: note.Note) -> export.Art needs { vault.Files } {
     let look = s.page_look()
     let kit = draw.Kit { look: look.clone(), ..s.kind.kit.clone() }
-    let art = export.Art {}
+    let art = export.Art { cards: s.pics.cards }
     let size: u64 = 0
     for i in 0..shown.blocks.len() {
         let b = shown.blocks[i].clone()
@@ -133,7 +133,7 @@ priv fn State.art_for(s: State, shown: note.Note) -> export.Art needs { vault.Fi
 
 priv fn add_formulas(t: note.Text, size: f32, kit: draw.Kit, mut art: export.Art) {
     for m in t.marks {
-        if !m.style.math { continue }
+        if !m.style.math || !m.shown.is_empty() { continue }
         let tex = t.plain[m.start..m.end].clone()
         if art.formulas.contains(tex) { continue }
         if draw.formula(tex, size, false, draw.ink(kit.look.color.text), kit) is .Ok(f) { art.formulas.insert(tex.clone(), export.svg(f.drawing, tex, "vertical-align:${-(f.drawing.h - f.base).round().to_i64()}px")) }

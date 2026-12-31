@@ -206,6 +206,7 @@ priv fn skip_signs(src: view str, b: Block) -> u64 {
         i = std.num.min(c + 1, b.end)
         while i < b.end && is_blank(src.byte(i)) { i += 1 }
     }
+    if b.is_definition() { i += colon_sign(src, i, b.end) }
     if b.kind is .Heading { .. } {
         while i < b.end && src.byte(i) == '#' { i += 1 }
         while i < b.end && is_blank(src.byte(i)) { i += 1 }

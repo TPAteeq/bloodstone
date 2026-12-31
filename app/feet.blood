@@ -31,6 +31,7 @@ fn Page.feet_last(mut p: Page) {
     put_shelf(p.note, mut open, mut out)
     p.note.blocks = move out
     for t in mut p.ticks { t.block = places[t.block] }
+    for t in mut p.boxed { t.block = places[t.block] }
     if p.live is .Some((i, at)) { p.live = .Some((places[i], at.clone())) }
     if p.cell is .Some((i, n, at)) { p.cell = .Some((places[i], n, at.clone())) }
     if p.inner is .Some(at) { p.inner = .Some(InnerAt { first: places[at.first], ..at }) }

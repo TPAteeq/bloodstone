@@ -313,6 +313,7 @@ pub fn make_page(n: note.Note, path: str, lib: Library, raw: Option<RawPart>, mu
         if i == n.blocks.len() { break }
         if raw is .Some(_) && i >= from && i < to { continue }
         let b = n.blocks[i].clone()
+        if is_lone_link(b) { b.info = "card" }
         if live is .Some(l) && l.block == i {
             if l.above is .Some(text) {
                 let first = b.clone()
@@ -388,6 +389,8 @@ pub fn make_page(n: note.Note, path: str, lib: Library, raw: Option<RawPart>, mu
         }
     }
     page.put_beside()
+    page.join_definitions()
+    page.note.number_formulas()
     if strict { page.hush() }
     page
 }

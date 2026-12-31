@@ -126,6 +126,7 @@ fn note_input(s: State, p: Pane, e: ui.InputEvent, gap: f32) -> ui.Reply<Msg> {
     if s.clash_in(p) is .Some(_) { return .Pass }
     if sight_input(s, p, e, e.x - gap, e.y, s.look) is .Some(m) { return .Send(m.clone()) }
     if fold_input(p, e, gap, s.look) is .Some(m) { return .Send(m.clone()) }
+    if comment_input(s, p, e, gap) is .Some(m) { return .Send(m.clone()) }
     match e.kind {
         .Wheel { dy, .. } => if slide_input(p, e, e.x - gap) is .Some(m) { .Send(m.clone()) } else { .Send(.ScrollNote { dy }) }
         .Down { button: .Left, clicks } => if s.may_edit { .Send(.Edit { op: .Press { x: e.x - gap, y: e.y, clicks, extend: e.mods.shift } }) } else { .Pass }
@@ -353,6 +354,7 @@ pub fn State.run_ops(mut s: State) needs { vault.Files, Ruler, Board } {
     s.tick_cards()
     s.tick_embeds()
     s.tick_boxes()
+    s.tend_comments()
     if s.ops.is_empty() { return }
     let all: Vec<Wish> = []
     std.mem.swap(mut all, mut s.ops)

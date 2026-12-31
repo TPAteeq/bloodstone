@@ -12,6 +12,8 @@ pub enum MoreAct {
     Templates
     /// Hides or shows the count of words.
     Counts
+    /// Links on lines of their own as cards, or as links.
+    LinkCards
     /// Shows only the note, or everything again.
     Focus
     Hush
@@ -38,6 +40,7 @@ pub enum MoreAct {
     /// Moves a wide table sideways.
     SlideTable { row: u64, dx: f32 }
     Viewer { act: ViewerAct }
+    Comments { act: CommentAct }
     Slides { act: SlidesAct }
     Mind { act: MindAct }
 }
@@ -65,6 +68,7 @@ pub struct More {
     embeds: Embeds = Embeds {}
     slides: Slides = Slides {}
     viewer: Viewer = Viewer {}
+    comments: Comments = Comments {}
     mind: Mind = Mind {}
 }
 
@@ -78,6 +82,7 @@ fn State.act_on_more(mut s: State, act: MoreAct, mut cmds: ui.Cmds<Msg>) {
             s.more.uncounted = !s.more.uncounted
             s.touched = true
         }
+        .LinkCards => s.turn_cards()
         .Focus => s.turn_focus(!s.more.focus, mut cmds)
         .Hush => s.hush()
         .Star => s.star()
@@ -102,6 +107,12 @@ fn State.act_on_more(mut s: State, act: MoreAct, mut cmds: ui.Cmds<Msg>) {
             s.act_on_viewer(act)
             if s.more.viewer.on && !was { cmds.focus(ui.Id.none()) }
             if was && !s.more.viewer.on && s.pane.editing { cmds.focus(s.note_field()) }
+        }
+        .Comments { act } => {
+            let was = s.more.comments.on
+            s.act_on_comments(act)
+            if s.more.comments.on && !was { cmds.focus(ui.Id.none()) }
+            if was && !s.more.comments.on && s.pane.editing && s.ask.on is .None { cmds.focus(s.note_field()) }
         }
         .TickBox { click } => s.more.embeds.boxes.push(click.clone())
         .QuickCapture => s.turn_capture()
@@ -167,6 +178,7 @@ fn State.more_commands(s: State, mut out: Vec<Command>) {
     out.push(command(if s.more.focus { "Show everything again" } else { "Show only the note" }, "Ctrl+Shift+Enter", .More { act: .Focus }))
     out.push(command("Open a random note", "", .More { act: .OpenAny }))
     out.push(command(if s.more.uncounted { "Show the word count" } else { "Hide the word count" }, "", .More { act: .Counts }))
+    out.push(command(if s.pics.cards { "Show links on lines of their own as links" } else { "Show links on lines of their own as cards" }, "", .More { act: .LinkCards }))
     if s.may_edit { out.push(command(if s.more.bar.off { "Show the bar over chosen words" } else { "Hide the bar over chosen words" }, "", .More { act: .Bar { act: .Turn } })) }
     if s.has_past() {
         if !s.path().is_empty() && !(s.pane.sheet() is .Base) { out.push(command("Versions of this note", "Ctrl+Shift+Y", .More { act: .Past { act: .Open } })) }
@@ -183,6 +195,7 @@ fn State.more_commands(s: State, mut out: Vec<Command>) {
     if !s.pane.reader.shut.is_empty() { out.push(command("Unfold all", "Ctrl+Alt+]", .More { act: .FoldAll { shut: false } })) }
     out.push(command("Show this note as slides", if s.pane.reader.page.has_slides() { "F5" } else { "" }, .More { act: .Slides { act: .Open } }))
     if !s.pane.reader.pictures().is_empty() { out.push(command("Show the pictures of this note large", "", viewer(.Open { path: "" }))) }
+    s.comment_commands(mut out)
     out.push(command("Show this note as a mind map", "", .More { act: .Mind { act: .Open } }))
     if !s.in_page && s.pane.reader.page.has_slides() { out.push(command("Export the slides as one web page", "", .More { act: .Slides { act: .Export } })) }
     if !s.in_page { out.push(command("Export this note as a web page", "", .More { act: .Export })) }
@@ -257,6 +270,13 @@ fn State.show_more(mut s: State, name: str) -> bool {
         "focus" => { s.more.focus = true }
         "embed" => s.show_embed()
         "viewer" => s.act_on_viewer(.Open { path: "" })
+        "linkcards" => { s.pics.cards = true }
+        "comments" => s.act_on_comments(.Open { near: .None, at: Spot { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } })
+        "comment" => {
+            // The card at the first sign.
+            let b = s.pane.reader.page.note.blocks.find({ b => b.said > 0 }) ?? return true
+            s.act_on_comments(.Open { near: .Some((b.start, b.end)), at: Spot { x: s.width - 380.0, y: 160.0, w: 0.0, h: 0.0 } })
+        }
         "slides" | "slides-next" | "speech" => {
             s.act_on_slides(.Open)
             if name != "slides" { s.act_on_slides(.Next) }

@@ -263,6 +263,7 @@ fn draw_block(r: Reader, at: u64, row: Row, b: note.Block, s: State, p: Pane, lo
     } else { draw_marker(b, x, y, look, mut v) }
     let here = Pen { x, y, top, bottom, ink: if quoted || is_step_mark(b) || b.kind is .Html { c.muted } else if b.kind is .Heading { .. } || (b.kind is .Raw { level, .. } && level > 0) { c.heading } else { c.text } }
     let wide = r.past_side(at) > 0.0
+    if r.is_card(b) { draw_link_card(b, x, y, w, row.tall, s, look, mut v) }
     if !(b.kind is .Code || b.kind is .Raw { .. } || row.extra.picture is .Some(_) || wide) { draw_glow(r, at, look, mut v) }
     // A short line stands between the text and its footnotes.
     if b.is_foot() && r.starts_feet(at) { rule(0.0, row.above - sp.block / 2.0, sp.list_indent * 5.0, c.rule, look, mut v) }

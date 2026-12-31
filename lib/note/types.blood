@@ -28,7 +28,10 @@ pub enum Link {
 
 /// A stretch of `Text.plain`, from `start` up to `end` in bytes, that looks special or leads somewhere.
 @derive(Eq, Show)
-pub struct Inline { start: u64, end: u64, style: Style = Style {}, link: Link = .None, tone: Tone = .Plain }
+pub struct Inline { start: u64, end: u64, style: Style = Style {}, link: Link = .None, tone: Tone = .Plain
+    /// What a formula shows that is only a reference to another one.
+    shown: str = ""
+}
 
 /// Text without its Markdown marks. `marks` are in order and do not overlap.
 @derive(Eq, Show)
@@ -86,6 +89,10 @@ pub struct Block {
     group: Option<u64> = .None
     /// The piece of the note the block belongs to.
     piece: u64 = 0
+    /// The number of a formula, as it is shown.
+    tag: str = ""
+    /// How many comments for people begin in it.
+    said: u64 = 0
     /// Where private remarks stand in it, counted from `start`. They are never in the text.
     veils: Vec<(u64, u64)> = []
 }

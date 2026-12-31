@@ -5,13 +5,13 @@ namespace bloodsidian
 priv fn piled(s: State) -> str {
     let out: Vec<str> = []
     for (name, on) in [
-        ("graph", s.graph.on), ("looks", s.looks.on), ("settings", s.more.settings.on), ("slides", s.more.slides.on), ("mind", s.more.mind.on), ("viewer", s.more.viewer.on), ("drawer", s.drawer), ("around", s.around.over), ("quick", s.quick.on), ("find", s.find.on), ("tasks", s.tasks.on)
+        ("graph", s.graph.on), ("looks", s.looks.on), ("settings", s.more.settings.on), ("slides", s.more.slides.on), ("mind", s.more.mind.on), ("viewer", s.more.viewer.on), ("comments", s.more.comments.on), ("drawer", s.drawer), ("around", s.around.over), ("quick", s.quick.on), ("find", s.find.on), ("tasks", s.tasks.on)
         ("columns", s.bases.columns.on), ("git", s.git.on), ("past", s.more.past.on), ("inbox", s.inbox.on), ("menu", s.tidying.menu is .Some(_)), ("ask", s.ask.on is .Some(_)), ("large", s.large is .Some(_))
     ] { if on { out.push(name.clone()) } }
     std.text.join(out, " ")
 }
 
-const PANELS: u64 = 16
+const PANELS: u64 = 17
 
 priv fn open_panel(mut s: State, mut w: ui.Scene<Msg>, n: u64) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
     let msg: Msg = match n {
@@ -29,6 +29,7 @@ priv fn open_panel(mut s: State, mut w: ui.Scene<Msg>, n: u64) needs { vault.Fil
         11 => .Around { act: .Show { tab: .Links } }
         14 => inbox(.Open)
         15 => settings(.Open)
+        16 => all_comments()
         13 => .Folder { act: .Open { path: "", x: 5.0, y: 5.0 } }
         _ => .Noted
     }
@@ -99,28 +100,35 @@ test "a question over any panel has all keys, and nothing opens below it" {
     }
 }
 
+/// Every shortcut over every panel, in one width.
+priv fn one_panel_only(wide: bool) needs { std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    for n in 0..PANELS {
+        for (key, mods) in shortcuts() {
+            let s = panel_state(wide)
+            settle_base(mut s)
+            let w = ui.Scene.new<Msg>(s.width, 800.0)
+            w.prefer(.Instant)
+            open_panel(mut s, mut w, n)
+            press_once(mut s, mut w, .Key { key, mods })
+            let open = [p.clone() for p in piled(s).split(" ") if !p.is_empty()]
+            assert open.len() < 2
+            if open.is_empty() { continue }
+            // A graph that is searched, or a day that is picked, gives up that first.
+            for _ in 0..3 { if piled(s).split(" ").len() == open.len() { press_once(mut s, mut w, .Key { key: .Escape }) } }
+            assert piled(s).is_empty()
+        }
+    }
+}
+
 test "only one panel is ever open, and Escape closes the one on top" {
     provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
-        provide { save.Notes.Disk("/v", "/b") } {
-            for wide in [true, false] {
-                for n in 0..PANELS {
-                    for (key, mods) in shortcuts() {
-                        let s = panel_state(wide)
-                        settle_base(mut s)
-                        let w = ui.Scene.new<Msg>(s.width, 800.0)
-                        w.prefer(.Instant)
-                        open_panel(mut s, mut w, n)
-                        press_once(mut s, mut w, .Key { key, mods })
-                        let open = [p.clone() for p in piled(s).split(" ") if !p.is_empty()]
-                        assert open.len() < 2
-                        if open.is_empty() { continue }
-                        // A graph that is searched, or a day that is picked, gives up that first.
-                        for _ in 0..3 { if piled(s).split(" ").len() == open.len() { press_once(mut s, mut w, .Key { key: .Escape }) } }
-                        assert piled(s).is_empty()
-                    }
-                }
-            }
-        }
+        provide { save.Notes.Disk("/v", "/b") } { one_panel_only(true) }
+    }
+}
+
+test "only one panel is ever open in a slim window, and Escape closes the one on top" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } { one_panel_only(false) }
     }
 }
 

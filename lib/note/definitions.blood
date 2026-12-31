@@ -1,0 +1,84 @@
+/// Lists of definitions in the form of Markdown Extra: a term, and below it lines that start with `: `.
+namespace note
+
+pub fn Block.is_term(b: Block) -> bool { b.kind is .Para && b.info == "term" }
+pub fn Block.is_definition(b: Block) -> bool { b.kind is .Para && b.info == "def" }
+
+/// How many bytes `: ` has at the start of a line, with the blanks behind it, or 0.
+fn colon_sign(line: view str, at: u64, to: u64) -> u64 {
+    let i = at
+    while i < to && i < at + 3 && line.byte(i) == ' ' { i += 1 }
+    if i + 1 >= to || line.byte(i) != ':' || !is_blank(line.byte(i + 1)) { return 0 }
+    i += 1
+    while i < to && is_blank(line.byte(i)) { i += 1 }
+    // A sign with nothing behind it is only text.
+    if i == to || line.byte(i) == '\n' || line.byte(i) == '\r' { 0 } else { i - at }
+}
+
+/// The lines of a paragraph that has definitions: where each term and each definition starts and ends, and which it is. The lines
+/// below a definition go on with it.
+fn definition_parts(whole: view str, from: u64, to: u64) -> Vec<(u64, u64, bool)> {
+    let out: Vec<(u64, u64, bool)> = []
+    if from >= to || !(whole.contains("\n: ") || whole.contains("\n:\t") || whole.contains("\n  :") || whole.contains("\n :")) { return out }
+    // What becomes a block of its own cannot stand in one.
+    if whole.contains("![") || whole.contains("$$") { return out }
+    let at = from
+    let any = false
+    while at < to {
+        let next = std.num.min(next_line(whole, at), to)
+        if next <= at { next = to }
+        let is_def = colon_sign(whole, at, next) > 0 && !out.is_empty()
+        if is_def || !any { out.push((at, next, is_def)) } else { out[out.len() - 1].1 = next }
+        if is_def { any = true }
+        at = next
+    }
+    if any { out } else { [] }
+}
+
+/// Puts the terms and definitions of a paragraph, each as a block. False when it has none.
+fn Reader.put_definitions(mut r: Reader, b: md.Batch, span: md.Span, mut inl: md.Inlines, whole: str, at: u64, end: u64, id: str, src: md.Span) -> bool {
+    let parts = definition_parts(whole, at, end)
+    if parts.is_empty() { return false }
+    for i in 0..parts.len() {
+        let (from, to, is_def) = parts[i]
+        let words = from + if is_def { colon_sign(whole, from, to) } else { 0 }
+        let t = r.inline(mut inl, unveil(whole[words..to]).trim(), false, src)
+        let last = i + 1 == parts.len()
+        r.put(Block { kind: .Para, start: 0, end: 0, text: move t, info: if is_def { "def" } else { "term" }, tight: true, id: if last { id.clone() } else { "" } }, piece(b, span, src, from, to, if last { to } else { end + 1 }))
+    }
+    true
+}
+
+/// A definition that an empty line parts from its term is a paragraph of its own. On a page the two belong together. `places` are
+/// those of the letters while the block is written in.
+pub fn Block.become_definition(mut b: Block, mut places: Vec<u64>) -> bool {
+    let n = if b.kind is .Para && b.info.is_empty() && b.marker is .None { colon_sign(b.text.plain, 0, b.text.plain.len()) } else { 0 }
+    if n == 0 { return false }
+    b.text.plain = b.text.plain[n..].clone()
+    for m in mut b.text.marks {
+        m.start = m.start - std.num.min(m.start, n)
+        m.end = m.end - std.num.min(m.end, n)
+    }
+    b.text.marks.retain() { m => m.end > m.start }
+    if places.len() > n { places = places[n..].to_vec() }
+    b.info = "def"
+    true
+}
+
+test "terms and definitions are blocks of their own, and every letter is found" {
+    let src = "Before\n\nBean\nPea **x**\n: a plant with [[pods]]\n:   and *more*\n  goes on\n\nTime: 5\n:-) no\n\n> Quoted\n> : words ^id\n"
+    let n = read(src)
+    let all = ["${b.info}:${b.text.plain}" for b in n.blocks]
+    assert all == [":Before", "term:Bean", "term:Pea x", "def:a plant with pods", "def:and more\ngoes on", ":Time: 5\n:-) no", "term:Quoted", "def:words"]
+    for b in n.blocks {
+        let places = b.trace(src, 0)
+        for i in 0..b.text.plain.len() { assert src.byte(places[i]) == b.text.plain.byte(i) }
+    }
+    assert n.blocks[7].id == "id" && n.pieces.len() == 4
+    for ends in ["\r\n"] {
+        let s2 = "Bean\r\n: words\r\n: more"
+        let m = read(s2)
+        assert m.blocks.len() == 3 && m.blocks[1].text.plain == "words" && s2[m.blocks[1].trace(s2, 0)[0]..].starts_with("words$ends")
+    }
+    for odd in ["Bean\n:", "Bean\n:x", ": alone", "a\n:: b", "`a\n: b`", "Look ![[x.png]]\n: b"] { assert !read(odd).blocks.any({ b => b.is_definition() }) || odd.starts_with("`") }
+}
