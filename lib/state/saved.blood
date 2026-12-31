@@ -65,6 +65,8 @@ pub struct Saved {
     no_emoji: bool = false
     /// Web pages are pasted as plain text.
     no_pages: bool = false
+    /// There is no handle beside lines.
+    no_grip: bool = false
 }
 
 /// The only code in the app that writes. It takes a name, not a path, so it cannot reach another folder.

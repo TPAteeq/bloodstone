@@ -70,6 +70,9 @@ pub struct Reader {
     /// The folded headings and list items, by name, and which blocks they hide.
     shut: Vec<u32> = []
     tucked: Vec<bool> = []
+    /// Only what belongs to the block with this byte is on show, and which blocks those are.
+    only: Option<u64> = .None
+    within: Option<(u64, u64)> = .None
     prints: Vec<u32> = []
     /// Where to go once the rows there are laid out.
     goal: Option<state.Spot> = .None

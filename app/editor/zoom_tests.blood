@@ -1,0 +1,134 @@
+/// One part of a note alone on the screen, folding to a level, and the handle for dragging, through the real window code.
+namespace bloodsidian
+
+const ZOOMED: str = "# One\n\nIntro.\n\n## Part\n\n- a\n    - b\n        - c\n- d\n\n## Last\n\nEnd."
+
+priv fn zoom_desk(text: str) -> State needs { std.sys.Fs, vault.Files, Ruler, Board } {
+    let s = desk(text)
+    turn(mut s)
+    s.pane.editing = true
+    s
+}
+
+priv fn put_at(mut s: State, word: str) needs { std.sys.Fs, vault.Files, Ruler, Board } {
+    let at = draft_text(s).find(word) ?? 0
+    act(mut s, .Select { from: at, to: at })
+}
+
+priv fn shown_rows(s: State) -> str { std.text.join([s.pane.reader.page.note.blocks[r.block].text.plain.trim() for r in s.pane.reader.rows], "|") }
+
+test "only one part is on show, and the cursor stays in it" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = zoom_desk(ZOOMED)
+        put_at(mut s, "a\n")
+        let _ = update(mut s, assist(.Zoom), ui.Cmds.new<Msg>())
+        turn(mut s)
+        assert shown_rows(s) == "a|b|c"
+        // What is typed belongs to it, and the arrows and "choose all" do not leave it.
+        act(mut s, .Type { text: "x" })
+        assert shown_rows(s) == "xa|b|c"
+        for way in [Way.Top, .Up, .Bottom, .Down, .Right] { act(mut s, .Go { way, extend: false, word: false }) }
+        assert shown_rows(s) == "xa|b|c" && caret(s) == (draft_text(s).find("- d") ?? 0) - 1
+        act(mut s, .All)
+        assert s.drafts[0].selected() == "- xa\n    - b\n        - c"
+        // A line before it changes, and it is still the same part.
+        act(mut s, .Replace { edits: [index.Edit { from: 0, to: 0, text: "Top\n\n" }], rev: s.drafts[0].doc.rev() })
+        assert shown_rows(s) == "xa|b|c"
+        for _ in 0..2 { act(mut s, .Undo) }
+        assert draft_text(s) == ZOOMED && s.drafts[0].zoom is .None && shown_rows(s).starts_with("One|") || draft_text(s) == ZOOMED
+        put_at(mut s, "End")
+        assert shown_rows(s).contains("End.") && shown_rows(s).contains("One")
+        let _ = update(mut s, assist(.Zoom), ui.Cmds.new<Msg>())
+        turn(mut s)
+        assert shown_rows(s) == "Last|End."
+        let _ = update(mut s, assist(.Zoom), ui.Cmds.new<Msg>())
+        turn(mut s)
+        assert shown_rows(s) == "One|Intro.|Part|a|b|c|d|Last|End."
+    }
+}
+
+test "folding to a level" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = zoom_desk(ZOOMED)
+        for (level, want) in [(1u64, "One"), (2, "One|Intro.|Part|Last"), (3, "One|Intro.|Part|a|b|c|d|Last|End.")] {
+            let _ = update(mut s, assist(.FoldTo { level }), ui.Cmds.new<Msg>())
+            turn(mut s)
+            assert shown_rows(s) == want
+        }
+        let s = zoom_desk("- a\n    - b\n        - c\n- d")
+        let _ = update(mut s, assist(.FoldTo { level: 2 }), ui.Cmds.new<Msg>())
+        turn(mut s)
+        assert shown_rows(s) == "a|b|d" && draft_text(s) == "- a\n    - b\n        - c\n- d"
+    }
+}
+
+/// The middle of the handle of the line with `word`, and that line's height, in the window.
+priv fn grip_spot(mut s: State, word: str) -> (f32, f32) needs { Ruler } {
+    let gap = s.note_side(false)
+    let r = s.pane.reader
+    for n in 0..r.rows.len() {
+        if !r.page.note.blocks[r.rows[n].block].text.plain.starts_with(word) { continue }
+        let at = r.grip_at(n, gap, s.look) ?? return (0.0, 0.0)
+        return (s.pane_box(false).0 + gap + at.x + at.w / 2.0, s.look.space.tabs + ui.engine.points(r.list.rows.top(n) - r.list.offset()) + at.y + at.h / 2.0)
+    }
+    (0.0, 0.0)
+}
+
+priv fn drag_grip(mut s: State, mut w: ui.Scene<Msg>, word: str, to: str, by: f32) needs { vault.Files, Ruler, Board } {
+    let shell = ui.FakeShell {}
+    w.invalidate()
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+    let (x, y) = grip_spot(mut s, word)
+    let goal = grip_spot(mut s, to).1 + by
+    w.input_with(mut s, .Move { x, y }, draw, update)
+    w.input_with(mut s, .Down { x, y }, draw, update)
+    if !to.is_empty() { w.input_with(mut s, .Move { x: x + 3.0, y: goal }, draw, update) }
+    w.input_with(mut s, .Up { x, y: if to.is_empty() { y } else { goal } }, draw, update)
+    turn(mut s)
+}
+
+test "the handle moves a paragraph, an item and a section, and a click shows only that" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = zoom_desk(ZOOMED)
+        let w = ui.Scene.new<Msg>(1200.0, 800.0)
+        w.prefer(.Instant)
+        drag_grip(mut s, mut w, "Last", "Part", -8.0)
+        assert draft_text(s) == "# One\n\nIntro.\n\n## Last\n\nEnd.\n\n## Part\n\n- a\n    - b\n        - c\n- d"
+        act(mut s, .Undo)
+        assert draft_text(s) == ZOOMED
+        drag_grip(mut s, mut w, "a", "d", 8.0)
+        assert s.notice == ""
+        assert draft_text(s) == ZOOMED.replace("- a\n    - b\n        - c\n- d", "- d\n- a\n    - b\n        - c")
+        act(mut s, .Undo)
+        drag_grip(mut s, mut w, "d", "b", -8.0)
+        assert draft_text(s) == ZOOMED.replace("    - b\n        - c\n- d", "    - d\n    - b\n        - c")
+        act(mut s, .Undo)
+        // Text has no place between two items, so it goes behind the list.
+        drag_grip(mut s, mut w, "Intro", "b", 0.0)
+        assert draft_text(s) == ZOOMED.replace("Intro.\n\n", "").replace("- d\n\n", "- d\n\nIntro.\n\n")
+        act(mut s, .Undo)
+        assert draft_text(s) == ZOOMED && s.more.assist.grip.held is .None
+        drag_grip(mut s, mut w, "Part", "", 0.0)
+        assert shown_rows(s) == "Part|a|b|c|d" && draft_text(s) == ZOOMED
+        // The way back is at the top.
+        w.invalidate()
+        let shell = ui.FakeShell {}
+        let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+        let (x, y) = (1200.0 - s.look.space.sidebar_pad - 20.0, s.look.space.tabs + s.look.space.tight + 10.0)
+        w.input_with(mut s, .Down { x, y }, draw, update)
+        w.input_with(mut s, .Up { x, y }, draw, update)
+        turn(mut s)
+        assert shown_rows(s).starts_with("One|")
+    }
+}
+
+test "without its switch there is no handle, and a press beside the text is one" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = zoom_desk(ZOOMED)
+        let _ = update(mut s, assist(.Turn { key: .Grip }), ui.Cmds.new<Msg>())
+        let w = ui.Scene.new<Msg>(1200.0, 800.0)
+        w.prefer(.Instant)
+        drag_grip(mut s, mut w, "Last", "Part", -8.0)
+        assert draft_text(s) == ZOOMED && s.pane.reader.only is .None && s.more.assist.grip.at is .None
+    }
+}

@@ -28,7 +28,7 @@ struct Fence { tables: Vec<FencedTable>, sel: ui.doc.Selection }
 struct BeforeTry {
     doc: ui.doc.Document, trail: Vec<Trail>, undone: Vec<Trail>
     sel: ui.doc.Selection, group: u64, doing: Doing, lack: Option<Lack>, wish_x: Option<f32>
-    marked: Vec<(u64, u64)>, spots: Vec<AgentSpot>, aims: Vec<u64>, aim: Option<u64>, late: Option<(u64, u64)>, composing: str, hop: Option<Hop>
+    marked: Vec<(u64, u64)>, spots: Vec<AgentSpot>, aims: Vec<u64>, aim: Option<u64>, late: Option<(u64, u64)>, composing: str, hop: Option<Hop>, zoom: Option<u64>
     due_ns: u64, since_ns: u64
 }
 
@@ -143,7 +143,7 @@ priv fn Draft.set_aside(mut d: Draft) -> BeforeTry {
     d.trying = true
     BeforeTry {
         doc: move doc, trail: std.mem.take(mut d.trail), undone: std.mem.take(mut d.undone), sel: d.sel, group: d.group, doing: d.doing, lack: d.lack, wish_x: d.wish_x, marked: d.marked.clone()
-        spots: d.spots.clone(), aims: d.aims.clone(), aim: d.aim, late: d.late, composing: d.composing.clone(), due_ns: d.due_ns, since_ns: d.since_ns, hop: d.hop.clone()
+        spots: d.spots.clone(), aims: d.aims.clone(), aim: d.aim, late: d.late, composing: d.composing.clone(), due_ns: d.due_ns, since_ns: d.since_ns, hop: d.hop.clone(), zoom: d.zoom
     }
 }
 
@@ -170,6 +170,7 @@ priv fn Draft.put_back(mut d: Draft, move was: BeforeTry) {
     d.late = was.late
     d.composing = was.composing
     d.hop = was.hop
+    d.zoom = was.zoom
     d.due_ns = was.due_ns
     d.since_ns = was.since_ns
 }

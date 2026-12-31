@@ -94,6 +94,7 @@ fn Draft.hear_late(mut d: Draft, text: str, done: bool) {
 /// `from..to` became `n` bytes: the places that wait go along with the words behind them.
 fn Draft.carry_places(mut d: Draft, from: u64, to: u64, n: u64) {
     d.carry_hop(from, to, n)
+    if d.zoom is .Some(at) { d.zoom = .Some(if at == from { at } else { behind(at, from, to, n) }) }
     for a in mut d.aims { a = behind(a, from, to, n) }
     if d.aim is .Some(a) { d.aim = .Some(behind(a, from, to, n)) }
     if d.late is .Some((a, b)) {

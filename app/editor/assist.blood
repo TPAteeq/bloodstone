@@ -11,13 +11,17 @@ pub enum AssistAct {
     Turn { key: AssistKey }
     /// Does this in the open note, and gives it the keyboard.
     Write { act: WriteAct }
+    /// Shows only the section or item with the cursor, or the note again.
+    Zoom
+    FoldTo { level: u64 }
+    Grip { act: GripAct }
     /// Opens the note with the user's own short words.
     ShortWords
 }
 
 /// The switches of these helpers.
 @derive(Copy, Eq, Show)
-pub enum AssistKey { ShortWords, MathWords, Days, Emoji, Pages }
+pub enum AssistKey { ShortWords, MathWords, Days, Emoji, Pages, Grip }
 
 /// What they do to a note, at the cursor.
 @derive(Eq, Show)
@@ -28,6 +32,7 @@ pub enum WriteAct {
     Line { act: LineAct }
     /// Puts a colour behind the chosen words, or takes it away.
     Color { hex: str }
+    Carry { from: u64, to: u64, goal: u64, rev: u64 }
 }
 
 pub struct Assist {
@@ -40,6 +45,7 @@ pub struct Assist {
     no_pages: bool = false
     page: str = ""
     widths: Widths = Widths {}
+    grip: LineGrip = LineGrip {}
 }
 
 fn State.assist(mut s: State, act: AssistAct, mut cmds: ui.Cmds<Msg>) {
@@ -52,6 +58,9 @@ fn State.assist(mut s: State, act: AssistAct, mut cmds: ui.Cmds<Msg>) {
             s.add_op(.Write { act: act.clone() })
             cmds.focus(s.note_field())
         }
+        .Zoom => s.turn_zoom()
+        .FoldTo { level } => s.fold_to(level)
+        .Grip { act } => s.grip_act(act)
         .AnswerHere => {
             s.more.assist.fresh.calls = false
             if s.ask.on is .Some(q) && !q.is_still() { cmds.focus(ask_field()) }
@@ -71,6 +80,10 @@ fn State.write_act(mut s: State, i: u64, act: WriteAct) needs { vault.Files, Rul
             if !s.drafts[i].type_in_cell(text, true) { s.drafts[i].paste(text) }
         }
         .Line { act } => s.line_act(i, act)
+        .Carry { from, to, goal, rev } => {
+            let why = s.drafts[i].carry_lines(from, to, goal, rev)
+            if !why.is_empty() { s.notice = why }
+        }
         .Color { hex } => { if !s.drafts[i].color_words(hex) { s.notice = "Choose words in one paragraph first." } }
     }
 }
@@ -102,6 +115,7 @@ fn State.assist_rows(s: State) -> Vec<AssistRow> {
         assist_row(.Days, "Days after @", !a.no_days, "Words like @tomorrow or @in 3 days offer the date, a link to that day's note, or the due day of a task.")
         assist_row(.Emoji, "Emoji after :", !a.no_emoji, "A colon and two letters, such as :ro, offer emoji by name.")
         assist_row(.Pages, "Paste web pages as Markdown", !a.no_pages, "Headings, lists, links and tables stay. ${keys("Ctrl+Shift+V")} pastes plain text.")
+        assist_row(.Grip, "Handle for dragging", !a.grip.off, "Beside the line under the pointer. Drag it to move a paragraph, a list item or a section. A click shows only that.")
     ]
 }
 
@@ -119,6 +133,7 @@ fn State.turn_assist(mut s: State, key: AssistKey) {
         .Days => { s.more.assist.no_days = !s.more.assist.no_days }
         .Emoji => { s.more.assist.no_emoji = !s.more.assist.no_emoji }
         .Pages => { s.more.assist.no_pages = !s.more.assist.no_pages }
+        .Grip => { s.more.assist.grip.off = !s.more.assist.grip.off }
     }
     s.touched = true
 }
@@ -148,6 +163,7 @@ fn Assist.to_save(a: Assist, mut saved: state.Saved) {
     saved.no_days = a.no_days
     saved.no_emoji = a.no_emoji
     saved.no_pages = a.no_pages
+    saved.no_grip = a.grip.off
 }
 
 fn Assist.restore(mut a: Assist, saved: state.Saved) {
@@ -157,6 +173,7 @@ fn Assist.restore(mut a: Assist, saved: state.Saved) {
     a.no_days = saved.no_days
     a.no_emoji = saved.no_emoji
     a.no_pages = saved.no_pages
+    a.grip.off = saved.no_grip
 }
 
 fn State.show_assist(mut s: State, name: str) -> bool {

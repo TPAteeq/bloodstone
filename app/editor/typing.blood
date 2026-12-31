@@ -127,6 +127,7 @@ fn note_input(s: State, p: Pane, e: ui.InputEvent, gap: f32) -> ui.Reply<Msg> {
     // Until the user has chosen a version, nothing more is typed.
     if s.clash_in(p) is .Some(_) { return .Pass }
     if sight_input(s, p, e, e.x - gap, e.y, s.look) is .Some(m) { return .Send(m.clone()) }
+    if grip_input(s, p, e, gap) is .Some(m) { return .Send(m.clone()) }
     if fold_input(p, e, gap, s.look) is .Some(m) { return .Send(m.clone()) }
     match e.kind {
         .Wheel { dy, .. } => .Send(.ScrollNote { dy })
@@ -323,6 +324,7 @@ fn State.show_draft(mut s: State, i: u64, always: bool) needs { vault.Files } {
         return
     }
     s.pane.reader.props = move props
+    s.pane.reader.only = s.drafts[i].zoom
     s.pane.reader.change(move page, view, s.look)
 }
 
@@ -525,7 +527,10 @@ fn State.run_op(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, Board 
         }
         .Late { text, done } => s.drafts[i].hear_late(text, done)
         .Kill => { if !s.drafts[i].erase_cell(false) { s.drafts[i].kill() } }
-        .Go { way, extend, word } => s.go(i, way, extend, word)
+        .Go { way, extend, word } => {
+            s.go(i, way, extend, word)
+            s.stay_in_zoom(i)
+        }
         .Type { text } | .Commit { text } => {
             s.drafts[i].composing = ""
             if !s.drafts[i].type_in_cell(text, false) { s.drafts[i].type_text(text) }
@@ -564,6 +569,7 @@ fn State.run_op(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, Board 
             let end = s.drafts[i].doc.len()
             s.drafts[i].go(0, false)
             s.drafts[i].go(end, true)
+            s.stay_in_zoom(i)
         }
         .Copy => { if s.drafts[i].has_selection() { Board.write(s.drafts[i].selected()) } }
         .Cut => {

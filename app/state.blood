@@ -1379,6 +1379,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         }
         if s.names.on && s.pane.editing && s.open_clash() is .None { draw_names(s, s.names, mut v) }
         draw_chosen_bar(s, mut v)
+        draw_zoom(s, mut v)
         if s.here.on && !s.has_panel() { draw_here(s, s.here, mut v) }
         if s.graph.on { draw_graph(s, s.graph, mut v) }
         if s.looks.on { draw_look(s, s.looks, mut v) }

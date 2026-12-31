@@ -68,6 +68,8 @@ pub struct Draft {
     wrote: Vec<index.Edit> = []
     /// Where Tab goes in a text that was just put in.
     hop: Option<Hop> = .None
+    /// Only what belongs to the block with this byte is on show.
+    zoom: Option<u64> = .None
     defined: bool
     trail: Vec<Trail> = []
     undone: Vec<Trail> = []
