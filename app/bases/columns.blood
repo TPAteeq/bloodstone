@@ -225,7 +225,7 @@ fn State.run_columns(mut s: State) -> bool needs { vault.Files } {
                 s.touched = true
                 // The last thing done is what is taken back first.
                 s.renamed = .None
-                s.bases.keep_step(BaseStep { all: [(w.path.clone(), text.clone())] })
+                s.bases.keep_step(BaseStep { all: [way_back(w.path, src, text)] })
                 s.reread_bases()
             }
         }
@@ -255,7 +255,7 @@ priv fn State.mend_bases(mut s: State) {
         let c = s.drafts[i].clash.clone() ?? continue
         let path = s.drafts[i].path.clone()
         s.notice = "Another program changed ${file_title(path)} at the same moment. Its version was kept, and your last change was not made."
-        s.bases.undo.retain() { u => !u.all.any({ p => p.0 == path }) }
+        s.bases.undo.retain() { u => !u.all.any({ p => p.path == path }) }
         match c.theirs { .Some(text) => s.drafts[i].replace_all(text), .None => gone.push(path) }
         s.reread_bases()
     }

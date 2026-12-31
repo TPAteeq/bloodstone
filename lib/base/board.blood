@@ -2,11 +2,13 @@
 namespace base
 
 /// The property that keeps the order of a board's cards, and whether the highest number comes first. It is the first one the view is sorted by, if its
-/// name says that it is an order: `order`, `position`, `kanban_order`, `cardOrder`. A `work_order` is something else.
+/// name says that it is an order: `order`, `position`, `kanban_order`, `cardOrder`. A `work_order` is something else,
+/// and so is the property that makes the lanes: a new number would move the card to another lane.
 pub fn View.by_hand(v: View) -> Option<(str, bool)> {
     if v.sort.is_empty() { return .None }
     let (c, down) = v.sort[0]
     if !c.id.starts_with("note.") { return .None }
+    if v.is_grouped_by(c.id) { return .None }
     let name = c.id[5..].clone()
     let words: Vec<str> = []
     let word: str = ""
@@ -26,6 +28,9 @@ pub fn View.by_hand(v: View) -> Option<(str, bool)> {
     for w in words[0..words.len() - 1] { match w { "card" | "kanban" | "board" | "lane" | "column" | "manual" | "sort" | "hand" | "custom" | "my" => {}, _ => return .None } }
     .Some((name, down))
 }
+
+/// Large and small letters count as the same in the name of a property.
+pub fn View.is_grouped_by(v: View, id: str) -> bool { v.group is .Some(g) && std.text.lower(g.id) == std.text.lower(id) }
 
 priv fn is_upper(s: str) -> bool { for i in 0..s.len() { if s.byte(i) < 'A' || s.byte(i) > 'Z' { return false } }; true }
 

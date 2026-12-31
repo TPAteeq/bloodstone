@@ -49,7 +49,8 @@ fn State.act_on_base(mut s: State, block: Option<u64>, act: BaseAct) -> Option<u
             return .None
         }
         .Undo => {
-            s.undo_cell()
+            // The notes are read first, which waits for the next frame.
+            if s.may_undo_cell() { s.bases.undoing += 1 }
             return .None
         }
         .Columns { act: what } => return s.act_on_columns(what)
@@ -220,6 +221,11 @@ fn State.run_cells(mut s: State) -> bool needs { vault.Files, Ruler, Board } {
     }
     let more = s.run_columns()
     if s.run_moves() { more = true }
+    while s.bases.undoing > 0 {
+        s.bases.undoing -= 1
+        s.undo_cell()
+        more = true
+    }
     if s.bases.edits.is_empty() { return more }
     let all: Vec<CellEdit> = []
     std.mem.swap(mut all, mut s.bases.edits)
@@ -232,6 +238,7 @@ fn State.run_cells(mut s: State) -> bool needs { vault.Files, Ruler, Board } {
             continue
         }
         let was = s.drafts[i].doc.rev()
+        let before = s.drafts[i].doc.to_str()
         let op = match s.drafts[i].prop_at(e.name) {
             .Some((at, p)) => Op.SetProp { at, name: p.name.clone(), text: e.text.clone() }
             .None => Op.AddProp { name: e.name.clone(), text: e.text.clone() }
@@ -241,7 +248,7 @@ fn State.run_cells(mut s: State) -> bool needs { vault.Files, Ruler, Board } {
         let k = s.draft_at(e.path) ?? continue
         if s.drafts[k].doc.rev() == was { continue }
         s.drafts[k].due_ns = 1
-        s.bases.keep_step(BaseStep { all: [(e.path.clone(), s.drafts[k].doc.to_str())] })
+        s.bases.keep_step(BaseStep { all: [way_back(e.path, before, s.drafts[k].doc.to_str())] })
     }
     true
 }
@@ -272,24 +279,53 @@ fn State.cell_hint(s: State, path: str, name: str) -> str {
     "${kind}Enter saves it in ${file_title(path)}."
 }
 
-/// Whether the last change from a cell can be taken back: the note did not change since.
-fn State.may_undo_cell(s: State) -> bool {
-    if s.bases.undo.is_empty() { return false }
-    for (path, _) in s.bases.undo[s.bases.undo.len() - 1].all { if s.draft_at(path) is .None { return false } }
-    true
-}
+/// Whether something done to notes or bases is left to take back.
+fn State.may_undo_cell(s: State) -> bool { s.bases.undo.len() > s.bases.undoing }
 
-priv fn State.undo_cell(mut s: State) {
+/// What brings back the text that a note had before a change.
+fn way_back(path: str, before: str, after: str) -> Followed { Followed { path: path.clone(), after: after.clone(), back: [only_change(after, before)] } }
+
+/// Takes back the last step: in all of its notes, or in none. They are read from disk again first, as the watcher only tells of notes on show.
+priv fn State.undo_cell(mut s: State) needs { vault.Files } {
     let step = try { s.bases.undo.pop()? } catch { std.NotFound { .. } => return }
-    // All of its notes go back, or none.
-    for (path, after) in step.all {
-        let i = s.draft_at(path) ?? return
-        if s.drafts[i].doc.to_str() != after {
-            s.notice = "${file_title(path)} changed since then, so ${if step.all.len() > 1 { "nothing was taken back" } else { "it was left alone" }}."
+    let none: str = if step.all.len() > 1 { "nothing was taken back" } else { "it was left alone" }
+    for f in step.all {
+        let i = s.draft_for(f.path) ?? {
+            let why: str = if s.draft_at(f.path) is .Some(k) && s.drafts[k].needs_care() { if s.drafts[k].clash is .Some(_) { "has two versions" } else { "could not be saved yet" } } else { "cannot be read" }
+            s.notice = "${file_title(f.path)} $why, so $none."
+            // That can be settled, and then this step is still there.
+            if why != "cannot be read" { s.bases.keep_step(step) }
+            return
+        }
+        if s.drafts[i].doc.to_str() != f.after {
+            s.notice = "${file_title(f.path)} changed since then, so $none."
             return
         }
     }
-    for (path, _) in step.all { s.ops.push(Wish { right: s.right, path: path.clone(), op: .Undo }) }
+    for f in step.all {
+        let i = s.draft_at(f.path) ?? continue
+        s.drafts[i].change(f.back)
+        s.changed_draft(i)
+        if sheet_of(f.path) is .Base { s.reread_bases() }
+    }
+    // One note says for itself when it cannot be saved.
+    s.bases.returning = if step.all.len() > 1 { [f.path.clone() for f in step.all] } else { [] }
+}
+
+/// After a save: says which notes of a step are back and which are not, if another program or the disk came between.
+fn State.hear_returned(mut s: State, path: str) {
+    if !s.bases.returning.contains(path) { return }
+    let back: Vec<str> = []
+    let not: Vec<str> = []
+    for p in s.bases.returning {
+        let name = file_title(p)
+        let i = s.draft_at(p) ?? { back.push(name); continue }
+        if s.drafts[i].clash is .Some(_) { not.push("$name (another program changed it at the same moment)") } else if !s.drafts[i].trouble.is_empty() { not.push("$name (it could not be saved yet: ${s.drafts[i].trouble})") } else if s.drafts[i].is_dirty() { return } else { back.push(name) }
+    }
+    s.bases.returning = []
+    if not.is_empty() { return }
+    let done = if back.is_empty() { "Nothing was taken back yet." } else if back.len() > 5 { "Taken back in the other ${back.len()} notes." } else { "Taken back in ${std.text.join(back, ", ")}." }
+    s.notice = "Not taken back in ${std.text.join(not, ", ")}. $done"
 }
 
 /// The text of a new base for a folder.

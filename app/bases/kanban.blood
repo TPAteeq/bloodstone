@@ -327,7 +327,7 @@ fn State.act_on_kan(mut s: State, i: u64, block: Option<u64>, act: KanAct) -> Op
 // ---- moving a card ----
 
 /// What has to be written so that card `card` of `lane` stands in lane `to` in front of the card `at`. Nothing when it is there already.
-priv fn State.planned(s: State, i: u64, v: base.View, lane: u64, card: u64, to: u64, at: u64) -> Result<Vec<(str, Vec<KanWrite>)>, str> {
+fn State.planned(s: State, i: u64, v: base.View, lane: u64, card: u64, to: u64, at: u64) -> Result<Vec<(str, Vec<KanWrite>)>, str> {
     let q = s.bases.sheets.get_view(i) ?? return .Ok([])
     let w = s.bases.world
     let r = q.kan_row(lane, card) ?? return .Ok([])
@@ -367,7 +367,7 @@ priv fn State.planned(s: State, i: u64, v: base.View, lane: u64, card: u64, to: 
         }
     } else if to == lane {
         // Only someone who aimed at another place is told why nothing happened.
-        return if at == card || at == card + 1 { .Ok([]) } else { .Err("The cards of a lane are in the order this view is sorted by. “Order the cards of this board by hand” in the palette changes that.") }
+        return if at == card || at == card + 1 { .Ok([]) } else { .Err("The cards of a lane are in the order this view is sorted by.${if v.is_grouped_by("note.order") { "" } else { " “Order the cards of this board by hand” in the palette changes that." }}") }
     }
     let all: Vec<(str, Vec<KanWrite>)> = if own.is_empty() { [] } else { [(w.files[file].path.clone(), own)] }
     all.append_move(move out)
@@ -412,14 +412,14 @@ fn State.run_moves(mut s: State) -> bool needs { vault.Files } {
             }
         }
         if !whole { continue }
-        let done: Vec<(str, str)> = []
+        let done: Vec<Followed> = []
         for (path, text) in ready {
             let i = s.draft_at(path) ?? continue
             let src = s.drafts[i].doc.to_str()
             if src == text { continue }
             s.drafts[i].change([only_change(src, text)])
             s.changed_draft(i)
-            done.push((path.clone(), s.drafts[i].doc.to_str()))
+            done.push(way_back(path, src, s.drafts[i].doc.to_str()))
         }
         if done.is_empty() { continue }
         if done.len() > 1 { s.notice = "To make room, ${count_of(done.len() - 1, "other card")} got a new number too." }
@@ -432,7 +432,7 @@ fn State.run_moves(mut s: State) -> bool needs { vault.Files } {
 fn State.may_order_by_hand(s: State) -> bool {
     if !s.may_edit || !(s.pane.sheet() is .Base) { return false }
     let q = s.bases.sheets.get_view(s.sheet_of(.None) ?? return false) ?? return false
-    q.look() is .Some(v) && v.look is .Board && v.trouble is .None && v.by_hand() is .None
+    q.look() is .Some(v) && v.look is .Board && v.trouble is .None && v.by_hand() is .None && !v.is_grouped_by("note.order")
 }
 
 /// Asks for a sorting by `order` first. What the view is sorted by now decides between cards without a number.

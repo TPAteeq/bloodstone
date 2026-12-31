@@ -20,6 +20,12 @@ test "a view is ordered by hand only by a property that is called so" {
     assert only_view("    sort:\n      - property: order\n        direction: DESC\n").by_hand() == .Some(("order", true))
 }
 
+test "the property that makes the lanes does not order the cards in them" {
+    for (group, want) in [("order", false), ("note.Order", false), ("ORDER", false), ("status", true), ("file.name", true)] {
+        assert "$group ${only_view("    groupBy:\n      property: $group\n      direction: ASC\n    sort:\n      - order\n      - position\n").by_hand() is .Some(_)}" == "$group $want"
+    }
+}
+
 /// The lane after the drop, checked: in order, and how many other notes changed.
 priv fn dropped(all: Vec<Option<f64>>, at: u64, down: bool) -> (f64, u64) {
     let n = match place_by_hand(all, at, down) { .Ok(n) => n, .Err(_) => return (-999.0, 0) }

@@ -38,3 +38,30 @@ test "notes, filters and formulas read a date with a zone" {
     // Nobody said where this is, so it stays as it is written.
     assert read_note("a.md", src, 0).props[0].1 is .Text { .. }
 }
+
+/// The last Sunday of a month with 31 days, at 01:00 UTC, when the clocks of the European Union change.
+priv fn change_in(year: i64, month: i64) -> i64 {
+    let last = day_number(year, month, 31)
+    (last - (last + 4) % 7) * DAY + 3_600_000
+}
+
+test "after the last year of the table the clocks keep to its rule" {
+    let z = Zones { from: [0], shift: [7200000] }
+    for y in 1980i64..2060 {
+        z.from.push(change_in(y, 3))
+        z.shift.push(10800000)
+        z.from.push(change_in(y, 10))
+        z.shift.push(7200000)
+    }
+    for (utc, want) in [("2051-07-01T10:00Z", "13:00"), ("2061-07-01T10:00Z", "13:00"), ("2061-12-01T10:00Z", "12:00"), ("2104-02-29T10:00Z", "12:00"), ("9999-07-01T10:00Z", "13:00")] {
+        assert "$utc ${date_shown(z.local(read_instant(utc) ?? 0), true)[11..16]}" == "$utc $want"
+    }
+    // 2100, 2200 and 2300 have no leap day.
+    for y in 2060i64..2410 {
+        let (spring, autumn) = (change_in(y, 3), change_in(y, 10))
+        assert "$y ${z.at(spring - 1)} ${z.at(spring)} ${z.at(autumn - 1)} ${z.at(autumn)}" == "$y 7200000 10800000 10800000 7200000"
+    }
+    // Clocks that never change, or stopped doing so, stay as they are.
+    assert Zones { from: [0], shift: [19800000] }.at(change_in(2070, 6)) == 19800000
+    assert Zones { from: [0, 5], shift: [0, 3600000] }.at(change_in(2070, 6)) == 3600000
+}

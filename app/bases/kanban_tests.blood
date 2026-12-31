@@ -233,3 +233,104 @@ test "a board in a note shows some cards of each lane, and moves none" {
         }
     }
 }
+
+/// Three cards with the same number, and the first one put between the others, so that two notes changed.
+priv fn kan_moved(mut w: ui.Scene<Msg>) -> State needs { std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    let s = kan_desk("$KAN_PLAN    sort: [order]\n", [("${n}.md", "---\nstatus: A\norder: 1\n---\n$n\n") for n in ["a", "b", "c"]])
+    w.prefer(.Instant)
+    step_kan(mut s, mut w, .Move { x: 1.0, y: 1.0 })
+    kan_drag(mut s, mut w, 0, 0, 0, 2)
+    s
+}
+
+test "undo reads every note first, and takes back all or none" {
+    let broken: Vec<(str, str)> = [("---\nstatus: A\norder: 7\n---\nc\n", "c changed since then, so nothing was taken back."), ("", "c cannot be read, so nothing was taken back.")]
+    for (theirs, want) in broken {
+        provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+            provide { save.Notes.Disk("/v", "/b") } {
+                let w = ui.Scene.new<Msg>(1200.0, 800.0)
+                let s = kan_moved(mut w)
+                let moved = file_text("/v/K/a.md")
+                assert moved.contains("order: 2") && file_text("/v/K/c.md").contains("order: 3")
+                // The watcher tells nobody about a note that is not on show.
+                if theirs.is_empty() { try { std.sys.Fs.remove("/v/K/c.md")? } catch { std.sys.IoError { .. } => assert false } } else { put("/v/K/c.md", theirs) }
+                undo_kan(mut s, mut w)
+                assert s.notice == want
+                assert file_text("/v/K/a.md") == moved && (theirs.is_empty() || file_text("/v/K/c.md") == theirs)
+                for d in s.drafts { assert d.clash is .None && !d.is_dirty() }
+            }
+        }
+    }
+}
+
+test "an undo whose saving fails halfway says which notes are back" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            let w = ui.Scene.new<Msg>(1200.0, 800.0)
+            let s = kan_moved(mut w)
+            let _ = s.act_on_base(.None, .Undo)
+            let _ = s.run_cells()
+            // Between the look at the notes and their saving.
+            let theirs = "---\nstatus: A\norder: 7\n---\nc\n"
+            put("/v/K/c.md", theirs)
+            settle_base(mut s)
+            assert file_text("/v/K/a.md").contains("order: 1") && file_text("/v/K/c.md") == theirs
+            assert s.notice == "Not taken back in c (another program changed it at the same moment). Taken back in a."
+            // An earlier step waits until that is settled.
+            s.bases.keep_step(BaseStep { all: [way_back("K/c.md", "", theirs), way_back("K/a.md", "", file_text("/v/K/a.md"))] })
+            undo_kan(mut s, mut w)
+            assert s.notice == "c has two versions, so nothing was taken back." && s.may_undo_cell() && file_text("/v/K/a.md").contains("order: 1")
+        }
+    }
+}
+
+test "a move that changed more notes than stay open is taken back as well" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            let all: Vec<(str, str)> = [("N${if n < 10 { "0" } else { "" }}$n.md", "---\r\nstatus: Doing\r\n---\r\n🌱 $n\r\n") for n in 1..43]
+            let s = kan_desk("$KAN_PLAN    sort: [order]\n", all)
+            let w = ui.Scene.new<Msg>(1200.0, 4000.0)
+            w.prefer(.Instant)
+            step_kan(mut s, mut w, .Move { x: 1.0, y: 1.0 })
+            let before = kan_texts(all)
+            s.bases.moves.push(KanMove { notes: match s.planned(0, s.bases.sheets[0].look() ?? return, 0, 41, 0, 40) { .Ok(n) => n, .Err(why) => { assert why == ""; return } } })
+            step_kan(mut s, mut w, .Move { x: 1.0, y: 1.0 })
+            assert s.notice.contains("40 other cards") && file_text("/v/K/N42.md").contains("order: 41")
+            step_kan(mut s, mut w, .Move { x: 2.0, y: 1.0 })
+            assert s.drafts.len() < 41 && s.may_undo_cell()
+            undo_kan(mut s, mut w)
+            assert kan_texts(all) == before && !s.may_undo_cell()
+        }
+    }
+}
+
+test "a board grouped by its order is not ordered by hand" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            let all: Vec<(str, str)> = [("${n}.md", "---\norder: 1\n---\n$n\n") for n in ["a", "b", "c"]]
+            let s = kan_desk("${KAN_PLAN.replace("property: status", "property: order")}    sort: [order]\n", all)
+            let w = ui.Scene.new<Msg>(1200.0, 800.0)
+            w.prefer(.Instant)
+            step_kan(mut s, mut w, .Move { x: 1.0, y: 1.0 })
+            let before = kan_texts(all)
+            kan_drag(mut s, mut w, 0, 2, 0, 0)
+            assert kan_texts(all) == before && kan_said(s) == "1: a b c"
+            // No sorting would help, so none is offered.
+            assert s.notice.contains("sorted by") && !s.notice.contains("palette") && !s.may_order_by_hand()
+        }
+    }
+}
+
+test "a picture of a moving card needs a card" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            for (filter, held) in [("status == \"Doing\"", true), ("\"false\"", false)] {
+                let s = kan_desk(KAN_PLAN.replace("file.inFolder(\"K\")", filter), kan_cards())
+                let w = ui.Scene.new<Msg>(1200.0, 800.0)
+                step_kan(mut s, mut w, .Move { x: 1.0, y: 1.0 })
+                s.show_moving()
+                assert s.bases.sheets[0].kan.on && s.bases.sheets[0].kan.held is .Some(_) == held
+            }
+        }
+    }
+}
