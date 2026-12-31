@@ -379,7 +379,7 @@ const SAVE_AFTER_NS: u64 = 1_000_000_000
 const REST_AFTER_NS: u64 = 2_000_000_000
 const TRIM_AFTER_NS: u64 = 10_000_000_000
 
-priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, std.sys.Unix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, std.tasks.Tasks, vault.Files, state.Shelf, Turns, state.LookFile, save.Notes, Browser, Heap, Native, CaptureKey, Speller, SpotClicks, SpotIndex, LinkCalls, Daylight, MacCalls } {
+priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, std.sys.Unix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, std.tasks.Tasks, vault.Files, state.Shelf, Turns, state.LookFile, save.Notes, Browser, Heap, Native, CaptureKey, Speller, SpotClicks, SpotIndex, LinkCalls, Daylight, MacCalls, Ringer } {
     let name = state.name_for(args.root)
     let saved = sized(args, state.load(name))
     let from = std.perf.now_ns()
@@ -615,7 +615,7 @@ priv struct Workers {
 /// A scene with room for all shortcuts. The library makes room for what is on show, and would leave out the last keys of a nearly empty window.
 fn new_scene(w: f32, h: f32) -> ui.Scene<Msg> { ui.Scene.open<Msg>(256, w, h) }
 
-priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u64, jobs: std.sync.Channel<str>, done: std.sync.Channel<Decoded>, changes: std.sync.Channel<str>, saves: std.sync.Channel<SaveJob>, saved_ones: std.sync.Channel<SaveAnswer>, scripts: std.sync.Channel<ScriptJob>, script_ends: std.sync.Channel<ScriptDone>, calls: std.sync.Channel<bridge.Call>, replies: std.sync.Channel<bridge.Reply>, line: Workers) needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio, std.sys.Clock, vault.Files, state.Shelf, Turns, state.LookFile, save.Notes, export.Outbox, Browser, Heap, Native, CaptureKey, Speller, SpotClicks, SpotIndex, LinkCalls, Daylight, MacCalls } {
+priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u64, jobs: std.sync.Channel<str>, done: std.sync.Channel<Decoded>, changes: std.sync.Channel<str>, saves: std.sync.Channel<SaveJob>, saved_ones: std.sync.Channel<SaveAnswer>, scripts: std.sync.Channel<ScriptJob>, script_ends: std.sync.Channel<ScriptDone>, calls: std.sync.Channel<bridge.Call>, replies: std.sync.Channel<bridge.Reply>, line: Workers) needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio, std.sys.Clock, vault.Files, state.Shelf, Turns, state.LookFile, save.Notes, export.Outbox, Browser, Heap, Native, CaptureKey, Speller, SpotClicks, SpotIndex, LinkCalls, Daylight, MacCalls, Ringer } {
     let _ = s.tend_look(std.sys.Clock.now())
     s.notice = if s.looks.trouble.is_empty() { "" } else { s.notice.clone() }
     let w = new_scene(s.width, s.height)
@@ -910,6 +910,7 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
         let _ = s.run_jobs()
     }
     let _ = s.tend_inbox(name, true)
+    s.leave_mac(name)
     if args.torture { std.sys.Stdio.eprintln("typed ${typist.typed} words, settled ${typist.settled} conflicts, renamed ${typist.renamed} times, pasted ${typist.pasted} pictures, changed many notes ${typist.swept} times") }
     if args.off_screen > 0 { std.sys.Stdio.eprintln("first frame after ${first / 1000000} ms, $frames frames, $refreshes refreshes, ${s.lib.notes} notes, ${s.pics.items.len()} pictures") }
     if !state.save(name, s.to_save()) { std.sys.Stdio.eprintln("bloodstone: could not save where you stopped reading") }
@@ -1011,7 +1012,7 @@ fn own_folder() -> Option<str> needs { std.sys.Env } { state_folder("") }
 
 /// Exit codes: 0 done, 1 could not draw, 2 bad options.
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, Heap, Native, CaptureKey, SpellCalls, Speller.Mac, Daylight.Mac, TurnLock, SpotClicks, SpotIndex, LinkCalls, MacCalls, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, Heap, Native, CaptureKey, SpellCalls, Speller.Mac, Daylight.Mac, TurnLock, SpotClicks, SpotIndex, LinkCalls, MacCalls, Ringer.Mac, std.tasks.Tasks = std.tasks.PoolTasks } {
         keep_small()
         // Only the app itself starts it like this.
         if std.os.args() == [READ_PICTURES] { return Native.read_pictures().to_u8() }

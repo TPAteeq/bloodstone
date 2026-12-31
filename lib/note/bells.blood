@@ -1,9 +1,10 @@
 /// Tasks that ring at a time: `- [ ] Water the beds ⏰ 2027-01-05 09:00`, or `(@2027-01-05 09:00)` as the Reminder plugin writes it.
 namespace note
 
-/// `at` is in minutes since 1970 by the clock on the wall. `words` are the task without the time and other signs.
+/// `at` is in minutes since 1970 by the clock on the wall. `words` are the task without the time and other signs. `nth` counts from 0
+/// among the tasks of the note whose lines are equal.
 @derive(Eq, Show)
-pub struct Bell { at: i64, start: u64, raw: str, words: str }
+pub struct Bell { at: i64, start: u64, raw: str, words: str, nth: u64 }
 
 /// Without a time of its own a day rings at nine, as in that plugin.
 const BELL_USUAL: i64 = 540
@@ -56,13 +57,19 @@ pub fn Task.bell(t: Task) -> Option<Bell> {
     let (_, _, at) = bell_in(t.raw)?
     let words = t.signs.text.clone()
     if bell_in(words) is .Some((from, to, _)) { words = "${words[0..from].trim_end()} ${words[to..].trim_start()}".trim() }
-    .Some(Bell { at, start: t.start, raw: t.raw.clone(), words })
+    .Some(Bell { at, start: t.start, raw: t.raw.clone(), words, nth: 0 })
 }
 
 /// All of them in a note. A note without such a sign costs one look.
 pub fn bells_of(src: str) -> Vec<Bell> {
     if !src.contains("⏰") && !src.contains("(@") { return [] }
     let out: Vec<Bell> = []
-    for t in tasks_of(src) { if t.bell() is .Some(b) { out.push(b) } }
+    let equals: std.Map<str, u64> = std.Map.new()
+    for t in tasks_of(src) {
+        let b = t.bell() ?? continue
+        b.nth = equals.get(b.raw) ?? 0
+        equals.insert(b.raw.clone(), b.nth + 1)
+        out.push(b)
+    }
     out
 }
