@@ -372,7 +372,7 @@ priv fn State.run_side(mut s: State, move ops: Vec<(str, Op)>) needs { vault.Fil
         n += 1
         // Its place is known, whichever note is open by now.
         if op is .Late { .. } && s.late_draft() is .Some(at) {
-            s.run_op(at, op)
+            s.run_guarded(at, op)
             if s.drafts[at].path == s.pane.reader.page.path { done = true } else { s.drafts[at].due_ns = 1 }
             continue
         }
@@ -384,12 +384,12 @@ priv fn State.run_side(mut s: State, move ops: Vec<(str, Op)>) needs { vault.Fil
                 s.drafts[at].aim = .Some(s.drafts[at].aims[0])
                 s.drafts[at].aims = s.drafts[at].aims[1..].to_vec()
             }
-            s.run_op(at, op)
+            s.run_guarded(at, op)
             done = true
         } else if path == here && s.pane.wanted is .Some(_) { s.ops.push(Wish { right: s.right, path, op }) }
         else if op.is_writing() && s.draft_at(path) is .Some(at) {
             // Its tab was closed in the same moment. What was typed still counts.
-            s.run_op(at, op)
+            s.run_guarded(at, op)
             s.drafts[at].due_ns = 1
         }
     }
@@ -468,7 +468,8 @@ priv fn State.column_under(mut s: State, x: f32, y: f32) -> Option<u64> needs { 
 /// A pointer that moved less than this since it went down did not mean to choose text.
 const STILL: f32 = 4.0
 
-priv fn State.run_op(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, Board } {
+/// Only `run_guarded` calls this.
+fn State.run_op(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, Board } {
     let rev = s.drafts[i].doc.rev()
     let offers = op is .Type { .. } || op is .Erase { .. }
     s.check_names()

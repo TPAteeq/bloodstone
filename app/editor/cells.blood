@@ -88,13 +88,17 @@ priv fn Draft.clear_cells(mut d: Draft) -> bool {
     // The whole table can be deleted like any other text.
     if high > g.to || low <= g.from && high == g.to { return false }
     let edits: Vec<index.Edit> = []
+    let src = d.doc.to_str()
     for l in 0..g.count() {
         if l == 1 { continue }
         for c in 0..g.cols {
             if !g.has(l, c) { continue }
             let (from, to) = g.cell(l, c)
             let (a, z) = (std.num.max(from, low), std.num.min(to, high))
-            if a < z { edits.push(index.Edit { from: a, to: z, text: "" }) }
+            if a >= z { continue }
+            // A sign of code that is left alone would look for the other one in the next cell.
+            let rest = "${src[from..a]}${src[z..to]}"
+            if d.careful && rest.contains("`") { edits.push(index.Edit { from, to, text: rest.replace("`", "\\`") }) } else { edits.push(index.Edit { from: a, to: z, text: "" }) }
         }
     }
     d.change(edits)
@@ -115,7 +119,7 @@ priv fn Draft.whole_bars(d: Draft, from: u64, to: u64) -> (u64, u64) {
 }
 
 /// Erases a part of a cell. When a sign of code goes and the other one would make code of the next cell too, both go. False when
-/// that does not help either: then nothing is erased.
+/// that does not help either.
 priv fn Draft.erase_part(mut d: Draft, from: u64, to: u64, doing: Doing) -> bool {
     let (low, high) = d.whole_bars(from, to)
     if d.keeps_bars(low, high, "") {
@@ -139,6 +143,9 @@ priv fn Draft.erase_part(mut d: Draft, from: u64, to: u64, doing: Doing) -> bool
         d.trail[d.trail.len() - 1].after = d.sel
         return true
     }
+    // The guard takes this back, and says so.
+    d.begin(.Nothing)
+    d.put(low, high, "")
     false
 }
 
@@ -173,20 +180,21 @@ fn Draft.erase_cell(mut d: Draft, back: bool) -> bool {
     true
 }
 
-/// Text as it can stand in a cell: line breaks are `<br>`, and bars have a backslash.
-priv fn cell_words(text: str) -> str {
-    let plain = text.replace("\r\n", "\n").replace("\r", "\n").replace("\u{0}", "").trim()
-    let lines = [l.trim() for l in plain.split("\n")]
-    let all = std.text.join(lines, "<br>")
+/// Text as it can stand in a cell behind `before`: line breaks are `<br>`, and bars have a backslash, or are `%7C` in an address.
+fn cell_words(text: str, before: view str, trims: bool = true) -> str {
+    let plain = text.replace("\r\n", "\n").replace("\r", "\n").replace("\u{0}", "")
+    if trims { plain = plain.trim() }
+    let all = if plain.contains("\n") { std.text.join([l.trim() for l in plain.split("\n")], "<br>") } else { plain }
+    if !all.contains("|") { return all }
     let out: str = ""
-    for i in 0..all.len() { if !all.is_char_boundary(i) { continue }
-        let to = i + 1
-        while !all.is_char_boundary(to) { to += 1 }
-        let slashes: u64 = 0
-        while slashes < i && all.byte(i - 1 - slashes) == '\\' { slashes += 1 }
-        if all.byte(i) == '|' && slashes % 2 == 0 { out.push("\\") }
-        out.push(all[i..to])
+    let from: u64 = 0
+    for i in 0..all.len() {
+        if all.byte(i) != '|' || slashes_before(all, i) % 2 == 1 { continue }
+        out.push(all[from..i])
+        out.push(if in_address("$before${all[0..i]}") { "%7C" } else { "\\|" })
+        from = i + 1
     }
+    out.push(all[from..])
     out
 }
 
@@ -209,7 +217,7 @@ fn Draft.type_in_cell(mut d: Draft, text: str, pasted: bool) -> bool {
             return true
         }
     }
-    let new = if pasted || text.contains("|") || text.contains("\n") { cell_words(text) } else { text.clone() }
+    let new = if pasted || text.contains("|") || text.contains("\n") { cell_words(text, src[note.line_around(src, at).0..at]) } else { text.clone() }
     let (low, high) = (d.low(), d.high())
     if text == "`" && !d.keeps_bars(low, high, text) {
         // It would make code of all up to a sign in another cell. So both signs come at once, and the second is passed over.
@@ -234,8 +242,7 @@ fn Draft.type_in_cell(mut d: Draft, text: str, pasted: bool) -> bool {
             }
         }
     }
-    // Nothing is better than to change the cell beside this one.
-    if new.is_empty() || !d.keeps_bars(low, high, new) { return true }
+    if new.is_empty() { return true }
     if new == text && !cleared && !made && !d.has_selection() { return false }
     if pasted || cleared || made { d.begin(.Nothing) } else { d.begin(.Typing) }
     d.put(d.low(), d.high(), new)

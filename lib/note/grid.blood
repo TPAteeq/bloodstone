@@ -77,6 +77,13 @@ priv fn grid_line(src: view str, from: u64, lead: u64, to: u64, eol: str) -> Opt
     .Some(GridLine { lead: src[from..start].clone(), open, cells: move cells, at: move at, shut, tail: if shut { src[end..to].clone() } else { "" }, eol: eol.clone(), end: to })
 }
 
+/// Where the cells of the table's line that starts at `from` are, with their blanks. Nothing when it is not cut here as when it is read.
+pub fn row_cells(src: view str, from: u64) -> Option<Vec<(u64, u64)>> {
+    let (_, to) = line_around(src, from)
+    let l = grid_line(src, from, lead_of(src[from..to]), to, "")?
+    .Some([(l.at[c], l.at[c] + l.cells[c].len()) for c in 0..l.cells.len()])
+}
+
 /// The table with byte `at`. Nothing when it is not cut into cells here as it is when the note is read.
 pub fn Note.grid_at(n: Note, src: view str, at: u64) -> Option<Grid> {
     for i in 0..n.blocks.len() {

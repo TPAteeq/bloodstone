@@ -1,0 +1,250 @@
+/// Whatever is done in a drawn table, the cells around it stay as they are.
+namespace bloodsidian
+
+/// Gives what stands on the clipboard to the note, and keeps nothing.
+layer Held(text: str): Board {
+    fn read() -> str { text.clone() }
+    fn write(_text: str) {}
+}
+
+test "bold on an escaped bar keeps the cell beside it" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let src = "| A | B |\n|---|---|\n| a\\|b | keep |"
+        let s = desk(src)
+        turn(mut s)
+        let at = (src.find("\\|") ?? 0) + 1
+        for sign in ["**", "*", "==", "%%"] {
+            act(mut s, .Select { from: at, to: at + 1 })
+            act(mut s, .Wrap { sign: sign.clone() })
+            assert draft_text(s) == src.replace("a\\|b", "a$sign\\|${sign}b")
+            act(mut s, .Undo)
+            assert draft_text(s) == src
+        }
+        act(mut s, .Select { from: at, to: at + 1 })
+        act(mut s, .Link)
+        assert draft_text(s) == src.replace("a\\|b", "a[\\|]()b")
+    }
+}
+
+test "deleting over several cells keeps the code in the next one" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let src = "| A | B | C |\n|---|---|---|\n| `one` | two | `three` |"
+        for op in [Op.Erase { back: true, word: false }, Op.Cut, Op.Kill, Op.EraseLine { back: false }, Op.Type { text: "x" }] {
+            let s = desk(src)
+            turn(mut s)
+            let from = (src.find("one`") ?? 0) + 3
+            act(mut s, .Select { from, to: (src.find("two") ?? 0) + 3 })
+            act(mut s, op.clone())
+            let b = note.read(draft_text(s)).blocks[0].clone()
+            assert b.cells.len() == 6 && b.cells[5].plain == "three" && b.cells[4].plain.is_empty() && draft_text(s) != src
+            act(mut s, .Undo)
+            assert draft_text(s) == src
+        }
+    }
+}
+
+test "an address with a bar pasted over a word stays in its cell" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, Held("https://example.com/a|b") } {
+        let src = "| A | B |\n|---|---|\n| word | keep |"
+        let s = desk(src)
+        turn(mut s)
+        let at = src.find("word") ?? 0
+        act(mut s, .Select { from: at, to: at + 4 })
+        act(mut s, .Paste)
+        assert draft_text(s) == src.replace("word", "[word](https://example.com/a%7Cb)")
+        act(mut s, .Undo)
+        assert draft_text(s) == src
+        act(mut s, .Select { from: at, to: at })
+        act(mut s, .Paste)
+        assert draft_text(s) == src.replace("word", "https://example.com/a%7Cbword")
+    }
+}
+
+/// The cells of the first table, line by line, as they are written, without the blanks around them.
+priv fn written(src: str) -> Vec<Vec<str>> {
+    let g = note.read(src).grid_at(src, src.find("|") ?? 0) ?? return []
+    [[src[g.cell(l, c).0..g.cell(l, c).1].clone() for c in 0..std.num.max(g.cols, 9) if g.has(l, c)] for l in 0..g.count() if l != 1]
+}
+
+const NASTY: [str; 20] = ["a", "", " b ", "a\\ ", "\\\\", "\\|", "`", "`c|d`", "`` ` ``", " [[n\\|m]] ", "[x](y)", "木", " é", "**w** ", "\\`", "`", "`c`", " `e` ", "x\\|y", "[z](http://a.b/c)"]
+
+priv fn nasty_table(mut d: Lots) -> str {
+    let cols = 2 + d.below(3)
+    let lines: Vec<str> = []
+    for r in 0..3 + d.below(3) {
+        let count = if r < 2 { cols } else { 1 + d.below(cols + 1) }
+        let row = std.text.join([if r == 1 { "---" } else { NASTY[d.below(20)].clone() } for _ in 0..count], "|")
+        lines.push(if d.below(6) == 0 && r != 1 { "|$row" } else { "|$row|" })
+    }
+    let end = if d.below(3) == 0 { "\r\n" } else { "\n" }
+    "words$end$end${std.text.join(lines, end)}$end${end}after it"
+}
+
+priv fn op_at_random(mut d: Lots, src: str) -> Op {
+    let texts: [str; 12] = ["w", "|", "`", "\\", " ", "``", "x|y", "**", "=", "é", "`a|b", "$"]
+    let pastes: [str; 7] = ["p|q\nr", "`a", "https://e.com/a|b", "a\\", "|", "one two", "[a](http://b.c/d|e)"]
+    match d.below(17) {
+        0 | 1 | 2 => .Type { text: texts[d.below(12)].clone() }
+        3 => .Commit { text: texts[d.below(12)].clone() }
+        4 | 5 => .Erase { back: d.below(2) == 0, word: d.below(3) == 0 }
+        6 => .EraseLine { back: d.below(2) == 0 }
+        7 => .Kill
+        8 => .Cut
+        9 => .Paste
+        10 => .Put { text: pastes[d.below(7)].clone() }
+        11 | 12 => .Wrap { sign: ["**", "*", "==", "%%", "~~"][d.below(5)].clone() }
+        13 => .Link
+        14 => .NextHeading
+        _ => {
+            // Find and replace, everywhere in the note.
+            let want = ["`", "\\", "|", "a", "c", "\\|", "\\ "][d.below(7)].clone()
+            let new = ["", "|", "x|y", "`", "\\", "n"][d.below(6)].clone()
+            let edits: Vec<index.Edit> = []
+            let i: u64 = 0
+            while i + want.len() <= src.len() {
+                if src.is_char_boundary(i) && src[i..].starts_with(want) && d.below(3) > 0 {
+                    edits.push(index.Edit { from: i, to: i + want.len(), text: new.clone() })
+                    i += want.len()
+                } else { i += 1 }
+            }
+            .Replace { edits, rev: 0 }
+        }
+    }
+}
+
+test "at random nothing that is done in a table changes a cell that was not chosen" {
+    for part in 0u64..4 {
+        provide { std.sys.MemFs, vault.Files.Disk, HalfWide, Held(["https://e.com/a|b", "x|y", "`z", "a\nb"][part].clone()) } {
+            let d = Lots { state: 77001 + part }
+            let (done, refused) = (0u64, 0u64)
+            for _ in 0..350 {
+                let src = nasty_table(mut d)
+                let start = src.find("|") ?? 0
+                let g = note.read(src).grid_at(src, start) ?? continue
+                let from = start + d.below(g.to - start)
+                let to = if d.below(2) == 0 { from } else { std.num.min(from + d.below(12), g.to) }
+                while !src.is_char_boundary(from) { from -= 1 }
+                while !src.is_char_boundary(to) { to -= 1 }
+                if to < from { to = from }
+                let s = desk(src)
+                turn(mut s)
+                act(mut s, .Select { from, to })
+                let i = s.open_draft() ?? 0
+                if s.drafts[i].cell_at(s.drafts[i].low()) is .None || s.drafts[i].cell_at(s.drafts[i].high()) is .None { continue }
+                let op = op_at_random(mut d, src)
+                let edits: Vec<index.Edit> = []
+                if op is .Replace { edits: all, .. } {
+                    edits = all.clone()
+                    op = .Replace { edits: all.clone(), rev: s.drafts[i].doc.rev() }
+                }
+                let sel = s.drafts[i].sel
+                let ranges: Vec<(u64, u64)> = if op is .Replace { .. } { [(e.from, e.to) for e in edits] } else { [(s.drafts[i].low(), s.drafts[i].high())] }
+                let first = g.find(s.drafts[i].low())
+                let missing = !g.has(first.0, first.1)
+                let old = written(src)
+                act(mut s, op.clone())
+                let now = draft_text(s)
+                if s.notice == LEFT_ALONE {
+                    refused += 1
+                    assert now == src && s.drafts[i].sel == sel && !s.drafts[i].may_undo() && !s.drafts[i].may_redo()
+                    assert s.drafts[i].note == note.read(src)
+                    continue
+                }
+                if now == src { continue }
+                done += 1
+                let new = written(now)
+                let story = "$op ${std.text.fmt_quoted(src)} $ranges ${std.text.fmt_quoted(now)}"
+                if new.len() != old.len() || new.is_empty() { assert story == "rows" }
+                for r in 0..old.len() {
+                    let l = if r == 0 { 0 } else { r + 1 }
+                    for c in 0..old[r].len() {
+                        let (a, z) = g.edges(l, c)
+                        if ranges.any({ m => m.0 <= z && m.1 >= a }) { continue }
+                        if c >= new[r].len() || new[r][c] != old[r][c] { assert story == "cell $r $c" }
+                    }
+                    if new[r].len() != old[r].len() && !missing && !(op is .Type { .. } | .Commit { .. }) { assert story == "count $r" }
+                }
+                act(mut s, .Undo)
+                if draft_text(s) != src || s.drafts[i].may_undo() { assert story == "undo ${std.text.fmt_quoted(draft_text(s))}" }
+            }
+            assert done > 100 && refused > 0 && refused < done / 5
+        }
+    }
+}
+
+test "a refused change leaves text, choice, undo and redo as they were, and says so" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        // The bars between the two signs of code are a part of it.
+        let src = "| a | b |\n|---|---|\n| `x|y|z` | keep |"
+        let s = desk(src)
+        turn(mut s)
+        let keep = src.find("keep") ?? 0
+        act(mut s, .Select { from: keep, to: keep })
+        act(mut s, .Put { text: "one" })
+        act(mut s, .Put { text: "two" })
+        act(mut s, .Undo)
+        let before = draft_text(s)
+        let (from, to) = (before.find("|z`") ?? 0, (before.find("|z`") ?? 0) + 3)
+        // From the end to the start, so that the cursor's side is checked too.
+        act(mut s, .Select { from: to, to: from })
+        act(mut s, .Replace { edits: [index.Edit { from: to - 1, to, text: "" }, index.Edit { from: to + 1, to: to + 2, text: "" }], rev: s.drafts[0].doc.rev() })
+        assert draft_text(s) == before && s.notice == LEFT_ALONE
+        assert s.drafts[0].sel == ui.doc.Selection { anchor: to, caret: from } && s.drafts[0].note == note.read(before)
+        act(mut s, .Redo)
+        assert draft_text(s) == src.replace("keep", "onetwokeep")
+        act(mut s, .Undo)
+        act(mut s, .Undo)
+        assert draft_text(s) == src && !s.drafts[0].may_undo()
+    }
+}
+
+test "find and replace escapes a bar in a table and nowhere else" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let src = "or\n\n| or | http://a.b/or |\n|---|---|\n| x or y | keep |\n\nor"
+        let s = desk(src)
+        turn(mut s)
+        let edits: Vec<index.Edit> = []
+        for i in 0..src.len() - 1 { if src[i..].starts_with("or") { edits.push(index.Edit { from: i, to: i + 2, text: "a|b" }) } }
+        act(mut s, .Replace { edits, rev: s.drafts[0].doc.rev() })
+        assert draft_text(s) == "a|b\n\n| a\\|b | http://a.b/a%7Cb |\n|---|---|\n| x a\\|b y | keep |\n\na|b"
+        act(mut s, .Undo)
+        assert draft_text(s) == src
+    }
+}
+
+test "names, blocks, tags and right words are put in one cell" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        put("/e/Plan.md", "---\naliases: [Orchard]\n---\nx #garden")
+        // Without a bar in front, the line alone does not tell that it is a table.
+        let src = "a | b\n--- | ---\nwrod | keep"
+        for (typed_in, hit) in [("[[orch", 0u64), ("[[pla", 0), ("/", 0), ("/", 1), ("/", 2), ("/", 3), ("/", 4), ("#gar", 0)] {
+            let s = desk(src)
+            turn(mut s)
+            let at = src.find("wrod") ?? 0
+            act(mut s, .Select { from: at, to: at })
+            act(mut s, .Type { text: typed_in.clone() })
+            while s.run_offers() {}
+            if !s.names.on { assert typed_in == "" }
+            if hit >= s.names.list.hits.len() { continue }
+            let before = draft_text(s)
+            act(mut s, .PutName { hit })
+            let b = note.read(draft_text(s)).blocks[0].clone()
+            assert b.cells.len() == 4 && b.cells[3].plain == "keep"
+            if draft_text(s) != before {
+                act(mut s, .Undo)
+                assert draft_text(s) == before
+            }
+        }
+        let s = desk(src)
+        turn(mut s)
+        let at = src.find("wrod") ?? 0
+        act(mut s, .Select { from: at, to: at })
+        for (right, new) in [("word", "word"), ("w|d", "w\\|d")] {
+            act(mut s, .Suggest { from: at, to: at + 4, word: "wrod", picks: [.Word { word: right.clone() }] })
+            act(mut s, .PutName { hit: 0 })
+            let now = draft_text(s)
+            assert now == src.replace("wrod", new) || now == src && s.notice == LEFT_ALONE
+            if now != src { act(mut s, .Undo) }
+        }
+    }
+}

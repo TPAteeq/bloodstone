@@ -260,7 +260,9 @@ fn Draft.paste_link(mut d: Draft, text: str) -> bool {
     let (from, end) = (d.low() + lead, d.high() - tail)
     d.go(from, false)
     d.go(end, true)
-    d.paste("[$bare]($to)")
+    let table = d.note.grid_at(d.doc.text(), from) is .Some(_)
+    // In a cell a bar would end it.
+    d.paste("[$bare](${if table { to.replace("|", "%7C") } else { to }})")
     true
 }
 

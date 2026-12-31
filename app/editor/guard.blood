@@ -1,0 +1,239 @@
+/// The guard around everything that is written in a drawn table. Its bars cannot be seen, so after each change the table is read
+/// again: the cells that nobody chose must say what they said, in the columns where they were. If they do not, the change is tried
+/// once more with its bars and signs of code escaped, and if that does not help either, it is taken back whole.
+namespace bloodsidian
+
+const LEFT_ALONE: str = "Nothing was changed: it would have moved the cells beside this one."
+
+/// A table as it was before a change.
+struct FencedTable {
+    /// Where it starts, and where it will start after the change.
+    from: u64, now: u64, cols: u64, count: u64, text: str
+    /// The parts of the text that the change was meant for.
+    meant: Vec<(u64, u64)>
+    /// The column where it starts, for a cell that its row did not have.
+    col: u64
+    /// A bar that is typed may go on to a cell that is missing.
+    types: bool
+    /// What was chosen goes on behind the table, so its last rows go.
+    open: bool
+}
+
+/// A note as it was before a change, with all that is needed to be there again.
+struct Fence {
+    tables: Vec<FencedTable>
+    sel: ui.doc.Selection, steps: u64, group: u64, doing: Doing, lack: Option<Lack>, wish_x: Option<f32>
+    undone: Vec<Trail>
+    /// Only when there is something to redo: the document forgets that with the next change.
+    doc: Option<ui.doc.Document>
+    marked: Vec<(u64, u64)>, spots: Vec<AgentSpot>, aims: Vec<u64>, aim: Option<u64>, late: Option<(u64, u64)>, composing: str
+}
+
+/// The part of the text that `op` is meant for, or nothing when it needs no guard. Moving rows and columns, Tab and Enter read
+/// their tables again themselves.
+priv fn State.meant_by(s: State, i: u64, op: Op) -> Option<Vec<(u64, u64)>> {
+    let d = s.drafts.get_view(i) ?? return .None
+    match op {
+        .Replace { edits, rev } => if rev == d.doc.rev() && !edits.is_empty() { .Some([(e.from, e.to) for e in edits]) } else { .None }
+        .Enter | .Indent { .. } => if d.high() > d.low() && d.grid() is .None { .Some([(d.low(), d.high())]) } else { .None }
+        .Type { .. } | .Commit { .. } | .Erase { .. } | .EraseLine { .. } | .Kill | .Cut | .Paste | .Put { .. } | .Wrap { .. } | .Link | .NextHeading | .EndCompose => .Some([(d.low(), d.high())])
+        .Late { .. } => if d.late is .Some(at) { .Some([at]) } else { .None }
+        .PutName { .. } => if !s.names.on { .None } else if s.names.kind is .Spelling { .Some([(s.names.from, s.spell.to)]) } else { .Some([(std.num.min(s.names.from, d.low()), d.high())]) }
+        _ => .None
+    }
+}
+
+/// The tables in which `op` starts, as they are now. Nothing when there are none.
+fn State.fence(s: State, i: u64, op: Op) -> Option<Fence> {
+    let meant = s.meant_by(i, op)?
+    let d = s.drafts.get_view(i) ?? return .None
+    let src = d.doc.text()
+    let tables: Vec<FencedTable> = []
+    for b in d.note.blocks {
+        let .Table { cols } = b.kind else { continue }
+        if cols == 0 || b.start >= src.len() || d.note.is_embedded(b) { continue }
+        let from = note.line_around(src, b.start).0
+        let to = note.line_around(src, std.num.max(b.end, b.start + 1) - 1).1
+        // The whole table can go like any other text.
+        let inside = [m for m in meant if m.0 >= from && m.0 <= to && !(m.0 <= from && m.1 >= to)]
+        if inside.is_empty() { continue }
+        let edits: Vec<index.Edit> = match op { .Replace { edits, .. } => edits.clone(), _ => [] }
+        let t = FencedTable { from, now: behind_edits(from, edits), cols, count: b.cells.len() / cols, text: src[from..to].clone(), meant: inside, col: cols, types: op is .Type { .. } | .Commit { .. }, open: meant.any({ m => m.1 > to && m.0 >= from && m.0 <= to }) }
+        // One that is open as plain text, because the cursor is among its dashes or behind its last column, has no guard.
+        if !(op is .Replace { .. }) {
+            t.col = t.first_column() ?? continue
+            if d.lack is .Some(l) && l.rev == d.doc.rev() && l.at == d.sel.caret { t.col = l.col }
+        }
+        tables.push(move t)
+    }
+    if tables.is_empty() { return .None }
+    .Some(Fence {
+        tables, sel: d.sel, steps: d.trail.len(), group: d.group, doing: d.doing, lack: d.lack, wish_x: d.wish_x, undone: d.undone.clone(), doc: if d.undone.is_empty() { .None } else { .Some(d.doc.clone()) }
+        marked: d.marked.clone(), spots: d.spots.clone(), aims: d.aims.clone(), aim: d.aim, late: d.late, composing: d.composing.clone()
+    })
+}
+
+/// Where `at` is after some edits before it.
+priv fn behind_edits(at: u64, edits: Vec<index.Edit>) -> u64 {
+    let now = at
+    for e in edits { if e.to <= at { now = now + e.text.len() + e.from - e.to } }
+    now
+}
+
+/// The column where what was meant starts. Nothing when that is not drawn.
+priv fn FencedTable.first_column(t: FencedTable) -> Option<u64> {
+    let at = t.meant[0].0 - t.from
+    let (a, _) = note.line_around(t.text, at)
+    if a == note.next_line(t.text, 0) { return .None }
+    let row = note.row_cells(t.text, a) ?? return .Some(0)
+    let n: u64 = 0
+    for c in 0..row.len() { if row[c].0 <= at { n = c } }
+    // Behind the last bar of a short row is the first cell that is missing.
+    if row.len() < t.cols && at > row[n].1 { n = row.len() }
+    if n < t.cols { .Some(n) } else { .None }
+}
+
+/// Whether the cells that nobody chose are in the note as they were.
+priv fn FencedTable.stands(t: FencedTable, d: Draft) -> bool {
+    let src = d.doc.text()
+    let b = d.note.blocks.find({ b => b.kind is .Table { .. } && b.start >= t.now && b.start < note.next_line(src, t.now) }) ?? return false
+    let .Table { cols } = b.kind else { return false }
+    let count = b.cells.len() / std.num.max(cols, 1)
+    if cols != t.cols || count != t.count && !t.open || count > t.count { return false }
+    let (was, now) = (0u64, t.now)
+    for line in 0..count + 1 {
+        let (_, was_end) = note.line_around(t.text, was)
+        let (_, now_end) = note.line_around(src, now)
+        if line != 1 && t.text[was..was_end] != src[now..now_end] {
+            let old = note.row_cells(t.text, was) ?? return false
+            let new = note.row_cells(src, now) ?? return false
+            let last = t.meant.any({ m => m.0 - t.from >= was && m.0 - t.from <= was_end && m.1 - t.from > was_end })
+            if new.len() != old.len() && !(t.open && last) && !(new.len() > old.len() && new.len() <= cols && (t.types || t.col < cols && t.col >= old.len())) { return false }
+            for c in 0..std.num.max(old.len(), new.len()) {
+                if c >= old.len() {
+                    // A row that was too short got its cells. Only the one that was written in says something.
+                    if c != t.col && !src[new[c].0..new[c].1].trim_view().is_empty() { return false }
+                    continue
+                }
+                let (a, z) = old[c]
+                if t.meant.any({ m => m.0 <= z + t.from && m.1 >= a + t.from }) { continue }
+                if c >= new.len() || t.text[a..z].trim_view() != src[new[c].0..new[c].1].trim_view() { return false }
+            }
+        }
+        was = note.next_line(t.text, was)
+        now = note.next_line(src, now)
+    }
+    true
+}
+
+priv fn Fence.stands(f: Fence, d: Draft) -> bool { f.tables.all({ t => t.stands(d) }) }
+
+/// Takes back all that was done since the fence was put up: the text, the cursor, the choice, and what can be undone and redone.
+priv fn Draft.back_to(mut d: Draft, f: Fence) {
+    while d.trail.len() > f.steps {
+        let delta = d.doc.apply(d.doc.rev(), .Undo) ?? break
+        d.trail.truncate(d.trail.len() - 1)
+        d.follow(delta)
+    }
+    if f.doc is .Some(old) { d.doc = old.clone() }
+    d.undone = f.undone.clone()
+    d.sel = f.sel
+    d.group = f.group
+    d.doing = f.doing
+    d.wish_x = f.wish_x
+    d.marked = f.marked.clone()
+    d.spots = f.spots.clone()
+    d.aims = f.aims.clone()
+    d.aim = f.aim
+    d.late = f.late
+    d.composing = f.composing.clone()
+    d.lack = if f.lack is .Some(l) { .Some(Lack { rev: d.doc.rev(), at: l.at, col: l.col }) } else { .None }
+}
+
+/// One undo takes back all that was done from step `from` on.
+priv fn Draft.as_one_step(mut d: Draft, from: u64) {
+    if from >= d.trail.len() { return }
+    d.group = d.trail[from].group
+    for n in from..d.trail.len() { d.trail[n].group = d.group }
+}
+
+/// Does `op`, and makes sure of the tables it starts in.
+fn State.run_guarded(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, Board } {
+    let .Some(f) = s.fence(i, op) else {
+        s.run_op(i, op)
+        return
+    }
+    let (names, notice) = (s.names.clone(), s.notice.clone())
+    s.run_op(i, op)
+    if s.drafts[i].trail.len() == f.steps { return }
+    if f.stands(s.drafts[i]) {
+        s.drafts[i].as_one_step(f.steps)
+        return
+    }
+    s.drafts[i].back_to(f)
+    s.names = names.clone()
+    s.notice = notice.clone()
+    s.drafts[i].careful = true
+    match op {
+        .Replace { edits, .. } => {
+            let safe = [f.escaped(e, s.drafts[i].text()) for e in edits]
+            for t in mut f.tables { t.now = behind_edits(t.from, safe) }
+            let apart = true
+            for n in 1..safe.len() { if safe[n].from < safe[n - 1].to { apart = false } }
+            if apart { s.run_op(i, .Replace { edits: safe, rev: s.drafts[i].doc.rev() }) }
+        }
+        _ => {
+            s.drafts[i].choose_whole_bars()
+            s.run_op(i, op)
+        }
+    }
+    s.drafts[i].careful = false
+    // An edit that could not even be tried has changed nothing.
+    if s.drafts[i].trail.len() > f.steps && f.stands(s.drafts[i]) {
+        // Undo brings back the choice as it was made.
+        s.drafts[i].trail[f.steps].before = f.sel
+        s.drafts[i].as_one_step(f.steps)
+        return
+    }
+    s.drafts[i].back_to(f)
+    s.names.on = false
+    s.notice = LEFT_ALONE
+}
+
+/// An edit in one of the tables, with its text as it can stand in a cell.
+priv fn Fence.escaped(f: Fence, e: index.Edit, src: view str) -> index.Edit {
+    if !f.tables.any({ t => e.from >= t.from && e.to <= t.from + t.text.len() }) { return e.clone() }
+    let (from, to) = whole_choice(src, e.from, e.to)
+    index.Edit { from, to, text: cell_words(e.text, src[note.line_around(src, from).0..from], false) }
+}
+
+/// A bar goes together with the backslash that makes it a letter.
+priv fn whole_choice(src: view str, low: u64, high: u64) -> (u64, u64) {
+    let from = if low < high && src.byte(low) == '|' && slashes_before(src, low) % 2 == 1 { low - 1 } else { low }
+    let to = if low < high && high < src.len() && src.byte(high) == '|' && slashes_before(src, high) % 2 == 1 { high + 1 } else { high }
+    (from, to)
+}
+
+fn slashes_before(src: view str, at: u64) -> u64 {
+    let n: u64 = 0
+    while n < at && src.byte(at - 1 - n) == '\\' { n += 1 }
+    n
+}
+
+priv fn Draft.choose_whole_bars(mut d: Draft) {
+    let (from, to) = whole_choice(d.doc.text(), d.low(), d.high())
+    if (from, to) == (d.low(), d.high()) { return }
+    let turned = d.sel.caret < d.sel.anchor
+    d.go(if turned { to } else { from }, false)
+    d.go(if turned { from } else { to }, true)
+}
+
+/// Whether a letter behind `before` is a part of an address, where a bar is written `%7C`.
+fn in_address(before: view str) -> bool {
+    let from = before.len()
+    while from > 0 && before.byte(from - 1) > 32 { from -= 1 }
+    let word = before[from..]
+    let at = word.find("://") ?? return false
+    let link = at > 0 && word[0..at].contains("](")
+    !(link && word[at..].contains(")"))
+}
