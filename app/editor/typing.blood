@@ -65,8 +65,8 @@ pub enum Op {
     PutName { hit: u64 }
     StepName { down: bool }
     NoNames
-    /// Shows words for the one at `from..to`, if the text still has this number.
-    Suggest { from: u64, to: u64, rev: u64, picks: Vec<SpellPick> }
+    /// Shows words for `word`, if it still stands at `from..to`.
+    Suggest { from: u64, to: u64, word: str, picks: Vec<SpellPick> }
     /// Shows the templates at the cursor, or puts a filled one there.
     Templates
     Fill { text: str }
@@ -479,7 +479,7 @@ priv fn State.run_op(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, B
         .NoNames => { s.names.quiet = .Some(s.names.from) }
         .Templates => s.offer_templates(i)
         .Fill { .. } if s.drafts[i].grid() is .Some(_) => { s.notice = "A template does not fit into a table. Choose a place outside of it." }
-        .Suggest { from, to, rev: of, picks } => s.offer_words(i, from, to, of, picks)
+        .Suggest { from, to, word, picks } => s.offer_words(i, from, to, word, picks)
         .Fill { text } => { if !s.drafts[i].fill(text) { s.notice = "This note has properties of its own, so those of the template were left out." } }
         .Press { x, y, clicks, extend } => {
             s.lay_draft(i)

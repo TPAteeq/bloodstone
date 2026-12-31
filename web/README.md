@@ -19,9 +19,12 @@ The build needs Blood 0.0.25, Node, `rsync`, and a clang and `wasm-ld` that know
 
 Edits are kept in `localStorage` under `bloodstone-notes` and sent nowhere. Reset deletes them, in all tabs.
 
-Several tabs can be open at once. `page/tabs.js` compares what is kept with what this tab knew, whenever another tab kept something and before
-this one does, and `take_notes` hands the changes to the app, as if another program had changed its files. A note that is being written is never replaced
-without asking. When two tabs saved the same note in the same moment, the second text becomes a note beside it, `Home (other tab).md`.
+Several tabs can be open at once. `page/tabs.js` first writes what a tab changed as a step under a name of its own (`bloodstone-notes+TAB+NUMBER`), at once
+and also when the page closes, and then puts it into the common text, one tab after another (Web Locks). The common text says up to which step it has
+heard each tab (`heard`). A step that is missing in it, because another tab overwrote it or its own tab was closed too early, is put in again by any tab that sees it,
+or when the page is opened next. Steps are thrown away two seconds after they were heard. `take_notes` hands the changes to the app, as if another program
+had changed its files: a note that is being written is never replaced without asking. When two tabs changed the same note, the second text becomes a note
+beside it, `Home (other tab).md`.
 
 ## Accessibility
 
@@ -33,7 +36,6 @@ note are plain text, controls drawn without words are left out, and the cursor i
 
 - No input methods and dead keys on the canvas, so no Chinese, Japanese or Korean typing with a keyboard.
 - On a Mac, Ctrl+V does not paste in a browser; Cmd+V does.
-- If two tabs save within the same few milliseconds, the browser may not have told one about the other yet, and one change can be lost.
 - Ctrl with the wheel, or a pinch, zooms canvases, drawings and the graph. Everywhere else it zooms the page. On a Mac it is Cmd that opens a link in a new tab.
 - Pictures in notes are not shown, and code in notes cannot be run.
 - Tested in Chromium and Blood Browser on macOS only.

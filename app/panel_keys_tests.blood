@@ -53,7 +53,7 @@ priv fn shortcuts() -> Vec<(ui.KeyIn, ui.Mods)> {
     let out: Vec<(ui.KeyIn, ui.Mods)> = []
     let plain: Vec<u32> = ['o', 'p', 't', ',', '\\', 'g', 'f', 'n', 'd', 'e', ';', 'h', 'z', 'w']
     for ch in plain { out.push((.Char { ch }, ui.Mods { cmd: true })) }
-    let shifted: Vec<u32> = [';', ':', 'a', 'o', 'g', 'b', 'f', 'x', 'h', 'l', 'n', 'd', 'k', 'v', 'm']
+    let shifted: Vec<u32> = ['a', 'o', 'g', 'b', 'f', 'x', 'h', 'l', 'n', 'd', 'k', 'v', 'm']
     for ch in shifted { out.push((.Char { ch }, ui.Mods { cmd: true, shift: true })) }
     out.push((.F { n: 2 }, ui.Mods {}))
     out.push((.F { n: 5 }, ui.Mods {}))
@@ -117,6 +117,43 @@ test "only one panel is ever open, and Escape closes the one on top" {
                         // A graph that is searched, or a day that is picked, gives up that first.
                         for _ in 0..3 { if piled(s).split(" ").len() == open.len() { press_once(mut s, mut w, .Key { key: .Escape }) } }
                         assert piled(s).is_empty()
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "the key for spelling works while writing, and never below a panel or a question" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            for wide in [true, false] {
+                for ch in [0x3bu32, 0x3a] {
+                    // `PANELS` stands for no panel, and one more for a question.
+                    for n in 0..PANELS + 2 {
+                        let s = panel_state(wide)
+                        settle_base(mut s)
+                        try { std.sys.Fs.write("/v/Words.md", std.bytes.of_str("some wrods"))? } catch { std.sys.IoError { .. } => assert false }
+                        s.refresh(vault.list_all("/v"))
+                        s.open("Words.md", "", false)
+                        s.may_edit = true
+                        s.spell.may = true
+                        let w = ui.Scene.new<Msg>(s.width, 800.0)
+                        w.prefer(.Instant)
+                        press_once(mut s, mut w, .Move { x: 1.0, y: 1.0 })
+                        turn(mut s)
+                        tell(mut s, .Begin)
+                        press_once(mut s, mut w, .Move { x: 2.0, y: 1.0 })
+                        if n < PANELS { open_panel(mut s, mut w, n) }
+                        if n == PANELS + 1 { s.ask(.NewCanvas) }
+                        press_once(mut s, mut w, .Move { x: 3.0, y: 1.0 })
+                        let covered = !piled(s).is_empty()
+                        // A panel beside the note leaves the note its keys, and so does one that has nothing to show here.
+                        assert covered || n >= PANELS || n == 8 || (n == 11 && wide)
+                        let free = !covered && s.pane.editing
+                        assert n != PANELS || free
+                        press_once(mut s, mut w, .Key { key: .Char { ch }, mods: ui.Mods { cmd: true, shift: true } })
+                        assert s.spell.wants == free && !s.names.on
                     }
                 }
             }

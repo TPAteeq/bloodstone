@@ -157,7 +157,7 @@ test "the key offers words, and one step of undo takes the chosen one back" {
         wait(mut s)
         assert !s.names.on && s.pane.editing && draft_text(s) == src
         // A list that is late does nothing to a note that changed.
-        tell(mut s, .Edit { op: .Suggest { from: 0, to: 5, rev: 99999, picks: [.Ignore] } })
+        tell(mut s, .Edit { op: .Suggest { from: 0, to: 5, word: "other", picks: [.Ignore] } })
         assert !s.names.on
     } }
     said.release()
@@ -201,6 +201,61 @@ test "words can be ignored, learned and forgotten, and all of it can be turned o
         tell(mut s, .More { act: .Spelling })
         wait(mut s)
         assert unknown(s) == "fizz" && s.pane.reader.flaws.len() == 1
+    } }
+    said.release()
+    heard.release()
+}
+
+test "another program's text never gets the marks or the words of the one before" {
+    let (said, heard): (std.sync.Channel<str>, std.sync.Channel<str>) = (std.sync.Channel.unbounded<str>(), std.sync.Channel.unbounded<str>())
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, FakeSpell(said, heard) } { provide { save.Notes.Disk("/e", "/b") } {
+        for (theirs, late) in [("testing", false), ("cat", false), ("", false), ("é", false), ("testing", true), ("cat", true)] {
+            let s = desk("spezzing")
+            s.spell.may = true
+            tell(mut s, .Edit { op: .Select { from: 0, to: 0 } })
+            wait(mut s)
+            assert unknown(s) == "spezzing"
+            let path = s.path()
+            // The list is asked for before the other text comes, or after it.
+            if late {
+                s.spell.wants = true
+                let _ = s.tend_spelling()
+            }
+            put("/e/$path", theirs)
+            s.heard([path.clone()])
+            s.refresh(vault.list_all("/e"))
+            // The user asks before anything was looked at again.
+            if !late {
+                s.spell.wants = true
+                let _ = s.tend_spelling()
+            }
+            turn(mut s)
+            tell(mut s, .Edit { op: .PutName { hit: 0 } })
+            wait(mut s)
+            assert draft_text(s) == theirs && !s.names.on
+            assert s.spell.flaws.is_empty() && s.pane.reader.flaws.is_empty()
+        }
+    } }
+    said.release()
+    heard.release()
+}
+
+test "a list that is open changes only the word it was made for" {
+    let (said, heard): (std.sync.Channel<str>, std.sync.Channel<str>) = (std.sync.Channel.unbounded<str>(), std.sync.Channel.unbounded<str>())
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, FakeSpell(said, heard) } { provide { save.Notes.Disk("/e", "/b") } {
+        for theirs in ["testings", "x"] {
+            let s = desk("spezzing")
+            s.spell.may = true
+            tell(mut s, .Edit { op: .Select { from: 0, to: 0 } })
+            wait(mut s)
+            tell(mut s, .More { act: .Suggest })
+            wait(mut s)
+            assert s.names.on && s.names.kind is .Spelling
+            let i = s.open_draft() ?? 0
+            s.drafts[i].replace_all(theirs)
+            s.put_word(i, 0)
+            assert draft_text(s) == theirs
+        }
     } }
     said.release()
     heard.release()

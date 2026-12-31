@@ -53,7 +53,8 @@
 - **Spelling:** `app/spelling.blood` and `app/native/spell_mac.m`. NSSpellChecker is asked on the main thread only, and checks in the background (`requestCheckingOfString`); its answer comes on a
   thread of its own and waits behind a lock. Only paragraphs on show are asked for, 350 ms after the last key, and what was said is kept by their text (`Spelling.known`), so the length of a note costs nothing:
   `--check --edit` times typing with and without it. `words_to_check` puts spaces over what is no language and keeps all places. While a paragraph is written in, `carried` keeps the marks of its
-  unchanged part. The list is the one for names (`Offer.Spelling`). `--show spelling|suggest` with `--edit --at` asks the real dictionaries; tests use `FakeSpell`.
+  unchanged part. Places are only true for the text they were found in, and the number of a text begins anew after another program's change: `stands` compares the word before anything is offered or changed.
+  The list is the one for names (`Offer.Spelling`). `--show spelling|suggest` with `--edit --at` asks the real dictionaries; tests use `FakeSpell`.
 - **Code in notes:** `docs/diff-block.md` has the formats. `lib/diff_note` reads patches and gives lines stable names for S8;
   `lib/coderef` finds live code; both are drawn by `app/blocks/diff.blood`. `lib/repo` alone starts `git`, and never pushes. It is not started in a vault
   before the user has said that the repository is theirs (`State.ask_git`, `More.git_mine`): a repository can name programs that git starts.

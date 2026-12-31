@@ -1,5 +1,5 @@
 import { App, expect, test } from './app.ts';
-import { newsFrom, vaultOf } from '../../web/page/tabs.js';
+import { newsFrom, Shared, SPREAD_MS, vaultOf } from '../../web/page/tabs.js';
 
 const kept = (app: App, path: string) => app.page.evaluate(p => {
   const v = JSON.parse(localStorage.getItem('bloodstone-notes') ?? '{}') as { notes?: { path: string; text: string }[] };
@@ -104,4 +104,120 @@ test('what another tab kept is put together with what this one has', () => {
     .toMatchObject({ news: { notes: [{ path: 'A (other tab 2).md', text: 'y' }], gone: [] }, mixed: true });
   // Written here and thrown away there stays; thrown away here and written there comes back.
   expect(newsFrom(base, v({ 'A.md': 'x', 'C.md': 'c' }), v({ 'B.md': 'b9', 'C.md': 'c' })).news).toMatchObject({ notes: [{ path: 'B.md', text: 'b9' }], gone: [] });
+});
+
+/** What a browser does with `localStorage` when each tab has a process of its own: a tab sees its own writes at once, and those of others later. */
+class Slow {
+  readonly real = new Map<string, string>();
+  readonly views = new Map<string, Map<string, string>>();
+  /** Writes on their way to the browser, and news on their way to the tabs. */
+  readonly out: [string, string, string | null][] = [];
+  readonly back = new Map<string, [string, string, string | null][]>();
+  open(tab: string) {
+    this.views.set(tab, new Map(this.real));
+    this.back.set(tab, []);
+    const put = (key: string, text: string | null) => { set(this.views.get(tab)!, key, text); this.out.push([tab, key, text]); };
+    return { get: (k: string) => this.views.get(tab)!.get(k) ?? null, set: (k: string, t: string) => put(k, t), drop: (k: string) => put(k, null), keys: () => [...this.views.get(tab)!.keys()] };
+  }
+  arrive() {
+    const next = this.out.shift();
+    if (!next) return;
+    const [from, key, text] = next;
+    set(this.real, key, text);
+    for (const list of this.back.values()) list.push(next);
+  }
+  hear(tab: string) {
+    const next = this.back.get(tab)?.shift();
+    if (!next || next[0] === tab) return;
+    // Until its own write came back, this tab keeps what it wrote.
+    const own = ([t, k]: [string, string, string | null]) => t === tab && k === next[1];
+    if (!this.out.some(own) && !this.back.get(tab)!.some(own)) set(this.views.get(tab)!, next[1], next[2]);
+  }
+}
+const set = (m: Map<string, string>, key: string, text: string | null) => { if (text === null) m.delete(key); else m.set(key, text); };
+
+test('no word is lost when tabs write at the same time, see it late, and are closed', () => {
+  for (let round = 0; round < 300; round++) {
+    let dice = round * 7919 + 1, now = 0, words = 0, tabs = 0;
+    const roll = (n: number) => { dice = (dice * 1103515245 + 12345) % 2147483648; return Math.floor(dice / 65536) % n; };
+    const slow = new Slow(), examples = ['A.md', 'B.md', 'C.md'].map(path => ({ path, text: path }));
+    type Notes = { path: string; text: string }[];
+    const start = () => {
+      const name = `t${tabs++}`, notes = new Map<string, string>();
+      const shared = new Shared(slow.open(name), 'k', name, examples, {
+        vault: () => ({ notes: [...notes].map(([path, text]) => ({ path, text })), folders: [] }),
+        take: (news: { notes: Notes; gone: string[] }) => { news.gone.forEach(p => notes.delete(p)); news.notes.forEach(n => notes.set(n.path, n.text)); },
+      }, () => now);
+      for (const n of (shared.open()?.notes ?? examples) as Notes) notes.set(n.path, n.text);
+      return { name, shared, notes, owes: false };
+    };
+    let open = [start(), start()];
+    const all = () => { while (slow.out.length) slow.arrive(); for (const p of open) while (slow.back.get(p.name)!.length) slow.hear(p.name); };
+    for (let i = 0; i < 60; i++) {
+      // Whatever is on its way arrives before SPREAD_MS is over.
+      now += roll(20);
+      const t = open[roll(open.length)];
+      const what = roll(12);
+      if (what < 4) {
+        const path = [...t.notes.keys()][roll(t.notes.size)];
+        t.notes.set(path, `${t.notes.get(path)} w${words++}.`);
+        // The page writes the step down first and waits for its turn.
+        t.shared.note(true);
+        t.owes = true;
+      } else if (what < 6) { if (t.owes) { t.shared.agree(true); t.owes = false; } }
+      else if (what < 8) slow.arrive();
+      else if (what < 10) { slow.hear(t.name); if (t.shared.look()) t.owes = true; }
+      else if (what === 10) { all(); now += SPREAD_MS + 1; t.shared.tidy(); }
+      else {
+        open = open.filter(o => o !== t);
+        slow.views.delete(t.name); slow.back.delete(t.name);
+        if (!open.length || (open.length < 3 && roll(2))) open.push(start());
+      }
+    }
+    for (let n = 0; n < 12; n++) {
+      all();
+      now += SPREAD_MS + 1;
+      for (const o of open) { o.shared.tidy(); all(); }
+    }
+    const text = (JSON.parse(slow.real.get('k') ?? '{"notes":[]}').notes as Notes).map(n => n.text).join(' ');
+    for (let w = 0; w < words; w++) expect(text, `round ${round}`).toContain(`w${w}.`);
+    // All tabs agree in the end, and nothing is left lying about.
+    for (const o of open) expect(Object.fromEntries(o.notes)).toEqual(Object.fromEntries(open[0].notes));
+    expect([...slow.real.keys()].filter(k => k !== 'k')).toEqual([]);
+  }
+});
+
+test('two pages that save at the same moment lose nothing', async ({ context }) => {
+  test.setTimeout(120_000);
+  const a = new App(await context.newPage()), b = new App(await context.newPage());
+  const lag = () => {
+    // Another process sees the common text a little late.
+    const get = Storage.prototype.getItem;
+    let old: string | null = null, at = -1e9;
+    Storage.prototype.getItem = function (key) {
+      if (key !== 'bloodstone-notes') return get.call(this, key);
+      if (performance.now() - at > 400) { old = get.call(this, key); at = performance.now(); }
+      return old;
+    };
+  };
+  for (const app of [a, b]) { await app.page.addInitScript(lag); await app.open(); }
+  await b.quickOpen('Ideas');
+  for (const app of [a, b]) await app.page.keyboard.press('Control+e');
+  const rounds = 20;
+  for (let i = 0; i < rounds; i++) {
+    await Promise.all([a.page.keyboard.type(`one${i}. `), b.page.keyboard.type(`two${i}. `)]);
+    // The app saves a moment after the last key, in both at nearly the same time.
+    await a.page.waitForTimeout(1200);
+  }
+  await b.page.keyboard.type('atlast. ');
+  // Closed before the usual pause is over.
+  await b.page.close({ runBeforeUnload: true });
+  await a.page.waitForTimeout(3000);
+  await a.page.reload();
+  await expect(a.tool('Graph')).toBeEnabled({ timeout: 20_000 });
+  const all = await a.kept();
+  for (let i = 0; i < rounds; i++) { expect(all).toContain(`one${i}.`); expect(all).toContain(`two${i}.`); }
+  await expect.poll(async () => (await kept(a, 'Ideas.md')) ?? '').toContain('atlast.');
+  expect(all).not.toContain('(other tab)');
+  expect(a.errors).toEqual([]);
 });
