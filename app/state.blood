@@ -517,6 +517,7 @@ priv fn State.read_into_reader(mut s: State, path: str, view: f32) needs { vault
     // Nothing of a base or a drawing is in the reader: what draws it reads it.
     if sheet_of(path) is .Base | .Sketch {
         s.pane.editing = false
+        s.pane.inner = .None
         s.pane.reader = Reader.say("")
         return
     }
@@ -647,6 +648,7 @@ pub fn State.to_save(mut s: State) -> state.Saved {
     }
     saved.capture = s.capture_key.on
     saved.unspelled = s.spell.off
+    saved.link_cards = s.pics.cards
     s.more.to_save(exists, mut saved)
     saved.way = s.save_way()
     saved
@@ -678,6 +680,7 @@ pub fn State.restore(mut s: State, saved: state.Saved) {
     for r in saved.readings { s.readings.insert(r.path.clone(), r.spot) }
     s.capture_key.on = saved.capture
     s.spell.off = saved.unspelled
+    s.pics.cards = saved.link_cards
     s.more.restore(saved)
     s.restore_way(saved.way)
     s.pane.restore(saved.tabs, saved.active, s.tree)
@@ -803,7 +806,15 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         }
         .Follow { row, cell, mark, tab } => s.follow_link(row, cell, mark, tab)
         .Over { on } => { s.over = on }
-        .Fold { group } => s.pane.reader.fold(group, view, s.look)
+        .Fold { group } => {
+            if s.pane.reader.page.inner is .Some(at) && at.group == group {
+                s.stop_writing()
+                s.drop_inner()
+                cmds.focus(ui.Id.none())
+            }
+            s.pane.reader.fold(group, view, s.look)
+            if s.pane.reader.is_embed(group) { s.keep_folds() }
+        }
         .Copy { block } => {
             if block < s.pane.reader.page.note.blocks.len() {
                 s.errands.clip = .Some(s.pane.reader.page.note.blocks[block].text.plain.clone())
@@ -1137,6 +1148,10 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'x' }, ctrl_shift, .Tasks { act: .Open })
     v.key(.Char { ch: 'X' }, ctrl_shift, .Tasks { act: .Open })
     if !s.in_page { for ch in [0x61u32, 0x41] { v.key(.Char { ch }, ctrl_shift, inbox(.Open)) } }
+    if s.more.slides.on { return draw_slides_keys(mut v) }
+    if s.more.mind.on { return draw_mind_keys(mut v) }
+    if s.more.viewer.on { return draw_viewer_keys(mut v) }
+    if s.more.comments.on { return draw_comment_keys(s, mut v) }
     if s.large is .Some(_) {
         v.key(.Escape, plain, .Shrink)
         return
@@ -1276,7 +1291,7 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
         v.key(.Char { ch: 'v' }, ctrl_shift, .Base { block: .None, act: .NextView })
         v.key(.Char { ch: 'V' }, ctrl_shift, .Base { block: .None, act: .NextView })
     }
-    v.key(.F { n: 5 }, plain, .Reveal { act: .Toggle })
+    v.key(.F { n: 5 }, plain, .More { act: .Slides { act: .Present } })
     v.key(.Char { ch: 'm' }, ctrl_shift, .Motion)
     v.key(.Char { ch: 'M' }, ctrl_shift, .Motion)
     if s.pane.reveal is .Some(_) && !s.pane.editing && !s.here.on {
@@ -1416,6 +1431,10 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         if s.looks.on { draw_look(s, s.looks, mut v) }
         if s.more.settings.on { draw_settings(s, mut v) }
         if s.more.plug.page is .Some(page) { draw_plug(s, page, mut v) }
+        if s.more.slides.on { draw_slides(s, mut v) }
+        if s.more.mind.on { draw_mind(s, mut v) }
+        if s.more.viewer.on { draw_viewer(s, mut v) }
+        if s.more.comments.on { draw_comments(s, mut v) }
         if s.drawer { draw_drawer(s, mut v) }
         if s.around.over { draw_around_over(s, mut v) }
         draw_count(s, mut v)

@@ -1,0 +1,129 @@
+/// Slides and the mind map, through the window.
+namespace bloodsidian
+
+const TALKED: str = "# One\n\nHello\n\n%% step %%\n\nLater\n\nnote: SPEAK slowly\n\n- MORE\n\n---\n\n# Two\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n---\n\n# Three\n\n%%SECRET%%\n"
+
+priv fn slides_step(mut s: State, mut w: ui.Scene<Msg>, move input: ui.Input) needs { std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    w.input_with(mut s, input, draw, update)
+    tell(mut s, .Noted)
+    let _ = s.run_slides()
+    w.invalidate()
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+}
+
+priv fn slide_words(s: State) -> str {
+    let out = ""
+    for b in s.more.slides.pane.reader.page.note.blocks { out.push("${b.text.plain}/") }
+    out
+}
+
+priv fn mind_words(s: State) -> Vec<str> { [s.more.mind.all[i].text.clone() for i in s.more.mind.shown] }
+
+test "F5 shows the slides, steps and all, and the keys go through them" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = desk(TALKED)
+            tell(mut s, .Noted)
+            let w = ui.Scene.new<Msg>(1200.0, 800.0)
+            w.prefer(.Instant)
+            let shell = ui.FakeShell {}
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+            slides_step(mut s, mut w, .Key { key: .F { n: 5 } })
+            assert s.more.slides.on && s.more.slides.pages.len() == 3 && slide_words(s).starts_with("One/Hello/") && !slide_words(s).contains("SPEAK")
+            assert s.more.slides.said[0] == "SPEAK slowly\n• MORE" && s.more.slides.by > 1.0
+            // The step inside the slide comes before the next slide.
+            slides_step(mut s, mut w, .Key { key: .Right })
+            assert s.more.slides.at == 0 && s.more.slides.pane.reveal is .Some(q) && q.step == 1
+            slides_step(mut s, mut w, .Key { key: .Space })
+            assert s.more.slides.at == 1 && slide_words(s).starts_with("Two/")
+            slides_step(mut s, mut w, .Key { key: .Char { ch: 's' } })
+            assert s.more.slides.speech && s.more.slides.at == 1
+            slides_step(mut s, mut w, .Key { key: .End })
+            slides_step(mut s, mut w, .Key { key: .Right })
+            assert s.more.slides.at == 2 && !slide_words(s).contains("SECRET")
+            slides_step(mut s, mut w, .Key { key: .Left })
+            assert s.more.slides.at == 1
+            // The keys of the window do not reach the note under it.
+            slides_step(mut s, mut w, .Key { key: .Delete })
+            assert s.ask.on is .None
+            slides_step(mut s, mut w, .Key { key: .Escape })
+            assert !s.more.slides.on && typed_in(s, "n.md") == TALKED
+            // A note without slides still shows its steps with F5.
+            let t = desk("A\n\n%% step %%\n\nB")
+            tell(mut t, .Noted)
+            tell(mut t, .More { act: .Slides { act: .Present } })
+            assert t.notice == ""
+            assert !t.more.slides.on && t.pane.reveal is .Some(_)
+        }
+    }
+}
+
+test "exported slides have a part for each, without the speaker's words" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b"), export.Outbox.Disk("/out") } {
+            std.sys.Fs.make_dir_all("/out")?
+            let s = desk(TALKED)
+            tell(mut s, .Noted)
+            tell(mut s, .More { act: .Slides { act: .Export } })
+            assert s.run_export() && s.notice.starts_with("Saved as n slides.html")
+            let page = std.sys.Fs.read_text("/out/n slides.html")?
+            assert page.count("<section>") == 3 && page.count("</section>") == 3 && page.contains("scroll-snap") && page.contains("Hello") && !page.contains("SPEAK") && !page.contains("MORE") && !page.contains("SECRET") && !page.contains("<script")
+            // The next page is a plain one again.
+            s.more.exports = true
+            assert s.run_export() && !std.sys.Fs.read_text("/out/n.html")?.contains("<section>")
+        }
+    }
+}
+
+test "the map has the headings and lists, folds, and leads to the place" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b"), export.Outbox.Disk("/out") } {
+            std.sys.Fs.make_dir_all("/out")?
+            let src = "# n\n\nText\n\n- first\n  - inner\n\n### Deep\n\n## Next %%SECRET%%\n\n1. one\n2. two\n\n> - quoted\n"
+            let s = desk(src)
+            tell(mut s, .Noted)
+            let w = ui.Scene.new<Msg>(1200.0, 800.0)
+            w.prefer(.Instant)
+            tell(mut s, .More { act: .Mind { act: .Open } })
+            let shell = ui.FakeShell {}
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+            assert mind_words(s) == ["n", "first", "inner", "Deep", "Next", "one", "two"]
+            let deep = [t.deep for t in s.more.mind.all]
+            assert deep == [0u64, 1, 2, 1, 1, 2, 2]
+            // The end of a branch folds it, and it stays where it is.
+            let m = s.more.mind.areas[1]
+            let left = m.x < s.more.mind.areas[0].x
+            let (x, y) = mind_spot(s, 1, if left { 0.02 } else { 0.98 })
+            slides_step(mut s, mut w, .Move { x, y })
+            slides_step(mut s, mut w, .Down { x, y })
+            slides_step(mut s, mut w, .Up { x, y })
+            assert mind_words(s) == ["n", "first", "Deep", "Next", "one", "two"]
+            // Pulling moves the map, and is no click.
+            let was = s.more.mind.x
+            slides_step(mut s, mut w, .Down { x: 600.0, y: 700.0 })
+            slides_step(mut s, mut w, .Move { x: 640.0, y: 710.0 })
+            slides_step(mut s, mut w, .Up { x: 640.0, y: 710.0 })
+            assert s.more.mind.on && std.f32.abs(s.more.mind.x - was - 40.0) < 0.1
+            // Saved as a picture.
+            tell(mut s, .More { act: .Mind { act: .Save } })
+            assert s.save_mind()
+            let svg = std.sys.Fs.read_text("/out/n map.svg")?
+            assert svg.starts_with("<svg") && svg.contains(">Next") && !svg.contains("SECRET") && !svg.contains("inner")
+            let i = s.more.mind.shown.find_index({ k => s.more.mind.all[k].text == "Next" }) ?? 0
+            let (x, y) = mind_spot(s, i, 0.5)
+            slides_step(mut s, mut w, .Move { x, y })
+            slides_step(mut s, mut w, .Down { x, y })
+            slides_step(mut s, mut w, .Up { x, y })
+            assert !s.more.mind.on && s.pane.found is .Some((from, _)) && src[from..].starts_with("## Next")
+            let t = desk("Only words")
+            tell(mut t, .More { act: .Mind { act: .Open } })
+            assert !t.more.mind.on
+        }
+    }
+}
+
+priv fn mind_spot(s: State, n: u64, share: f32) -> (f32, f32) {
+    let a = s.more.mind.areas[n]
+    (s.more.mind.x + (a.x + a.w * share) * s.more.mind.zoom, s.more.mind.y + (a.y + a.h / 2.0) * s.more.mind.zoom)
+}

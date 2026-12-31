@@ -27,6 +27,8 @@ pub struct Pictures { items: std.Map<str, Picture> = std.Map.new(), jobs: Vec<st
     fonts: str = ""
     /// Nothing moves.
     still: bool = false
+    /// Links on lines of their own are shown as cards.
+    cards: bool = false
     seen: Vec<Seen> = []
     /// Blocks that ran, and what to start and stop.
     ran: Vec<Ran> = []

@@ -289,7 +289,7 @@ test "the button copies with a click, Enter and Space, and the wheel and other c
         let shell = ui.FakeShell {}
         let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
         let row = s.pane.reader.rows.find_index() { r => s.pane.reader.page.note.blocks[r.block].kind is .Embed } ?? 0
-        let y = s.look.space.tabs + ui.engine.points(s.pane.reader.list.rows.top(row)) + s.pane.reader.rows[row].above + 20.0
+        let y = s.look.space.tabs + ui.engine.points(s.pane.reader.top_of(row)) + s.pane.reader.rows[row].above + 20.0
         let x = s.side_width() + s.note_side(false) + 350.0
         w.input_with(mut s, .Move { x: x - 200.0, y }, draw, update)
         assert s.sight.pointed == "receipt.png"

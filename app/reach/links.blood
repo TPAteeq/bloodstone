@@ -246,7 +246,7 @@ priv fn State.make_from_link(mut s: State, w: LinkWrite) -> Result<str, str> nee
     let path = s.as_on_disk(w.path)
     let _ = save.Notes.folder(std.path.parent(path) ?? "")
     for n in 1..200 {
-        let at = numbered(path, n)
+        let at = numbered_path(path, n)
         let outcome: save.Outcome = if s.tree.find(at) is .Some(_) { .Failed { why: "it exists" } } else { save.Notes.create(at, w.text) }
         if outcome is .Failed { why } {
             if !why.contains("exists") { return .Err("Cannot make this note: $why.") }
@@ -264,7 +264,7 @@ priv fn State.make_from_link(mut s: State, w: LinkWrite) -> Result<str, str> nee
 }
 
 /// `A.md`, `A 2.md`, `A 3.md` and so on.
-fn numbered(path: str, n: u64) -> str {
+fn numbered_path(path: str, n: u64) -> str {
     if n < 2 { return path.clone() }
     let end = std.text.lower(std.path.file_name(path) ?? path).rfind(".") ?? return "$path $n"
     let cut = path.len() - ((std.path.file_name(path) ?? path).len() - end)

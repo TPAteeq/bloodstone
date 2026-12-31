@@ -1,0 +1,437 @@
+/// Mermaid's `sequenceDiagram`: who says what to whom, one after another.
+namespace draw
+
+@derive(Copy, Eq)
+priv enum Spot2 { Left, Right, Over }
+
+priv struct Actor { id: str, name: str, person: bool = false, made: bool = false, group: Option<u64> = .None }
+
+priv enum Step {
+    Say { from: u64, to: u64, words: str, dash: bool, tip: Tip, back: Tip, wake: bool, sleep: bool, nth: u64 }
+    Remark { place: Spot2, from: u64, to: u64, words: str }
+    Wake { who: u64 }
+    Sleep { who: u64 }
+    /// A frame such as `loop`, and its next part such as `else`.
+    Frame { kind: str, words: str }
+    Next { kind: str, words: str }
+    Done
+    Tint { ink: Ink }
+    Gone { who: u64 }
+}
+
+priv struct Talk { title: str = "", actors: Vec<Actor> = [], steps: Vec<Step> = [], groups: Vec<(str, Option<Ink>)> = [] }
+
+/// More than this is a mistake or a trap.
+const MOST_ACTORS: u64 = 60
+const COLOR_NAMES: [str; 14] = ["transparent", "aqua", "purple", "lightblue", "lightgreen", "lightyellow", "pink", "gray", "grey", "red", "green", "blue", "yellow", "orange"]
+const MOST_STEPS: u64 = 1500
+
+priv fn Talk.who(mut t: Talk, id: str, group: Option<u64>) -> u64 {
+    if t.actors.find_index({ a => a.id == id }) is .Some(i) { return i }
+    t.actors.push(Actor { id: id.clone(), name: id.clone(), group })
+    t.actors.len() - 1
+}
+
+/// The arrows, the longest first, so that no part of one is read as another.
+priv fn arrows() -> Vec<(str, bool, Tip, Tip)> {
+    [("<<-->>", true, .Full, .Full), ("<<->>", false, .Full, .Full), ("-->>", true, .Full, .None), ("->>", false, .Full, .None), ("--x", true, .Cross, .None), ("-x", false, .Cross, .None), ("--)", true, .Open, .None), ("-)", false, .Open, .None), ("-->", true, .None, .None), ("->", false, .None, .None)]
+}
+
+priv fn read_say(line: Line, nth: Option<(u64, u64)>, group: Option<u64>, mut t: Talk) -> Result<Step, Trouble> {
+    let colon = find(line.text, ":", 0) ?? line.text.len()
+    let head = line.text[0..colon].clone()
+    let found: Option<(u64, str, bool, Tip, Tip)> = .None
+    for (sign, dash, tip, back) in arrows() {
+        if find(head, sign, 0) is .Some(at) {
+            let better = match found { .Some((was, _, _, _, _)) => at < was, .None => true }
+            if better { found = .Some((at, sign.clone(), dash, tip, back)) }
+        }
+    }
+    let .Some((at, sign, dash, tip, back)) = found else { return .Err(wrong(line.at, "this line is not understood")) }
+    let from = head[0..at].trim()
+    let to = head[at + sign.len()..].trim()
+    let (wake, sleep) = (to.starts_with("+"), to.starts_with("-"))
+    if wake || sleep { to = to[1..].trim() }
+    if from.is_empty() || to.is_empty() { return .Err(wrong(line.at, "an arrow needs a name on both sides")) }
+    if colon == line.text.len() { return .Err(wrong(line.at, "a message is written `A->>B: words`")) }
+    let (a, b) = (t.who(from, group), t.who(to, group))
+    .Ok(.Say { from: a, to: b, words: line.text[colon + 1..].trim(), dash, tip, back, wake, sleep, nth: match nth { .Some((n, _)) => n, .None => 0 } })
+}
+
+priv fn read_actor(rest: str, person: bool, made: bool, group: Option<u64>, at: u64, mut t: Talk) -> Result<u64, Trouble> {
+    let (id, name) = match find(rest, " as ", 0) { .Some(i) => (rest[0..i].trim(), rest[i + 4..].trim()), .None => (rest.trim(), "") }
+    // `A@{ "type": "database" }` says how it looks. All look alike here.
+    if find(id, "@{", 0) is .Some(i) { id = id[0..i].trim() }
+    if id.is_empty() { return .Err(wrong(at, "a participant needs a name")) }
+    let i = t.who(id, group)
+    if !name.is_empty() { t.actors[i].name = name }
+    t.actors[i].person = person
+    t.actors[i].made = made
+    if group is .Some(_) { t.actors[i].group = group }
+    .Ok(i)
+}
+
+priv fn read_note(rest: str, at: u64, mut t: Talk) -> Result<Step, Trouble> {
+    let colon = find(rest, ":", 0) ?? return .Err(wrong(at, "a note is written `Note right of A: words`"))
+    let head = rest[0..colon].trim()
+    let low = std.text.lower(head)
+    let words = rest[colon + 1..].trim()
+    for (start, place) in [("left of ", Spot2.Left), ("right of ", Spot2.Right), ("over ", Spot2.Over)] {
+        if !low.starts_with(start) { continue }
+        let names = head[start.len()..].clone().split(",")
+        let a = t.who(names[0].trim(), .None)
+        let b = if names.len() > 1 && place is .Over { t.who(names[1].trim(), .None) } else { a }
+        return .Ok(.Remark { place, from: std.num.min(a, b), to: std.num.max(a, b), words })
+    }
+    .Err(wrong(at, "a note stands `left of`, `right of` or `over` someone"))
+}
+
+priv fn read_talk(lines: Vec<Line>) -> Result<Talk, Trouble> {
+    let t = Talk {}
+    let nth: Option<(u64, u64)> = .None
+    // What each open part began with, and its line.
+    let open: Vec<(str, u64)> = []
+    let group: Option<u64> = .None
+    let skip = false
+    for i in 1..lines.len() {
+        let line = lines[i]
+        if skip { if line.text.contains("}") { skip = false }; continue }
+        if t.steps.len() > MOST_STEPS || t.actors.len() > MOST_ACTORS { return .Err(Trouble { line: line.at, why: "This diagram is too large to draw." }) }
+        let text = if line.text.ends_with(";") { line.text[0..line.text.len() - 1].trim() } else { line.text.clone() }
+        let (word, rest) = head_of(text)
+        let low = std.text.lower(word)
+        let made = low == "create"
+        if made {
+            let (kind, more) = head_of(rest)
+            let i = read_actor(more, kind == "actor", true, group, line.at, mut t)?
+            t.actors[i].made = true
+            continue
+        }
+        match low {
+            "participant" | "actor" => { let _ = read_actor(rest, low == "actor", false, group, line.at, mut t)? }
+            "destroy" => { let who = t.who(rest, group); t.steps.push(.Gone { who }) }
+            "autonumber" => {
+                let parts = [p.clone() for p in rest.split(" ") if !p.is_empty()]
+                nth = if rest == "off" { .None } else {
+                    let first = (number(parts.get_cloned(0) ?? "1") ?? 1.0).to_u64()
+                    .Some((first, (number(parts.get_cloned(1) ?? "1") ?? 1.0).to_u64()))
+                }
+            }
+            "title" | "title:" => t.title = signs_in(rest)
+            "acctitle:" | "acctitle" | "link" | "links" | "properties" | "details" => ()
+            "accdescr:" | "accdescr" => { if text.contains("{") && !text.contains("}") { skip = true } }
+            "activate" => { let who = t.who(rest, group); t.steps.push(.Wake { who }) }
+            "deactivate" => { let who = t.who(rest, group); t.steps.push(.Sleep { who }) }
+            "note" => { let n = read_note(rest, line.at, mut t)?; t.steps.push(move n) }
+            "loop" | "alt" | "opt" | "par" | "par_over" | "critical" | "break" => {
+                open.push((low.clone(), line.at))
+                t.steps.push(.Frame { kind: if low == "par_over" { "par" } else { low.clone() }, words: rest })
+            }
+            "else" | "and" | "option" => {
+                let fits = match open.get_cloned(open.len() - std.num.min(1, open.len())) { .Some((k, _)) => (low == "else" && k == "alt") || (low == "and" && k.starts_with("par")) || (low == "option" && k == "critical"), .None => false }
+                if !fits { return .Err(wrong(line.at, "`$low` has no part above that it belongs to")) }
+                t.steps.push(.Next { kind: low.clone(), words: rest })
+            }
+            "rect" => {
+                open.push((low.clone(), line.at))
+                t.steps.push(.Tint { ink: color_in(rest) ?? Ink { rgb: 0x808080, alpha: 1.0 } })
+            }
+            "box" => {
+                open.push((low.clone(), line.at))
+                let ink = color_in(if find(rest, ")", 0) is .Some(e) && rest.starts_with("rgb") { rest[0..e + 1].clone() } else { head_of(rest).0 })
+                let name = if ink is .None { rest } else if rest.starts_with("rgb") { rest[(find(rest, ")", 0) ?? 0) + 1..].trim() } else { head_of(rest).1 }
+                // A colour by its name is only a colour.
+                let (first, more) = head_of(name)
+                if ink is .None && COLOR_NAMES.any({ n => n == std.text.lower(first) }) { name = more }
+                t.groups.push((name, ink))
+                group = .Some(t.groups.len() - 1)
+            }
+            "end" if rest.is_empty() => {
+                let (kind, _) = open.pop() ?? return .Err(wrong(line.at, "this `end` closes nothing"))
+                if kind == "box" { group = .None } else { t.steps.push(.Done) }
+            }
+            _ => {
+                let s = read_say(Line { at: line.at, text }, nth, group, mut t)?
+                t.steps.push(move s)
+                if nth is .Some((n, by)) { nth = .Some((n + by, by)) }
+            }
+        }
+    }
+    if !open.is_empty() {
+        let (kind, at) = open[open.len() - 1].clone()
+        return .Err(wrong(at, "`$kind` has no `end`"))
+    }
+    if t.actors.is_empty() { return .Err(Trouble { why: "This diagram is empty." }) }
+    .Ok(t)
+}
+
+const ROW: f32 = 18.0
+const PAD: f32 = 10.0
+
+/// Where everything goes, in the order in which it is painted.
+priv struct Sheet { back: Drawing = Drawing {}, mid: Drawing = Drawing {}, top: Drawing = Drawing {} }
+
+/// A frame that is not closed yet: its top, its ends to the sides, how deep it is, and its colour when it is only a ground.
+priv struct Held { nth: u64, y: f32, left: f32, right: f32, deep: u64, tint: Option<Ink> = .None }
+
+priv fn sequence(t: Talk, room: f32, k: Kit) -> Drawing {
+    let c = k.look.color
+    let size = k.look.text.chart.size + 1.0
+    let (plain, muted, ground) = (ink(c.text), ink(c.muted), ink(c.ground))
+    let names: Vec<Vec<str>> = [k.fold_words(a.name, size, 170.0) for a in t.actors]
+    let wide: Vec<f32> = [std.f32.max(k.widest(n, size, .Bold) + 28.0, 76.0) for n in names]
+    let tall: f32 = 0.0
+    for n in names { tall = std.f32.max(tall, n.len().to_f32() * ROW + 18.0) }
+    // How far apart two of them must be for the words between them.
+    let words: Vec<Vec<str>> = []
+    let needs: Vec<(u64, u64, f32)> = []
+    let (left, right) = (wide[0] / 2.0, wide[wide.len() - 1] / 2.0)
+    let last = t.actors.len() - 1
+    for s in t.steps {
+        match s {
+            .Say { from, to, words: w, .. } => {
+                let lines = k.fold_words(w, size, 240.0)
+                let need = k.widest(lines, size, .Body) + 34.0
+                if from != to { needs.push((std.num.min(from, to), std.num.max(from, to), need)) }
+                else if from == last { right = std.f32.max(right, need + 34.0) }
+                else { needs.push((from, from + 1, need + 34.0)) }
+                words.push(lines)
+            }
+            .Remark { place, from, to, words: w } => {
+                let lines = k.fold_words(w, size, 220.0)
+                let need = k.widest(lines, size, .Body) + 24.0
+                match place {
+                    .Left => if from == 0 { left = std.f32.max(left, need + 20.0) } else { needs.push((from - 1, from, need + 30.0)) }
+                    .Right => if from == last { right = std.f32.max(right, need + 20.0) } else { needs.push((from, from + 1, need + 30.0)) }
+                    .Over => if from == to {
+                        if from == 0 { left = std.f32.max(left, need / 2.0) } else { needs.push((from - 1, from, need / 2.0 + 14.0)) }
+                        if from == last { right = std.f32.max(right, need / 2.0) } else { needs.push((from, from + 1, need / 2.0 + 14.0)) }
+                    } else { needs.push((from, to, need - 40.0)) }
+                }
+                words.push(lines)
+            }
+            _ => words.push([])
+        }
+    }
+    let deepest: u64 = 0
+    let deep: u64 = 0
+    for s in t.steps { match s { .Frame { .. } | .Tint { .. } => { deep += 1; deepest = std.num.max(deepest, deep) }, .Done => { deep -= 1 }, _ => () } }
+    let side = deepest.to_f32() * PAD + (if deepest > 0 { 6.0 } else { 1.0 })
+    let xs: Vec<f32> = [left + side]
+    for i in 1..t.actors.len() {
+        let x = xs[i - 1] + (wide[i - 1] + wide[i]) / 2.0 + 26.0
+        for (a, b, need) in needs { if b == i { x = std.f32.max(x, xs[a] + need) } }
+        xs.push(x)
+    }
+    let d = Drawing { w: xs[last] + right + side }
+    let y = d.head(t.title, [], k)
+    let grouped = t.groups.any({ g => !g.0.is_empty() })
+    let roof = y
+    if grouped { y += ROW + 8.0 }
+    if !t.groups.is_empty() { y += 6.0 }
+    let sheet = Sheet {}
+    let first = y
+    y += tall
+    // Where each lifeline begins, and whether it ended.
+    let from_y: Vec<f32> = [y for _ in t.actors]
+    let ended: Vec<bool> = [false for _ in t.actors]
+    for i in 0..t.actors.len() { if t.actors[i].made { from_y[i] = -1.0 } else { put_actor(mut sheet.top, "actor ${t.actors[i].id}", t.actors[i], names[i], Area { x: xs[i] - wide[i] / 2.0, y: first, w: wide[i], h: tall }, size, k) } }
+    let awake: Vec<(u64, f32)> = []
+    let held: Vec<Held> = []
+    let seen: std.Map<str, u64> = std.Map.new()
+    let frames: u64 = 0
+    let notes: u64 = 0
+    for n in 0..t.steps.len() {
+        let lines = words[n].clone()
+        match t.steps[n] {
+            .Say { from, to, dash, tip, back, wake, sleep, nth, .. } => {
+                let base = "message ${t.actors[from].id} to ${t.actors[to].id}"
+                let k_th = (seen.get_cloned(base) ?? 0) + 1
+                seen.insert(base.clone(), k_th)
+                let name = "$base ${k_th}"
+                y += 12.0
+                let high = lines.len().to_f32() * ROW
+                let (a, b) = (xs[from], xs[to])
+                // One that is made now has its head at the end of the arrow.
+                let born = from_y[to] < 0.0
+                let level = y + high + 5.0
+                if born { level = std.f32.max(level, y + tall / 2.0) }
+                if wake { awake.push((to, level)) }
+                let deep_a = awake.filter({ w => w.0 == from }).len().to_f32()
+                let deep_b = awake.filter({ w => w.0 == to }).len().to_f32()
+                let pen = Pen { ink: muted, width: 1.4, dash: if dash { 5.0 } else { 0.0 } }
+                if from == to {
+                    let x = a + (if deep_a > 0.0 { 1.0 + 4.0 * deep_a } else { 0.0 })
+                    sheet.top.words("$name text", Area { x: x + 10.0, y, w: k.widest(lines, size, .Body) + 2.0 }, lines, size, ROW, .Body, .Left, plain)
+                    let out = x + 34.0
+                    sheet.top.line("$name out", Pt { x, y: level }, Pt { x: out, y: level }, pen)
+                    sheet.top.line("$name down", Pt { x: out, y: level }, Pt { x: out, y: level + 18.0 }, pen)
+                    sheet.top.line("$name back", Pt { x: out, y: level + 18.0 }, Pt { x: x + (if tip is .Full { 8.0 } else { 0.0 }), y: level + 18.0 }, pen)
+                    sheet.top.tip("$name tip", Pt { x: x + 1.0, y: level + 18.0 }, Pt { x: out, y: level + 18.0 }, tip, muted, ground)
+                    if nth > 0 { put_count(mut sheet.top, name, nth, Pt { x, y: level }, k) }
+                    for h in mut held { h.left = std.f32.min(h.left, a - 14.0); h.right = std.f32.max(h.right, x + std.f32.max(k.widest(lines, size, .Body) + 18.0, 44.0)) }
+                    y = level + 18.0
+                } else {
+                    let way: f32 = if b > a { 1.0 } else { -1.0 }
+                    let start = a + way * (if deep_a > 0.0 { 1.0 + 4.0 * deep_a } else { 0.0 })
+                    let end = b - way * (if born { wide[to] / 2.0 } else if deep_b > 0.0 { 1.0 + 4.0 * deep_b } else { 0.5 })
+                    let cut: f32 = if tip is .Full { 8.0 } else { 0.0 }
+                    let cut_back: f32 = if back is .Full { 8.0 } else { 0.0 }
+                    sheet.top.line("$name line", Pt { x: start + way * cut_back, y: level }, Pt { x: end - way * cut, y: level }, pen)
+                    sheet.top.tip("$name tip", Pt { x: end, y: level }, Pt { x: start, y: level }, tip, muted, ground)
+                    sheet.top.tip("$name start", Pt { x: start, y: level }, Pt { x: end, y: level }, back, muted, ground)
+                    let (l, r) = (std.f32.min(a, b), std.f32.max(a, b))
+                    sheet.top.words("$name text", Area { x: l, y: level - 5.0 - high, w: r - l }, lines, size, ROW, .Body, .Center, plain)
+                    if nth > 0 { put_count(mut sheet.top, name, nth, Pt { x: start, y: level }, k) }
+                    for h in mut held { h.left = std.f32.min(h.left, l - 14.0); h.right = std.f32.max(h.right, r + 14.0) }
+                    y = level
+                    if born {
+                        put_actor(mut sheet.top, "actor ${t.actors[to].id}", t.actors[to], names[to], Area { x: b - wide[to] / 2.0, y: level - tall / 2.0, w: wide[to], h: tall }, size, k)
+                        from_y[to] = level + tall / 2.0
+                        y = from_y[to]
+                    }
+                }
+                if sleep { fall_asleep(mut awake, from, y, xs, mut sheet.mid, k) }
+                y += 6.0
+            }
+            .Remark { place, from, to, .. } => {
+                notes += 1
+                y += 10.0
+                let (w, h) = (k.widest(lines, size, .Body) + 22.0, lines.len().to_f32() * ROW + 12.0)
+                let at = match place {
+                    .Left => Area { x: xs[from] - 12.0 - w, y, w, h }
+                    .Right => Area { x: xs[from] + 12.0, y, w, h }
+                    .Over => {
+                        let all = std.f32.max(w, if from == to { 0.0 } else { xs[to] - xs[from] + 40.0 })
+                        Area { x: (xs[from] + xs[to]) / 2.0 - all / 2.0, y, w: all, h }
+                    }
+                }
+                sheet.top.add("note $notes", .Box { at, fill: ink(c.panel), border: Pen { ink: ink(c.rule), width: 1.0 }, corner: 4.0 })
+                sheet.top.words("note $notes text", Area { x: at.x + 10.0, y: y + 6.0, w: at.w - 20.0 }, lines, size, ROW, .Body, if place is .Over { .Center } else { .Left }, plain)
+                for o in mut held { o.left = std.f32.min(o.left, at.x - 6.0); o.right = std.f32.max(o.right, at.right() + 6.0) }
+                y += h + 2.0
+            }
+            .Wake { who } => awake.push((who, y))
+            .Sleep { who } => fall_asleep(mut awake, who, y, xs, mut sheet.mid, k)
+            .Gone { who } => {
+                y += 8.0
+                let x = xs[who]
+                let pen = Pen { ink: ink(c.removed), width: 2.0 }
+                sheet.top.line("end ${t.actors[who].id} a", Pt { x: x - 7.0, y: y - 7.0 }, Pt { x: x + 7.0, y: y + 7.0 }, pen)
+                sheet.top.line("end ${t.actors[who].id} b", Pt { x: x + 7.0, y: y - 7.0 }, Pt { x: x - 7.0, y: y + 7.0 }, pen)
+                if from_y[who] >= 0.0 { sheet.back.line("life ${t.actors[who].id}", Pt { x, y: from_y[who] }, Pt { x, y }, Pen { ink: ink(c.strong_rule), width: 1.0 }) }
+                ended[who] = true
+                y += 7.0
+            }
+            .Frame { kind, words: w } => {
+                frames += 1
+                y += 12.0
+                held.push(Held { nth: frames, y, left: 1.0e9, right: -1.0e9, deep: held.len() })
+                put_kind(mut sheet.top, "part $frames", kind, w, held.len() - 1, y, size, side, d.w, k)
+                y += 24.0
+            }
+            .Tint { ink: color } => {
+                frames += 1
+                y += 8.0
+                held.push(Held { nth: frames, y, left: 1.0e9, right: -1.0e9, deep: held.len(), tint: .Some(color) })
+            }
+            .Next { words: w, kind } => {
+                y += 12.0
+                let h = held.len() - 1
+                let x = 1.0 + held[h].deep.to_f32() * PAD
+                sheet.mid.line("part ${held[h].nth} next ${n}", Pt { x, y }, Pt { x: d.w - x, y }, Pen { ink: ink(c.strong_rule), dash: 4.0 })
+                let said = if w.is_empty() { kind.clone() } else { "[${signs_in(w)}]" }
+                sheet.top.label("part ${held[h].nth} next ${n} text", Area { x: x + 10.0, y: y + 3.0, w: d.w - 2.0 * x - 20.0, h: ROW }, k.cut(said, size, .Body, d.w - 2.0 * x - 20.0), size, .Left, muted)
+                y += 20.0
+            }
+            .Done => {
+                y += 12.0
+                let h = held.pop() ?? continue
+                let x = 1.0 + h.deep.to_f32() * PAD
+                let at = Area { x, y: h.y, w: d.w - 2.0 * x, h: y - h.y }
+                match h.tint {
+                    .Some(color) => under(mut sheet.back, Shape { name: "part ${h.nth} ground", form: .Box { at, fill: ink(over(Ink { rgb: color.rgb, alpha: color.alpha * 0.16 }, c.ground)), border: Pen { ink: Ink {}, width: 0.0 }, corner: 4.0 } })
+                    .None => sheet.back.add("part ${h.nth}", .Box { at, fill: Ink {}, border: Pen { ink: ink(c.strong_rule), width: 1.0 }, corner: 4.0 })
+                }
+            }
+        }
+    }
+    while !awake.is_empty() {
+        let who = awake[awake.len() - 1].0
+        fall_asleep(mut awake, who, y + 8.0, xs, mut sheet.mid, k)
+    }
+    y += 18.0
+    let foot = t.steps.len() > 8
+    for i in 0..t.actors.len() {
+        if ended[i] { continue }
+        let top = if from_y[i] < 0.0 { first + tall } else { from_y[i] }
+        if from_y[i] < 0.0 { put_actor(mut sheet.top, "actor ${t.actors[i].id}", t.actors[i], names[i], Area { x: xs[i] - wide[i] / 2.0, y: first, w: wide[i], h: tall }, size, k) }
+        sheet.back.line("life ${t.actors[i].id}", Pt { x: xs[i], y: top }, Pt { x: xs[i], y }, Pen { ink: ink(c.strong_rule), width: 1.0 })
+        // In a long talk the names stand below as well.
+        if foot { put_actor(mut sheet.top, "actor ${t.actors[i].id} below", t.actors[i], names[i], Area { x: xs[i] - wide[i] / 2.0, y, w: wide[i], h: tall }, size, k) }
+    }
+    if foot { y += tall }
+    if !t.groups.is_empty() { y += 6.0 }
+    d.h = y + 2.0
+    for g in 0..t.groups.len() {
+        let (l, r) = (1.0e9f32, -1.0e9f32)
+        for i in 0..t.actors.len() { if t.actors[i].group == .Some(g) { l = std.f32.min(l, xs[i] - wide[i] / 2.0 - 6.0); r = std.f32.max(r, xs[i] + wide[i] / 2.0 + 6.0) } }
+        if r < l { continue }
+        let (name, color) = t.groups[g].clone()
+        let fill = match color { .Some(i) => ink(over(Ink { rgb: i.rgb, alpha: i.alpha * 0.16 }, c.ground)), .None => ink(c.code_ground) }
+        let at = Area { x: std.f32.max(l, 0.0), y: roof, w: std.f32.min(r, d.w) - std.f32.max(l, 0.0), h: d.h - roof }
+        d.add("group $g", .Box { at, fill, border: Pen { ink: ink(c.rule), width: 1.0 }, corner: 6.0 })
+        d.label("group $g text", Area { x: at.x + 4.0, y: roof + 4.0, w: at.w - 8.0, h: ROW }, k.cut(signs_in(name), size, .Body, at.w - 8.0), size, .Center, muted)
+    }
+    for s in sheet.back.shapes { d.shapes.push(s.clone()) }
+    for s in sheet.mid.shapes { d.shapes.push(s.clone()) }
+    for s in sheet.top.shapes { d.shapes.push(s.clone()) }
+    if d.w > room { d.scaled(room / d.w) } else { d }
+}
+
+/// Puts a shape behind all others.
+priv fn under(mut d: Drawing, move s: Shape) { d.shapes.insert(0, move s) catch { std.NotFound { .. } => () } }
+
+/// The bar of someone who was awake up to `y`.
+priv fn fall_asleep(mut awake: Vec<(u64, f32)>, who: u64, y: f32, xs: Vec<f32>, mut d: Drawing, k: Kit) {
+    let at: Option<u64> = .None
+    for i in 0..awake.len() { if awake[i].0 == who { at = .Some(i) } }
+    let .Some(i) = at else { return }
+    let from = awake[i].1
+    let _ = awake.remove(i) catch { std.NotFound { .. } => return }
+    let deep = awake.filter({ w => w.0 == who }).len()
+    let count = d.shapes.filter({ s => s.name.starts_with("awake $who ") }).len()
+    under(mut d, Shape { name: "awake $who $count", form: .Box { at: Area { x: xs[who] - 5.0 + deep.to_f32() * 4.0, y: from, w: 10.0, h: std.f32.max(y - from, 6.0) }, fill: ink(k.look.color.chosen), border: Pen { ink: ink(k.look.color.muted), width: 1.0 }, corner: 1.0 } })
+}
+
+priv fn put_actor(mut d: Drawing, name: str, a: Actor, lines: Vec<str>, at: Area, size: f32, k: Kit) {
+    let c = k.look.color
+    d.add(name, .Box { at, fill: ink(c.ground), border: Pen { ink: ink(if a.person { c.blue } else { c.strong_rule }), width: 1.25 }, corner: if a.person { std.f32.min(at.h / 2.0, 18.0) } else { 5.0 } })
+    let high = lines.len().to_f32() * ROW
+    d.words("$name text", Area { x: at.x + 6.0, y: at.y + (at.h - high) / 2.0, w: at.w - 12.0 }, lines, size, ROW, .Bold, .Center, ink(c.text))
+}
+
+/// The number of a message, on the start of its arrow.
+priv fn put_count(mut d: Drawing, name: str, n: u64, at: Pt, k: Kit) {
+    let size: f32 = 11.0
+    let w = std.f32.max(k.width("$n", size, .Bold) + 8.0, 17.0)
+    let spot = Area { x: at.x - w / 2.0, y: at.y - 8.5, w, h: 17.0 }
+    d.fill_box("$name count", spot, ink(k.look.color.blue), 8.5)
+    d.add("$name count text", .Label { at: spot, text: "$n", size, face: .Bold, side: .Center, ink: ink(k.look.color.on_blue) })
+}
+
+/// The corner of a frame: what kind it is, and what it says.
+priv fn put_kind(mut d: Drawing, name: str, kind: str, words: str, deep: u64, y: f32, size: f32, side: f32, wide: f32, k: Kit) {
+    let c = k.look.color
+    let x = 1.0 + deep.to_f32() * PAD
+    let w = k.width(kind, size, .Bold) + 18.0
+    d.add("$name kind", .Box { at: Area { x, y, w, h: 21.0 }, fill: ink(c.panel), border: Pen { ink: ink(c.strong_rule), width: 1.0 }, corner: 4.0 })
+    d.add("$name kind text", .Label { at: Area { x: x + 9.0, y, w: w - 9.0, h: 21.0 }, text: kind.clone(), size, face: .Bold, side: .Left, ink: ink(c.text) })
+    let room = wide - 2.0 * x - w - 16.0
+    if !words.is_empty() && room > 20.0 { d.label("$name text", Area { x: x + w + 8.0, y, w: room, h: 21.0 }, k.cut("[${signs_in(words)}]", size, .Body, room), size, .Left, ink(c.muted)) }
+}
+
+fn sequence_picture(lines: Vec<Line>, room: f32, k: Kit) -> Result<Drawing, Trouble> {
+    let t = read_talk(lines)?
+    .Ok(sequence(t, room, k))
+}

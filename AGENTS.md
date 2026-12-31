@@ -35,6 +35,19 @@
   named shapes. `app/blocks/shapes.blood` alone paints it. Keep shape names stable: S8 animates by them. What cannot be
   drawn returns a `Trouble` with a line number, never a half picture. `--show large|told` draws an enlarged picture or a
   chart's numbers; `just open-all` counts what is drawn per kind.
+  Mermaid: `sequence`, `gantt`, `states` (read) with `boxes` (state, class and table diagrams laid out by `flow`), and `tree` (mind maps, timelines).
+- **Notes in notes:** `app/embeds.blood`. `Pane.inner` is the shown note that has the cursor; its text is that note's own draft, and
+  `meant_for` says which draft an edit is for. `--show embed` puts the cursor in the first one.
+- **Slides and the map:** `lib/note/slides.blood` says where slides end, `app/slides.blood` and `app/mind.blood` draw over the whole window.
+  `--show slides|slides-next|speech|mind|mind-folded|export-slides|save-mind`; the last two write a file, so set `BLOODSTONE_EXPORTS`.
+- **Stand-ins:** `app/blocks/given_blocks.blood` puts blocks in the place of `ad-` and `toc` code, in a group `Found` like a query's answer,
+  so that they take no cursor; `Page.boxed` says where their tasks are written. `app/blocks/captions.blood` reads what stands behind the `|` of a picture.
+- **Columns, rows of pictures, wide tables:** `app/blocks/strips.blood` lays rows of a strip beside each other: the first row (`Strip.head`) has the height of all, so ask `Reader.top_of`,
+  `high_of` and `on_show`, never the list. `gallery.blood` groups pictures (`GroupKind.Beside`, `Cell`), `wide_tables.blood` slides tables. A new feature that maps points must go through `row_at`.
+- **After the page is made:** definitions behind an empty line (`Page.join_definitions`) and numbers of formulas (`Note.number_formulas`, `Block.tag`, `Inline.shown`) need more than one paragraph, so they are worked out in
+  `make_page`, never in `note.read`, which reads only what changed. What such a pass shows must not move letters: `Inline.shown` is drawn, the text stays.
+- **Boxes that are no tasks:** `app/blocks/box_clicks.blood` ticks boxes in cells (`Style.box`) and in `ad-` code (`Page.boxed`); it looks at the file again and changes one byte.
+- **Comments:** `lib/note/comments.blood` says which `%%remarks%%` are for people (`Block.said`) and tries a new one on a copy; `app/comments.blood` draws and changes them. `--show comments|comment|viewer|linkcards`.
 - **Script blocks:** `lib/script` alone runs scripts, with Psychoscript, under limits, on a thread of its own. The prelude is
   one line, so that line numbers hold. Moving a control never changes the file; "Save as default" writes `//=` lines.
 - **Plugins:** `docs/plugins.md` says what they can do and lists the ways to cheat. `lib/plugin/run.blood` runs one with Psychoscript and checks every wish against what the user allowed: never trust
@@ -238,7 +251,7 @@
 - **Versions:** `lib/save/versions.blood` lists what `lib/save` kept and says what is let go (`to_drop`), by the number in a name, never by the clock; `repo.past` and `repo.text_at` only read git.
   `app/versions.blood` asks both on a thread of its own and restores through the draft; `app/versions_panel.blood` draws. Call
   `State.keep_outgoing` before another program's text replaces a draft's. `--show versions|versions-beside|deleted` draws them (set `XDG_STATE_HOME`).
-- **Exported pages:** `lib/export` makes one web page of a note, and its `outbox.blood` alone writes it, always as a new file, in `~/Downloads`
+- **Exported pages:** `lib/export` makes one web page of a note, and its `outbox.blood` alone writes it (and the picture of a map), always as a new file, in `~/Downloads`
   or the folder in `BLOODSTONE_EXPORTS`. `--show export` writes one, so set that variable first.
 - **Other programs:** `app/reach/` has a file for each: `links.blood` (`lib/reach` reads links and web clips), `cli.blood`, `ask.blood` with `ask_run.blood`, `sync.blood`,
   `imports.blood` (`lib/imports` only turns texts into a plan) and `cites.blood` (`lib/cite`). `reach.blood` joins their messages (`Msg.More`, `.Reach`) and state (`State.more.reach`), and `tell.blood` draws the box they ask with (`Tell`): a yes there counts only when `State.tell_read()` says that all of the text was on show.

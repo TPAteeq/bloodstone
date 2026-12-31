@@ -45,7 +45,7 @@ fn spot_of(mut s: State, words: str) -> (f32, f32) needs { Ruler } {
     let t = draft_text(s)
     let at = try { t.find_from(words, 0)? } catch { std.NotFound { .. } => 0 }
     let p = s.pane.reader.point_of(at, t, s.pics, s.kind, s.look) ?? Point { row: 0, field: 0, line: 0, x: 0.0, y: 0.0, h: 0.0 }
-    (p.x, ui.engine.points(s.pane.reader.list.rows.top(p.row) - s.pane.reader.list.offset()) + p.y + p.h / 2.0)
+    (p.x, ui.engine.points(s.pane.reader.top_of(p.row) - s.pane.reader.list.offset()) + p.y + p.h / 2.0)
 }
 
 fn tap(mut s: State, words: str, clicks: u32) needs { vault.Files, Ruler, Board } {

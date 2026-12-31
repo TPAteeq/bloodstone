@@ -5,13 +5,13 @@ namespace bloodsidian
 priv fn piled(s: State) -> str {
     let out: Vec<str> = []
     for (name, on) in [
-        ("graph", s.graph.on), ("looks", s.looks.on), ("settings", s.more.settings.on), ("plug", s.more.plug.page is .Some(_)), ("drawer", s.drawer), ("around", s.around.over), ("quick", s.quick.on), ("find", s.find.on), ("tasks", s.tasks.on)
+        ("graph", s.graph.on), ("looks", s.looks.on), ("settings", s.more.settings.on), ("slides", s.more.slides.on), ("mind", s.more.mind.on), ("viewer", s.more.viewer.on), ("comments", s.more.comments.on), ("plug", s.more.plug.page is .Some(_)), ("drawer", s.drawer), ("around", s.around.over), ("quick", s.quick.on), ("find", s.find.on), ("tasks", s.tasks.on)
         ("columns", s.bases.columns.on), ("data", s.data.on is .Some(_)), ("git", s.git.on), ("past", s.more.past.on), ("inbox", s.inbox.on), ("tidy", s.more.assist.tidy.on), ("reach", s.more.reach.is_open()), ("menu", s.tidying.menu is .Some(_)), ("bin", s.way.bin.on), ("ask", s.ask.on is .Some(_)), ("large", s.large is .Some(_))
     ] { if on { out.push(name.clone()) } }
     std.text.join(out, " ")
 }
 
-const PANELS: u64 = 22
+const PANELS: u64 = 23
 
 priv fn open_panel(mut s: State, mut w: ui.Scene<Msg>, n: u64) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
     let msg: Msg = match n {
@@ -33,6 +33,7 @@ priv fn open_panel(mut s: State, mut w: ui.Scene<Msg>, n: u64) needs { vault.Fil
         16 => sift(.Open)
         17 => cards(.Open { only: false })
         19 => plug(.Open { page: .List })
+        22 => all_comments()
         13 => .Folder { act: .Open { path: "", x: 5.0, y: 5.0 } }
         _ => .Noted
     }
@@ -107,28 +108,35 @@ test "a question over any panel has all keys, and nothing opens below it" {
     }
 }
 
+/// Every shortcut over every panel, in one width.
+priv fn one_panel_only(wide: bool) needs { std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    for n in 0..PANELS {
+        for (key, mods) in shortcuts() {
+            let s = panel_state(wide)
+            settle_base(mut s)
+            let w = ui.Scene.new<Msg>(s.width, 800.0)
+            w.prefer(.Instant)
+            open_panel(mut s, mut w, n)
+            press_once(mut s, mut w, .Key { key, mods })
+            let open = [p.clone() for p in piled(s).split(" ") if !p.is_empty()]
+            assert open.len() < 2
+            if open.is_empty() { continue }
+            // A graph that is searched, or a day that is picked, gives up that first.
+            for _ in 0..3 { if piled(s).split(" ").len() == open.len() { press_once(mut s, mut w, .Key { key: .Escape }) } }
+            assert piled(s).is_empty()
+        }
+    }
+}
+
 test "only one panel is ever open, and Escape closes the one on top" {
     provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
-        provide { save.Notes.Disk("/v", "/b") } {
-            for wide in [true, false] {
-                for n in 0..PANELS {
-                    for (key, mods) in shortcuts() {
-                        let s = panel_state(wide)
-                        settle_base(mut s)
-                        let w = ui.Scene.new<Msg>(s.width, 800.0)
-                        w.prefer(.Instant)
-                        open_panel(mut s, mut w, n)
-                        press_once(mut s, mut w, .Key { key, mods })
-                        let open = [p.clone() for p in piled(s).split(" ") if !p.is_empty()]
-                        assert open.len() < 2
-                        if open.is_empty() { continue }
-                        // A graph that is searched, or a day that is picked, gives up that first.
-                        for _ in 0..3 { if piled(s).split(" ").len() == open.len() { press_once(mut s, mut w, .Key { key: .Escape }) } }
-                        assert piled(s).is_empty()
-                    }
-                }
-            }
-        }
+        provide { save.Notes.Disk("/v", "/b") } { one_panel_only(true) }
+    }
+}
+
+test "only one panel is ever open in a slim window, and Escape closes the one on top" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } { one_panel_only(false) }
     }
 }
 
@@ -164,6 +172,38 @@ test "the key for spelling works while writing, and never below a panel or a que
                         assert s.spell.wants == free && !s.names.on
                     }
                 }
+            }
+        }
+    }
+}
+
+test "over slides and the map no second panel opens, and the note below hears nothing" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            put("/e/a.png", "x")
+            for (name, msg) in [("slides", Msg.More { act: .Slides { act: .Open } }), ("mind", Msg.More { act: .Mind { act: .Open } }), ("viewer", viewer(.Open { path: "" }))] {
+                for (key, mods) in shortcuts() {
+                    let s = desk("# A\n\n- b\n\n---\n\n# C\n\n![[a.png]]\n")
+                    tell(mut s, .Noted)
+                    let w = ui.Scene.new<Msg>(1200.0, 800.0)
+                    w.prefer(.Instant)
+                    tell(mut s, msg.clone())
+                    press_once(mut s, mut w, .Move { x: 1.0, y: 1.0 })
+                    assert piled(s) == name
+                    press_once(mut s, mut w, .Key { key, mods })
+                    assert !piled(s).contains(" ") && typed_in(s, "n.md") == "# A\n\n- b\n\n---\n\n# C\n\n![[a.png]]\n"
+                }
+                let s = desk("# A\n\n- b\n\n---\n\n# C\n\n![[a.png]]\n")
+                tell(mut s, .Noted)
+                let w = ui.Scene.new<Msg>(1200.0, 800.0)
+                w.prefer(.Instant)
+                tell(mut s, msg.clone())
+                s.ask(.Spotlight)
+                press_once(mut s, mut w, .Move { x: 2.0, y: 1.0 })
+                press_once(mut s, mut w, .Key { key: .Escape })
+                assert piled(s) == name
+                press_once(mut s, mut w, .Key { key: .Escape })
+                assert piled(s).is_empty()
             }
         }
     }

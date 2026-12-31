@@ -26,7 +26,7 @@ priv fn Reader.fields(r: Reader, at: u64, look: theme.Theme) -> Vec<Field> {
             }
         }
         .Table { cols } => {
-            for i in 0..row.placed.len() { out.push(Field { placed: i, x: left + row.cols[i] + look.space.cell_x, y: top + look.space.cell_y, cell: row.line * cols + i }) }
+            for i in 0..row.placed.len() { out.push(Field { placed: i, x: left - r.slid_by(at) + row.cols[i] + look.space.cell_x, y: top + look.space.cell_y, cell: row.line * cols + i }) }
         }
         _ => {
             let pad = if b.kind is .Code { look.space.code_pad } else { 0.0 }
@@ -53,7 +53,9 @@ priv fn Reader.words(r: Reader, at: u64, f: Field, src: view str) -> (str, Vec<u
 /// For a block that came from another note: where the embed stands in this one.
 priv fn Reader.host(r: Reader, block: u64) -> Option<u64> {
     let b = r.page.note.blocks.get_view(block) ?? return .None
-    if !r.page.note.is_embedded(b) { return .None }
+    if r.page.owns(b) { return .None }
+    // While an embed is written in, everything around it stands for its start or its end.
+    if r.page.inner is .Some(at) { return .Some(if block <= at.first { at.from } else { at.to }) }
     if b.group is .Some(own) && r.page.note.groups[own].kind is .Feet { return .Some(b.start) }
     if r.page.note.is_found(b) { return .Some(b.start) }
     for back in 0..=block {
@@ -87,11 +89,11 @@ fn Reader.point_of(mut r: Reader, at: u64, src: view str, pics: Pictures, kind: 
     for i in 0..r.page.note.blocks.len() {
         let b = r.page.note.blocks.get_view(i) ?? break
         // Blocks from other notes count their places in those.
-        if b.start > at || b.start < start || (r.page.note.is_embedded(b) && !(b.kind is .Title && r.host(i) is .Some(h) && h == b.start)) { continue }
+        if b.start > at || b.start < start || (!r.page.owns(b) && (r.page.inner is .Some(_) || !(b.kind is .Title && r.host(i) is .Some(h) && h == b.start))) { continue }
         found = .Some(i)
         start = b.start
     }
-    let block = found ?? 0
+    let block = found ?? (if r.page.inner is .Some(w) { w.first + 1 } else { 0 })
     let row = r.row_of(block)
     if row >= r.rows.len() { return .None }
     let last = row
@@ -128,7 +130,7 @@ fn Reader.point_of(mut r: Reader, at: u64, src: view str, pics: Pictures, kind: 
     if best is .None {
         // Rules, pictures and other notes have no letters.
         let top = r.rows[row].above + r.rows[row].pad_top
-        return .Some(Point { row, field: 0, line: 0, x: 0.0, y: top, h: look.text.body.line })
+        return .Some(Point { row, field: 0, line: 0, x: if r.rows[row].strip.on { r.sides(b, look).0 } else { 0.0 }, y: top, h: look.text.body.line })
     }
     best
 }
@@ -154,7 +156,7 @@ priv fn Reader.byte_in_row(mut r: Reader, row: u64, x: f32, y: f32, src: view st
 
 /// The column of a table at a point of the note.
 fn Reader.column_at(r: Reader, x: f32, y: f32, look: theme.Theme) -> Option<u64> {
-    let row = r.list.rows.seek(ui.engine.units(std.num.max(y, 0.0))).row
+    let row = r.row_at(x, y)
     if row >= r.rows.len() || !(r.page.note.blocks[r.rows[row].block].kind is .Table { .. }) { return .None }
     let fields = r.fields(row, look)
     let n: u64 = 0
@@ -165,13 +167,13 @@ fn Reader.column_at(r: Reader, x: f32, y: f32, look: theme.Theme) -> Option<u64>
 /// The byte of the file at a point of the note. `y` counts from the note's top.
 fn Reader.byte_at(mut r: Reader, x: f32, y: f32, src: view str, pics: Pictures, kind: Type, look: theme.Theme) -> u64 needs { Ruler } {
     if r.rows.is_empty() { return 0 }
-    let at = r.list.rows.seek(ui.engine.units(std.num.max(y, 0.0))).row
+    let at = r.row_at(x, y)
     if at >= r.rows.len() {
         // Below the last block: the end of the note.
         return src.trim_end_view().len()
     }
     r.need_row(at, pics, kind, look)
-    let down = y - ui.engine.points(r.list.rows.top(at))
+    let down = y - ui.engine.points(r.top_of(at))
     r.byte_in_row(at, x, down, src, pics, kind, look)
 }
 
@@ -192,10 +194,12 @@ fn Reader.byte_beside(mut r: Reader, from: Point, x: f32, up: bool, src: view st
     let own = r.rows[from.row].block
     let last = r.page.note.blocks.len()
     let beside = if up { own - std.num.min(own, 1) } else { own + 1 }
-    if beside != own && beside < last && r.page.note.blocks[beside].is_veiled() && !r.page.note.is_embedded(r.page.note.blocks[beside]) {
+    if beside != own && beside < last && r.page.note.blocks[beside].is_veiled() && r.page.owns(r.page.note.blocks[beside]) {
         let b = r.page.note.blocks.get_view(beside) ?? return .None
         return .Some(if up { b.start + b.veils[b.veils.len() - 1].1 } else { b.start + b.veils[0].0 })
     }
+    // So has the title of columns.
+    if beside != own && beside < last && r.is_unseen_title(beside) && r.page.owns(r.page.note.blocks[beside]) { return .Some(r.page.note.blocks[beside].end) }
     if up && from.row == 0 { return .None }
     let to = if up { from.row - 1 } else { from.row + 1 }
     if to >= r.rows.len() { return .None }
@@ -213,7 +217,11 @@ fn Reader.line_side(mut r: Reader, from: Point, end: bool, src: view str, pics: 
 fn Reader.mark_places(mut r: Reader, src: view str, sel: ui.doc.Selection, pics: Pictures, kind: Type, look: theme.Theme) needs { Ruler } {
     r.caret = .None
     r.glow = []
-    if r.point_of(sel.caret, src, pics, kind, look) is .Some(p) {
+    let spot = r.point_of(sel.caret, src, pics, kind, look)
+    // A wide table follows the cursor, but not the wheel back to it.
+    if r.followed != .Some(sel.caret) && spot is .Some(q) && r.slide_to(q.row, q.x, look) { spot = r.point_of(sel.caret, src, pics, kind, look) }
+    r.followed = .Some(sel.caret)
+    if spot is .Some(p) {
         r.caret = .Some(Mark { row: p.row, at: ui.Rect { x: std.num.max(p.x - look.space.caret / 2.0, 0.0), y: p.y, w: look.space.caret, h: p.h } })
     }
     if sel.anchor == sel.caret { return }
@@ -222,10 +230,10 @@ fn Reader.mark_places(mut r: Reader, src: view str, sel: ui.doc.Selection, pics:
 
 /// Puts a line under each of these stretches of the file, in the rows on show.
 fn Reader.mark_words(mut r: Reader, src: view str, words: Vec<(u64, u64)>, pics: Pictures, kind: Type, look: theme.Theme) needs { Ruler } {
-    let on = r.list.shown()
+    let on = r.on_show()
     for i in on.first..std.num.min(on.end, r.rows.len()) {
         let b = r.page.note.blocks.get_view(r.rows[i].block) ?? continue
-        if r.page.note.is_embedded(b) { continue }
+        if !r.page.owns(b) { continue }
         let (start, end) = (b.start, b.end)
         let mine = [w for w in words if w.0 >= start && w.0 < end]
         if mine.is_empty() { continue }
@@ -254,16 +262,19 @@ fn Reader.mark_words(mut r: Reader, src: view str, words: Vec<(u64, u64)>, pics:
 
 /// Puts a ground behind the bytes from `low` to `high`, in the rows on show.
 fn Reader.mark_range(mut r: Reader, src: view str, low: u64, high: u64, pics: Pictures, kind: Type, look: theme.Theme) needs { Ruler } {
-    let on = r.list.shown()
+    let on = r.on_show()
     for i in on.first..std.num.min(on.end, r.rows.len()) {
         let block = r.rows[i].block
         let b = r.page.note.blocks.get_view(block) ?? continue
+        if r.page.inner is .Some(_) && !r.page.owns(b) { continue }
         let (start, end) = match r.host(block) { .Some(h) => (h, h + 1), .None => (b.start, b.end) }
         if end < low || start >= high { continue }
         let fields = r.fields(i, look)
         if fields.is_empty() || r.host(block) is .Some(_) {
             let top = r.rows[i].above + r.rows[i].pad_top
-            r.glow.push(Mark { row: i, at: ui.Rect { x: 0.0, y: top, w: r.width, h: std.num.max(r.rows[i].tall, 4.0) } })
+            let (left, right) = r.sides(b, look)
+            let (from, to) = if r.rows[i].strip.on { (left, r.width - right) } else { (0.0f32, r.width) }
+            r.glow.push(Mark { row: i, at: ui.Rect { x: from, y: top, w: to - from, h: std.num.max(r.rows[i].tall, 4.0) } })
             continue
         }
         for f in fields {

@@ -67,6 +67,7 @@ fn ready(mut s: State, sh: ui.Window) -> bool needs { ui.WindowHost, vault.Files
         if s.tend_plugs() { loaded = true }
         if s.run_glances() { loaded = true }
         if s.run_views() { loaded = true }
+        if s.run_slides() { loaded = true }
         loaded
     }
 }

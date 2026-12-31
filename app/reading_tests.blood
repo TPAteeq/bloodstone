@@ -222,7 +222,7 @@ priv fn link_middle(s: State, words: str) -> (f32, f32) {
     let p = s.pane.reader.rows[1].placed.get_view(0) ?? return (0.0, 0.0)
     let at = p.runs.find_index() { r => r.mark is .Some(k) && k == m } ?? 0
     let r = p.runs[at]
-    let top = ui.engine.points(s.pane.reader.list.rows.top(1)) + s.pane.reader.rows[1].above
+    let top = ui.engine.points(s.pane.reader.top_of(1)) + s.pane.reader.rows[1].above
     (s.side_width() + s.look.space.side + r.x + r.w / 2.0, s.look.space.tabs + top + (r.line.to_f32() + 0.5) * p.line)
 }
 

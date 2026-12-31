@@ -1,26 +1,26 @@
 namespace draw
 
-priv fn kit() -> Kit { Kit { adv: rich.Advances.fixed(0.5), look: theme.Theme.plain() } }
+fn kit() -> Kit { Kit { adv: rich.Advances.fixed(0.5), look: theme.Theme.plain() } }
 
-priv fn good(move r: Result<Drawing, Trouble>) -> Drawing {
+fn good(move r: Result<Drawing, Trouble>) -> Drawing {
     match r {
         .Ok(d) => d
         .Err(t) => { assert t.text() == ""; Drawing {} }
     }
 }
 
-priv fn trouble(r: Result<Drawing, Trouble>) -> str { match r { .Ok(_) => "", .Err(t) => t.text() } }
+fn trouble(r: Result<Drawing, Trouble>) -> str { match r { .Ok(_) => "", .Err(t) => t.text() } }
 
-priv fn names(d: Drawing) -> Vec<str> { [s.name.clone() for s in d.shapes] }
+fn names(d: Drawing) -> Vec<str> { [s.name.clone() for s in d.shapes] }
 
-priv fn words(d: Drawing) -> Vec<str> {
+fn words(d: Drawing) -> Vec<str> {
     let out: Vec<str> = []
     for s in d.shapes { if s.form is .Label { text, .. } { out.push(text.clone()) } }
     out
 }
 
 /// No shape reaches out of the picture, and no text is wider than its place.
-priv fn fits(d: Drawing) -> bool {
+fn fits(d: Drawing) -> bool {
     let k = kit()
     for s in d.shapes {
         match s.form {
@@ -92,7 +92,7 @@ test "Mermaid's charts are read with their titles, ranges and missing parts" {
 }
 
 test "what cannot be drawn says why, with the line" {
-    assert trouble(mermaid_picture("sequenceDiagram\n A->>B: hi", 900.0, kit())) == "Line 1: Diagrams of the type “sequenceDiagram” cannot be drawn yet."
+    assert trouble(mermaid_picture("gitGraph\n commit", 900.0, kit())) == "Line 1: Diagrams of the type “gitGraph” cannot be drawn yet."
     assert trouble(mermaid_picture("xychart-beta\n bar [1, two]", 900.0, kit())) == "Line 2: “two” is not a number."
     assert trouble(mermaid_picture("pie\n beans 3", 900.0, kit())).starts_with("Line 2: ")
     assert trouble(mermaid_picture("flowchart TD\n A --> B\n A -->", 900.0, kit())).starts_with("Line 3: ")

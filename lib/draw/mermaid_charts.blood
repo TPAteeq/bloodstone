@@ -3,12 +3,12 @@ namespace draw
 
 /// One line of the source without its comment, and its number.
 @derive(Eq)
-priv struct Line { at: u64, text: str }
+struct Line { at: u64, text: str }
 
-priv fn find(s: view str, what: str, from: u64) -> Option<u64> { try { .Some(s.find_from(what, from)?) } catch { std.NotFound { .. } => .None } }
+fn find(s: view str, what: str, from: u64) -> Option<u64> { try { .Some(s.find_from(what, from)?) } catch { std.NotFound { .. } => .None } }
 
 /// The lines that say something. Settings at the top, comments and empty lines are left out.
-priv fn lines_of(src: str) -> Vec<Line> {
+fn lines_of(src: str) -> Vec<Line> {
     let out: Vec<Line> = []
     let all = src.split("\n")
     let i: u64 = 0
@@ -27,13 +27,13 @@ priv fn lines_of(src: str) -> Vec<Line> {
 }
 
 /// The first word of a line, and what follows it.
-priv fn head_of(text: str) -> (str, str) {
+fn head_of(text: str) -> (str, str) {
     let i: u64 = 0
     while i < text.len() && text.byte(i) != ' ' && text.byte(i) != '\t' { i += 1 }
     (text[0..i].clone(), text[i..text.len()].trim())
 }
 
-priv fn unquote(s: str) -> str {
+fn unquote(s: str) -> str {
     let t = s.trim()
     if t.len() >= 2 && t.starts_with("\"") && t.ends_with("\"") { t[1..t.len() - 1].clone() } else { t }
 }
@@ -65,7 +65,7 @@ priv fn list_in(s: str) -> Result<Vec<str>, str> {
     .Ok(out)
 }
 
-priv fn number(s: str) -> Option<f64> {
+fn number(s: str) -> Option<f64> {
     try {
         let n = std.num.parse_f64(s.trim())?
         if std.f64.is_finite(n) { .Some(n) } else { .None }
@@ -83,7 +83,7 @@ priv fn range_in(s: str) -> Result<(str, f64, f64), str> {
     .Ok((title_before(before, start), low, high))
 }
 
-priv fn wrong(at: u64, why: str) -> Trouble { Trouble { line: at, why: sentence(why) } }
+fn wrong(at: u64, why: str) -> Trouble { Trouble { line: at, why: sentence(why) } }
 
 priv fn read_xy(lines: Vec<Line>) -> Result<note.Chart, Trouble> {
     let (_, options) = head_of(lines[0].text)
@@ -300,6 +300,13 @@ pub fn mermaid_picture(src: str, room: f32, k: Kit) -> Result<Drawing, Trouble> 
         "xychart-beta" | "xychart" => match read_xy(lines) { .Ok(c) => chart(c, room, k), .Err(t) => .Err(t) }
         "pie" => match read_pie(lines) { .Ok(c) => chart(c, room, k), .Err(t) => .Err(t) }
         "quadrantChart" => match read_quadrants(lines) { .Ok(q) => .Ok(quadrants(q, room, k)), .Err(t) => .Err(t) }
+        "stateDiagram-v2" | "stateDiagram" => match read_states(lines) { .Ok(b) => b.picture(room, k), .Err(t) => .Err(t) }
+        "classDiagram" | "classDiagram-v2" => match read_classes(lines) { .Ok(b) => b.picture(room, k), .Err(t) => .Err(t) }
+        "erDiagram" => match read_tables(lines) { .Ok(b) => b.picture(room, k), .Err(t) => .Err(t) }
+        "mindmap" => mindmap_picture(src, lines, room, k)
+        "timeline" => timeline_picture(lines, room, k)
+        "gantt" => gantt_picture(lines, room, k)
+        "sequenceDiagram" => sequence_picture(lines, room, k)
         "flowchart" | "graph" | "flowchart-elk" => flowchart(src, room, k)
         _ => .Err(Trouble { line: lines[0].at, why: "Diagrams of the type “$kind” cannot be drawn yet." })
     }

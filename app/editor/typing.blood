@@ -108,7 +108,7 @@ pub layer Board.Window(host: u64): Board needs { ui.WindowHost } {
 
 /// Which text and which raw part the reader shows.
 @derive(Copy, Eq)
-pub struct Shown { rev: Option<u64> = .None, raw: Option<(u64, u64)> = .None, live: Option<Opened> = .None, cell: Option<CellOpen> = .None }
+pub struct Shown { rev: Option<u64> = .None, inner: Option<InnerShown> = .None, revs: u64 = 0, raw: Option<(u64, u64)> = .None, live: Option<Opened> = .None, cell: Option<CellOpen> = .None }
 
 @derive(Copy)
 pub struct Press {
@@ -131,8 +131,9 @@ fn note_input(s: State, p: Pane, e: ui.InputEvent, gap: f32) -> ui.Reply<Msg> {
     if sight_input(s, p, e, e.x - gap, e.y, s.look) is .Some(m) { return .Send(m.clone()) }
     if grip_input(s, p, e, gap) is .Some(m) { return .Send(m.clone()) }
     if fold_input(p, e, gap, s.look) is .Some(m) { return .Send(m.clone()) }
+    if comment_input(s, p, e, gap) is .Some(m) { return .Send(m.clone()) }
     match e.kind {
-        .Wheel { dy, .. } => .Send(.ScrollNote { dy })
+        .Wheel { dy, .. } => if slide_input(p, e, e.x - gap) is .Some(m) { .Send(m.clone()) } else { .Send(.ScrollNote { dy }) }
         .Down { button: .Left, clicks } => if s.may_edit { .Send(.Edit { op: .Press { x: e.x - gap, y: e.y, clicks, extend: e.mods.shift } }) } else { .Pass }
         .Move => if p.press.held { .Send(.Edit { op: .Drag { x: e.x - gap, y: e.y } }) } else { .Pass }
         .Up { .. } | .Cancel => if p.press.held { .Send(.Edit { op: .Release }) } else { .Pass }
@@ -236,13 +237,14 @@ fn State.stop_writing(mut s: State) {
     s.pane.editing = false
     s.pane.press = Press {}
     s.names.on = false
-    if s.open_draft() is .Some(i) { s.drafts[i].due_ns = 1 }
+    if s.pen_draft() is .Some(i) { s.drafts[i].due_ns = 1 }
 }
 
 /// Opens the note at `path` for writing, with what was typed in it before.
 fn State.read_draft(mut s: State, path: str, view: f32) needs { vault.Files } {
     s.pane.editing = false
     s.pane.shown = Shown {}
+    s.pane.inner = .None
     let known = s.draft_at(path)
     match vault.read_note(s.lib.root, path) {
         .Ok(src) => {
@@ -266,11 +268,14 @@ fn State.read_draft(mut s: State, path: str, view: f32) needs { vault.Files } {
     }
     let i = s.draft_at(path) ?? return
     if sheet_of(path) is .Canvas { return s.show_board(path, s.drafts[i].doc.to_str()) }
+    s.hear_embeds(i)
+    s.sync_inside(i)
     let page = make_page(s.drafts[i].note, path, s.lib, .None, mut s.inside)
     page.finish(s.lib)
     s.pane.reader = if page.words_when_bare() is .Some(why) { Reader.say("$why Click here to write.") } else { Reader.open(move page, view, s.look) }
     s.pane.reader.set_props(note.read_props(s.drafts[i].doc.to_str(), s.drafts[i].note.front), PropsShown { open: s.props, may_add: s.may_edit }, s.look, view)
     s.pane.shown.rev = .Some(s.drafts[i].doc.rev())
+    s.pane.shown.revs = s.inside_revs()
 }
 
 /// The other side shows a text that was replaced as a whole, so it must be drawn anew.
@@ -286,6 +291,7 @@ fn State.hear_disk(mut s: State) -> bool needs { vault.Files } {
     let path = s.path()
     if s.pane.reader.page.path != path { return false }
     let i = s.open_draft() ?? return false
+    s.hear_embeds(i)
     match vault.read_note(s.lib.root, path) {
         .Ok(src) => {
             if s.drafts[i].hear(.Some(src.clone())) is .Newer {
@@ -310,17 +316,22 @@ fn State.hear_disk(mut s: State) -> bool needs { vault.Files } {
 }
 
 /// Brings the reader up to date with the draft. `always` also when the text is the same.
-fn State.show_draft(mut s: State, i: u64, always: bool) needs { vault.Files } {
+fn State.show_draft(mut s: State, given: u64, always: bool) needs { vault.Files } {
+    // The rows are always those of the open note, whichever one is written in.
+    let i = if s.pane.inner is .Some(_) { s.open_draft() ?? given } else { given }
     if sheet_of(s.drafts[i].path) is .Canvas { return s.show_board(s.drafts[i].path.clone(), s.drafts[i].doc.to_str()) }
     // Nothing opens or closes under a pointer that is held down.
-    if s.pane.press.held && s.pane.shown.rev == .Some(s.drafts[i].doc.rev()) && !always { return }
+    if s.pane.press.held && s.pane.shown.rev == .Some(s.drafts[i].doc.rev()) && s.pane.shown.revs == s.inside_revs() && !always { return }
     let (want, part, live, cell) = s.view_of(i)
     if want == s.pane.shown && !always { return }
     // A place that was searched for is only known in the text it was found in.
     if want.rev != s.pane.shown.rev { s.pane.found = .None }
     let props = note.read_props(s.drafts[i].doc.to_str(), s.drafts[i].note.front)
     s.pane.shown = want
-    let page = make_page(s.drafts[i].note, s.drafts[i].path, s.lib, part, mut s.inside, live, false, cell)
+    s.sync_inside(i)
+    let page = make_page(s.drafts[i].note, s.drafts[i].path, s.lib, part, mut s.inside, live, false, cell, s.inner_view())
+    // The embed is gone from this note, or shows something else now.
+    if s.pane.inner is .Some(_) && page.inner is .None { s.drop_inner() }
     if want.raw is .None && want.live is .None && cell is .None { page.finish(s.lib) }
     let view = s.note_view()
     if page.words_when_bare() is .Some(why) {
@@ -333,22 +344,29 @@ fn State.show_draft(mut s: State, i: u64, always: bool) needs { vault.Files } {
     s.pane.reader.props = move props
     s.pane.reader.only = s.drafts[i].zoom
     s.pane.reader.change(move page, view, s.look)
+    s.pane.shown.revs = s.inside_revs()
 }
 
 /// How draft `i` is to be shown now.
-priv fn State.view_of(s: State, i: u64) -> (Shown, Option<RawPart>, Option<note.Live>, Option<CellPart>) {
+priv fn State.view_of(s: State, given: u64) -> (Shown, Option<RawPart>, Option<note.Live>, Option<CellPart>) {
+    let i = if s.pane.inner is .Some(_) { s.open_draft() ?? given } else { given }
     let rev = s.drafts[i].doc.rev()
-    if !s.pane.editing { return (Shown { rev: .Some(rev) }, .None, .None, .None) }
+    let revs = s.inside_revs()
+    if s.inner_view() is .Some(v) { return (Shown { rev: .Some(rev), revs, inner: .Some(v.shown(s)) }, .None, .None, .None) }
+    if !s.pane.editing { return (Shown { rev: .Some(rev), revs }, .None, .None, .None) }
     match s.drafts[i].writing() {
-        .Live { live } => (Shown { rev: .Some(rev), live: .Some(Opened { block: live.block, open: live.open, kind: live.kind }) }, .None, .Some(live), .None)
-        .Raw { from, to } => (Shown { rev: .Some(rev), raw: .Some((from, to)) }, .Some(RawPart { from, to, text: s.drafts[i].text()[from..to].clone() }), .None, .None)
-        .Cell { open } => (Shown { rev: .Some(rev), cell: .Some(open) }, .None, .None, .Some(CellPart { start: open.start, cell: open.cell, from: open.from, text: s.drafts[i].text()[open.from..open.to].clone() }))
+        .Live { live } => (Shown { rev: .Some(rev), revs, live: .Some(Opened { block: live.block, open: live.open, kind: live.kind }) }, .None, .Some(live), .None)
+        .Raw { from, to } => (Shown { rev: .Some(rev), revs, raw: .Some((from, to)) }, .Some(RawPart { from, to, text: s.drafts[i].text()[from..to].clone() }), .None, .None)
+        .Cell { open } => (Shown { rev: .Some(rev), revs, cell: .Some(open) }, .None, .None, .Some(CellPart { start: open.start, cell: open.cell, from: open.from, text: s.drafts[i].text()[open.from..open.to].clone() }))
     }
 }
 
 /// Does everything that was asked since the last frame, in order.
 pub fn State.run_ops(mut s: State) needs { vault.Files, Ruler, Board } {
     s.tick_cards()
+    s.tick_embeds()
+    s.tick_boxes()
+    s.tend_comments()
     if s.ops.is_empty() { return }
     let all: Vec<Wish> = []
     std.mem.swap(mut all, mut s.ops)
@@ -379,16 +397,24 @@ priv fn State.run_side(mut s: State, move ops: Vec<(str, Op)>) needs { vault.Fil
     let follow = false
     let here = s.path()
     let aimed = s.aim_ahead(ops)
+    let before = if s.pane.inner is .Some(w) { w.path.clone() } else { "" }
     let n: u64 = 0
-    for (path, op) in move ops {
+    for (asked, op) in move ops {
         n += 1
+        let held = s.pane.press.held
+        if op is .Press { x, y, extend, .. } && !extend && !aimed[n - 1] && (asked == s.pane.reader.page.path || asked == before) {
+            s.choose_writer(x, y)
+            // Nothing moves before the place of the click is known.
+            s.pane.press.held = true
+        }
+        let path = s.meant_for(asked, op, before)
         // Its place is known, whichever note is open by now.
         if op is .Late { .. } && s.late_draft() is .Some(at) {
             s.run_guarded(at, op)
-            if s.drafts[at].path == s.pane.reader.page.path { done = true } else { s.drafts[at].due_ns = 1 }
+            if s.drafts[at].path == s.pane.reader.page.path || s.pen_draft() == .Some(at) { done = true } else { s.drafts[at].due_ns = 1 }
             continue
         }
-        let i: Option<u64> = if s.pane.reader.page.path == path { s.open_draft() } else { .None }
+        let i: Option<u64> = if s.pane.inner is .Some(w) && w.path == path { s.draft_at(path) } else if s.pane.reader.page.path == path { s.open_draft() } else { .None }
         if i is .Some(at) {
             // Saving, copying and letting go leave the view where it is.
             if !(op is .Save || op is .Copy || op is .Release || op is .Tick { .. } || op is .SetProp { .. } || op is .AddProp { .. } || op is .DropProp { .. } || op is .Replace { .. } || op is .KeepValues { .. } || op is .Rewrite { .. }) { follow = true }
@@ -396,7 +422,8 @@ priv fn State.run_side(mut s: State, move ops: Vec<(str, Op)>) needs { vault.Fil
                 s.drafts[at].aim = .Some(s.drafts[at].aims[0])
                 s.drafts[at].aims = s.drafts[at].aims[1..].to_vec()
             }
-            s.run_guarded(at, op)
+            s.run_inner(at, op)
+            s.pane.press.held = held
             done = true
         } else if path == here && s.pane.wanted is .Some(_) { s.ops.push(Wish { right: s.right, path, op }) }
         else if op.is_writing() && s.draft_at(path) is .Some(at) {
@@ -406,10 +433,12 @@ priv fn State.run_side(mut s: State, move ops: Vec<(str, Op)>) needs { vault.Fil
         }
     }
     if !done { return }
-    let i = s.open_draft() ?? return
+    if !s.pane.editing { s.drop_inner() }
+    let i = s.pen_draft() ?? return
     // Typed just before another note was opened: this one is left, so it is saved at once.
-    if s.drafts[i].path != here { s.drafts[i].due_ns = 1 }
+    if s.pane.reader.page.path != here { s.drafts[i].due_ns = 1 }
     s.drafts[i].settle()
+    s.drafts[i].keep_in_span()
     s.lay_draft(i)
     if follow { s.follow_caret(i) }
     s.close_for_vim()
@@ -434,7 +463,7 @@ fn State.lay_draft(mut s: State, i: u64) needs { vault.Files, Ruler } {
 priv fn State.caret_height(mut s: State, i: u64) -> Option<f32> needs { Ruler } {
     if s.pane.reader.rows.is_empty() { return .None }
     let p = s.pane.reader.point_of(s.drafts[i].sel.caret, s.drafts[i].text(), s.pics, s.kind, s.look) ?? return .None
-    .Some(ui.engine.points(s.pane.reader.list.rows.top(p.row) - s.pane.reader.list.offset()) + p.y)
+    .Some(ui.engine.points(s.pane.reader.top_of(p.row) - s.pane.reader.list.offset()) + p.y)
 }
 
 /// Scrolls just far enough to show the cursor.
@@ -460,7 +489,7 @@ fn State.mark_draft(mut s: State) needs { Ruler } {
         s.mark_here()
         return
     }
-    let i = s.open_draft() ?? return
+    let i = s.pen_draft() ?? return
     s.pane.reader.mark_places(s.drafts[i].text(), s.drafts[i].sel, s.pics, s.kind, s.look)
     s.widen_caret(i)
     s.pane.reader.flaws = []
@@ -735,7 +764,7 @@ pub fn State.take_saves(mut s: State, all: bool) -> Vec<SaveJob> {
     // Notes that were only read need not be remembered for ever.
     let here = s.path()
     let there = s.other_path()
-    if s.drafts.len() > 40 { s.drafts.retain() { d => d.path == here || d.path == there || d.card is .Some(_) || d.is_dirty() || d.sending is .Some(_) } }
+    if s.drafts.len() > 40 { s.drafts.retain() { d => d.path == here || d.path == there || d.span is .Some(_) || d.card is .Some(_) || d.is_dirty() || d.sending is .Some(_) } }
     out
 }
 

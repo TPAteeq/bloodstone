@@ -5,9 +5,9 @@ namespace note
 /// Stands for each byte of a remark while Markdown is read, so that all other bytes keep their places.
 const VEIL: u8 = 2
 
-/// A remark at `from..to`. `alone` is true when nothing else stands on its lines, and `step` when it says `step`.
+/// A remark at `from..to`. `alone` is true when nothing else stands on its lines, and `step` when it says `step`. `said`: it is a comment for people.
 @derive(Copy, Eq, Show)
-struct Veil { from: u64, to: u64, alone: bool = false, step: bool = false }
+struct Veil { from: u64, to: u64, alone: bool = false, step: bool = false, said: bool = false }
 
 /// The remarks of a note in order. `cut` is where a remark starts of which the end is not sure: `strict` hides all that follows it.
 struct Veils { all: Vec<Veil> = [], cut: Option<u64> = .None }
@@ -392,7 +392,7 @@ fn find_veils(src: view str, front: u64, strict: bool) -> Veils {
             while rest < src.len() && is_blank(src.byte(rest)) { rest += 1 }
             let whole = src[i..e].contains("\n") || c == '<' || fresh
             let step = c == '%' && std.text.lower(src[i..e].clone().replace("%", "").trim()) == "step"
-            v.all.push(Veil { from: i, to: e, step, alone: own && whole && ends_line(src, rest) && e >= i + 5 })
+            v.all.push(Veil { from: i, to: e, step, said: !strict && c == '%' && is_comment(src[i..e]), alone: own && whole && ends_line(src, rest) && e >= i + 5 })
             if own && ends_line(src, rest) && whole { l.words = false }
             i = e
         }

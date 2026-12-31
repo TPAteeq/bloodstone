@@ -21,7 +21,7 @@ test "links to a heading get its new words, and nothing else in them changes" {
         ("[[T#Beds]] ![[T#beds|the beds]] [[#Beds]] [[T# Beds |x]]", "4 [[T#Soil]] ![[T#Soil|the beds]] [[#Soil]] [[T# Soil |x]]")
         // The heading above the one that is meant.
         ("[[T#Beds#South]] [[T#Garden#Beds#South|a]] [[T#Paths#South]] [[T#South]]", "2 [[T#Soil#South]] [[T#Garden#Soil#South|a]] [[T#Paths#South]] [[T#South]]")
-        ("[a](T.md#Beds) [b](#beds \"Beds\") [c](<T.md#Beds>)\n\n[d]: T.md#Beds", "4 [a](T.md#Soil) [b](#Soil \"Beds\") [c](<T.md#Soil>)\n\n[d]: T.md#Soil")
+        ("[a](T.md#Beds) [b](#beds \"Beds\") [c](<T.md#Beds>)\n\n[d]: T.md#Beds", "4 [a](T.md#Soil) [b](#soil \"Beds\") [c](<T.md#Soil>)\n\n[d]: T.md#Soil")
         ("| [[T#Beds\\|x]] |\n|---|\n", "1 | [[T#Soil\\|x]] |\n|---|\n")
         // Other notes, other parts, code, and links that led nowhere.
         ("[[U#Beds]] [[T]] [[T#^beds]] `[[T#Beds]]` [[T#Nope#Beds]] [[T#Beds#Nope]] [[Beds]]\r\n```\n[[T#Beds]]\n```", "0 [[U#Beds]] [[T]] [[T#^beds]] `[[T#Beds]]` [[T#Nope#Beds]] [[T#Beds#Nope]] [[Beds]]\r\n```\n[[T#Beds]]\n```")

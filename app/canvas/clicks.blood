@@ -22,10 +22,10 @@ priv enum Under { Tick { start: u64 }, Found { tick: dataview.Tick }, Link { lin
 
 /// `x` and `y` are measured from the corner of the text.
 priv fn Reader.under(r: Reader, x: f32, y: f32, look: theme.Theme) -> Option<Under> {
-    let shown = r.list.shown()
+    let shown = r.on_show()
     for i in shown.first..std.num.min(shown.end, r.rows.len()) {
-        let top = ui.engine.points(r.list.offset() - r.list.rows.top(i))
-        if y < -top || y >= ui.engine.points(r.list.rows.height(i)) - top || !r.rows[i].laid { continue }
+        let top = ui.engine.points(r.list.offset() - r.top_of(i))
+        if y < -top || y >= ui.engine.points(r.high_of(i)) - top || !r.rows[i].laid { continue }
         let row = r.rows.get_view(i) ?? return .None
         let b = r.page.note.blocks.get_view(row.block) ?? return .None
         let (dy, left) = (y + top - row.above - row.pad_top, r.sides(b, look).0)

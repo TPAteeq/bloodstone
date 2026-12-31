@@ -1,0 +1,54 @@
+/// Links as cards, and numbered formulas, on the page.
+namespace bloodsidian
+
+test "a link alone on its line is a card only when that is on, and nothing else of the note changes" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let src = "Before\n\n[The harbour](https://example.com/boats/)\n\nhttps://www.example.org/a?b\n\nSee https://example.com now\n\n- https://example.com\n\n[x](Other.md)\n\nAfter\n"
+            let s = desk(src)
+            turn(mut s)
+            let plain = [s.pane.reader.high_of(i) for i in 0..s.pane.reader.rows.len()]
+            assert !s.pics.cards && !s.to_save().link_cards
+            tell(mut s, .More { act: .LinkCards })
+            turn(mut s)
+            let r = s.pane.reader
+            assert [i for i in 0..plain.len() if r.high_of(i) != plain[i]] == [1u64, 2]
+            assert card_address(r.page.note.blocks[1]) == "example.com/boats" && card_address(r.page.note.blocks[2]) == "www.example.org"
+            // Writing in one keeps its size.
+            let before = [r.top_of(i) for i in 0..plain.len()]
+            for words in ["harbour", "After"] {
+                tap(mut s, words, 1)
+                assert ahead(s, words.len()) == words && [s.pane.reader.top_of(i) for i in 0..plain.len()] == before
+            }
+            assert draft_text(s) == src && s.to_save().link_cards
+            tell(mut s, .More { act: .LinkCards })
+            turn(mut s)
+            act(mut s, .Leave)
+            assert [s.pane.reader.high_of(i) for i in 0..plain.len()] == plain
+            let page = read_page(src, "n.md", Library {}, true)
+            assert !export.page(page.note, "n", export.Art {}, theme.Theme.plain()).contains("card")
+            assert export.page(page.note, "n", export.Art { cards: true }, theme.Theme.plain()).contains("<p class=\"card\"><a href=\"https://example.com/boats/\">The harbour</a><br>\n<small>example.com/boats/</small></p>")
+        }
+    }
+}
+
+test "a formula with a label shows its number, and a reference leads there, also in an export and in a note shown in another" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            put("/e/In.md", "$$$$z \\label{one}$$$$\n\nIn $$\\ref{one}$$\n")
+            let src = "$$$$a=b \\label{one}$$$$\n\n![[In]]\n\n$$$$c \\label{two}$$$$\n\nSee $$\\eqref{two}$$ and $$\\eqref{no}$$\n"
+            let s = desk(src)
+            turn(mut s)
+            let r = s.pane.reader
+            let tags = [b.tag.clone() for b in r.page.note.blocks if b.info == "math"]
+            assert tags == ["(1)", "(1)", "(2)"]
+            let row = r.rows.find_index({ x => r.page.note.blocks[x.block].tag == "(2)" }) ?? 0
+            assert r.rows[row].extra.picture is .Some(d) && d.w == r.width && d.shapes.any({ q => q.form is .Glyph { text, .. } && text == "(2)" })
+            let last = r.page.note.blocks[r.page.note.blocks.len() - 1].text.clone()
+            assert [m.shown.clone() for m in last.marks] == ["(2)", "(??)"] && last.marks[0].link == .Note { target: "#^eq-two" }
+            let page = read_page(src, "n.md", Library.new("/e", vault.list_all("/e")), true)
+            let out = export.page(page.note, "n", export.Art {}, theme.Theme.plain())
+            assert out.contains("(2)</a>") && out.contains("(??)")
+        }
+    }
+}

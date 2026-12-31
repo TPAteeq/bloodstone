@@ -1,0 +1,340 @@
+/// Comments beside the text: a small sign at the margin, a card with what one says, and a list of all in the note.
+namespace bloodsidian
+
+@derive(Eq)
+pub enum CommentAct {
+    /// Asks for the words of a new one at the cursor.
+    Add
+    /// All comments of the note, or with `near` those between two bytes, in a card at `at`.
+    Open { near: Option<(u64, u64)>, at: Spot }
+    Close
+    Step { down: bool }
+    Pick { at: u64 }
+    Go { at: u64 }
+    Change { at: u64 }
+    Remove { at: u64 }
+    /// Removes the one at the cursor.
+    RemoveHere
+}
+
+/// What is to be done with the note once it can be read. `print` says which text was meant.
+priv enum CommentJob {
+    Put { path: str, print: (u64, u32), at: u64, words: str }
+    Change { path: str, was: note.Comment, words: str }
+    Remove { path: str, was: note.Comment }
+}
+
+pub struct Comments {
+    on: bool = false
+    path: str = ""
+    near: Option<(u64, u64)> = .None
+    at: Spot = Spot { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    /// The list is read before the next frame.
+    asks: bool = false
+    all: Vec<Said> = []
+    chosen: u64 = 0
+    first: u64 = 0
+    jobs: Vec<CommentJob> = []
+}
+
+/// A comment, and the words before it.
+pub struct Said { it: note.Comment, near: str }
+
+/// Most lines of one comment in the list.
+const SAID_LINES: u64 = 8
+
+fn comments(move act: CommentAct) -> Msg { .More { act: .Comments { act } } }
+fn all_comments() -> Msg { comments(.Open { near: .None, at: Spot { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }) }
+
+/// The comment that the cursor touches.
+priv fn State.comment_here(s: State) -> Option<note.Comment> {
+    let i = s.open_draft() ?? return .None
+    if !s.pane.editing || !(s.pane.inner is .None) { return .None }
+    let at = s.drafts[i].sel.caret
+    note.comments_of(s.drafts[i].doc.to_str()).find({ c => c.from <= at && at <= c.to })
+}
+
+fn State.act_on_comments(mut s: State, act: CommentAct) {
+    let path = s.path()
+    match act {
+        .Add => {
+            let i = s.open_draft() ?? return
+            if !s.pane.editing || !(s.pane.inner is .None) {
+                s.notice = "Click into the words that the comment is about first."
+                return
+            }
+            s.ask(.Comment { path, print: print_all(s.drafts[i].doc.to_str()), at: s.drafts[i].high(), was: .None })
+        }
+        .Open { near, at } => {
+            s.close_panels()
+            s.more.comments = Comments { on: true, asks: true, path, near, at }
+        }
+        .Close => { s.more.comments.on = false }
+        .Step { down } => {
+            let q = s.more.comments
+            if q.all.is_empty() { return }
+            s.more.comments.chosen = if down { std.num.min(q.chosen + 1, q.all.len() - 1) } else { q.chosen - std.num.min(q.chosen, 1) }
+            s.keep_comment_seen()
+        }
+        .Pick { at } => { s.more.comments.chosen = at }
+        .Go { at } => {
+            let c = s.more.comments.all.get_view(at) ?? return
+            // A comment itself is not on show, but the word before it is.
+            let from = c.it.from - std.num.min(c.it.from, 1)
+            s.pane.wanted = .Some(Goal { path: s.more.comments.path.clone(), found: .Some((from, from)) })
+            s.more.comments.on = false
+        }
+        .Change { at } => {
+            let c = s.more.comments.all.get_view(at) ?? return
+            let was = c.it.clone()
+            let path = s.more.comments.path.clone()
+            s.more.comments.on = false
+            s.ask(.Comment { path, print: (0, 0), at: 0, was: .Some(was) })
+        }
+        .Remove { at } => {
+            let c = s.more.comments.all.get_view(at) ?? return
+            s.more.comments.jobs.push(.Remove { path: s.more.comments.path.clone(), was: c.it.clone() })
+        }
+        .RemoveHere => match s.comment_here() {
+            .Some(was) => s.more.comments.jobs.push(.Remove { path, was })
+            .None => { s.notice = "There is no comment at the cursor." }
+        }
+    }
+}
+
+/// The answer to the question for words.
+fn State.answer_comment(mut s: State, path: str, print: (u64, u32), at: u64, was: Option<note.Comment>) -> bool {
+    let words = s.ask.text.clone()
+    if words.trim_view().is_empty() {
+        s.ask.trouble = "A comment needs a few words."
+        return false
+    }
+    s.more.comments.jobs.push(match was { .Some(c) => CommentJob.Change { path: path.clone(), was: c.clone(), words }, .None => CommentJob.Put { path: path.clone(), print, at, words } })
+    true
+}
+
+priv fn gap_of(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }
+
+/// Finds a comment again, also when it moved: the one that says the same and stands nearest.
+priv fn comment_again(src: str, was: note.Comment) -> Option<note.Comment> {
+    let best: Option<note.Comment> = .None
+    for c in note.comments_of(src) {
+        if c.text != was.text { continue }
+        if best is .Some(b) && gap_of(b.from, was.from) <= gap_of(c.from, was.from) { continue }
+        best = .Some(c.clone())
+    }
+    best
+}
+
+/// Does what was asked for, and reads the list. Every change is one step for undo.
+fn State.tend_comments(mut s: State) needs { vault.Files } {
+    if !s.more.comments.jobs.is_empty() {
+        for j in std.mem.take(mut s.more.comments.jobs) {
+            let path = match j { .Put { path, .. } | .Change { path, .. } | .Remove { path, .. } => path.clone() }
+            let i = s.fresh_draft(path) ?? {
+                s.notice = "${file_title(path)} cannot be changed now."
+                continue
+            }
+            let src = s.drafts[i].doc.to_str()
+            let gone = "The note changed in the meantime, so it was left alone."
+            let edit: Result<index.Edit, str> = match j {
+                .Put { print, at, words, .. } => if print_all(src) != print { .Err(gone) } else { match note.add_comment(src, at, words) { .Ok((to, text)) => .Ok(index.Edit { from: to, to, text }), .Err(why) => .Err(why) } }
+                .Change { was, words, .. } => match comment_again(src, was) { .None => .Err(gone), .Some(c) => match note.change_comment(src, c, words) { .Ok(text) => .Ok(index.Edit { from: c.from, to: c.to, text }), .Err(why) => .Err(why) } }
+                .Remove { was, .. } => match comment_again(src, was) { .None => .Err(gone), .Some(c) => .Ok(index.Edit { from: c.from, to: c.to, text: "" }) }
+            }
+            match edit {
+                .Err(why) => { s.notice = why }
+                .Ok(e) => {
+                    s.drafts[i].change([e])
+                    s.changed_draft(i)
+                    if j is .Remove { .. } { s.notice = keys("The comment is gone. Ctrl+Z takes it back.") }
+                }
+            }
+        }
+        s.more.comments.asks = s.more.comments.on
+    }
+    if !s.more.comments.asks { return }
+    s.more.comments.asks = false
+    let path = s.more.comments.path.clone()
+    let src = if s.draft_at(path) is .Some(i) { s.drafts[i].doc.to_str() } else { match vault.read_note(s.lib.root, path) { .Ok(t) => t, .Err(_) => "" } }
+    let all: Vec<Said> = []
+    for c in note.comments_of(src) {
+        if s.more.comments.near is .Some((from, to)) && (c.from < from || c.from >= to) { continue }
+        all.push(Said { near: near_words(src, c.from), it: c.clone() })
+    }
+    // A card with nothing left in it goes away.
+    if all.is_empty() && s.more.comments.near is .Some(_) { s.more.comments.on = false }
+    s.more.comments.chosen = std.num.min(s.more.comments.chosen, all.len() - std.num.min(all.len(), 1))
+    s.more.comments.all = move all
+    s.keep_comment_seen()
+}
+
+priv fn plain_line(t: str) -> str { match note.read(t).blocks.get_view(0) { .Some(b) => if b.cells.is_empty() { b.text.plain.trim() } else { t.trim() }, .None => "" } }
+
+/// The words of the note before a comment, or behind it when it stands first.
+priv fn near_words(src: str, at: u64) -> str {
+    let (from, to) = note.line_around(src, at)
+    let before = plain_line(src[from..at].clone())
+    if before.is_empty() { return plain_line(src[from..to].clone()) }
+    let n: u64 = 60
+    if before.len() <= n { before } else { "…${before[before.floor_char_boundary(before.len() - n)..]}" }
+}
+
+priv fn State.comments_wide(s: State) -> f32 { if s.more.comments.near is .Some(_) { std.num.min(320.0, s.width - 16.0) } else { std.num.min(s.look.space.quick, s.width * 0.92) } }
+priv fn State.comments_tall(s: State) -> f32 { if s.more.comments.near is .Some(_) { std.num.min(s.height * 0.5, 320.0) } else { s.height * 0.72 } }
+
+priv fn State.said_lines(s: State, c: Said) -> Vec<str> {
+    let out: Vec<str> = []
+    let room = s.comments_wide() - 2.0 * s.look.space.quick_pad - 24.0
+    for l in c.it.text.lines() {
+        if l.trim_view().is_empty() { continue }
+        for part in s.kind.kit.wrap(l.trim(), s.look.text.found.size, room, SAID_LINES) { if out.len() < SAID_LINES { out.push(part.clone()) } }
+    }
+    out
+}
+
+/// A comment is as high as its lines, with the words near it above and what to do below.
+priv fn State.said_high(s: State, c: Said) -> f32 { (s.said_lines(c).len().to_f32() * s.look.text.found.size * 1.5 + s.look.text.small.size * 1.5 + if s.may_edit { 44.0 } else { 14.0 }).ceil() }
+
+priv fn State.keep_comment_seen(mut s: State) {
+    if s.more.comments.chosen < s.more.comments.first { s.more.comments.first = s.more.comments.chosen }
+    loop {
+        let q = s.more.comments
+        let (sum, first, last) = (0.0f32, q.first, q.chosen)
+        for i in first..std.num.min(q.chosen + 1, q.all.len()) { sum += s.said_high(q.all[i]) }
+        if sum <= s.comments_tall() || first >= last { return }
+        s.more.comments.first = first + 1
+    }
+}
+
+fn draw_comment_keys(s: State, mut v: ui.View<Msg>) {
+    let plain = ui.Mods {}
+    let q = s.more.comments
+    v.key(.Escape, plain, comments(.Close))
+    v.key(.Up, plain, comments(.Step { down: false }))
+    v.key(.Down, plain, comments(.Step { down: true }))
+    v.key(.Enter, plain, comments(.Go { at: q.chosen }))
+    if s.may_edit { for key in [ui.KeyIn.Backspace, .Delete] { v.key(key, plain, comments(.Remove { at: q.chosen })) } }
+}
+
+fn draw_comments(s: State, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    let sp = look.space
+    let q = s.more.comments
+    let card = q.near is .Some(_)
+    let w = s.comments_wide()
+    let inner = w - 2.0 * sp.quick_pad
+    let sum: f32 = 0.0
+    let end = q.first
+    while end < q.all.len() && (end == q.first || sum + s.said_high(q.all[end]) <= s.comments_tall()) {
+        sum += s.said_high(q.all[end])
+        end += 1
+    }
+    let head = if card { 0.0 } else { look.text.hit.line }
+    let none = q.all.is_empty() && !q.asks
+    let tall = sum + head + 2.0 * sp.quick_pad + if none { look.text.hit.line } else { 0.0 }
+    let at = if card { ui.Insets { left: std.num.max(std.num.min(q.at.x, s.width - w - 8.0), 8.0), top: std.num.max(std.num.min(q.at.y, s.height - tall - 8.0), 8.0) } } else { ui.Insets { left: ((s.width - w) / 2.0).floor(), top: (s.height * 0.1).floor() } }
+    let veil = v.style(ui.Style { overlay: true, bg: if card { .None } else { .Some(ui.Color.from_rgb(c.ground, 0.62)) }, opacity: s.risen(), transition: .Curve(gentle(look)), animate: true })
+    v.col("comments", ui.Box { h: .Fill, pad: at, style: veil }) { mut v =>
+        draw_keys(s, mut v)
+        let box = v.style(ui.Style { pad: ui.Insets.all(sp.quick_pad), radius: sp.quick_corner, bg: .Some(rgb(c.panel)), border_w: sp.rule, border: .Some(rgb(c.strong_rule)) })
+        v.col("box", ui.Box { w: .Fixed(w), style: box }) { mut v =>
+            if !card {
+                v.stack("head", ui.Box { h: .Fixed(head) }) { mut v =>
+                    let _ = v.paint_text(if q.all.is_empty() { "Comments" } else { count_of(q.all.len(), "comment") }, mark_at(12.0, inner - 24.0, look.text.hit, rgb(c.text), .Bold))
+                }
+            }
+            if none { v.stack("none", ui.Box { h: .Fixed(look.text.hit.line) }) { mut v => let _ = v.paint_text(s.kind.kit.cut("This note has none. “Add a comment here” is in the palette.", look.text.small.size, .Body, inner - 24.0), mark_at(12.0, inner - 16.0, theme.TextSize { size: look.text.small.size, line: look.text.hit.line }, rgb(c.muted), .Body)) } }
+            for i in q.first..end {
+                let one = q.all.get_view(i) ?? break
+                let on = i == q.chosen && !card
+                let style = v.style(ui.Style { radius: sp.row_corner, bg: if on { .Some(rgb(c.chosen)) } else { .None }, hover_bg: if card { .None } else { .Some(rgb(c.chosen)) } })
+                let high = s.said_high(one)
+                v.stack("c$i", ui.Box { h: .Fixed(high), style }) { mut v =>
+                    v.on_click(comments(.Go { at: i }))
+                    let (small, size) = (look.text.small.size, look.text.found.size)
+                    let y: f32 = 6.0
+                    say_at(s.kind.kit.cut(if one.near.is_empty() { "On a line of its own" } else { one.near.clone() }, small, .Body, inner - 24.0), ui.Rect { x: 12.0, y, w: inner - 16.0, h: small * 1.5 }, small, c.muted, .Body, mut v)
+                    y += small * 1.5
+                    for l in s.said_lines(one) {
+                        say_at(l, ui.Rect { x: 12.0, y, w: inner - 16.0, h: size * 1.5 }, size, c.text, .Body, mut v)
+                        y += size * 1.5
+                    }
+                    if s.may_edit {
+                        draw_quiet("change", "Change", ui.Rect { x: 12.0, y: y + 4.0, w: 68.0, h: 26.0 }, false, look, mut v, comments(.Change { at: i }))
+                        draw_quiet("remove", "Remove", ui.Rect { x: 88.0, y: y + 4.0, w: 72.0, h: 26.0 }, false, look, mut v, comments(.Remove { at: i }))
+                    }
+                }
+            }
+        }
+        v.on_input() { move e => match e.kind { .Down { .. } => .Take, .Wheel { dy, .. } => .Send(comments(.Step { down: dy > 0.0 })), _ => .Pass } }
+    }
+    v.on_input() { move e => match e.kind { .Down { .. } => .Send(comments(.Close)), .Wheel { .. } => .Take, _ => .Pass } }
+}
+
+/// The comments that belong to a row: those of its block, and of blocks behind it that are not on show. How many, and from where to where.
+fn Reader.said_at(r: Reader, row: u64) -> (u64, u64, u64) {
+    let mine = r.rows[row].block
+    if row > 0 && r.rows[row - 1].block == mine { return (0, 0, 0) }
+    let next = row
+    while next < r.rows.len() && r.rows[next].block == mine { next += 1 }
+    let end = if next < r.rows.len() { r.rows[next].block } else { r.page.note.blocks.len() }
+    let (n, from, to) = (0u64, 0u64, 0u64)
+    for i in (if row == 0 { 0 } else { mine })..std.num.max(end, mine + 1) {
+        let b = r.page.note.blocks.get_view(i) ?? break
+        if b.said == 0 || r.page.note.is_embedded(b) || r.page.note.is_answer(b) { continue }
+        if n == 0 { from = b.start }
+        n += b.said
+        to = std.num.max(to, b.end)
+    }
+    (n, from, to)
+}
+
+/// Where the sign of a row stands, measured from the text's side and the top of the view.
+priv fn Reader.sign_at(r: Reader, row: u64, gap: f32) -> ui.Rect {
+    let one = r.rows[row]
+    ui.Rect { x: r.width + if gap < 30.0 { 1.0 } else { 10.0 }, y: ui.engine.points(r.top_of(row) - r.list.offset()) + one.above + one.pad_top + 3.0, w: 16.0, h: 16.0 }
+}
+
+/// The signs right of the text, where the rows themselves cannot draw.
+fn draw_comment_signs(p: Pane, gap: f32, look: theme.Theme, mut v: ui.View<Msg>) {
+    let r = p.reader
+    if !r.message.is_empty() { return }
+    let on = r.on_show()
+    for n in on.first..std.num.min(on.end, r.rows.len()) {
+        let (count, _, _) = r.said_at(n)
+        if count == 0 || !r.rows[n].laid { continue }
+        let at = r.sign_at(n, gap)
+        let (x, y, ink) = (gap + at.x, at.y, rgb(look.color.blue))
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: x + 4.0, y: y + 11.0, w: 3.0, h: 4.0 }, fill: ink })
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: x + 1.0, y: y + 2.0, w: 14.0, h: 11.0 }, radius: 3.0, border_w: 1.3, fill: rgb(look.color.ground), border_color: ink })
+        if count > 1 { say_at("$count", ui.Rect { x: x + 1.0, y: y + 2.0, w: 14.0, h: 11.0 }, 8.0, look.color.text, .Bold, mut v, .Center) } else {
+            for k in 0..2u64 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: x + 4.0, y: y + 5.0 + k.to_f32() * 3.0, w: 8.0, h: 1.2 }, fill: ink }) }
+        }
+    }
+}
+
+/// A click on one.
+fn comment_input(s: State, p: Pane, e: ui.InputEvent, gap: f32) -> Option<Msg> {
+    if !(e.kind is .Down { button: .Left, .. }) || e.x < gap + p.reader.width || !p.reader.message.is_empty() { return .None }
+    let r = p.reader
+    let on = r.on_show()
+    for n in on.first..std.num.min(on.end, r.rows.len()) {
+        let (count, from, to) = r.said_at(n)
+        if count == 0 || !r.rows[n].laid { continue }
+        let at = r.sign_at(n, gap)
+        let (x, y) = (e.x - gap - at.x, e.y - at.y)
+        if x < -4.0 || y < -4.0 || x > at.w + 6.0 || y > at.h + 4.0 { continue }
+        let right = s.right != (p.reader.page.path != s.pane.reader.page.path)
+        return .Some(comments(.Open { near: .Some((from, to)), at: Spot { x: s.pane_box(right).0 + gap + at.x + 22.0, y: s.look.space.tabs + at.y, w: 0.0, h: 0.0 } }))
+    }
+    .None
+}
+
+fn State.comment_commands(s: State, mut out: Vec<Command>) {
+    out.push(command("Comments in this note", "", all_comments()))
+    if !s.may_edit { return }
+    out.push(command("Add a comment here", "", comments(.Add)))
+    if s.pane.editing && s.comment_here() is .Some(_) { out.push(command("Remove the comment at the cursor", "", comments(.RemoveHere))) }
+}

@@ -86,7 +86,7 @@ priv fn State.offer_again(mut s: State) {
         s.search(text)
         s.quick.choose(chosen)
     }
-    let i = s.open_draft() ?? return
+    let i = s.pen_draft() ?? return
     let from = s.drafts[i].link_start() ?? return
     if !s.pane.editing || s.names.quiet == .Some(from) { return }
     if s.names.on && s.names.kind is .Note {

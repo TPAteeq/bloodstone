@@ -1,0 +1,87 @@
+/// Comments through the real window: signs, the card, the list, adding and removing.
+namespace bloodsidian
+
+priv fn say_comment(mut s: State, words: str) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    s.act_on_comments(.Add)
+    s.ask.text = words.clone()
+    tell(mut s, .AskEnter)
+}
+
+test "a comment is added behind the word at the cursor, changed, listed and removed, and undo takes each step back" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let src = "First words.\r\n\r\nSecond **words** here.\r\n\r\n```\r\ncode\r\n```\r\n"
+            let s = desk(src)
+            turn(mut s)
+            // Nobody writes, so there is no place for it.
+            s.act_on_comments(.Add)
+            assert s.ask.on is .None && !s.notice.is_empty()
+            s.notice = ""
+            tap(mut s, "words", 1)
+            say_comment(mut s, "is this right?")
+            let one = "First words.%%is this right?%%\r\n\r\nSecond"
+            assert s.notice == "" && draft_text(s)[0..one.len()] == one
+            assert s.ask.on is .None && s.pane.editing
+            assert s.pane.reader.page.note.blocks[0].said == 1 && s.pane.reader.said_at(0).0 == 1 && s.pane.reader.said_at(1).0 == 0
+            act(mut s, .Undo)
+            assert draft_text(s) == src
+            act(mut s, .Redo)
+            tell(mut s, all_comments())
+            assert s.more.comments.on && s.more.comments.all.len() == 1 && s.more.comments.all[0].near == "First words."
+            tell(mut s, comments(.Change { at: 0 }))
+            assert !s.more.comments.on && s.ask.text == "is this right?"
+            s.ask.text = "yes"
+            tell(mut s, .AskEnter)
+            assert draft_text(s) == src.replace("First words.", "First words.%%yes%%")
+            tell(mut s, all_comments())
+            tell(mut s, comments(.Remove { at: 0 }))
+            assert draft_text(s) == src && s.more.comments.on && s.more.comments.all.is_empty()
+            tell(mut s, comments(.Close))
+            // Empty words ask again, and code takes none.
+            tap(mut s, "code", 1)
+            say_comment(mut s, " ")
+            assert s.ask.on is .Some(_)
+            s.ask.text = "x"
+            tell(mut s, .AskEnter)
+            assert draft_text(s) == src && s.notice.contains("cannot stand here")
+        }
+    }
+}
+
+test "a click on the sign opens a card with that comment, and Backspace removes it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            for wide in [true, false] {
+                let src = "One%%a%% two.\n\nThree.\n\n%%b\nmore%%\n\nFour%%c%% and%%d%%.\n\n%% step %%\n\nEnd\n"
+                let s = desk(src)
+                if !wide { s.width = 390.0 }
+                let w = scene_of(mut s)
+                let r = s.pane.reader
+                assert [r.said_at(i).0 for i in 0..r.rows.len()][0..3] == [1u64, 1, 2]
+                let gap = s.note_side(false)
+                let x = s.pane_box(false).0 + gap + r.width + if wide { 17.0 } else { 8.0 }
+                let y = s.look.space.tabs + ui.engine.points(r.top_of(2) - r.list.offset()) + r.rows[2].above + r.rows[2].pad_top + 9.0
+                step_more(mut s, mut w, .Down { x, y })
+                step_more(mut s, mut w, .Up { x, y })
+                turn(mut s)
+                assert s.more.comments.on && [c.it.text.clone() for c in s.more.comments.all] == ["c", "d"] && !s.pane.editing
+                step_more(mut s, mut w, .Key { key: .Down })
+                step_more(mut s, mut w, .Key { key: .Backspace })
+                turn(mut s)
+                assert typed_in(s, "n.md") == src.replace("%%d%%", "") && s.more.comments.all.len() == 1
+                step_more(mut s, mut w, .Key { key: .Escape })
+                assert !s.more.comments.on
+                step_more(mut s, mut w, .Key { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } })
+                assert typed_in(s, "n.md") == src
+            }
+        }
+    }
+}
+
+test "no comment is in an exported page" {
+    provide { std.sys.MemFs, vault.Files.Disk } {
+        let page = read_page("One%%secret%% two.\n\n%%secret%%\n\n| a%%secret%% |\n|---|\n", "n.md", Library {}, true)
+        let out = export.page(page.note, "n", export.Art {}, theme.Theme.plain())
+        assert !out.contains("secret") && out.contains("One two.")
+    }
+}

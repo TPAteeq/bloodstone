@@ -58,11 +58,11 @@ fn grip_input(s: State, p: Pane, e: ui.InputEvent, gap: f32) -> Option<Msg> {
             _ => .None
         }
     }
-    if g.off || !s.may_edit || p.press.held || !p.reader.message.is_empty() || !(p.sheet() is .Note) || s.is_slim() { return .None }
+    if g.off || !s.may_edit || p.press.held || !p.reader.message.is_empty() || !(p.sheet() is .Note) || s.is_slim() || p.inner is .Some(_) { return .None }
     match e.kind {
         .Move => {
             let now: Option<u64> = .None
-            if p.reader.row_under(e.y) is .Some(row) && p.reader.grip_at(row, gap, s.look) is .Some(_) { now = p.reader.grip_block(p.reader.rows[row].block) }
+            if p.reader.row_under(e.x - gap, e.y) is .Some(row) && p.reader.grip_at(row, gap, s.look) is .Some(_) { now = p.reader.grip_block(p.reader.rows[row].block) }
             if now == g.at { return .None }
             let fold = p.pointed_fold
             if fold_input(p, e, gap, s.look) is .Some(.More { act: .PointFold { at } }) { fold = at }
@@ -70,9 +70,9 @@ fn grip_input(s: State, p: Pane, e: ui.InputEvent, gap: f32) -> Option<Msg> {
         }
         .Leave => if g.at is .Some(_) { .Some(grip(.Point { at: .None, fold: .None })) } else { .None }
         .Down { button: .Left, .. } => {
-            let row = p.reader.row_under(e.y) ?? return .None
+            let row = p.reader.row_under(e.x - gap, e.y) ?? return .None
             let at = p.reader.grip_at(row, gap, s.look) ?? return .None
-            let y = e.y - ui.engine.points(p.reader.list.rows.top(row) - p.reader.list.offset())
+            let y = e.y - p.reader.shown_top(row)
             let x = e.x - gap
             if x < at.x || x >= at.x + at.w || y < at.y || y >= at.y + at.h { return .None }
             .Some(grip(.Take { from: p.reader.grip_block(p.reader.rows[row].block) ?? return .None, x: e.x, y: e.y }))
@@ -103,7 +103,7 @@ fn State.grip_act(mut s: State, act: GripAct) {
             if !h.moved && (x - h.x).abs() < STILL && (y - h.y).abs() < STILL { return }
             h.moved = true
             h.goal = .None
-            if s.pane.reader.goal_under(y, h) is .Some((goal, line)) {
+            if s.pane.reader.goal_under(x - s.note_side(s.right), y, h) is .Some((goal, line)) {
                 h.goal = .Some(goal)
                 h.line = line
             }
@@ -122,16 +122,16 @@ fn State.grip_act(mut s: State, act: GripAct) {
     }
 }
 
-priv fn Reader.top_of(r: Reader, row: u64) -> f32 { ui.engine.points(r.list.rows.top(row) - r.list.offset()) }
+priv fn Reader.shown_top(r: Reader, row: u64) -> f32 { ui.engine.points(r.top_of(row) - r.list.offset()) }
 
 /// The start of the line in front of which something would be dropped at this height, and where to draw that. The end of the note is its length.
-priv fn Reader.goal_under(r: Reader, y: f32, h: GripHeld) -> Option<(u64, f32)> {
+priv fn Reader.goal_under(r: Reader, x: f32, y: f32, h: GripHeld) -> Option<(u64, f32)> {
     if r.rows.is_empty() { return .None }
     let n = r.page.note
-    let row = r.row_under(y) ?? if y < 0.0 { 0 } else { r.rows.len() - 1 }
+    let row = r.row_under(x, y) ?? if y < 0.0 { 0 } else { r.rows.len() - 1 }
     // The space above a line does not count as a part of it.
     let above = r.rows[row].above + r.rows[row].pad_top
-    if y > r.top_of(row) + above + (ui.engine.points(r.list.rows.height(row)) - above) / 2.0 { row += 1 }
+    if y > r.shown_top(row) + above + (ui.engine.points(r.list.rows.height(row)) - above) / 2.0 { row += 1 }
     // On to the next line that something can stand in front of.
     while row < r.rows.len() && (r.rows[row].line > 0 || r.grip_block(r.rows[row].block) is .None) { row += 1 }
     let source = n.blocks.get_view(r.block_with(h.from) ?? 0) ?? return .None
@@ -140,9 +140,9 @@ priv fn Reader.goal_under(r: Reader, y: f32, h: GripHeld) -> Option<(u64, f32)> 
         let last = r.rows.len() - 1
         // The part on show ends before the note does.
         let end = if r.within is .Some((_, end)) && end < n.blocks.len() { n.blocks[end].start } else { 0xffff_ffff_ffff }
-        return .Some((end, r.top_of(last) + ui.engine.points(r.list.rows.height(last))))
+        return .Some((end, r.shown_top(last) + ui.engine.points(r.list.rows.height(last))))
     }
-    .Some((n.blocks[r.rows[row].block].start, r.top_of(row) + r.rows[row].above / 2.0))
+    .Some((n.blocks[r.rows[row].block].start, r.shown_top(row) + r.rows[row].above / 2.0))
 }
 
 fn Draft.carry_lines(mut d: Draft, from: u64, to: u64, goal: u64, rev: u64) -> str {

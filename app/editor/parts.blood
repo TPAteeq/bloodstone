@@ -68,7 +68,7 @@ fn State.run_parts(mut s: State) -> bool needs { vault.Files } {
     let .Ok(text) = vault.read_note(s.lib.root, s.more.parts.path) else { return false }
     s.more.parts.all = note.read(text).parts()
     s.more.parts.ready = true
-    let i = s.open_draft() ?? return false
+    let i = s.pen_draft() ?? return false
     if s.pane.editing && s.drafts[i].sel.caret == at { let _ = s.offer_parts(i) }
     true
 }

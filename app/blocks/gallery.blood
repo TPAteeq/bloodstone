@@ -1,0 +1,42 @@
+/// Pictures of one paragraph stand beside each other.
+namespace bloodsidian
+
+priv fn is_shown_picture(b: note.Block) -> bool { b.kind is .Embed && !b.target.is_empty() && vault.is_picture(b.target) }
+
+/// Whether `b` stands behind `a` in the same paragraph. An empty line in a quote is longer than a line with its signs.
+priv fn goes_on(a: note.Block, b: note.Block) -> bool {
+    is_shown_picture(b) && b.marker is .None && a.piece == b.piece && a.group == b.group && a.depth == b.depth && b.start >= a.end && b.start - a.end <= 1 + 2 * a.quote + 4 * a.depth
+}
+
+/// A paragraph that starts with `: ` below a term, or below another definition, is a definition.
+fn Page.join_definitions(mut p: Page) {
+    for i in 1..p.note.blocks.len() {
+        if !(p.note.blocks[i].kind is .Para) || !p.note.blocks[i].text.plain.starts_with(": ") { continue }
+        let a = p.note.blocks.get_view(i - 1) ?? break
+        let b = p.note.blocks.get_view(i) ?? break
+        if !(a.kind is .Para) || a.group != b.group || a.depth != b.depth || !(a.is_term() || a.is_definition() || a.info.is_empty() && a.marker is .None && !a.text.plain.is_empty() && !a.text.plain.contains("\n")) { continue }
+        let places: Vec<u64> = match p.live { .Some((at, all)) => if at == i { all.clone() } else { [] }, .None => [] }
+        if !p.note.blocks[i].become_definition(mut places) { continue }
+        if p.live is .Some((at, _)) && at == i { p.live = .Some((i, places)) }
+        if p.note.blocks[i - 1].info.is_empty() { p.note.blocks[i - 1].info = "term" }
+    }
+}
+
+/// Puts such pictures into groups of their own. Nothing else in the page changes.
+fn Page.put_beside(mut p: Page) {
+    let i: u64 = 0
+    while i < p.note.blocks.len() {
+        let end = i + 1
+        if is_shown_picture(p.note.blocks[i]) { while end < p.note.blocks.len() && goes_on(p.note.blocks[end - 1], p.note.blocks[end]) { end += 1 } }
+        if end - i > 1 {
+            let depth = p.note.blocks[i].depth
+            let host = p.note.groups.len()
+            p.note.groups.push(note.Group { kind: .Beside, parent: p.note.blocks[i].group, depth })
+            for k in i..end {
+                p.note.groups.push(note.Group { kind: .Cell, parent: .Some(host), depth })
+                p.note.blocks[k].group = .Some(p.note.groups.len() - 1)
+            }
+        }
+        i = end
+    }
+}

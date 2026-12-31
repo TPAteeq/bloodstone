@@ -82,7 +82,7 @@ test "only the rows near the visible part are laid out, and scrolling reaches bo
         let laid = s.pane.reader.rows.filter() { r => r.laid }.len()
         assert laid > 5 && laid < 60
         send(mut s, .Bottom)
-        assert s.pane.reader.list.shown().end >= 901
+        assert s.pane.reader.on_show().end >= 901
         send(mut s, .Page { by: -0.9 })
         send(mut s, .Top)
         assert s.pane.reader.list.offset() == 0

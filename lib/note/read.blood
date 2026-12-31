@@ -19,7 +19,7 @@ pub fn front_end(src: str) -> u64 {
     0
 }
 
-priv struct Reader {
+struct Reader {
     blocks: Vec<Block> = []
     groups: Vec<Group> = []
     /// The quotes and callouts that are open, outermost first.
@@ -50,7 +50,7 @@ priv fn Reader.innermost(r: Reader) -> Option<u64> {
     if r.within.is_empty() { .None } else { .Some(r.within[r.within.len() - 1]) }
 }
 
-priv fn Reader.put(mut r: Reader, move b: Block, src: md.Span) {
+fn Reader.put(mut r: Reader, move b: Block, src: md.Span) {
     b.start = src.start + r.front
     b.end = src.end + r.front
     b.depth = r.depth
@@ -68,6 +68,7 @@ priv fn Reader.put(mut r: Reader, move b: Block, src: md.Span) {
     for i in r.veil..r.veils.len() {
         let v = r.veils[i]
         if v.from >= b.end { break }
+        if v.said && v.from >= b.start { b.said += 1 }
         b.veils.push((std.num.max(v.from, b.start) - b.start, std.num.min(v.to, b.end) - b.start))
     }
     r.pieces[last].start = std.num.min(r.pieces[last].start, b.start)
@@ -98,7 +99,7 @@ priv fn Reader.words(mut r: Reader, mut inl: md.Inlines, bytes: [u8], cell: bool
 }
 
 /// Reads words from which the remarks were taken out. A sign of one that is still on show was taken for code by mistake.
-priv fn Reader.inline(mut r: Reader, mut inl: md.Inlines, s: view str, cell: bool, src: md.Span) -> Text {
+fn Reader.inline(mut r: Reader, mut inl: md.Inlines, s: view str, cell: bool, src: md.Span) -> Text {
     let t = read_inline(mut inl, s, cell)
     if r.strict && r.leak is .None && t.shows_remark(s) { r.leak = .Some(src.start + r.front) }
     t
@@ -353,7 +354,7 @@ pub fn with_capital(text: str) -> str {
 }
 
 /// The source range of a paragraph's text from `from` to `to`. Its first and last piece reach to the paragraph's own ends.
-priv fn piece(b: md.Batch, span: md.Span, src: md.Span, from: u64, to: u64, last: u64) -> md.Span {
+fn piece(b: md.Batch, span: md.Span, src: md.Span, from: u64, to: u64, last: u64) -> md.Span {
     let s = b.source_span(md.Span { start: span.start + from, end: span.start + to })
     let start = if from == 0 { src.start } else { std.num.max(s.start, src.start) }
     md.Span { start, end: if to >= last { src.end } else { std.num.min(s.end, src.end) } }
@@ -411,6 +412,7 @@ priv fn Reader.para(mut r: Reader, b: md.Batch, span: md.Span, mut inl: md.Inlin
             return
         }
     }
+    if r.put_definitions(b, span, mut inl, whole, at, end, id, src) { return }
     let first = r.blocks.len()
     let seen = Seen.of(whole)
     seen.look_apart(mut inl, whole)
@@ -469,10 +471,16 @@ priv fn code_text(bytes: [u8]) -> Text {
     Text { plain: s.replace("\t", "    ") }
 }
 
+priv fn Reader.cell(mut r: Reader, mut inl: md.Inlines, bytes: [u8], src: md.Span) -> Text {
+    let t = r.words(mut inl, bytes, true, src)
+    mark_boxes(mut t, bytes)
+    t
+}
+
 priv fn Reader.table(mut r: Reader, mut inl: md.Inlines, b: md.Batch, table: [u8], layout: md.TableLayout, src: md.Span) -> Vec<Text> {
     let cols = layout.end - layout.start
     let cells: Vec<Text> = []
-    for c in b.columns[layout.start..layout.end] { cells.push(r.words(mut inl, c.cell.slice(table), true, src)) }
+    for c in b.columns[layout.start..layout.end] { cells.push(r.cell(mut inl, c.cell.slice(table), src)) }
     let spans: Vec<md.Span> = []
     let at = layout.body
     while at < table.len {
@@ -480,7 +488,7 @@ priv fn Reader.table(mut r: Reader, mut inl: md.Inlines, b: md.Batch, table: [u8
         let row = table[at..end]
         md.split_table_row(row, mut spans)
         for c in 0..cols {
-            if c < spans.len() { cells.push(r.words(mut inl, spans[c].slice(row), true, src)) } else { cells.push(Text {}) }
+            if c < spans.len() { cells.push(r.cell(mut inl, spans[c].slice(row), src)) } else { cells.push(Text {}) }
         }
         at = end + 1
     }

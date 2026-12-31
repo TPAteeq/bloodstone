@@ -16,8 +16,8 @@ priv fn draw_card_row(s: State, r: Reader, at: u64, look: theme.Theme, mut v: ui
     let row = r.rows.get_view(at) ?? return
     let b = r.page.note.blocks.get_view(row.block) ?? return
     let (c, sp) = (look.color.clone(), look.space.clone())
-    let height = ui.engine.points(r.list.rows.height(at))
-    let top = ui.engine.points(r.list.offset() - r.list.rows.top(at))
+    let height = ui.engine.points(r.high_of(at))
+    let top = ui.engine.points(r.list.offset() - r.top_of(at))
     let bottom = top + ui.engine.points(r.list.view)
     let y = row.above + row.pad_top
     let (x, right) = r.sides(b, look)
@@ -58,11 +58,13 @@ priv fn draw_card_row(s: State, r: Reader, at: u64, look: theme.Theme, mut v: ui
     } else if b.kind is .Embed && !b.target.is_empty() {
         if s.pics.items.get_view(b.target) is .Some(.Ready { id, w: pw, h: ph }) {
             let (dw, dh) = picture_size((pw, ph), b.info, w)
-            v.stack("picture", ui.Box { pad: ui.Insets { left: x, top: y } }) { mut v => v.image("i", ui.Size { w: dw, h: dh }, id) }
+            let wish = wish_of(b.info)
+            v.stack("picture", ui.Box { pad: ui.Insets { left: x + wish.left(dw, w), top: y } }) { mut v => v.image("i", ui.Size { w: dw, h: dh }, id) }
+            if row.placed.len() == 1 && !wish.words.is_empty() { paint_caption(row.placed[0], wish, dw, w, Pen { x, y: y + dh + sp.tight, ink: c.muted, ..here }, s.kind, look, mut v) }
         }
     } else if row.placed.len() > 0 {
         paint_runs(row.placed[0], b.text, Pen { ink: if b.kind is .Embed { c.muted } else { here.ink }, ..here }, set, s.kind, look, mut v, row.extra.formulas.get_cloned(0) ?? [])
-        if b.kind is .Title && b.group is .Some(own) && r.page.note.groups[own].kind is .Callout { style, .. } {
+        if b.kind is .Title && b.group is .Some(own) && r.page.note.groups[own].kind is .Callout { style, .. } && !r.page.note.groups[own].kind.is_bare() {
             let icon = icon_for(style)
             v.stack("icon", ui.Box { pad: ui.Insets { left: r.spans[own].left + sp.box_x, top: y + (look.text.body.line - sp.icon) / 2.0 } }) { mut v =>
                 v.canvas_static("i", ui.Size { w: sp.icon, h: sp.icon }) { mut ctx => draw_icon(icon, sp.icon, rgb(c.blue), sp.icon_line, mut ctx) }

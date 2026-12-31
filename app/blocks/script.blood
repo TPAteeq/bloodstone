@@ -130,7 +130,7 @@ priv fn nth_script(n: note.Note, block: u64) -> u64 {
 
 /// Asks for the scripts near the visible part.
 pub fn Reader.want_scripts(r: Reader, mut pics: Pictures) {
-    let at = r.list.shown()
+    let at = r.on_show()
     for i in at.first..std.num.min(at.end, r.rows.len()) {
         let b = r.page.note.blocks.get_view(r.rows[i].block) ?? continue
         if is_script(b) { pics.want_script(r.page.path, nth_script(r.page.note, r.rows[i].block), b.text.plain) }

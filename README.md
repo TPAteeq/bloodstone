@@ -68,7 +68,8 @@ On one Apple silicon laptop, with the 39 demo notes:
   the lines of the file and pass over what is not drawn, such as the empty line between two paragraphs. A key that only begins an accent, such as `^` on a German keyboard, does
   nothing in normal mode; `_` goes to the first letter as well. Cards on a canvas are written without them.
 - The goal of words for the day also counts what is pasted, and counts down when words are deleted.
-- Embeds, formulas, diagrams, queries and code open as plain text when you click in them. A table stays drawn, and only the cell with the cursor shows its signs. A table that the app cannot cut into cells safely opens as plain text.
+- Formulas, diagrams, queries, boxes of the Admonition plugin, `toc` blocks and code open as plain text when you click in them. Notes that are shown inside a note are written in place, but not those inside them, and not on a canvas.
+- A table stays drawn, and only the cell with the cursor shows its signs. A table that the app cannot cut into cells safely opens as plain text.
 - A change inside a table that would move the cells beside it, such as half of a piece of code with a bar, is not made, and a message says so. A table with a comment over several lines opens as plain text.
 - Moving an item is refused, with a message, when the result would be read as something else.
 - The order you give the sidebar is in a hidden file in the vault. iCloud, Dropbox, Syncthing and git carry it to your other Macs; Obsidian Sync leaves out hidden files.
@@ -97,9 +98,14 @@ On one Apple silicon laptop, with the 39 demo notes:
 - The search does not know `match-case:`. `file:` and `path:` look at notes and canvases, not at other files. Regular expressions have no
   look-ahead, look-behind or back references, and one that takes too long in a note leaves that note out and says so.
 - A heading cannot get the words of another one when links could not tell the two apart. Links to it inside drawings and bases keep the old words.
+- Of Mermaid, `gitGraph`, `journey`, `C4`, `sankey` and other rare kinds are not drawn, and neither is a diagram with a line that is not understood: the number of that line is shown.
+- A map of a note stops at 3,000 headings and list items. Its picture is an SVG file. Slides have no second window for the speaker and do not follow the layout comments of Advanced Slides.
+- Columns come only from `[!multi-column]` callouts. A caption is plain words, and pictures stand in a row only when nothing else is in their paragraph.
+- A comment has no author and no answers, and one inside a note that is shown in another is only seen in its own note. Numbers of formulas count within one note.
+- Boxes in table cells are no tasks: the list of all tasks does not have them.
 - In the light look, letters on a half-transparent dark box in a Mermaid diagram can be hard to read.
 - The browser version uses the keys of the Linux app, also on a Mac.
-- While writing, embeds, formulas, diagrams, queries and the lines around code open as plain Markdown, and the page can shift there.
+- While writing, formulas, diagrams, queries and the lines around code open as plain Markdown, and the page can shift there.
 - Imports: Notion's zip must be unpacked first, and its export must be *Markdown & CSV*. Evernote's locked parts stay there. A book's mark that you deleted comes back at the next import, and a note without its `book-id` is no longer known. A file that would become a very great many or very long notes is refused.
 - References have one plain form, not the styles of journals. Sources inside code or bold words get no link.
 - The panel that asks `claude` or `codex` keeps its talk only until the app is closed. Codex can also read files outside the vault, and the question before the first use says so.
@@ -167,14 +173,37 @@ On one Apple silicon laptop, with the 39 demo notes:
 
 - The vault's files stay plain Markdown. Other tools, git and Obsidian can change them while the app is open.
 
+### Notes in notes, boxes and slides
+
+- Click in `![[Note]]`, `![[Note#Heading]]` or `![[Note#^block]]` and write there. The words, undo and saving belong to that note;
+  the note around it does not change. The arrow in the title folds it.
+- `---` between empty lines begins a new slide, and what follows a paragraph that begins with `note:` is only for the speaker.
+  `F5` shows them; **Export the slides as one web page** writes a page without a script and without the speaker's words.
+- Boxes of the Admonition plugin (` ```ad-note `, with `title:` and `collapse:`) are drawn like callouts.
+- A ` ```toc ` block lists the headings (`style: number`, `min_depth:`, `max_depth:`, `title:`).
+- Links to headings also work in GitHub's form, such as `#whats-new` for "What's new?", and follow when the heading is renamed.
+
+- Columns: put callouts into a callout called `[!multi-column]`, the form of the Multi-Column Markdown plugin. In a narrow window they stand below each other,
+  and in Obsidian they are callouts.
+- Pictures of one paragraph stand in a row. **Enlarge** on a picture, or **Show the pictures of this note large**, fills the window with it; the arrow keys go to the next one.
+- A table that is too wide scrolls sideways. `[ ]` and `[x]` in its cells, and tasks in `ad-` boxes, are ticked with a click, and only that sign changes in the file.
+- A line that begins with `: ` below a term is its definition.
+- **Add a comment here** (command palette, while writing) keeps a comment as `%%words%%` behind the word at the cursor. A sign at the margin opens it, and
+  **Comments in this note** lists all, to go there, change or remove. They never show in exported pages.
+- **Links as cards** in the settings shows a web link on a line of its own with its words and its address. Nothing is fetched. It is off at first.
+
 ### Diagrams, charts and math
 
-- Mermaid `flowchart`, `graph`, `xychart-beta`, `pie` and `quadrantChart` blocks are drawn natively. A node like
+- Mermaid `flowchart`, `graph`, `sequenceDiagram`, `gantt`, `stateDiagram`, `classDiagram`, `erDiagram`, `mindmap`, `timeline`, `xychart-beta`, `pie` and `quadrantChart` blocks are drawn natively. A node like
   `A[Text]:::key` becomes solid in the accent colour. Kinds that cannot be drawn stay as code with one clear line explaining why.
 - A `chart` block draws the table just above it as a `bar`, `line`, `area`, `points` or `pie` chart. Change a cell and
   the chart follows.
 - `$a^2$` in text and `$$ ... $$` display formulas are typeset in TeX. Prices such as `$5` stay text.
+  `\label{name}` in a `$$` formula gives it a number, and `$\eqref{name}$` or `$\ref{name}$` shows the number and leads there; `\tag{A}` gives one of your own.
 - Pictures can be PNG, JPEG, GIF, WebP, BMP, SVG and, on a Mac, AVIF. Large scans and plans are made smaller for the screen, and their files stay as they are.
+- `![[boat.png|The boat in May|center|300]]` puts words under a picture, and the picture in the middle or on the `right`.
+- **Show this note as a mind map** (command palette) draws the headings and lists as a tree. Drag to move it, scroll to zoom, click a
+  branch to go there, click its end to fold it, `F` folds all. **Save as a picture** writes an SVG file into your downloads folder.
 - Click a picture to enlarge it; hover a chart to read its numbers. Flowcharts, stepped diffs and script drawings can
   be played and dragged.
 
@@ -459,7 +488,7 @@ Everything here is in the command palette, and every switch is in the settings u
 | `Cmd+N`, `F2`, `Delete` | New note, rename or move, delete (Delete only while not writing) |
 | `Cmd+Shift+Y` | Versions of this note: compare, copy, restore |
 | `Cmd+Shift+G` | Git panel: commit ticked files or insert a commit, or pull and push with its button |
-| `F5` | Show a note step by step; arrow keys go on and back |
+| `F5` | Show a note as slides when it has `---` lines, else step by step; arrow keys go on and back, `S` shows the words for the speaker |
 | `Cmd+Shift+M` | Turn all movement off or on |
 | `Cmd+,` | Settings; there `Up` and `Down` choose, `Left`, `Right`, `Enter` and `Space` change |
 | `Cmd+Shift+L`, `Cmd+Alt+Z`, `Cmd+Alt+0` | List look changes, undo the last look change, restore the default look |

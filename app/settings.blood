@@ -3,7 +3,7 @@
 namespace bloodsidian
 
 @derive(Copy, Eq, Show)
-pub enum SetKey { Colors, Follow, Day, Night, TextSize, NoteWidth, Side, Week, Motion, Sidebar, Calendar, Props, Counts, Bar, Order, Spelling, Capture, Spotlight, Assist { key: AssistKey }, Goal, Obsidian, LinkWrites, CommitEvery, Way { key: WaySet } }
+pub enum SetKey { Colors, Follow, Day, Night, TextSize, NoteWidth, Side, Week, Motion, Sidebar, Calendar, Props, Counts, LinkCards, Bar, Order, Spelling, Capture, Spotlight, Assist { key: AssistKey }, Goal, Obsidian, LinkWrites, CommitEvery, Way { key: WaySet } }
 
 @derive(Copy, Eq, Show)
 pub enum SettingsAct {
@@ -73,6 +73,7 @@ fn State.setting_rows(s: State) -> Vec<SetRow> {
     out.push(turned(.Calendar, "Calendar", s.wants_calendar(), "The month in the sidebar."))
     out.push(turned(.Props, "Properties", s.props, "The properties at the top of a note."))
     out.push(turned(.Counts, "Word count", !s.more.uncounted, "The number of words of the open note."))
+    out.push(turned(.LinkCards, "Links as cards", s.pics.cards, "A web link on a line of its own, with its words and address. Nothing is fetched."))
     if s.may_edit { out.push(turned(.Bar, "Bar over chosen words", !s.more.bar.off, "Bold, a link and more, over words chosen with the pointer.")) }
     let order: Option<u64> = .None
     for i in 0..ORDERS.len() { if ORDERS[i].0 == s.tools.order { order = .Some(i) } }
@@ -235,6 +236,7 @@ priv fn State.put_setting(mut s: State, key: SetKey, to: u64) -> Option<Msg> {
         .Calendar => return .Some(.Calendar { act: .Toggle })
         .Props => return .Some(.Props)
         .Counts => return .Some(.More { act: .Counts })
+        .LinkCards => return .Some(.More { act: .LinkCards })
         .Order => return .Some(.Vault { act: .Sort { order: ORDERS[to].0 } })
         .Bar => return .Some(.More { act: .Bar { act: .Turn } })
         .Spelling => return .Some(.More { act: .Spelling })

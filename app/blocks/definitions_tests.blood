@@ -1,0 +1,25 @@
+/// Lists of definitions on the page and under the cursor.
+namespace bloodsidian
+
+test "definitions stand under their term, also behind an empty line, and are written in as they stand" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let src = "Bean\n: one [[other]]\n: two\n\nPea\n\n: three\n\n: four\n\nLong\nlines\n\n: no\n"
+        let s = desk(src)
+        turn(mut s)
+        let what = ["${b.info}:${b.text.plain}" for b in s.pane.reader.page.note.blocks]
+        assert what == ["term:Bean", "def:one other", "def:two", "term:Pea", "def:three", "def:four", ":Long\nlines", ":: no"]
+        let before = [s.pane.reader.top_of(i) for i in 0..8]
+        for words in ["Bean", "one", "two", "Pea", "three", "four", "lines", "no"] {
+            tap(mut s, words, 1)
+            assert ahead(s, words.len()) == words
+            assert [s.pane.reader.top_of(i) for i in 0..8] == before
+        }
+        tap(mut s, "three", 1)
+        act(mut s, .Type { text: "X" })
+        assert draft_text(s) == src.replace("three", "Xthree")
+        act(mut s, .Undo)
+        assert draft_text(s) == src
+        act(mut s, .Leave)
+        assert [s.pane.reader.top_of(i) for i in 0..8] == before
+    }
+}

@@ -2,7 +2,7 @@
 namespace bloodsidian
 
 /// The page is made for paper and other people's screens, so it always wears the light look, with the user's sizes.
-priv fn State.page_look(s: State) -> theme.Theme {
+fn State.page_look(s: State) -> theme.Theme {
     match theme.with_changes(theme.merge(s.looks.changes, theme.ready_changes(.Light))) { .Ok(t) => t, .Err(_) => theme.Theme.plain() }
 }
 
@@ -49,16 +49,16 @@ fn State.page_for_others(mut s: State, most: u64 = OTHERS_NS, raw: bool = false)
         others.insert(p.clone(), note.read(changed, true))
     }
     let art = s.art_for(page.note)
-    let html = export.page(page.note, file_title(path), art, s.page_look())
+    let html = export.page(page.note, file_title(path), art, s.page_look(), s.more.slides.exports)
     let out = ForOthers { html, cut: page.note.cut is .Some(_) || answers.cut, leaked: false, late: answers.late }
     if same { return out }
     let twin = s.page_with(note.read(other_src, true), path, mut answers.other, mut others)
     let twin_art = s.art_for(twin.note)
-    if export.page(twin.note, file_title(path), twin_art, s.page_look()) == out.html { return out }
+    if export.page(twin.note, file_title(path), twin_art, s.page_look(), s.more.slides.exports) == out.html { return out }
     out.leaked = true
     leave_out(mut page.note, mut art, mut twin.note, mut twin_art)
-    out.html = export.page(page.note, file_title(path), art, s.page_look())
-    if export.page(twin.note, file_title(path), twin_art, s.page_look()) != out.html { out.html = export.page(note.Note {}, file_title(path), export.Art {}, s.page_look()) }
+    out.html = export.page(page.note, file_title(path), art, s.page_look(), s.more.slides.exports)
+    if export.page(twin.note, file_title(path), twin_art, s.page_look(), s.more.slides.exports) != out.html { out.html = export.page(note.Note {}, file_title(path), export.Art {}, s.page_look(), s.more.slides.exports) }
     out
 }
 
@@ -104,20 +104,26 @@ priv fn first_in(n: note.Note, from: u64) -> u64 { n.blocks.find_index({ b => b.
 priv fn State.art_for(s: State, shown: note.Note) -> export.Art needs { vault.Files } {
     let look = s.page_look()
     let kit = draw.Kit { look: look.clone(), ..s.kind.kit.clone() }
-    let art = export.Art {}
+    let art = export.Art { cards: s.pics.cards }
     let size: u64 = 0
     for i in 0..shown.blocks.len() {
         let b = shown.blocks[i].clone()
         let ready = ""
-        if draws_picture(b) {
+        if b.info == "math" && b.kind is .Code && !b.tag.is_empty() {
+            // The number is no part of the drawing, which would get small with it in a narrow window.
+            if draw.math_picture(note.bare_formula(b.text.plain), PAGE_WIDE - 60.0, kit) is .Ok(d) { ready = "<div class=\"eq\">${export.svg(d, b.text.plain, "")}<span>${export.escaped(b.tag)}</span></div>" }
+        } else if draws_picture(b) {
             // One that cannot be drawn shows its code, as in the app.
             if picture_of(shown, i, PAGE_WIDE, kit) is .Ok(d) { ready = export.svg(d, if b.info == "math" { b.text.plain } else { b.info }, "") }
         } else if b.kind is .Embed && !b.target.is_empty() {
             let kind = kind_of_picture(b.target)
             if !kind.is_empty() && vault.read_picture(s.lib.root, b.target) is .Ok(bytes) && size + bytes.len() <= PAGE_BYTES {
                 size += bytes.len()
-                let wide = points_in(b.info.split("x")[0])
+                let wish = wish_of(b.info)
+                let wide = points_in(wish.size.split("x")[0])
                 ready = "<img src=\"data:$kind;base64,${export.base64(bytes.view_of())}\" alt=\"${export.escaped(file_title(b.target))}\"${if wide > 0.0 { " width=\"${wide.to_u64()}\"" } else { "" }}>"
+                if !wish.words.is_empty() { ready.push("<figcaption>${export.escaped(wish.words)}</figcaption>") }
+                match wish.side { .Left => (), .Center => { ready = "<div class=\"mid\">$ready</div>" }, .Right => { ready = "<div class=\"right\">$ready</div>" } }
             } else { ready = "<p>${export.escaped(b.target)}</p>" }
             if b.linked && b.text.marks[0].link is .Web { url } { ready = "<a href=\"${export.escaped(url)}\">$ready</a>" }
         }
@@ -130,7 +136,7 @@ priv fn State.art_for(s: State, shown: note.Note) -> export.Art needs { vault.Fi
 
 priv fn add_formulas(t: note.Text, size: f32, kit: draw.Kit, mut art: export.Art) {
     for m in t.marks {
-        if !m.style.math { continue }
+        if !m.style.math || !m.shown.is_empty() { continue }
         let tex = t.plain[m.start..m.end].clone()
         if art.formulas.contains(tex) { continue }
         if draw.formula(tex, size, false, draw.ink(kit.look.color.text), kit) is .Ok(f) { art.formulas.insert(tex.clone(), export.svg(f.drawing, tex, "vertical-align:${-(f.drawing.h - f.base).round().to_i64()}px")) }
@@ -139,15 +145,17 @@ priv fn add_formulas(t: note.Text, size: f32, kit: draw.Kit, mut art: export.Art
 
 /// Writes the page that was asked for. True when there was one.
 pub fn State.run_export(mut s: State) -> bool needs { vault.Files, export.Outbox, std.sys.Clock } {
+    if s.save_mind() { return true }
     if !s.more.exports { return false }
     s.more.exports = false
     let path = s.pane.reader.page.path.clone()
     if path.is_empty() { return true }
     let page = s.page_for_others()
+    let slides = std.mem.replace(mut s.more.slides.exports, false)
     let less = if page.cut { " A private remark (%% or <!--) is not closed, so what follows it was left out." } else { "" }
     if page.leaked { less.push(" A part that repeats a private remark was left out.") }
     if page.late { less.push(" A query took too long, and the page says so in the place of its answer.") }
-    s.notice = match export.Outbox.put(file_title(path), page.html) {
+    s.notice = match export.Outbox.put(if slides { "${file_title(path)} slides" } else { file_title(path) }, page.html) {
         .Ok(at) => "Saved as ${std.path.file_name(at) ?? at} in ${std.path.file_name(std.path.parent(at) ?? "") ?? "the folder for downloads"}. A browser opens it, and prints it or makes a PDF.$less"
         .Err(why) => {
             s.fail_step()

@@ -1,0 +1,60 @@
+/// What stands behind the `|` of a picture: its size, its side, and words that go under it. `![[boat.png|The boat in May|center|300]]`
+namespace bloodsidian
+
+@derive(Eq, Show)
+struct PictureWish { size: str = "", side: note.Align = .Left, words: str = "" }
+
+fn wish_of(info: str) -> PictureWish {
+    let out = PictureWish {}
+    for part in info.split("|") {
+        let p = part.trim()
+        match std.text.lower(p) {
+            "" => ()
+            "center" | "centre" => { out.side = .Center }
+            "right" => { out.side = .Right }
+            "left" => { out.side = .Left }
+            _ => if is_size(p) { out.size = p } else { out.words = if out.words.is_empty() { p } else { "${out.words} | $p" } }
+        }
+    }
+    out
+}
+
+/// `300` or `300x200`.
+priv fn is_size(s: str) -> bool {
+    let parts = s.split("x")
+    if parts.len() > 2 { return false }
+    for p in parts {
+        if p.is_empty() { return false }
+        for i in 0..p.len() { if p.byte(i) < '0' || p.byte(i) > '9' { return false } }
+    }
+    true
+}
+
+/// How far from the left a picture `w` wide stands in `room`.
+fn PictureWish.left(x: PictureWish, w: f32, room: f32) -> f32 {
+    let free = std.num.max(room - w, 0.0)
+    match x.side { .Left => 0.0, .Center => free / 2.0, .Right => free }
+}
+
+/// The words under a picture, laid out as wide as the room.
+fn caption_of(x: PictureWish, w: f32, room: f32, kind: Type, look: theme.Theme) -> Option<rich.Placed> needs { Ruler } {
+    if x.words.is_empty() { return .None }
+    let wide = std.num.min(std.num.max(w, 240.0 * look.zoom), room)
+    let p = place(note.Text { plain: x.words.clone() }, why_setting(look), wide, kind)
+    p.align(wide, x.side)
+    .Some(p)
+}
+
+/// Paints them under a picture `w` wide, on the same side.
+fn paint_caption(p: rich.Placed, x: PictureWish, w: f32, room: f32, at: Pen, kind: Type, look: theme.Theme, mut v: ui.View<Msg>) {
+    let wide = std.num.min(std.num.max(w, 240.0 * look.zoom), room)
+    // The stack keeps the words above the picture's own node.
+    v.stack("caption", ui.Box { h: .Fill }) { mut v => paint_runs(p, note.Text { plain: x.words.clone() }, Pen { x: at.x + x.left(wide, room), ..at }, why_setting(look), kind, look, mut v) }
+}
+
+test "size, side and words of a picture are told apart" {
+    assert wish_of("300") == PictureWish { size: "300" } && wish_of("300x20") == PictureWish { size: "300x20" } && wish_of("") == PictureWish {}
+    assert wish_of("The boat | center|300") == PictureWish { size: "300", side: .Center, words: "The boat" }
+    assert wish_of("x").words == "x" && wish_of("3x").words == "3x" && wish_of("été|Right") == PictureWish { side: .Right, words: "été" }
+    assert picture_size((400.0, 200.0), "A boat|100", 1000.0) == (100.0, 50.0)
+}

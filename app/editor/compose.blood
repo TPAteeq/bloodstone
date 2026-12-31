@@ -10,7 +10,7 @@ fn State.takes_letters(s: State) -> bool {
 /// Where the cursor is in the window.
 fn State.caret_place(s: State) -> Option<ui.Rect> {
     let .Some(m) = s.pane.reader.caret else { return .None }
-    let top = ui.engine.points(s.pane.reader.list.rows.top(m.row) - s.pane.reader.list.offset()) + m.at.y
+    let top = ui.engine.points(s.pane.reader.top_of(m.row) - s.pane.reader.list.offset()) + m.at.y
     let (left, down): (f32, f32) = match s.card_text() { .Some(at) => (at.x, at.y), .None => (s.note_side(s.right), 0.0) }
     .Some(ui.Rect { x: m.at.x + s.pane_box(s.right).0 + left, y: top + s.look.space.tabs + down, w: m.at.w, h: m.at.h })
 }
@@ -110,7 +110,7 @@ fn behind(at: u64, from: u64, to: u64, n: u64) -> u64 { if at < from { at } else
 /// done, and go along with the words. Says which ops have such a place.
 fn State.aim_ahead(mut s: State, ops: Vec<(str, Op)>) -> Vec<bool> needs { Ruler } {
     let out = [false for _ in ops]
-    let i = s.open_draft() ?? return out
+    let i = s.pen_draft() ?? return out
     s.drafts[i].aims = []
     s.drafts[i].aim = .None
     if s.pane.shown.rev != .Some(s.drafts[i].doc.rev()) { return out }
@@ -131,7 +131,7 @@ fn State.aim_ahead(mut s: State, ops: Vec<(str, Op)>) -> Vec<bool> needs { Ruler
 priv fn State.on_letters(s: State, i: u64, x: f32, y: f32) -> bool {
     if s.drafts[i].composing.is_empty() { return false }
     let m = s.pane.reader.caret ?? return false
-    let top = ui.engine.points(s.pane.reader.list.rows.top(m.row) - s.pane.reader.list.offset()) + m.at.y
+    let top = ui.engine.points(s.pane.reader.top_of(m.row) - s.pane.reader.list.offset()) + m.at.y
     x >= m.at.x && x < m.at.x + s.kind.kit.width(s.drafts[i].composing, m.at.h * 0.62, .Body) && y >= top && y < top + m.at.h
 }
 
@@ -165,7 +165,7 @@ fn State.tell_keyboard(mut s: State, mut sh: ui.Window) needs { ui.WindowHost, N
 /// The unfinished letters, with a line under them, over what stands behind the cursor.
 fn draw_composing(s: State, mut v: ui.View<Msg>) {
     if !s.takes_letters() { return }
-    let i = s.open_draft() ?? return
+    let i = s.pen_draft() ?? return
     let letters = s.drafts[i].composing.clone()
     if letters.is_empty() { return }
     let r = s.caret_place() ?? return

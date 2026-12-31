@@ -1,0 +1,97 @@
+/// Numbers of formulas: `\label{name}` in a formula between `$$` gives it one, and `$\ref{name}$` or `$\eqref{name}$` shows it.
+namespace note
+
+/// What stands in the braces behind `sign`, and where it all starts and ends.
+priv fn braced(s: view str, sign: str, from: u64) -> Option<(str, u64, u64)> {
+    let at = next_of(s, sign, from) ?? return .None
+    let to = next_of(s, "}", at) ?? return .None
+    .Some((s[at + sign.len()..to].trim(), at, to + 1))
+}
+
+/// A formula without what is only for its number.
+pub fn bare_formula(tex: str) -> str {
+    let out = tex.clone()
+    for sign in ["\\label{", "\\tag{", "\\tag*{"] { while braced(out, sign, 0) is .Some((_, a, z)) { out = "${out[0..a]}${out[z..]}" } }
+    for sign in ["\\notag", "\\nonumber"] { out = out.replace(sign, "") }
+    out
+}
+
+/// The name in a mark that is nothing but a reference, and whether its number has brackets.
+priv fn asked_label(tex: view str) -> Option<(str, bool)> {
+    let s = tex.trim()
+    let round = s.starts_with("\\eqref{")
+    if !round && !s.starts_with("\\ref{") { return .None }
+    let (name, at, to) = braced(s, if round { "\\eqref{" } else { "\\ref{" }, 0)?
+    if at == 0 && to == s.len() && !name.is_empty() { .Some((name, round)) } else { .None }
+}
+
+/// The name that links use for a numbered formula without one of its own.
+priv fn label_id(label: str) -> str {
+    let out = "eq-$label"
+    for sign in ["#", "|", "^", "[", "]", " "] { out = out.replace(sign, "-") }
+    out
+}
+
+/// Gives every formula with a label its number, and every reference what it shows and where it leads. Each note shown in this one counts
+/// for itself.
+pub fn Note.number_formulas(mut n: Note) {
+    // Each label with its note, its number and the name of its block.
+    let known: Vec<(Option<u64>, str, str, str)> = []
+    let counts: Vec<(Option<u64>, u64)> = []
+    let asks = false
+    for i in 0..n.blocks.len() {
+        let b = n.blocks.get_view(i) ?? break
+        if !asks { asks = b.text.marks.any({ m => m.style.math && b.text.plain[m.start..m.end].contains("ref{") }) || b.cells.any({ c => c.marks.any({ m => m.style.math && c.plain[m.start..m.end].contains("ref{") }) }) }
+        if !(b.kind is .Code) || b.info != "math" || !(b.text.plain.contains("\\label{") || b.text.plain.contains("\\tag")) { continue }
+        let tex = b.text.plain.clone()
+        let home = n.embed_of(b)
+        let tag = ""
+        if braced(tex, "\\tag{", 0) is .Some((said, _, _)) { tag = "($said)" } else if braced(tex, "\\tag*{", 0) is .Some((said, _, _)) { tag = said } else if tex.contains("\\label{") {
+            let k = counts.find_index({ c => c.0 == home }) ?? counts.len()
+            if k == counts.len() { counts.push((home, 0)) }
+            counts[k].1 += 1
+            tag = "(${counts[k].1})"
+        }
+        let id = b.id.clone()
+        let at: u64 = 0
+        while braced(tex, "\\label{", at) is .Some((label, _, to)) {
+            if id.is_empty() { id = label_id(label) }
+            known.push((home, label, tag.clone(), id.clone()))
+            at = to
+        }
+        n.blocks[i].tag = tag
+        n.blocks[i].id = id
+    }
+    if !asks { return }
+    for i in 0..n.blocks.len() {
+        let home = n.embed_of(n.blocks[i])
+        refer(mut n.blocks[i].text, home, known)
+        for c in mut n.blocks[i].cells { refer(mut c, home, known) }
+    }
+}
+
+priv fn refer(mut t: Text, home: Option<u64>, known: Vec<(Option<u64>, str, str, str)>) {
+    for i in 0..t.marks.len() {
+        if !t.marks[i].style.math { continue }
+        let (name, round) = asked_label(t.plain[t.marks[i].start..t.marks[i].end]) ?? continue
+        let found = known.find({ k => k.0 == home && k.1 == name })
+        let (said, link): (str, Link) = match found {
+            .Some(k) => (k.2.clone(), .Note { target: "#^${k.3}" })
+            .None => ("(??)", .None)
+        }
+        if !round && said.starts_with("(") && said.ends_with(")") { said = said[1..said.len() - 1].clone() }
+        t.marks[i].shown = said
+        t.marks[i].link = link
+    }
+}
+
+test "formulas with labels are numbered, and references show the number and lead there" {
+    let n = read("$$$$a=b\n\\label{one}$$$$\n\n$$$$c$$$$\n\n$$$$d \\label{two}$$$$ ^mine\n\n$$$$e \\tag{A} \\label{three}$$$$\n\nSee $$\\eqref{one}$$, $$\\ref{two}$$, $$\\ref{three}$$, $$\\eqref{none}$$ and $$x$$.\n\n| $$\\eqref{two}$$ |\n|---|\n")
+    n.number_formulas()
+    assert [b.tag.clone() for b in n.blocks][0..4] == ["(1)", "", "(2)", "(A)"]
+    let t = n.blocks[4].text.clone()
+    assert [m.shown.clone() for m in t.marks] == ["(1)", "2", "A", "(??)", ""]
+    assert t.marks[0].link == .Note { target: "#^eq-one" } && t.marks[1].link == .Note { target: "#^mine" } && t.marks[3].link is .None && t.marks[4].link is .None
+    assert n.blocks[5].cells[0].marks[0].shown == "(2)"
+    assert n.find_part("^eq-one") is .Some((0, _)) && bare_formula("a \\label{x} b\\tag*{y}\\notag") == "a  b"
+}

@@ -1,0 +1,99 @@
+/// A picture of the note over the whole window. The arrow keys go on to the next one.
+namespace bloodsidian
+
+@derive(Eq)
+pub enum ViewerAct {
+    /// Shows the picture `path` of the open note, or the first one on show.
+    Open { path: str }
+    Step { back: bool }
+    Close
+}
+
+pub struct Viewer { on: bool = false, all: Vec<str> = [], at: u64 = 0 }
+
+fn viewer(move act: ViewerAct) -> Msg { .More { act: .Viewer { act } } }
+
+/// The picture to begin with: one that can be seen, or the first.
+priv fn Reader.first_picture(r: Reader, all: Vec<str>) -> u64 {
+    let on = r.on_show()
+    let top = r.list.offset()
+    for i in on.first..std.num.min(on.end, r.rows.len()) {
+        let b = r.page.note.blocks.get_view(r.rows[i].block) ?? break
+        if b.kind is .Embed && r.top_of(i) + r.high_of(i) > top && all.find_index({ p => p == b.target }) is .Some(n) { return n }
+    }
+    0
+}
+
+fn State.act_on_viewer(mut s: State, act: ViewerAct) {
+    match act {
+        .Open { path } => {
+            let all = [p.clone() for p in s.pane.reader.pictures() if vault.is_picture(p)]
+            if all.is_empty() { return }
+            let at = all.find_index({ p => p == path }) ?? s.pane.reader.first_picture(all)
+            s.close_panels()
+            s.more.viewer = Viewer { on: true, all, at }
+        }
+        .Step { back } => {
+            let n = s.more.viewer.all.len()
+            if n > 1 { s.more.viewer.at = (s.more.viewer.at + if back { n - 1 } else { 1 }) % n }
+        }
+        .Close => { s.more.viewer = Viewer {} }
+    }
+    // The next one is there before it is asked for.
+    let q = s.more.viewer
+    if q.on { for k in 0..std.num.min(q.all.len(), 2) { s.pics.want(q.all[(q.at + k) % q.all.len()]) } }
+}
+
+fn draw_viewer_keys(mut v: ui.View<Msg>) {
+    let plain = ui.Mods {}
+    v.key(.Escape, plain, viewer(.Close))
+    v.key(.Enter, plain, viewer(.Close))
+    for key in [ui.KeyIn.Right, .Down, .Space, .PageDown] { v.key(key, plain, viewer(.Step { back: false })) }
+    for key in [ui.KeyIn.Left, .Up, .PageUp] { v.key(key, plain, viewer(.Step { back: true })) }
+}
+
+fn draw_viewer(s: State, mut v: ui.View<Msg>) {
+    let look = s.look
+    let q = s.more.viewer
+    let path = q.all.get_cloned(q.at) ?? return
+    let veil = v.style(ui.Style { overlay: true, bg: .Some(rgb(look.color.ground)), opacity: s.risen(), transition: .Curve(gentle(look)), animate: true })
+    let side: f32 = if s.is_slim() { 8.0 } else { 56.0 }
+    let foot: f32 = 48.0
+    let (room, tall) = (s.width - 2.0 * side, s.height - 2.0 * foot)
+    let many = q.all.len() > 1
+    v.stack("viewer", ui.Box { h: .Fill, style: veil }) { mut v =>
+        draw_keys(s, mut v)
+        let said = if many { "${q.at + 1} of ${q.all.len()}  ·  ${file_title(path)}" } else { file_title(path) }
+        say_at(s.kind.kit.cut(said, look.text.small.size, .Body, s.width - 200.0), ui.Rect { x: 0.0, y: s.height - foot, w: s.width, h: foot }, look.text.small.size, look.color.muted, .Body, mut v, .Center)
+        match s.pics.items.get_view(path) {
+            .Some(.Ready { id, w: pw, h: ph }) => {
+                // Small pictures grow, but not until they are only spots.
+                let by = std.num.min(std.num.min(room / std.num.max(pw, 1.0), tall / std.num.max(ph, 1.0)), 3.0)
+                let (w, h, picture) = (pw * by, ph * by, id)
+                v.stack("at", ui.Box { h: .Fill, pad: ui.Insets { left: (s.width - w) / 2.0, top: (s.height - h) / 2.0 } }) { mut v => v.image("i", ui.Size { w, h }, picture) }
+            }
+            .Some(.Bad { why }) => say_at("Cannot show $path: $why.", ui.Rect { x: 0.0, y: 0.0, w: s.width, h: s.height }, look.text.body.size, look.color.muted, .Body, mut v, .Center)
+            _ => ()
+        }
+        if many {
+            let y = s.height - foot + 6.0
+            draw_quiet("back", "‹", ui.Rect { x: 12.0, y, w: 40.0, h: 36.0 }, true, look, mut v, viewer(.Step { back: true }))
+            draw_quiet("on", "›", ui.Rect { x: s.width - 52.0, y, w: 40.0, h: 36.0 }, true, look, mut v, viewer(.Step { back: false }))
+        }
+    }
+    v.on_input() { move e => match e.kind { .Down { .. } => .Send(viewer(.Close)), .Wheel { .. } => .Take, _ => .Pass } }
+}
+
+/// The button on the other corner of a picture under the pointer.
+fn draw_enlarge(path: str, w: f32, h: f32, s: State, mut v: ui.View<Msg>) {
+    if s.sight.pointed != path || w < 100.0 || h < 80.0 || !vault.is_picture(path) { return }
+    let look = s.look
+    let at = ui.Rect { x: 8.0, y: if w < 190.0 { 40.0 } else { 8.0 }, w: 84.0, h: 26.0 }
+    let style = v.style(ui.Style { radius: look.space.row_corner, bg: .Some(rgb(look.color.ground)), hover_bg: .Some(rgb(look.color.panel)), border_w: look.space.rule, border: .Some(rgb(look.color.strong_rule)) })
+    v.stack("enlarge", around(at)) { mut v =>
+        v.stack("on", within(at, style)) { mut v =>
+            let _ = v.paint_text("Enlarge", mark_to(0.0, at.w, theme.TextSize { size: look.text.small.size, line: at.h }, rgb(look.color.text), .Body, .Center))
+            v.on_click(viewer(.Open { path: path.clone() }))
+        }
+    }
+}

@@ -129,6 +129,9 @@ priv fn Doc.add(mut d: Doc, set: Setting, text: str, style: note.Style, tone: no
     if pushed { d.pieces.push(Piece { face, size, mark, gone: d.gone }) }
 }
 
+/// How wide a box to tick is, for the size of the text around it.
+pub const BOX_WIDE: f32 = 1.0
+
 /// Breaks `text` into lines at most `width` wide. `formulas` holds the width of each mark that is a formula; one that
 /// has none is shown as its source.
 pub fn place(text: note.Text, set: Setting, width: f32, adv: Advances, formulas: Vec<f32> = []) -> Placed {
@@ -137,7 +140,7 @@ pub fn place(text: note.Text, set: Setting, width: f32, adv: Advances, formulas:
     for i in 0..text.marks.len() {
         let m = text.marks.get_view(i) ?? continue
         doc.add(set, text.plain[at..m.start].clone(), note.Style {}, .Plain, .None)
-        let wide = if m.style.math { formulas.get_cloned(i) ?? 0.0 } else { 0.0 }
+        let wide = if m.style.box { set.size.size * BOX_WIDE } else if m.style.math { formulas.get_cloned(i) ?? 0.0 } else { 0.0 }
         if wide > 0.0 {
             doc.add_formula(set.size.size, std.num.min(wide, width), i.to_u32())
             doc.gone += (m.end - m.start).to_u32()

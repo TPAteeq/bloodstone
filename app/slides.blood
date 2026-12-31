@@ -1,0 +1,227 @@
+/// A note as slides, one at a time over the whole window. Where the slides end is said in `lib/note/slides.blood`.
+namespace bloodsidian
+
+@derive(Copy, Eq, Show)
+pub enum SlidesAct {
+    /// F5: slides when the note has any, else its steps.
+    Present
+    Open
+    Next
+    Back
+    First
+    Last
+    /// Shows or hides the words for the speaker.
+    Speech
+    Scroll { dy: f32 }
+    Close
+    /// Writes them as one web page.
+    Export
+}
+
+pub struct Slides {
+    on: bool = false
+    pages: Vec<Page> = []
+    said: Vec<str> = []
+    at: u64 = 0
+    /// The pane shows this slide in this room, and its look.
+    pane: Pane = no_pane()
+    laid: Option<(u64, f32, f32, bool)> = .None
+    by: f32 = 1.0
+    speech: bool = false
+    /// The slides still have to be made.
+    fresh: bool = false
+    exports: bool = false
+}
+
+/// How much of the window's height the words for the speaker get.
+const SPEECH_SHARE: f32 = 0.28
+const SLIDE_FOOT: f32 = 34.0
+
+/// The blocks from `from` up to `to`, as a page of their own.
+priv fn Page.part_of(p: Page, from: u64, to: u64) -> Page {
+    let n = note.Note { blocks: [p.note.blocks[i].clone() for i in from..to], groups: p.note.groups.clone(), feet: p.note.feet.clone() }
+    let ticks: Vec<TickSpot> = []
+    for t in p.ticks { if t.block >= from && t.block < to { ticks.push(TickSpot { block: t.block - from, tick: t.tick.clone() }) } }
+    Page { path: p.path.clone(), note: n, sources: p.sources.clone(), ticks }
+}
+
+fn Page.has_slides(p: Page) -> bool { p.note.slides().len() > 1 }
+
+fn State.act_on_slides(mut s: State, act: SlidesAct) {
+    let last = std.num.max(s.more.slides.pages.len(), 1) - 1
+    match act {
+        .Present => if s.pane.reveal is .None && s.pane.reader.message.is_empty() && s.pane.sheet() is .Note && s.pane.reader.page.has_slides() { s.act_on_slides(.Open) } else { s.act_on_reveal(.Toggle) }
+        .Open => {
+            if s.path().is_empty() || !(s.pane.sheet() is .Note) || !s.pane.reader.message.is_empty() { return }
+            if !s.pane.reader.page.has_slides() {
+                s.notice = "This note is one slide. A line --- with an empty line above it begins the next one."
+            }
+            s.stop_writing()
+            s.close_panels()
+            s.rose = s.now
+            s.more.slides = Slides { on: true, fresh: true }
+        }
+        .Next => {
+            if s.more.slides.pane.reveal is .Some(q) && q.step < s.more.slides.pane.reader.steps {
+                s.more.slides.pane.reveal = .Some(Reveal { step: q.step + 1, since: s.now })
+                s.more.slides.pane.reader.show_step(q.step + 1)
+                return
+            }
+            // The pages may still have to be made; `make_slides` keeps the place within them.
+            if s.more.slides.fresh || s.more.slides.at < last { s.more.slides.at += 1 }
+        }
+        .Back => {
+            if s.more.slides.pane.reveal is .Some(q) && q.step > 0 { s.more.slides.pane.reveal = .Some(Reveal { step: q.step - 1, since: 0 }) }
+            else if s.more.slides.at > 0 { s.more.slides.at -= 1 }
+        }
+        .First => { s.more.slides.at = 0 }
+        .Last => { s.more.slides.at = last }
+        .Speech => { s.more.slides.speech = !s.more.slides.speech }
+        .Scroll { dy } => { let _ = s.more.slides.pane.reader.list.scroll_by(dy) }
+        .Close => { s.more.slides = Slides {} }
+        .Export => {
+            s.more.slides.exports = true
+            s.more.exports = true
+        }
+    }
+}
+
+/// Makes the slides from what the note says now.
+priv fn State.make_slides(mut s: State) needs { vault.Files } {
+    let path = s.path()
+    let src = s.source_of(path) ?? (match vault.read_note(s.lib.root, path) { .Ok(t) => t, .Err(_) => "" })
+    let page = make_page(note.read(src), path, s.lib, .None, mut s.inside)
+    for x in page.note.slides() {
+        s.more.slides.pages.push(page.part_of(x.from, x.speech))
+        let said: Vec<str> = []
+        for i in x.speech..x.to {
+            let words = page.note.blocks[i].text.plain.clone()
+            if i == x.speech { words = words[5..].trim() }
+            if !words.is_empty() { said.push(if page.note.blocks[i].marker is .None { words } else { "• $words" }) }
+        }
+        s.more.slides.said.push(std.text.join(said, "\n"))
+    }
+    // It begins where the note is being read.
+    let top = s.pane.reader.on_show().first
+    s.more.slides.at = std.num.min(s.more.slides.at, std.num.max(s.more.slides.pages.len(), 1) - 1)
+    if top > 0 && top < s.pane.reader.rows.len() {
+        let block = s.pane.reader.rows[top].block
+        let all = page.note.slides()
+        for i in 0..all.len() { if all[i].from <= block { s.more.slides.at = i } }
+    }
+}
+
+/// Lays the slide on show out as large as it fits. True when there is something new to draw.
+pub fn State.run_slides(mut s: State) -> bool needs { vault.Files, Ruler } {
+    if !s.more.slides.on { return false }
+    if s.more.slides.fresh {
+        s.more.slides.fresh = false
+        s.make_slides()
+    }
+    let at = s.more.slides.at
+    if at >= s.more.slides.pages.len() { return false }
+    let speech = s.more.slides.speech
+    let w = std.num.max(s.width * (if s.is_slim() { 0.9 } else { 0.84 }), 200.0)
+    let h = std.num.max((s.height - SLIDE_FOOT) * (if speech { 1.0 - SPEECH_SHARE } else { 1.0 }) - s.height * 0.09, 100.0)
+    let news = s.more.slides.laid != .Some((at, w, h, speech))
+    if news {
+        let same = s.more.slides.laid is .Some((was, _, _, _)) && was == at
+        s.more.slides.laid = .Some((at, w, h, speech))
+        let by = std.num.clamp(std.num.min(s.width / 820.0, s.height / 520.0), 0.8, 3.4)
+        let least: f32 = 0.6
+        let reader = Reader.say("")
+        loop {
+            let look = s.look.scaled(by)
+            reader = Reader.open(s.more.slides.pages[at].part_of(0, s.more.slides.pages[at].note.blocks.len()), h, look)
+            reader.snug = .Some(0.0)
+            reader.dress(h, look)
+            reader.now = s.now
+            reader.prepare(w, h, s.pics, s.kind, look)
+            if by <= least || ui.engine.points(reader.list.rows.total()) <= h { break }
+            by = std.num.max(by * 0.88, least)
+        }
+        let reveal: Option<Reveal> = if same { s.more.slides.pane.reveal } else if reader.steps > 0 { .Some(Reveal { since: s.now }) } else { .None }
+        s.more.slides.by = by
+        s.more.slides.pane = Pane { reader: move reader, reveal }
+    }
+    let look = s.look.scaled(s.more.slides.by)
+    s.more.slides.pane.reader.prepare(w, h, s.pics, s.kind, look)
+    s.more.slides.pane.reader.want_pictures(mut s.pics)
+    news
+}
+
+/// A picture came, and has its own size now.
+fn State.slides_changed(mut s: State) { if s.more.slides.on { s.more.slides.laid = .None } }
+
+priv fn slides_msg(act: SlidesAct) -> Msg { .More { act: .Slides { act } } }
+
+fn draw_slides_keys(mut v: ui.View<Msg>) {
+    let plain = ui.Mods {}
+    v.key(.Escape, plain, slides_msg(.Close))
+    v.key(.F { n: 5 }, plain, slides_msg(.Close))
+    v.key(.Right, plain, slides_msg(.Next))
+    v.key(.Down, plain, slides_msg(.Next))
+    v.key(.Space, plain, slides_msg(.Next))
+    v.key(.PageDown, plain, slides_msg(.Next))
+    v.key(.Enter, plain, slides_msg(.Next))
+    v.key(.Left, plain, slides_msg(.Back))
+    v.key(.Up, plain, slides_msg(.Back))
+    v.key(.PageUp, plain, slides_msg(.Back))
+    v.key(.Home, plain, slides_msg(.First))
+    v.key(.End, plain, slides_msg(.Last))
+    v.key(.Char { ch: 's' }, plain, slides_msg(.Speech))
+}
+
+fn draw_slides(s: State, mut v: ui.View<Msg>) {
+    let q = s.more.slides
+    let c = s.look.color
+    let ground = v.style(ui.Style { overlay: true, bg: .Some(rgb(c.ground)), opacity: s.risen(), transition: .Curve(gentle(s.look)), animate: true })
+    v.stack("slides", ui.Box { h: .Fill, style: ground }) { mut v =>
+        draw_keys(s, mut v)
+        if q.laid is .Some((at, w, h, _)) {
+            let high = std.num.min(ui.engine.points(q.pane.reader.list.rows.total()), h)
+            let place = ui.Rect { x: (s.width - w) / 2.0, y: s.height * 0.045 + (h - high) / 2.0, w, h: high + 2.0 }
+            v.stack("slide", around(place)) { mut v =>
+                v.stack("on", within(place, ui.StyleId.none())) { mut v => draw_reader(s, q.pane, mut v, .Some(s.look.scaled(q.by))) }
+            }
+        }
+        // Above the slide, and all of the window, so that every click turns the page.
+        v.stack("foot", ui.Box { w: .Fixed(s.width), h: .Fixed(s.height) }) { mut v =>
+            draw_slides_foot(s, mut v)
+        }
+    }
+    v.on_input() { move e => match e.kind {
+        .Down { button: .Left, .. } => .Send(.More { act: .Slides { act: if e.x < s.width * 0.25 { .Back } else { .Next } } })
+        .Down { .. } => .Send(.More { act: .Slides { act: .Back } })
+        .Wheel { dy, .. } => .Send(.More { act: .Slides { act: .Scroll { dy } } })
+        _ => .Pass
+    } }
+}
+
+/// What the first line of a page says.
+priv fn Page.first_words(p: Page) -> str {
+    for b in p.note.blocks { if !b.text.plain.is_empty() && !is_step_mark(b) { return b.text.plain.split("\n")[0].clone() } }
+    "a picture"
+}
+
+priv fn draw_slides_foot(s: State, mut v: ui.View<Msg>) {
+    let q = s.more.slides
+    let c = s.look.color
+    let foot = s.height - SLIDE_FOOT
+    let size = s.look.text.small
+    let at = q.at
+    if q.speech {
+        let y = foot * (1.0 - SPEECH_SHARE) + 8.0
+        let box = ui.Rect { x: 0.0, y, w: s.width, h: foot - y }
+        let _ = v.paint_rect(ui.PaintRect { at: box, fill: rgb(c.panel) })
+        let said = q.said.get_cloned(at) ?? ""
+        let words = theme.TextSize { size: s.look.text.body.size, line: s.look.text.body.line }
+        let next = if at + 1 < q.pages.len() { "Next: ${q.pages[at + 1].first_words()}" } else { "This is the last slide." }
+        let _ = v.paint_text(next, ui.PaintText { at: ui.Rect { x: 24.0, y: y + 8.0, w: s.width - 48.0, h: size.line }, color: rgb(c.muted), font: font(.Body, size.size) })
+        let _ = v.paint_text(if said.is_empty() { "Nothing is written for the speaker here. A line that begins with note: does that." } else { said }, ui.PaintText { at: ui.Rect { x: 24.0, y: y + 8.0 + size.line + 4.0, w: s.width - 48.0, h: std.num.max(box.h - size.line - 20.0, words.line) }, color: rgb(if said.is_empty() { c.muted } else { c.text }), font: font(.Body, words.size) })
+    }
+    let hint = if s.is_slim() { "Escape closes" } else { "Arrow keys turn the page, S shows the speaker's words, Escape closes" }
+    let _ = v.paint_text(hint, mark_to(16.0, s.width * 0.7, theme.TextSize { size: size.size, line: foot * 2.0 + SLIDE_FOOT }, rgb(c.muted), .Body, .Left))
+    let count = "${std.num.min(q.at + 1, q.pages.len())} / ${q.pages.len()}"
+    let _ = v.paint_text(count, mark_to(s.width - 116.0, 100.0, theme.TextSize { size: size.size, line: foot * 2.0 + SLIDE_FOOT }, rgb(c.muted), .Body, .Right))
+}

@@ -1,0 +1,89 @@
+/// Comments on a place in a note: `%%words%%` beside the text. Obsidian hides them when it reads a note, and so does every exported page.
+namespace note
+
+/// A comment at `from..to`, with its signs, and what it says.
+@derive(Eq, Show)
+pub struct Comment { from: u64, to: u64, text: str }
+
+/// What a remark in `%%` says to people, or nothing when it is a sign for a program.
+priv fn said_in(whole: view str) -> Option<str> {
+    if whole.len() < 5 || !whole.starts_with("%%") || !whole.ends_with("%%") { return .None }
+    let text = whole[2..whole.len() - 2].trim()
+    let low = std.text.lower(text)
+    if text.is_empty() || low == "step" || low.starts_with("kanban:settings") || low.starts_with("# excalidraw") || low.starts_with("## drawing") || low.starts_with("## text elements") || low.starts_with("# drawing") { return .None }
+    .Some(text)
+}
+
+fn is_comment(whole: view str) -> bool { said_in(whole) is .Some(_) }
+
+/// All comments of a note, in order.
+pub fn comments_of(src: str) -> Vec<Comment> {
+    let out: Vec<Comment> = []
+    if !src.contains("%%") { return out }
+    for v in find_veils(src, front_end(src), false).all { if said_in(src[v.from..v.to]) is .Some(text) { out.push(Comment { from: v.from, to: v.to, text }) } }
+    out
+}
+
+/// What is on show in a note, block by block.
+priv fn on_show(src: str) -> Vec<Block> {
+    [Block { start: 0, end: 0, piece: 0, veils: [], said: 0, group: .None, ..b.clone() } for b in read(src).blocks if !b.is_veiled()]
+}
+
+/// Words that can stand in a comment: on one line, and without its sign.
+priv fn fit_words(words: str) -> str {
+    let s = words.replace("\r", " ").replace("\n", " ").trim()
+    while s.contains("%%") { s = s.replace("%%", "%") }
+    if s.starts_with("%") || s.ends_with("%") { " $s " } else { s }
+}
+
+/// Where a comment on the place `at` goes, and its text: behind the word there. The note is read again, and nothing else in it may look different.
+pub fn add_comment(src: str, at: u64, words: str) -> Result<(u64, str), str> {
+    let text = fit_words(words)
+    if text.trim_view().is_empty() { return .Err("A comment needs a few words.") }
+    let front = front_end(src)
+    if at < front || at > src.len() { return .Err("A comment cannot stand in the properties.") }
+    let before = comments_of(src).len()
+    let shown = on_show(src)
+    let word = at
+    while word < src.len() && !is_blank(src.byte(word)) && src.byte(word) != '\n' && src.byte(word) != '\r' && src.byte(word) != '|' { word += 1 }
+    let (_, line) = line_around(src, at)
+    if line > at && src.byte(line - 1) == '\r' { line -= 1 }
+    let tried: Vec<u64> = []
+    for to in [word, at, line] {
+        if tried.contains(to) || !src.is_char_boundary(to) { continue }
+        tried.push(to)
+        let whole = "%%$text%%"
+        let next = "${src[0..to]}$whole${src[to..]}"
+        let all = comments_of(next)
+        if all.len() == before + 1 && all.any({ c => c.from == to && c.to == to + whole.len() }) && on_show(next) == shown { return .Ok((to, whole)) }
+    }
+    .Err("A comment cannot stand here, such as in code. Put the cursor in the words of the note.")
+}
+
+/// Other words for the comment `c`.
+pub fn change_comment(src: str, c: Comment, words: str) -> Result<str, str> {
+    let text = fit_words(words)
+    if text.trim_view().is_empty() { return .Err("A comment needs a few words.") }
+    let whole = "%%$text%%"
+    let next = "${src[0..c.from]}$whole${src[c.to..]}"
+    if comments_of(next).len() != comments_of(src).len() || on_show(next) != on_show(src) { return .Err("These words cannot stand in this comment.") }
+    .Ok(whole)
+}
+
+test "comments are found, and signs for programs are none" {
+    let src = "---\na: %%no%%\n---\nOne %%first%% two.\n\n%% step %%\n\n%%\nlong\none\n%%\n\n`%%code%%`\n\n%% kanban:settings\n```\n{}\n```\n%%\n"
+    assert [c.text.clone() for c in comments_of(src)] == ["first", "long\none"]
+    assert [b.said for b in read(src).blocks if b.said > 0] == [1u64, 1]
+}
+
+test "a comment goes behind the word, and nothing else changes" {
+    let src = "One two.\r\n\r\n- [ ] été **bold** x\r\n\r\n| a b | c |\r\n|---|---|\r\n\r\n```\r\ncode\r\n```\r\n\r\n# Head\r\n"
+    for (word, after) in [("wo.", "two."), ("bold", "**bold**"), ("a b", "| a"), ("Head", "# Head"), ("été", "été")] {
+        let at = src.find(word) ?? 0
+        assert add_comment(src, at, "why\n50%%?") is .Ok((to, text)) && text == "%%why 50%?%%" && src[0..to].ends_with(after)
+    }
+    assert add_comment(src, src.find("code") ?? 0, "x") is .Err(_) && add_comment(src, 1, "  ") is .Err(_) && add_comment(src, 1, "step") is .Err(_)
+    assert add_comment("a", 1, "5%") is .Ok((_, text)) && text == "%% 5% %%"
+    let own = "One %%old%% two"
+    assert change_comment(own, comments_of(own)[0], "new") is .Ok(t) && t == "%%new%%"
+}

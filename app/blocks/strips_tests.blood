@@ -1,0 +1,220 @@
+/// Columns, pictures in rows, the large picture and wide tables.
+namespace bloodsidian
+
+const COLUMNS: str = "Before\n\n> [!multi-column]\n>\n> > [!note] Sow\n> > alpha words\n> >\n> > - [ ] beta\n>\n> > [!tip]\n> > gamma\n>\n> > plain quote\n\nAfter\n"
+
+fn step_more(mut s: State, mut w: ui.Scene<Msg>, move input: ui.Input) needs { std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    w.input_with(mut s, input, draw, update)
+    turn(mut s)
+    w.invalidate()
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+}
+
+fn scene_of(mut s: State) -> ui.Scene<Msg> needs { std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    turn(mut s)
+    let w = ui.Scene.new<Msg>(s.width, s.height)
+    w.prefer(.Instant)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+    w
+}
+
+/// The row that shows this text.
+priv fn row_at_words(s: State, words: str) -> u64 {
+    let r = s.pane.reader
+    r.rows.find_index({ x => r.page.note.blocks[x.block].text.plain.starts_with(words) }) ?? 999
+}
+
+test "columns stand beside each other, take clicks and letters, and below each other in a slim window" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        for ends in ["\n", "\r\n"] {
+            let src = COLUMNS.replace("\n", ends)
+            let s = desk(src)
+            turn(mut s)
+            let r = s.pane.reader
+            let (a, g, q, end) = (row_at_words(s, "Sow"), row_at_words(s, "Tip"), row_at_words(s, "plain"), row_at_words(s, "After"))
+            // The callout around them has no title of its own.
+            assert row_at_words(s, "Multi") == 999 && a == 1
+            assert r.top_of(a) == r.top_of(g) && r.top_of(g) == r.top_of(q)
+            let (x1, x2, x3) = (r.spans[r.rows[a].strip.cell].left, r.spans[r.rows[g].strip.cell].left, r.spans[r.rows[q].strip.cell].left)
+            assert x1 < x2 && x2 < x3
+            // What follows is below the longest one, and all boxes end at the same height.
+            let last = row_at_words(s, "beta")
+            assert r.top_of(last) + r.high_of(last) <= r.top_of(end) && r.top_of(end) - r.top_of(last) - r.high_of(last) < 3
+            let short = row_at_words(s, "gamma")
+            assert r.top_of(short) + r.high_of(short) - r.top_of(last) - r.high_of(last) < 3
+            for words in ["Before", "alpha", "words", "beta", "gamma", "quote", "After"] {
+                tap(mut s, words, 1)
+                assert ahead(s, words.len()) == words
+            }
+            // The keys go on from one column to the next, and nothing is passed by.
+            tap(mut s, "gamma", 1)
+            act(mut s, .Type { text: "X" })
+            assert draft_text(s) == src.replace("gamma", "Xgamma")
+            act(mut s, .Undo)
+            assert draft_text(s) == src
+            tap(mut s, "beta", 1)
+            act(mut s, .Go { way: .Down, extend: false, word: false })
+            assert caret(s) > (src.find("beta") ?? 0) + 4 && caret(s) <= (src.find("gamma") ?? 0) + 5
+            // The hidden line can be reached and changed.
+            tap(mut s, "Sow", 1)
+            act(mut s, .Go { way: .Up, extend: false, word: false })
+            let at = caret(s)
+            assert at > 6 && at <= (src.find("Sow") ?? 0)
+            act(mut s, .Leave)
+            s.width = 390.0
+            turn(mut s)
+            let r = s.pane.reader
+            assert !r.rows.any({ x => x.strip.on }) && r.top_of(row_at_words(s, "Tip")) > r.top_of(row_at_words(s, "beta"))
+            s.width = 1200.0
+            turn(mut s)
+            assert s.pane.reader.rows[row_at_words(s, "Tip")].strip.on
+        }
+    }
+}
+
+test "columns in a box, with words between them, folded, and in another note" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let src = "> [!info] Outer\n> > [!multi-column] Named\n> > > [!note]- One\n> > > hidden\n> >\n> > > [!note] Two\n> > > [[other]]\n> >\n> > loose\n> >\n> > > lone\n\nEnd"
+        put("/e/In.md", src)
+        for host in [src, "![[In]]\n\nEnd"] {
+            let s = desk(host)
+            turn(mut s)
+            let r = s.pane.reader
+            assert row_at_words(s, "Named") < 999 && row_at_words(s, "hidden") == 999
+            let (one, two, loose, end) = (row_at_words(s, "One"), row_at_words(s, "Two"), row_at_words(s, "loose"), row_at_words(s, "End"))
+            assert r.top_of(one) == r.top_of(two) && !r.rows[loose].strip.on && !r.rows[row_at_words(s, "lone")].strip.on
+            assert r.top_of(loose) >= r.top_of(row_at_words(s, "other")) + r.high_of(row_at_words(s, "other")) - 2 && r.top_of(end) > r.top_of(loose)
+            s.pane.reader.fold(r.page.note.blocks[r.rows[one].block].group ?? 0, 700.0, s.look)
+            turn(mut s)
+            assert row_at_words(s, "hidden") < 999
+        }
+        // An outer box that ends with columns has its space below them.
+        let s = desk("> [!info] Outer\n> > [!multi-column]\n> > > a\n> >\n> > > b\n\nEnd")
+        turn(mut s)
+        let r = s.pane.reader
+        let head = r.rows[row_at_words(s, "a")].strip
+        assert head.on && head.foot == s.look.space.box_y && r.spans[0].last == head.head
+        // One column alone is no strip, and an empty callout breaks nothing.
+        for odd in ["> [!multi-column]", "> [!multi-column]\n> > a", "> [!multi-column]\n> x\n\ny", "> [!blank]\n> only"] {
+            let t = desk(odd)
+            turn(mut t)
+            assert !t.pane.reader.rows.any({ x => x.strip.on })
+        }
+    }
+}
+
+priv fn with_pictures(src: str, names: Vec<str>) -> State needs { std.sys.Fs, vault.Files, Ruler, Board } {
+    for n in names { put("/e/$n", "x") }
+    let s = desk(src)
+    for i in 0..names.len() { s.pics.items.insert(names[i].clone(), .Ready { id: ui.ImageId.none(), w: 1600.0, h: if i == 1 { 1600.0 } else { 800.0 } }) }
+    turn(mut s)
+    s
+}
+
+test "pictures of one paragraph stand in a row of one height, and others do not" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let names: Vec<str> = ["a.png", "b.png", "c.png", "d.png", "f.png"]
+        let s = with_pictures("![[a.png]] ![[b.png]]\n\nText\n\n![[c.png]]\n\n![[d.png]]\n", names)
+        let r = s.pane.reader
+        assert r.rows[0].strip.on && r.rows[1].strip.on && r.rows[0].strip.end == 2 && !r.rows[3].strip.on && !r.rows[4].strip.on
+        assert std.f32.abs(r.rows[0].tall - r.rows[1].tall) < 0.5 && r.rows[0].room > r.rows[1].room
+        // Five make two rows, and none stands alone.
+        let t = with_pictures("![[a.png]]\n![[b.png]]\n![[c.png]]\n![[d.png]]\n![[f.png]]", names)
+        let heads = [x.strip.head for x in t.pane.reader.rows]
+        assert heads == [0u64, 0, 0, 3, 3]
+        // In a quote an empty line parts them, as anywhere else.
+        let q = with_pictures("> ![[a.png]]\n> ![[b.png]]\n>\n> ![[c.png]]", names)
+        assert q.pane.reader.rows[0].strip.on && !q.pane.reader.rows[2].strip.on
+        let l = with_pictures("- ![[a.png]]\n- ![[b.png]]\n  ![[c.png]]", names)
+        assert !l.pane.reader.rows[0].strip.on && l.pane.reader.rows[1].strip.on
+        // A click on one opens the words of the paragraph, and leaving shows the row again.
+        act(mut t, .Press { x: 400.0, y: 100.0, clicks: 1, extend: false })
+        act(mut t, .Release)
+        assert t.pane.reader.page.note.blocks[0].kind is .Raw { .. }
+        act(mut t, .Leave)
+        assert t.pane.reader.rows[0].strip.on && draft_text(t).starts_with("![[a.png]]\n![[b.png]]")
+    }
+}
+
+test "the large picture goes on with the arrow keys and closes with Escape" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = with_pictures("![[a.png]] ![[b.png]]\n\n![[c.png]]", ["a.png", "b.png", "c.png"])
+            let w = scene_of(mut s)
+            assert s.commands().any({ c => c.name == "Show the pictures of this note large" })
+            tell(mut s, viewer(.Open { path: "b.png" }))
+            step_more(mut s, mut w, .Move { x: 1.0, y: 1.0 })
+            assert s.more.viewer.on && s.more.viewer.at == 1 && s.has_panel()
+            for (key, at) in [(ui.KeyIn.Right, 2u64), (.Right, 0), (.Left, 2), (.Left, 1)] {
+                step_more(mut s, mut w, .Key { key })
+                assert s.more.viewer.at == at
+            }
+            step_more(mut s, mut w, .Key { key: .Escape })
+            assert !s.more.viewer.on && !s.has_panel()
+            let none = desk("Text")
+            turn(mut none)
+            tell(mut none, viewer(.Open { path: "" }))
+            assert !none.more.viewer.on
+        }
+    }
+}
+
+priv fn wide_note() -> str {
+    let words = "many words that need room in a cell of their own"
+    "Top\n\n| a | b | c | d | e | f | g |\n|---|---|---|---|---|---|---|\n| $words | $words | $words | $words | $words | $words | last [[other]] |\n\nEnd"
+}
+
+test "a wide table moves sideways with the wheel and the cursor, and a small one does not" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = desk(wide_note())
+            let w = scene_of(mut s)
+            let r = s.pane.reader
+            let past = r.past_side(1)
+            assert past > 100.0 && r.past_side(2) == past && r.past_side(0) == 0.0
+            let gap = s.pane_box(false).0 + s.note_side(false)
+            let y = s.look.space.tabs + ui.engine.points(r.top_of(2)) + 30.0
+            step_more(mut s, mut w, .Move { x: gap + 50.0, y })
+            step_more(mut s, mut w, .Wheel { x: gap + 50.0, y, dx: 70.0, dy: 3.0 })
+            assert s.pane.reader.slid_by(1) == 70.0 && s.pane.reader.slid_by(2) == 70.0 && s.pane.reader.list.offset() == 0
+            step_more(mut s, mut w, .Wheel { x: gap + 50.0, y, dx: 9000.0, dy: 0.0 })
+            assert s.pane.reader.slid_by(1) == past
+            // A click finds what is there now.
+            tap(mut s, "last", 1)
+            assert ahead(s, 4) == "last"
+            let to = s.pane.reader.slid_by(1)
+            turn(mut s)
+            assert s.pane.reader.slid_by(1) == to
+            // Going to the first cell brings it back.
+            let at = wide_note().find("many") ?? 0
+            act(mut s, .Select { from: at, to: at })
+            assert s.pane.reader.slid_by(1) == 0.0 && s.pane.reader.caret is .Some(m) && m.at.x >= 0.0 && m.at.x < 60.0
+            // While the cursor stays, the wheel is free.
+            tell(mut s, .More { act: .SlideTable { row: 2, dx: 90.0 } })
+            turn(mut s)
+            assert s.pane.reader.slid_by(1) == 90.0
+            let t = desk("| a | b |\n|---|---|\n| 1 | ${"word ".repeat(200)} |")
+            turn(mut t)
+            assert t.pane.reader.past_side(0) == 0.0
+        }
+    }
+}
+
+test "exported columns and rows of pictures are boxes that a small screen puts below each other" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b"), export.Outbox.Disk("/out") } {
+            std.sys.Fs.make_dir_all("/out")?
+            put("/e/a.png", "x")
+            put("/e/b.png", "x")
+            let s = desk("${COLUMNS}\n![[a.png]] ![[b.png]]\n")
+            tell(mut s, .Noted)
+            s.more.exports = true
+            assert s.run_export()
+            let page = std.sys.Fs.read_text("/out/n.html")?
+            assert page.contains("<div class=\"callout multi-column\">\n<div class=\"callout note\">") && !page.contains("Multi column") && page.contains("<div class=\"beside\">") && page.contains("flex-wrap:wrap")
+            assert page.count("<div") == page.count("</div>")
+        }
+    }
+}

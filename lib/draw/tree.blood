@@ -1,0 +1,293 @@
+/// Trees: a map of thoughts from Mermaid's `mindmap`, or from the headings and lists of a note. And Mermaid's `timeline`.
+namespace draw
+
+/// One thought. They come in reading order, and `deep` says how far below the first one it stands.
+@derive(Eq, Show)
+pub struct Branch {
+    /// Stays the same when other thoughts change.
+    key: str
+    text: str
+    deep: u64
+    /// How many are folded away below it.
+    hidden: u64 = 0
+    round: bool = false
+}
+
+const TWIG_GAP: f32 = 46.0
+const TWIG_ROW: f32 = 19.0
+
+/// What is known of a branch while it is placed.
+priv struct Twig { lines: Vec<str>, w: f32, h: f32, kids: Vec<u64>, high: f32 = 0.0, at: Area = Area {}, left: bool = false, hue: u64 = 0 }
+
+/// Places a tree. Each branch gets its area in the picture, in the same order. With `both`, it grows to both sides.
+pub fn tree(all: Vec<Branch>, both: bool, k: Kit) -> (Drawing, Vec<Area>) {
+    if all.is_empty() { return (Drawing {}, []) }
+    let c = k.look.color
+    let size = k.look.text.chart.size + 1.0
+    let twigs: Vec<Twig> = []
+    // The last branch at each depth.
+    let path: Vec<u64> = []
+    for i in 0..all.len() {
+        let face: rich.Face = if all[i].deep == 0 { .Bold } else { .Body }
+        let lines = [k.cut(l, size, face, 250.0) for l in k.fold_words(all[i].text, size, 235.0)]
+        let w = std.f32.max(k.widest(lines, size, face) + (if all[i].deep == 0 { 30.0 } else { 20.0 }), 24.0)
+        let more: f32 = if all[i].hidden > 0 { k.width("+${all[i].hidden}", size - 2.0, .Bold) + 14.0 } else { 0.0 }
+        let deep = std.num.min(all[i].deep, path.len())
+        path.truncate(deep)
+        let hue = if deep == 0 { 0 } else if deep == 1 { twigs[path[0]].kids.len() } else { twigs[path[deep - 1]].hue }
+        if deep > 0 { twigs[path[deep - 1]].kids.push(i) }
+        let h = std.num.max(lines.len(), 1).to_f32() * TWIG_ROW + (if all[i].deep == 0 { 18.0 } else { 9.0 })
+        twigs.push(Twig { lines, w: w + more, h, kids: [], hue })
+        path.push(i)
+    }
+    // How much height each branch needs with all that is below it. Children come after their parents.
+    for n in 0..twigs.len() {
+        let i = twigs.len() - 1 - n
+        let sum: f32 = 0.0
+        for j in twigs[i].kids { sum += twigs[j].high }
+        twigs[i].high = std.f32.max(sum, twigs[i].h + 9.0)
+    }
+    let first = twigs[0].kids.clone()
+    let (right, left): (Vec<u64>, Vec<u64>) = ([], [])
+    let half: f32 = 0.0
+    for j in first { half += twigs[j].high / 2.0 }
+    let sum: f32 = 0.0
+    for j in first {
+        if both && first.len() > 1 && sum + twigs[j].high / 2.0 > half { left.push(j) } else { right.push(j) }
+        sum += twigs[j].high
+    }
+    twigs[0].at = Area { x: -twigs[0].w / 2.0, y: -twigs[0].h / 2.0, w: twigs[0].w, h: twigs[0].h }
+    for (side, kids) in [(false, right), (true, left)] {
+        let high: f32 = 0.0
+        for j in kids { high += twigs[j].high }
+        place_kids(mut twigs, 0, kids, side, -high / 2.0)
+    }
+    // More than one tree: those after the first stand below it.
+    let low = twigs[0].high / 2.0
+    for i in 1..twigs.len() {
+        if all[i].deep > 0 { continue }
+        let y = low + 24.0 + twigs[i].high / 2.0
+        twigs[i].at = Area { x: twigs[0].at.x, y: y - twigs[i].h / 2.0, w: twigs[i].w, h: twigs[i].h }
+        let kids = twigs[i].kids.clone()
+        let high: f32 = 0.0
+        for j in kids { high += twigs[j].high }
+        place_kids(mut twigs, i, kids, false, y - high / 2.0)
+        low = y + twigs[i].high / 2.0
+    }
+    let (x, y, x2, y2) = (0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    for t in twigs {
+        x = std.f32.min(x, t.at.x)
+        y = std.f32.min(y, t.at.y)
+        x2 = std.f32.max(x2, t.at.right())
+        y2 = std.f32.max(y2, t.at.bottom())
+    }
+    let d = Drawing { w: x2 - x + 4.0, h: y2 - y + 4.0 }
+    let areas: Vec<Area> = []
+    for t in mut twigs {
+        t.at = Area { x: t.at.x - x + 2.0, y: t.at.y - y + 2.0, ..t.at }
+        areas.push(t.at)
+    }
+    for i in 0..twigs.len() {
+        for j in twigs[i].kids {
+            let (p, q) = (twigs[i].at, twigs[j].at)
+            let a = Pt { x: if twigs[j].left { p.x } else { p.right() }, y: p.y + p.h / 2.0 }
+            let b = Pt { x: if twigs[j].left { q.right() } else { q.x }, y: q.y + q.h / 2.0 }
+            let mid = Pt { x: (a.x + b.x) / 2.0, y: (a.y + b.y) / 2.0 }
+            let pen = Pen { ink: ink(c.series[twigs[j].hue % 6]), width: if all[j].deep == 1 { 2.5 } else { 1.5 } }
+            let name = "branch ${all[j].key}"
+            if std.f32.abs(a.y - b.y) < 0.5 { d.line("$name stem", a, b, pen) } else {
+                d.add("$name stem out", .Curve { a, by: Pt { x: mid.x, y: a.y }, b: mid, pen })
+                d.add("$name stem in", .Curve { a: mid, by: Pt { x: mid.x, y: b.y }, b, pen })
+            }
+        }
+    }
+    for i in 0..twigs.len() {
+        let t = twigs[i]
+        let name = "branch ${all[i].key}"
+        let root = all[i].deep == 0
+        let border = Pen { ink: ink(if root { c.blue } else { c.series[t.hue % 6] }), width: if all[i].deep < 2 { 1.75 } else { 1.0 } }
+        d.add(name, .Box { at: t.at, fill: ink(if root { c.blue } else if all[i].deep == 1 { c.panel } else { c.ground }), border, corner: if root || all[i].round { t.at.h / 2.0 } else { 6.0 } })
+        let more: f32 = if all[i].hidden > 0 { k.width("+${all[i].hidden}", size - 2.0, .Bold) + 14.0 } else { 0.0 }
+        let high = t.lines.len().to_f32() * TWIG_ROW
+        d.words("$name text", Area { x: t.at.x + 4.0, y: t.at.y + (t.at.h - high) / 2.0, w: t.at.w - 8.0 - more }, t.lines, size, TWIG_ROW, if root { .Bold } else { .Body }, .Center, ink(if root { c.on_blue } else { c.text }))
+        if all[i].hidden > 0 { d.add("$name more", .Label { at: Area { x: t.at.right() - more - 2.0, y: t.at.y, w: more, h: t.at.h }, text: "+${all[i].hidden}", size: size - 2.0, face: .Bold, side: .Center, ink: ink(if root { c.on_blue } else { c.muted }) }) }
+    }
+    (d, areas)
+}
+
+/// Puts `kids` beside their parent, the first one at `top`, and all that is below them.
+priv fn place_kids(mut twigs: Vec<Twig>, parent: u64, kids: Vec<u64>, left: bool, top: f32) {
+    let y = top
+    for j in kids {
+        let (p, w, h, high) = (twigs[parent].at, twigs[j].w, twigs[j].h, twigs[j].high)
+        twigs[j].left = left
+        twigs[j].at = Area { x: if left { p.x - TWIG_GAP - w } else { p.right() + TWIG_GAP }, y: y + high / 2.0 - h / 2.0, w, h }
+        let below = twigs[j].kids.clone()
+        let sum: f32 = 0.0
+        for n in below { sum += twigs[n].high }
+        place_kids(mut twigs, j, below, left, y + (high - sum) / 2.0)
+        y += high
+    }
+}
+
+/// The words of a thought in one of its shapes, such as `id((words))`.
+priv fn thought(text: str) -> (str, bool) {
+    let t = text.trim()
+    if find(t, ":::", 0) is .Some(i) { t = t[0..i].trim() }
+    for (open, close) in [("((", "))"), ("))", "(("), ("{{", "}}"), (")", "("), ("(", ")"), ("[", "]")] {
+        if t.ends_with(close) && find(t, open, 0) is .Some(i) && i + open.len() + close.len() <= t.len() && !(t[0..i].contains(" ")) {
+            return (unquote(t[i + open.len()..t.len() - close.len()].clone()).replace("`", ""), open != "[" && open != "{{")
+        }
+    }
+    (unquote(t), false)
+}
+
+fn mindmap_picture(src: str, lines: Vec<Line>, room: f32, k: Kit) -> Result<Drawing, Trouble> {
+    let raw = src.split("\n")
+    let all: Vec<Branch> = []
+    // The spaces in front of each branch above the one that is read.
+    let steps: Vec<u64> = []
+    let seen: std.Map<str, u64> = std.Map.new()
+    for i in 1..lines.len() {
+        let line = lines[i]
+        // How it looks, not what it says.
+        if line.text.starts_with("::") { continue }
+        if all.len() > 1000 { return .Err(Trouble { line: line.at, why: "This diagram is too large to draw." }) }
+        let own = raw[line.at - 1].clone()
+        let deep: u64 = 0
+        let n: u64 = 0
+        while n < own.len() && (own.byte(n) == ' ' || own.byte(n) == '\t') {
+            deep += if own.byte(n) == '\t' { 4 } else { 1 }
+            n += 1
+        }
+        while !steps.is_empty() && steps[steps.len() - 1] >= deep { steps.truncate(steps.len() - 1) }
+        if steps.is_empty() && !all.is_empty() { return .Err(wrong(line.at, "only one thought can be the middle, so this one needs more spaces in front")) }
+        let (text, round) = thought(line.text)
+        if text.is_empty() { return .Err(wrong(line.at, "this thought has no words")) }
+        let times = (seen.get_cloned(text) ?? 0) + 1
+        seen.insert(text.clone(), times)
+        all.push(Branch { key: if times == 1 { text.clone() } else { "$text again $times" }, text, deep: steps.len(), round })
+        steps.push(deep)
+        if steps.len() > 40 { return .Err(wrong(line.at, "this thought stands too deep")) }
+    }
+    if all.is_empty() { return .Err(Trouble { why: "This diagram is empty." }) }
+    let (d, _) = tree(all, true, k)
+    // On a narrow page one side may need less shrinking.
+    if d.w > room {
+        let (one, _) = tree(all, false, k)
+        if one.w < d.w { d = one }
+    }
+    .Ok(if d.w > room { d.scaled(room / d.w) } else { d })
+}
+
+priv struct Era { when: str, what: Vec<str>, section: u64 }
+
+fn timeline_picture(lines: Vec<Line>, room: f32, k: Kit) -> Result<Drawing, Trouble> {
+    let title: str = ""
+    let sections: Vec<str> = []
+    let eras: Vec<Era> = []
+    for i in 1..lines.len() {
+        let line = lines[i]
+        let (word, rest) = head_of(line.text)
+        if word == "title" { title = signs_in(rest); continue }
+        if word == "section" { sections.push(signs_in(rest)); continue }
+        if is_dressing(word) { continue }
+        if eras.len() > 300 { return .Err(Trouble { line: line.at, why: "This diagram is too large to draw." }) }
+        let parts = [p.trim() for p in line.text.split(" :")]
+        if parts.len() == 1 && find(line.text, ":", 0) is .Some(c) { parts = if c == 0 { ["", line.text[1..].trim()] } else { [line.text[0..c].trim(), line.text[c + 1..].trim()] } }
+        if parts[0].starts_with(":") { parts[0] = parts[0][1..].trim(); parts.insert(0, "") catch { std.NotFound { .. } => () } }
+        if parts[0].is_empty() {
+            if eras.is_empty() { return .Err(wrong(line.at, "a line that begins with `:` needs a time above it")) }
+            let last = eras.len() - 1
+            for n in 1..parts.len() { if !parts[n].is_empty() { eras[last].what.push(parts[n].clone()) } }
+            continue
+        }
+        eras.push(Era { when: parts[0].clone(), what: [parts[n].clone() for n in 1..parts.len() if !parts[n].is_empty()], section: std.num.max(sections.len(), 1) - 1 })
+    }
+    if eras.is_empty() { return .Err(Trouble { why: "This diagram is empty." }) }
+    let c = k.look.color
+    let size = k.look.text.chart.size
+    let step: f32 = 18.0
+    // On a narrow page the times go down instead of across.
+    let wide = eras.len().to_f32() * 118.0 <= room * 1.15
+    let d = Drawing { w: std.f32.max(room, 200.0) }
+    let col = std.f32.min(std.f32.max(d.w / eras.len().to_f32(), 118.0), 210.0)
+    if wide { d.w = std.f32.max(col * eras.len().to_f32(), if title.is_empty() { 0.0 } else { std.f32.min(k.width(title, k.look.text.chart_title.size, .Bold) + 2.0, d.w) }) }
+    let y = d.head(title, [], k)
+    if wide {
+        if !sections.is_empty() {
+            let i: u64 = 0
+            while i < eras.len() {
+                let end = i
+                while end < eras.len() && eras[end].section == eras[i].section { end += 1 }
+                let at = Area { x: i.to_f32() * col + 4.0, y, w: (end - i).to_f32() * col - 8.0, h: 26.0 }
+                d.fill_box("section ${eras[i].section}", at, ink(c.panel), 5.0)
+                d.add("section ${eras[i].section} text", .Label { at, text: k.cut(sections[eras[i].section], size, .Bold, at.w - 10.0), size, face: .Bold, side: .Center, ink: ink(c.text) })
+                i = end
+            }
+            y += 36.0
+        }
+        let heads = [k.fold_words(e.when, size, col - 28.0) for e in eras]
+        let tall: f32 = 0.0
+        for h in heads { tall = std.f32.max(tall, h.len().to_f32() * step + 12.0) }
+        let low = y + tall + 34.0
+        let bottom = low
+        for i in 0..eras.len() {
+            let hue = ink(c.series[(if sections.is_empty() { i } else { eras[i].section }) % 6])
+            let x = i.to_f32() * col
+            let mid = x + col / 2.0
+            let name = "time ${eras[i].when}"
+            let top = low
+            let boxes: Vec<(Area, Vec<str>)> = []
+            for w in eras[i].what {
+                let lines = k.fold_words(w, size, col - 28.0)
+                let h = lines.len().to_f32() * step + 12.0
+                boxes.push((Area { x: x + 6.0, y: top, w: col - 12.0, h }, lines))
+                top += h + 8.0
+            }
+            if !boxes.is_empty() { d.line("$name stem", Pt { x: mid, y: y + tall }, Pt { x: mid, y: boxes[boxes.len() - 1].0.y }, Pen { ink: ink(c.strong_rule), dash: 4.0 }) }
+            d.add(name, .Box { at: Area { x: x + 6.0, y: y + tall - heads[i].len().to_f32() * step - 12.0, w: col - 12.0, h: heads[i].len().to_f32() * step + 12.0 }, fill: ink(c.ground), border: Pen { ink: hue, width: 2.0 }, corner: 6.0 })
+            d.words("$name text", Area { x: x + 12.0, y: y + tall - heads[i].len().to_f32() * step - 6.0, w: col - 24.0 }, heads[i], size, step, .Body, .Center, ink(c.text))
+            for n in 0..boxes.len() {
+                let (at, lines) = boxes[n].clone()
+                d.add("$name what $n", .Box { at, fill: ink(c.code_ground), border: Pen { ink: ink(c.rule), width: 1.0 }, corner: 5.0 })
+                d.words("$name what $n text", Area { x: at.x + 6.0, y: at.y + 6.0, w: at.w - 12.0 }, lines, size, step, .Body, .Center, ink(c.text))
+            }
+            bottom = std.f32.max(bottom, top)
+        }
+        let axis = y + tall + 16.0
+        d.line("line of time", Pt { x: 4.0, y: axis }, Pt { x: d.w - 8.0, y: axis }, Pen { ink: ink(c.muted), width: 2.0 })
+        d.tip("line of time tip", Pt { x: d.w, y: axis }, Pt { x: 0.0, y: axis }, .Full, ink(c.muted), ink(c.ground))
+        d.h = bottom
+        return .Ok(if d.w > room { d.scaled(room / d.w) } else { d })
+    }
+    let side: f32 = 0.0
+    for e in eras { side = std.f32.max(side, k.widest(k.fold_words(e.when, size, d.w * 0.3), size, .Body) + 16.0) }
+    let line_x = side + 14.0
+    let top = y
+    let last: Option<u64> = .None
+    for i in 0..eras.len() {
+        if !sections.is_empty() && last != .Some(eras[i].section) {
+            last = .Some(eras[i].section)
+            d.add("section ${eras[i].section} text", .Label { at: Area { x: line_x + 14.0, y: y + 4.0, w: d.w - line_x - 14.0, h: 24.0 }, text: k.cut(sections[eras[i].section], size, .Bold, d.w - line_x - 14.0), size, face: .Bold, side: .Left, ink: ink(c.muted) })
+            y += 30.0
+        }
+        let hue = ink(c.series[(if sections.is_empty() { i } else { eras[i].section }) % 6])
+        let name = "time ${eras[i].when}"
+        let head = k.fold_words(eras[i].when, size, d.w * 0.3)
+        d.words("$name text", Area { y: y + 6.0, w: side }, head, size, step, .Body, .Right, ink(c.text))
+        d.fill_box(name, Area { x: line_x - 5.0, y: y + 10.0, w: 10.0, h: 10.0 }, hue, 5.0)
+        let from = y
+        for n in 0..eras[i].what.len() {
+            let lines = k.fold_words(eras[i].what[n], size, d.w - line_x - 36.0)
+            let at = Area { x: line_x + 14.0, y, w: d.w - line_x - 16.0, h: lines.len().to_f32() * step + 12.0 }
+            d.add("$name what $n", .Box { at, fill: ink(c.code_ground), border: Pen { ink: ink(c.rule), width: 1.0 }, corner: 5.0 })
+            d.words("$name what $n text", Area { x: at.x + 9.0, y: at.y + 6.0, w: at.w - 16.0 }, lines, size, step, .Body, .Left, ink(c.text))
+            y += at.h + 6.0
+        }
+        y = std.f32.max(y, from + head.len().to_f32() * step + 14.0) + 6.0
+    }
+    d.shapes.insert(0, Shape { name: "line of time", form: .Line { a: Pt { x: line_x, y: top }, b: Pt { x: line_x, y }, pen: Pen { ink: ink(c.strong_rule), width: 2.0 } } }) catch { std.NotFound { .. } => () }
+    d.h = y
+    .Ok(if d.w > room { d.scaled(room / d.w) } else { d })
+}

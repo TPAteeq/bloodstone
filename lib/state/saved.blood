@@ -47,6 +47,8 @@ pub struct Saved {
     /// Notes with a star, and whether the count of words is hidden.
     stars: Vec<str> = []
     uncounted: bool = false
+    /// Links on lines of their own are shown as cards.
+    link_cards: bool = false
     /// No bar comes over chosen words.
     no_bar: bool = false
     /// The user said that the vault's git repository is their own.

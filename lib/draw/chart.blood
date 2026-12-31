@@ -108,7 +108,7 @@ priv fn axis(c: note.Chart, steps: u64) -> Option<Scale> {
 }
 
 /// Breaks a name into at most `lines` lines of `room`. What does not fit is cut.
-fn Kit.wrap(k: Kit, text: str, size: f32, room: f32, lines: u64) -> Vec<str> {
+pub fn Kit.wrap(k: Kit, text: str, size: f32, room: f32, lines: u64) -> Vec<str> {
     let out: Vec<str> = []
     let line: str = ""
     for word in text.split(" ") {

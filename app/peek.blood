@@ -127,7 +127,7 @@ fn State.peek_for_picture(mut s: State) {
     let x = s.side_width() + s.note_side(s.right)
     let top = s.look.space.tabs
     for i in 0..s.pane.reader.rows.len() {
-        let y = ui.engine.points(s.pane.reader.list.rows.top(i) - s.pane.reader.list.offset())
+        let y = ui.engine.points(s.pane.reader.top_of(i) - s.pane.reader.list.offset())
         if y > s.height / 2.0 { return }
         let block = s.pane.reader.rows[i].block
         for m in 0..s.pane.reader.page.note.blocks[block].text.marks.len() {

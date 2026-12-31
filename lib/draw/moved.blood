@@ -1,0 +1,37 @@
+/// Pictures put at another place.
+namespace draw
+
+priv fn Pt.at(p: Pt, x: f32, y: f32) -> Pt { Pt { x: p.x + x, y: p.y + y } }
+priv fn Area.at(a: Area, x: f32, y: f32) -> Area { Area { x: a.x + x, y: a.y + y, ..a } }
+
+pub fn Shape.moved(s: Shape, x: f32, y: f32) -> Shape {
+    Shape { name: s.name.clone(), form: match s.form {
+        .Box { at, fill, border, corner } => .Box { at: at.at(x, y), fill, border, corner }
+        .Line { a, b, pen } => .Line { a: a.at(x, y), b: b.at(x, y), pen }
+        .Curve { a, by, b, pen } => .Curve { a: a.at(x, y), by: by.at(x, y), b: b.at(x, y), pen }
+        .Arc { center, radius, from, to, pen } => .Arc { center: center.at(x, y), radius, from, to, pen }
+        .Fill { tris, ink: color } => .Fill { tris: [Tri { a: t.a.at(x, y), b: t.b.at(x, y), c: t.c.at(x, y), inner: t.inner } for t in tris], ink: color }
+        .Label { at, text, size, face, side, ink: color } => .Label { at: at.at(x, y), text: text.clone(), size, face, side, ink: color }
+        .Glyph { x: gx, y: gy, text, size, face, ink: color } => .Glyph { x: gx + x, y: gy + y, text: text.clone(), size, face, ink: color }
+    } }
+}
+
+/// The same picture further to the right and further down.
+pub fn Drawing.moved(d: Drawing, x: f32, y: f32) -> Drawing {
+    Drawing { w: d.w + x, h: d.h + y, shapes: [s.moved(x, y) for s in d.shapes], spots: [Spot { at: s.at.at(x, y), lines: s.lines.clone() } for s in d.spots] }
+}
+
+priv fn around_line(a: Pt, b: Pt) -> Area { Area { x: std.f32.min(a.x, b.x) - 4.0, y: std.f32.min(a.y, b.y) - 4.0, w: std.f32.abs(a.x - b.x) + 8.0, h: std.f32.abs(a.y - b.y) + 8.0 } }
+
+/// Whether some of it may lie in a window of this size.
+pub fn Shape.is_in(s: Shape, w: f32, h: f32) -> bool {
+    let view = Area { w, h }
+    match s.form {
+        .Box { at, .. } => view.meets(at)
+        .Label { at, .. } => view.meets(at)
+        .Line { a, b, .. } => view.meets(around_line(a, b))
+        // The bend lies between the ends in all pictures that are moved about.
+        .Curve { a, b, .. } => view.meets(around_line(a, b))
+        _ => true
+    }
+}

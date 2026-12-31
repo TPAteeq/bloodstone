@@ -244,7 +244,7 @@ priv fn say_ref(title: str, why: str, look: theme.Theme) -> DiffPanel { DiffPane
 pub fn State.look_at_refs(mut s: State) -> bool needs { vault.Files } {
     let changed = false
     let path = s.pane.reader.page.path.clone()
-    let at = s.pane.reader.list.shown()
+    let at = s.pane.reader.on_show()
     for i in at.first..std.num.min(at.end, s.pane.reader.rows.len()) {
         let block = s.pane.reader.rows[i].block
         if !is_ref(s.pane.reader.page.note.blocks[block]) { continue }
@@ -332,8 +332,8 @@ fn draw_quiet(key: str, label: str, at: ui.Rect, on: bool, look: theme.Theme, mu
 }
 
 /// Text on one line at a place.
-fn say_at(text: str, at: ui.Rect, size: f32, ink: u32, face: rich.Face, mut v: ui.View<Msg>) {
-    let mark = mark_at(at.x, at.w, theme.TextSize { size, line: at.h }, rgb(ink), face)
+fn say_at(text: str, at: ui.Rect, size: f32, ink: u32, face: rich.Face, mut v: ui.View<Msg>, side: ui.TextAlign = .Left) {
+    let mark = mark_to(at.x, at.w, theme.TextSize { size, line: at.h }, rgb(ink), face, side)
     let _ = v.paint_text(text, ui.PaintText { at: ui.Rect { y: at.y + mark.at.y, ..mark.at }, ..mark })
 }
 

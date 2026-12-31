@@ -148,7 +148,7 @@ test "links in a note go the same way, and the copied ones lead back" {
             s.open("n.md", "", false)
             hear_url(mut s, mut w, sure)
             assert s.path() == "Sub/Plan.md"
-            assert numbered("a.b/Plan.md", 3) == "a.b/Plan 3.md" && numbered("Plan.md", 1) == "Plan.md"
+            assert numbered_path("a.b/Plan.md", 3) == "a.b/Plan 3.md" && numbered_path("Plan.md", 1) == "Plan.md"
         }
     }
 }

@@ -87,7 +87,7 @@ test "blocks that draw something never cut a letter" (seed: u64) {
     let r = Rolls { n: seed + 4 }
     let kit = draw.Kit { adv: rich.Advances.fixed(0.5), look: theme.Theme.plain() }
     let diff: Vec<str> = ["commit: ", "path: ", "=== ", "=== Step 1: ", "#>", "@@ -1,2 +3 @@", "@@ ", " -", " +", "diff --git ", "--- a/", "+++ b/", "+", "-", " ", "\n", "\n", "\t", "\\", "/dev/null"]
-    let flow: Vec<str> = ["graph TD\n", "sequenceDiagram\n", "pie title ", "xychart-beta\n", "quadrantChart\n", "gantt\n", "x-axis ", "y-axis ", "bar ", "line ", "[", "]", "(", ")", "{", "}", "-->", "---", "|", ":", ":::", "\"", "1", ",", "\n", "\n", " ", "subgraph ", "end\n", "A", "B", "&", "%%", "title ", "->>", ";"]
+    let flow: Vec<str> = ["graph TD\n", "sequenceDiagram\n", "pie title ", "xychart-beta\n", "quadrantChart\n", "gantt\n", "stateDiagram-v2\n", "classDiagram\n", "mindmap\n", "timeline\n", "erDiagram\n", "section ", "loop x\n", "note right of A\n", "||--o{", "<|--", "[*]", "  ", "2027-01-01", "3d", "x-axis ", "y-axis ", "bar ", "line ", "[", "]", "(", ")", "{", "}", "-->", "---", "|", ":", ":::", "\"", "1", ",", "\n", "\n", " ", "subgraph ", "end\n", "A", "B", "&", "%%", "title ", "->>", ";"]
     let math: Vec<str> = ["\\frac", "\\sqrt", "\\text", "{", "}", "^", "_", "\\", "&", "\\\\", "\\begin{matrix}", "\\end{matrix}", "\\left(", "\\right)", "x", "1", " ", "$$", "%", "\\alpha"]
     for _ in 0..1000 {
         let s = r.text(diff, 14)
@@ -100,7 +100,7 @@ test "blocks that draw something never cut a letter" (seed: u64) {
         let _ = diff_note.compare(x, y, 1)
         let f = r.text(flow, 14)
         let _ = (draw.mermaid_picture(f, 400.0, kit), draw.flowchart("graph TD\n$f", 400.0, kit))
-        for kind in ["xychart-beta\n", "pie\n\"", "quadrantChart\n", "sequenceDiagram\n"] { let _ = draw.mermaid_picture("$kind$f", 400.0, kit) }
+        for kind in ["xychart-beta\n", "pie\n\"", "quadrantChart\n", "sequenceDiagram\n", "gantt\n", "stateDiagram-v2\n", "classDiagram\n", "erDiagram\n", "mindmap\n", "timeline\n"] { let _ = draw.mermaid_picture("$kind$f", 400.0, kit) }
         let m = r.text(math, 10)
         let _ = (draw.formula(m, 16.0, true, draw.ink(0), kit), draw.math_picture(m, 400.0, kit), kit.cut(x, 10.0, .Body, 20.0))
     }

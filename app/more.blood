@@ -12,6 +12,8 @@ pub enum MoreAct {
     Templates
     /// Hides or shows the count of words.
     Counts
+    /// Links on lines of their own as cards, or as links.
+    LinkCards
     /// Shows only the note, or everything again.
     Focus
     Hush
@@ -42,6 +44,16 @@ pub enum MoreAct {
     NewButton
     /// What helps with writing: see `editor/assist.blood`.
     Assist { act: AssistAct }
+    /// The box of a task in an embed was clicked.
+    TickIn { path: str, start: u64 }
+    /// The box in a table cell, or in an `ad-` box.
+    TickBox { click: BoxClick }
+    /// Moves a wide table sideways.
+    SlideTable { row: u64, dx: f32 }
+    Viewer { act: ViewerAct }
+    Comments { act: CommentAct }
+    Slides { act: SlidesAct }
+    Mind { act: MindAct }
 }
 
 /// What these helpers remember.
@@ -70,6 +82,11 @@ pub struct More {
     /// The command that a button was allowed to do, for the next frame.
     press: str = ""
     assist: Assist = Assist {}
+    embeds: Embeds = Embeds {}
+    slides: Slides = Slides {}
+    viewer: Viewer = Viewer {}
+    comments: Comments = Comments {}
+    mind: Mind = Mind {}
 }
 
 fn State.act_on_more(mut s: State, act: MoreAct, mut cmds: ui.Cmds<Msg>) {
@@ -82,6 +99,7 @@ fn State.act_on_more(mut s: State, act: MoreAct, mut cmds: ui.Cmds<Msg>) {
             s.more.uncounted = !s.more.uncounted
             s.touched = true
         }
+        .LinkCards => s.turn_cards()
         .Focus => s.turn_focus(!s.more.focus, mut cmds)
         .Hush => s.hush()
         .Assist { act } => s.assist(act, mut cmds)
@@ -90,6 +108,31 @@ fn State.act_on_more(mut s: State, act: MoreAct, mut cmds: ui.Cmds<Msg>) {
         .OpenAny => s.open_any()
         .Export => { s.more.exports = true }
         .Bar { act } => s.act_on_bar(act, mut cmds)
+        .Slides { act } => {
+            let was = (s.more.slides.on, s.pane.editing)
+            s.act_on_slides(act)
+            if s.more.slides.on != was.0 || s.pane.editing != was.1 { cmds.focus(ui.Id.none()) }
+        }
+        .Mind { act } => {
+            let was = s.more.mind.on
+            s.act_on_mind(act)
+            if s.more.mind.on != was { cmds.focus(ui.Id.none()) }
+        }
+        .TickIn { path, start } => s.more.embeds.ticks.push((path.clone(), start))
+        .SlideTable { row, dx } => s.pane.reader.slide_table(row, dx)
+        .Viewer { act } => {
+            let was = s.more.viewer.on
+            s.act_on_viewer(act)
+            if s.more.viewer.on && !was { cmds.focus(ui.Id.none()) }
+            if was && !s.more.viewer.on && s.pane.editing { cmds.focus(s.note_field()) }
+        }
+        .Comments { act } => {
+            let was = s.more.comments.on
+            s.act_on_comments(act)
+            if s.more.comments.on && !was { cmds.focus(ui.Id.none()) }
+            if was && !s.more.comments.on && s.pane.editing && s.ask.on is .None { cmds.focus(s.note_field()) }
+        }
+        .TickBox { click } => s.more.embeds.boxes.push(click.clone())
         .QuickCapture => s.turn_capture()
         .Spelling => s.turn_spelling()
         .Suggest => {
@@ -174,6 +217,7 @@ fn State.more_commands(s: State, mut out: Vec<Command>) {
     out.push(command(if s.more.focus { "Show everything again" } else { "Show only the note" }, "Ctrl+Shift+Enter", .More { act: .Focus }))
     out.push(command("Open a random note", "", .More { act: .OpenAny }))
     out.push(command(if s.more.uncounted { "Show the word count" } else { "Hide the word count" }, "", .More { act: .Counts }))
+    out.push(command(if s.pics.cards { "Show links on lines of their own as links" } else { "Show links on lines of their own as cards" }, "", .More { act: .LinkCards }))
     if s.may_edit { out.push(command(if s.more.bar.off { "Show the bar over chosen words" } else { "Hide the bar over chosen words" }, "", .More { act: .Bar { act: .Turn } })) }
     if s.has_past() {
         if !s.path().is_empty() && !(s.pane.sheet() is .Base) { out.push(command("Versions of this note", "Ctrl+Shift+Y", .More { act: .Past { act: .Open } })) }
@@ -193,6 +237,11 @@ fn State.more_commands(s: State, mut out: Vec<Command>) {
     out.push(command("Fold or unfold this section", "Ctrl+Alt+[", .More { act: .FoldHere }))
     out.push(command("Fold all headings and lists", if s.pane.reader.shut.is_empty() { "Ctrl+Alt+]" } else { "" }, .More { act: .FoldAll { shut: true } }))
     if !s.pane.reader.shut.is_empty() { out.push(command("Unfold all", "Ctrl+Alt+]", .More { act: .FoldAll { shut: false } })) }
+    out.push(command("Show this note as slides", if s.pane.reader.page.has_slides() { "F5" } else { "" }, .More { act: .Slides { act: .Open } }))
+    if !s.pane.reader.pictures().is_empty() { out.push(command("Show the pictures of this note large", "", viewer(.Open { path: "" }))) }
+    s.comment_commands(mut out)
+    out.push(command("Show this note as a mind map", "", .More { act: .Mind { act: .Open } }))
+    if !s.in_page && s.pane.reader.page.has_slides() { out.push(command("Export the slides as one web page", "", .More { act: .Slides { act: .Export } })) }
     if !s.in_page { out.push(command("Export this note as a web page", "", .More { act: .Export })) }
     if !s.may_edit { return }
     s.table_commands(mut out)
@@ -270,7 +319,32 @@ fn State.show_more(mut s: State, name: str) -> bool {
             s.more.bar.follows = true
         }
         "export" => { s.more.exports = true }
+        "export-slides" => s.act_on_slides(.Export)
+        "save-mind" => {
+            s.act_on_mind(.Open)
+            s.act_on_mind(.Save)
+        }
         "focus" => { s.more.focus = true }
+        "embed" => s.show_embed()
+        "viewer" => s.act_on_viewer(.Open { path: "" })
+        "linkcards" => { s.pics.cards = true }
+        "comments" => s.act_on_comments(.Open { near: .None, at: Spot { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } })
+        "comment" => {
+            // The card at the first sign.
+            let b = s.pane.reader.page.note.blocks.find({ b => b.said > 0 }) ?? return true
+            s.act_on_comments(.Open { near: .Some((b.start, b.end)), at: Spot { x: s.width - 380.0, y: 160.0, w: 0.0, h: 0.0 } })
+        }
+        "slides" | "slides-next" | "speech" => {
+            s.act_on_slides(.Open)
+            if name != "slides" { s.act_on_slides(.Next) }
+            if name == "speech" { s.act_on_slides(.Speech) }
+            s.now += 1_000_000_000
+        }
+        "mind" | "mind-folded" => {
+            s.act_on_mind(.Open)
+            if name == "mind-folded" { s.act_on_mind(.FoldAll) }
+            s.now += 1_000_000_000
+        }
         "slash" => s.add_op(.Type { text: "/" })
         "hashtags" => {
             s.add_op(.Type { text: " #" })

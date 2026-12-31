@@ -1,0 +1,73 @@
+/// Boxes, contents and captions, on the page and in exported ones.
+namespace bloodsidian
+
+const BOXED: str = "# Top\n\n```toc\nstyle: number\nmax_depth: 2\n```\n\n````ad-warning\ntitle: Mind *this*\ncollapse: open\nWords with [[other]] %%SECRET%%\n\n- [ ] one\n\n```ad-tip\nInner\n```\n\n```dataviewjs\nx\n```\n````\n\n## What's new?\n\n### Deep\n\n## End\n"
+
+priv fn kinds_of(s: State) -> str { std.text.join([if b.kind is .Title { "T:${b.text.plain}" } else { "${b.depth}:${b.text.plain}" } for b in s.pane.reader.page.note.blocks], "|") }
+
+test "boxes and contents stand in the place of their code, and open as code when clicked" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b"), export.Outbox.Disk("/out") } {
+            std.sys.Fs.make_dir_all("/out")?
+            let s = desk(BOXED)
+            tell(mut s, .Noted)
+            assert kinds_of(s) == "0:Top|1:Top|2:What's new?|2:End|T:Mind this|0:Words with other|1:one|T:Tip|0:Inner|0:x|0:What's new?|0:Deep|0:End"
+            let n = s.pane.reader.page.note.clone()
+            // The first heading is numbered 1, and those below it count for themselves.
+            assert n.blocks[1].marker == .Number { n: 1 } && n.blocks[2].marker == .Number { n: 1 } && n.blocks[3].marker == .Number { n: 2 }
+            assert n.blocks[4].group is .Some(g) && n.groups[g].kind == .Callout { style: "warning", folds: true, open: true }
+            // A script in a box is only words, and a task in it has no box to click.
+            assert n.blocks[9].info == "" && n.is_answer(n.blocks[6])
+            for i in 4u64..10 { assert BOXED[n.blocks[i].start..n.blocks[i].end].starts_with("````ad-warning") && BOXED[n.blocks[i].start..n.blocks[i].end].ends_with("````") }
+            // Written in, it is the code that it is.
+            let at = BOXED.find("Words with")?
+            tell(mut s, .Begin)
+            s.add_op(.Select { from: at, to: at })
+            tell(mut s, .Noted)
+            assert s.pane.reader.page.note.blocks.any({ b => b.kind is .Raw { .. } && b.text.plain.starts_with("````ad-warning") })
+            s.add_op(.Type { text: "New " })
+            tell(mut s, .Noted)
+            assert typed_in(s, "n.md") == BOXED.replace("Words with", "New Words with")
+            s.add_op(.Undo)
+            tell(mut s, .Noted)
+            assert typed_in(s, "n.md") == BOXED
+            s.more.exports = true
+            assert s.run_export()
+            let page = std.sys.Fs.read_text("/out/n.html")?
+            assert page.contains("callout warning") && page.contains("Mind <em>this</em>") && !page.contains("SECRET") && !page.contains("ad-tip") && page.contains("href=\"#what-s-new\"")
+        }
+    }
+}
+
+test "contents lead to the heading, also of a note that is shown inside" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            put("/e/In.md", "# One\n\n```table-of-contents\nminLevel: 2\n```\n\n## Two\n")
+            let s = desk("![[In]]\n\n```toc\n```\n")
+            tell(mut s, .Noted)
+            let n = s.pane.reader.page.note.clone()
+            let two = n.blocks.find_index({ b => b.text.plain == "Two" && !b.text.marks.is_empty() }) ?? 0
+            assert n.blocks[two].text.marks[0].link == .Note { target: "In.md#Two" }
+            assert n.blocks[n.blocks.len() - 1].text.plain == "This note has no headings yet."
+        }
+    }
+}
+
+test "words under a picture take room, and stand on its side" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let look = theme.Theme.plain()
+            let pics = Pictures {}
+            pics.items.insert("a.png", .Ready { id: ui.ImageId.none(), w: 100.0, h: 50.0 })
+            let kind = Type { kit: draw.Kit { adv: rich.Advances.fixed(0.5), look: look.clone() }, rise: [0.3 for _ in 0..rich.FACES] }
+            let b = note.Block { kind: .Embed, start: 0, end: 0, target: "a.png", text: note.Text { plain: "a" } }
+            let plain = lay(b, 0, [], 600.0, pics, kind, look)
+            b.info = "center|A boat"
+            let told = lay(b, 0, [], 600.0, pics, kind, look)
+            assert plain.height == 50.0 && plain.placed.is_empty() && told.height > 60.0 && told.placed.len() == 1
+            assert picture_wish_left(b.info, 100.0, 600.0) == 250.0 && picture_wish_left("right|A", 100.0, 600.0) == 500.0
+        }
+    }
+}
+
+priv fn picture_wish_left(info: str, w: f32, room: f32) -> f32 { wish_of(info).left(w, room) }

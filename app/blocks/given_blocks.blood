@@ -1,0 +1,139 @@
+/// Code blocks that stand for other blocks: boxes in the form of the Admonition plugin, and tables of contents. Only what is on show
+/// changes; the note keeps its bytes, and a click opens them.
+namespace bloodsidian
+
+fn is_admonition(b: note.Block) -> bool { b.kind is .Code && b.info.len() > 3 && b.info.starts_with("ad-") }
+
+fn is_contents(b: note.Block) -> bool { b.kind is .Code && (b.info == "toc" || b.info == "table-of-contents") }
+
+/// The settings at the start of such a block, as `name: value` lines, and what follows them.
+priv fn settings_in(src: str, names: Vec<str>) -> (std.Map<str, str>, str) {
+    let out: std.Map<str, str> = std.Map.new()
+    let lines = src.split("\n")
+    let i: u64 = 0
+    while i < lines.len() {
+        let line = lines[i].trim()
+        let colon = line.split(":")[0].clone()
+        let name = std.text.lower(colon.trim())
+        if colon.len() == line.len() || !names.contains(name) { break }
+        out.insert(name, unquoted(line[colon.len() + 1..].trim()))
+        i += 1
+    }
+    (out, std.text.join([l.clone() for l in lines[i..lines.len()]], "\n"))
+}
+
+priv fn unquoted(s: str) -> str { if s.len() > 1 && (s.starts_with("\"") && s.ends_with("\"") || s.starts_with("'") && s.ends_with("'")) { s[1..s.len() - 1].clone() } else { s } }
+
+/// No box holds more boxes than this.
+const BOXES_DEEP: u64 = 4
+
+/// Puts the blocks that `host` stands for in its place. False when it stands for itself. `n` is the note it is in, and `name` the
+/// note's name when that is shown inside another one.
+fn put_given(mut page: Page, host: note.Block, n: note.Note, name: str, path: str, lib: Library) -> bool {
+    if is_admonition(host) {
+        put_box(mut page, host, path, lib, 0, 0)
+        return true
+    }
+    if is_contents(host) {
+        put_contents(mut page, host, n, name)
+        return true
+    }
+    false
+}
+
+/// A block in the place of `host`.
+priv fn stand_in(host: note.Block, move b: note.Block, group: u64, first: bool) -> note.Block {
+    b.start = host.start
+    b.end = host.end
+    b.piece = host.piece
+    b.depth += host.depth
+    b.quote += host.quote
+    b.group = .Some(group)
+    if first {
+        b.id = host.id.clone()
+        if b.marker is .None { b.marker = host.marker }
+    }
+    b
+}
+
+priv fn put_box(mut page: Page, host: note.Block, path: str, lib: Library, deep: u64, line: u64) {
+    let (set, body) = settings_in(host.text.plain, ["title", "collapse", "icon", "color"])
+    let style = std.text.lower(host.info[3..].trim())
+    let folds = (set.get_cloned("collapse") ?? "none") != "none"
+    let title = match set.get_cloned("title") { .Some(t) => t, .None => note.with_capital(style.replace("-", " ")) }
+    // As an answer it takes no ticks and no cursor of its own.
+    let outer = page.note.groups.len()
+    page.note.groups.push(note.Group { kind: .Found, parent: host.group, depth: host.depth })
+    let group = outer + 1
+    page.note.groups.push(note.Group { kind: .Callout { style, folds, open: set.get_cloned("collapse") != .Some("closed") }, parent: .Some(outer), depth: host.depth })
+    let head = note.read(title, true)
+    page.note.blocks.push(stand_in(host, note.Block { kind: .Title, start: 0, end: 0, quote: 1, text: if head.blocks.is_empty() { note.Text { plain: title } } else { head.blocks[0].text.clone() } }, group, true))
+    // Read as for others, so that a remark without an end does not show what follows it.
+    let n = note.read(body, true)
+    // How many lines of the note come before the first one in it, counted from the outermost code.
+    let above = line + 1 + host.text.plain.count("\n") - body.count("\n")
+    let first = page.note.groups.len()
+    for g in n.groups { page.note.groups.push(note.Group { kind: g.kind.clone(), parent: .Some(match g.parent { .Some(p) => p + first, .None => group }), depth: g.depth + host.depth }) }
+    for x in n.blocks {
+        let b = stand_in(host, x.clone(), match x.group { .Some(g) => first + g, .None => group }, false)
+        b.quote += 1
+        settle_lines(mut b, lib)
+        check_links(mut b.text, path, lib)
+        for c in mut b.cells { check_links(mut c, path, lib) }
+        if is_admonition(b) && deep < BOXES_DEEP {
+            put_box(mut page, b, path, lib, deep + 1, above + body[0..std.num.min(x.start, body.len())].count("\n"))
+            continue
+        }
+        // Nothing in it runs or asks: only pictures are drawn, and all other code is words.
+        if b.kind is .Code && !draws_picture(b) { b.info = "" }
+        if b.kind is .Embed {
+            match find_embed(b.target, path, lib) {
+                .Picture { path: p } => { b.target = p }
+                .Other { path: p, .. } | .Note { path: p, .. } => name_only(mut b, p)
+                .Outside { path: p } => name_instead(mut b, p)
+                .Nothing { why } => say_instead(mut b, why)
+            }
+        }
+        if b.marker is .Task { .. } {
+            let (from, to) = note.line_around(body, x.start)
+            page.boxed.push(BoxedTask { block: page.note.blocks.len(), click: .Line { path: path.clone(), start: host.start, line: above + body[0..from].count("\n"), raw: body[from..to].trim() } })
+        }
+        page.note.blocks.push(move b)
+    }
+}
+
+priv fn level_in(set: std.Map<str, str>, names: [str], other: u64) -> u64 {
+    for n in names { if set.get_cloned(n) is .Some(s) { let v = points_in(s).to_u64(); if v > 0 { return v } } }
+    other
+}
+
+priv fn put_contents(mut page: Page, host: note.Block, n: note.Note, name: str) {
+    let (set, _) = settings_in(host.text.plain, ["title", "style", "min_depth", "max_depth", "minlevel", "maxlevel", "allow_inconsistent_headings", "delimiter", "varied_style", "includelinks", "hidewhenempty", "debuginconsole"])
+    let least = level_in(set, ["min_depth", "minlevel"], 1)
+    let most = level_in(set, ["max_depth", "maxlevel"], 6)
+    let style = std.text.lower(set.get_cloned("style") ?? "")
+    let numbered = style == "number" || style == "nestedorderedlist"
+    let group = page.note.groups.len()
+    page.note.groups.push(note.Group { kind: .Found, parent: host.group, depth: host.depth })
+    let first = true
+    if set.get_cloned("title") is .Some(t) && note.read(t, true).blocks.get_cloned(0) is .Some(head) {
+        page.note.blocks.push(stand_in(host, note.Block { kind: .Para, start: 0, end: 0, text: head.text.clone() }, group, true))
+        first = false
+    }
+    // The levels above, each with the number it is at.
+    let above: Vec<(u64, u64)> = []
+    for p in n.parts() {
+        if p.level < std.num.max(least, 1) || p.level > most { continue }
+        let nth: u64 = 1
+        while !above.is_empty() && above[above.len() - 1].0 >= p.level {
+            // One on the same level goes on counting; a deeper one is over.
+            nth = above[above.len() - 1].1 + 1
+            above.truncate(above.len() - 1)
+        }
+        above.push((p.level, nth))
+        let text = note.Text { plain: p.shown.clone(), marks: [note.Inline { start: 0, end: p.shown.len(), link: .Note { target: "$name#${p.name}" } }] }
+        page.note.blocks.push(stand_in(host, note.Block { kind: .Para, start: 0, end: 0, text, tight: true, depth: above.len(), marker: if numbered { .Number { n: nth } } else { .Bullet } }, group, first))
+        first = false
+    }
+    if first { page.note.blocks.push(stand_in(host, note.Block { kind: .Para, start: 0, end: 0, text: note.Text { plain: "This note has no headings yet." } }, group, true)) }
+}
