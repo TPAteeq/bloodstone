@@ -1,0 +1,170 @@
+/// What Vim's documentation says that keys do, as a table: the text with `^` in front of the letter with the cursor, the keys, and the
+/// text after them. Written from `:help motion.txt`, `change.txt`, `insert.txt`, `visual.txt` and `undo.txt`.
+namespace bloodsidian
+
+/// Cuts `d2w<Esc>` into keys.
+priv fn vim_keys_of(all: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < all.len() {
+        let end = i + 1
+        if all.byte(i) == '<' {
+            let known = ""
+            for (name, key) in [("<Esc>", "esc"), ("<CR>", "enter"), ("<BS>", "bs"), ("<C-r>", "C-r")] { if all[i..].starts_with(name) { known = key.clone(); end = i + name.len() } }
+            if !known.is_empty() {
+                out.push(known)
+                i = end
+                continue
+            }
+        }
+        while end < all.len() && !all.is_char_boundary(end) { end += 1 }
+        out.push(all[i..end].clone())
+        i = end
+    }
+    out
+}
+
+/// A text without a window. Each command is one step for undo, and so is all that was typed in insert mode.
+priv struct VimDesk { v: Vim, s: str, at: u64, past: Vec<(str, u64)> = [], undone: Vec<(str, u64)> = [], from: Option<(str, u64)> = .None, said: str = "", shown: Option<(u64, u64)> = .None }
+
+priv fn VimDesk.press(mut d: VimDesk, k: str) {
+    if d.v.mode is .Insert && k != "esc" {
+        let t = if k == "enter" { "\n" } else { k.clone() }
+        if k == "bs" { d.s = "${d.s[0..d.at - 1]}${d.s[d.at..]}"; d.at -= 1 } else { d.s = "${d.s[0..d.at]}$t${d.s[d.at..]}"; d.at += t.len() }
+        return
+    }
+    let before = (d.s.clone(), d.at)
+    let was_in = d.v.mode is .Insert
+    let changed = false
+    for x in d.v.key(k, d.s, d.at, 0) {
+        d.shown = .None
+        match x {
+            .Go { at } => { d.at = at }
+            .Choose { from, to, .. } => { d.shown = .Some((from, to)) }
+            .Put { from, to, text, at } => {
+                d.s = "${d.s[0..from]}$text${d.s[to..]}"
+                d.at = at
+                changed = true
+            }
+            .Undo => { if d.past.len() > 0 { let p = d.past[d.past.len() - 1].clone(); d.past.truncate(d.past.len() - 1); d.undone.push((d.s.clone(), p.1)); d.s = p.0.clone(); d.at = on_letter(d.s, p.1) } }
+            .Redo => { if d.undone.len() > 0 { let p = d.undone[d.undone.len() - 1].clone(); d.undone.truncate(d.undone.len() - 1); d.past.push((d.s.clone(), p.1)); d.s = p.0.clone(); d.at = on_letter(d.s, p.1) } }
+            .Save => { d.said.push("w") }
+            .Close => { d.said.push("q") }
+            .Say { .. } => { d.said.push("?") }
+            .Indent { from, to, back, at } => {
+                let lines = [if back { if l.starts_with("    ") { l[4..].clone() } else { l.trim_start() } } else { "    $l" } for l in d.s[from..to].clone().split("\n")]
+                d.s = "${d.s[0..from]}${std.text.join(lines, "\n")}${d.s[to..]}"
+                d.at = first_letter(d.s, at)
+                changed = true
+            }
+            .Typed | .Screen { .. } | .Page { .. } => {}
+        }
+    }
+    if d.v.mode is .Insert { if !was_in { d.from = .Some(before) }; return }
+    if was_in {
+        if d.from is .Some(f) && f.0 != d.s { d.past.push(f.clone()); d.undone = [] }
+    } else if changed { d.past.push(before); d.undone = [] }
+}
+
+priv fn vimmed(given: str, keys: str) -> str {
+    let at = given.find("^") ?? 0
+    let d = VimDesk { v: Vim { on: true }, s: "${given[0..at]}${given[at + 1..]}", at }
+    for k in vim_keys_of(keys) { d.press(k) }
+    let text = if d.shown is .Some((a, z)) { "${d.s[0..a]}[${d.s[a..z]}]${d.s[z..]}" } else { "${d.s[0..d.at]}^${d.s[d.at..]}" }
+    "$text${if d.said.is_empty() { "" } else { " :${d.said}" }}"
+}
+
+priv fn check_vim(all: Vec<(str, str, str)>) {
+    let wrong: Vec<str> = []
+    for (text, keys, want) in all {
+        let got = vimmed(text, keys)
+        if got != want { wrong.push("[$text] $keys gives [$got] and not [$want]") }
+    }
+    assert std.text.join(wrong, "\n") == ""
+}
+
+test "vim: motions" {
+    check_vim([
+        ("^one two", "w", "one ^two"), ("^one, two", "w", "one^, two"), ("^one, two", "W", "one, ^two"), ("^one two three", "2w", "one two ^three"), ("one ^two\n\nthree", "w", "one two\n^\nthree"), ("^one\n  two", "w", "one\n  ^two"), ("one tw^o", "w", "one tw^o")
+        ("one two^", "b", "one ^two"), ("one, ^two", "b", "one^, two"), ("one, ^two", "2B", "^one, two"), ("one\n\n^two", "b", "one\n^\ntwo"), ("one t^wo", "b", "one ^two"), ("^one two", "e", "on^e two"), ("on^e two", "e", "one tw^o"), ("^a-b c", "E", "a-^b c"), ("one ^two", "ge", "on^e two")
+        ("  one t^wo", "0", "^  one two"), ("  one t^wo", "^".replace("^", "\u{5e}"), "  ^one two"), ("^one two\nx", "$$", "one tw^o\nx"), ("^one\ntwo\nx", "2$$", "one\ntw^o\nx"), ("o^ne", "h", "^one"), ("^one", "h", "^one"), ("^one", "9l", "on^e"), ("^one\ntwo", "l", "o^ne\ntwo")
+        ("a^bc\nd\nefg", "j", "abc\n^d\nefg"), ("a^bc\nd\nefg", "jj", "abc\nd\ne^fg"), ("^abc\nd\nefg", "$$jj", "abc\nd\nef^g"), ("abc\nd\nef^g", "2k", "ab^c\nd\nefg"), ("^a\nb", "5j", "a\n^b"), ("a\n^b", "j", "a\n^b"), ("^a\n  b\nc", "+", "a\n  ^b\nc"), ("a\nb\n^c", "-", "a\n^b\nc")
+        ("a\nb\n^c", "gg", "^a\nb\nc"), ("^a\nb\n  c", "G", "a\nb\n  ^c"), ("^a\nb\nc", "2G", "a\n^b\nc"), ("^a\nb\nc\n", "G", "a\nb\n^c\n"), ("^a\nb\nc", "3gg", "a\nb\n^c"), ("^a b c b", "fb", "a ^b c b"), ("^a b c b", "2fb", "a b c ^b"), ("^a b c b", "fb;", "a b c ^b"), ("^a b c b", "2fb,", "a ^b c b")
+        ("^a b c b", "tb", "a^ b c b"), ("^a b c b", "tb;", "a b c^ b"), ("a b c ^b", "Fa", "^a b c b"), ("a b c ^b", "Ta", "a^ b c b"), ("^a", "fx", "^a"), ("x^ (a [b] c)", "%", "x (a [b] c^)"), ("x (a [b] c^)", "%", "x ^(a [b] c)"), ("x (a ^[b] c)", "%", "x (a [b^] c)"), ("^x", "%", "^x")
+        ("^a\nb\n\nc\nd", "}", "a\nb\n^\nc\nd"), ("^a\n\nb\n\nc", "2}", "a\n\nb\n^\nc"), ("^a\nb", "}", "a\n^b"), ("a\n\nb\n^c", "{", "a\n^\nb\nc"), ("a\n^b", "{", "^a\nb"), ("^ü🌱é", "l", "ü^🌱é"), ("üb🌱^é", "2h", "ü^b🌱é"), ("^one 🌱 two", "2w", "one 🌱 ^two"), ("^", "wbjk$$0", "^"), ("a^b", "3 ", "a^b"), ("^ab\ncd", "3<CR>", "ab\n^cd")
+    ])
+}
+
+test "vim: deleting, changing and yanking" {
+    check_vim([
+        ("^one two three", "dw", "^two three"), ("^one two three", "d2w", "^three"), ("^one two three", "2dw", "^three"), ("one ^two\nthree", "dw", "one^ \nthree"), ("^one\ntwo", "dw", "^\ntwo"), ("one ^two", "db", "^two"), ("^one two", "de", "^ two"), ("o^ne two", "d$$", "^o"), ("one ^two", "d0", "^two")
+        ("o^ne", "D", "^o"), ("a\n^b\nc", "dd", "a\n^c"), ("a\nb\n^c", "dd", "a\n^b"), ("^a\nb\nc", "2dd", "^c"), ("a\n^b\nc", "d9d", "^a"), ("^a", "dd", "^"), ("^a\nb\nc\nd", "dj", "^c\nd"), ("a\nb\n^c\nd", "dk", "a\n^d"), ("a\n^b\nc", "dG", "^a"), ("a\nb\n^c", "dgg", "^"), ("^a b c", "dfb", "^ c"), ("^a b c", "dtb", "^b c"), ("a b ^c", "dFb", "a ^c")
+        ("^(a b) c", "d%", "^ c"), ("^a\nb\n\nc", "d}", "^\nc"), ("x ^a\nb\n\nc", "d}", "x^ \n\nc"), ("^abc", "x", "^bc"), ("^abc", "2x", "^c"), ("ab^c", "x", "a^b"), ("ab^c", "X", "a^c"), ("^", "x", "^"), ("^a🌱b", "2x", "^b"), ("one ^two three", "cwx<Esc>", "one ^x three"), ("^one two three", "c2wx<Esc>", "^x three"), ("one^ two", "cwx<Esc>", "one^xtwo")
+        ("a ^b", "cwxy<Esc>", "a x^y"), ("one ^two", "ccx<Esc>", "^x"), ("a\n^b\nc", "ccx<Esc>", "a\n^x\nc"), ("a\n^b\nc", "Sx<Esc>", "a\n^x\nc"), ("o^ne two", "Cx<Esc>", "o^x"), ("^abc", "sxy<Esc>", "x^ybc"), ("^abc", "2sx<Esc>", "^xc"), ("^a\nb\nc", "cjx<Esc>", "^x\nc"), ("^", "Cx<Esc>", "^x"), ("^", "sx<Esc>", "^x")
+        ("^one two", "ywP", "one^ one two"), ("^one two", "yw$$p", "one twoone^ "), ("^a\nb", "yyp", "a\n^a\nb"), ("^a\nb", "yyP", "^a\na\nb"), ("^a\nb", "yyjp", "a\nb\n^a"), ("^a\nb", "Y2p", "a\n^a\na\nb"), ("^a\nb\nc", "yjGp", "a\nb\nc\n^a\nb"), ("^ab", "xp", "b^a"), ("^a\nb", "ddp", "b\n^a"), ("a\n^b", "ddP", "^b\na"), ("one ^two", "yb", "^one two"), ("one two^", "yy", "one two^")
+        ("^x", "p", "^x"), ("^a b", "yl3p", "aaa^a b"), ("a\n^b\nc", "yk", "^a\nb\nc"), ("^a\r\nb", "dd", "^b"), ("^a\r\nb", "yyp", "a\r\n^a\r\nb"), ("a^b\r\nc", "$$x", "^a\r\nc"), ("^a\r\nb", "J", "a^ b")
+    ])
+}
+
+test "vim: text objects" {
+    check_vim([
+        ("one t^wo three", "diw", "one ^ three"), ("one t^wo three", "daw", "one ^three"), ("one t^wo", "daw", "on^e"), ("one^  two", "diw", "one^two"), ("on^e two three", "d2aw", "^three"), ("a^-b c", "diW", "^ c"), ("one t^wo", "ciwx<Esc>", "one ^x"), ("say \"o^ne two\" x", "di\"", "say \"^\" x"), ("say \"o^ne two\" x", "da\"", "say ^x"), ("^say 'one'", "ci'x<Esc>", "say '^x'"), ("`a^b`", "di`", "`^`")
+        ("f(a, (b^), c)", "di(", "f(a, (^), c)"), ("f(a, (b^), c)", "2di(", "f(^)"), ("f(a^, (b), c)", "da)", "^f"), ("f(a^)", "dib", "f(^)"), ("x[^a]", "di[", "x[^]"), ("a ^b", "di(", "a ^b"), ("a\n\nb\n^c\n\n\nd", "dip", "a\n\n^\n\nd"), ("a\n\nb\n^c\n\n\nd", "dap", "a\n\n^d"), ("a\n\n^b", "dap", "^a"), ("^a\n\nb", "yipP", "^a\na\n\nb"), ("a\n^\n\nb", "dip", "a\n^b")
+    ])
+}
+
+test "vim: inserting, joining, replacing and undo" {
+    check_vim([
+        ("a^b", "ix<Esc>", "a^xb"), ("a^b", "ax<Esc>", "ab^x"), ("  a^b", "Ix<Esc>", "  ^xab"), ("^ab", "Ax<Esc>", "ab^x"), ("^a\nb", "ox<Esc>", "a\n^x\nb"), ("a\n^b", "Ox<Esc>", "a\n^x\nb"), ("^  a", "ox<Esc>", "  a\n  ^x"), ("^- a", "ox<Esc>", "- a\n- ^x"), ("^a", "3ix<Esc>", "xx^xa"), ("^a", "2oz<Esc>".replace("2o", "o"), "a\n^z"), ("^", "ix<Esc>", "^x"), ("^ab", "i<Esc>", "^ab"), ("a^b", "i<Esc>", "^ab")
+        ("^a\n  b\nc", "J", "a^ b\nc"), ("^a\nb\nc", "3J", "a b^ c"), ("^a \nb", "J", "a ^b"), ("^a\n)b", "J", "a^)b"), ("^a\n\nb", "J", "^a\nb"), ("a\n^b", "J", "a\n^b"), ("^abc", "rx", "^xbc"), ("^abc", "2rx", "x^xc"), ("^abc", "4rx", "^abc"), ("a^bc", "r<CR>", "a\n^c"), ("^abc", "~", "A^bc"), ("a^Bc", "5~", "ab^C"), ("^äb", "~", "Ä^b")
+        ("^abc", "xu", "^abc"), ("^abc", "xxu", "^bc"), ("^abc", "xx2u", "^abc"), ("^abc", "xu<C-r>", "^bc"), ("^a b", "cwxyz<Esc>u", "^a b"), ("^a\nb", "ddu", "^a\nb"), ("^a", "ixy<BS>z<Esc>", "x^za"), ("^a", ">>", "    ^a"), ("    ^a", "<<", "^a"), ("^a\nb\nc", ">j", "    ^a\n    b\nc"), ("^a\nb", "2>>", "    ^a\n    b")
+    ])
+}
+
+test "vim: the last change again" {
+    check_vim([
+        ("^one two three", "dw.", "^three"), ("^a b c d", "dw2.", "^d"), ("^one two", "cwx<Esc>w.", "x ^x"), ("^a\nb\nc\nd", "dd.", "^c\nd"), ("^ab", "ix<Esc>.", "^xxab"), ("^a\nb", "Ax<Esc>j.", "ax\nb^x"), ("^a", "ox<Esc>.", "a\nx\n^x"), ("^abcd", "x3.", "^"), ("^a b", "rxw.", "x ^x"), ("^abcdef", "vld.", "^ef"), ("^a", ">>.", "        ^a"), ("^a", ".", "^a")
+        ("(a^)(b)", "ci(x<Esc>f(l.", "(x)(^x)"), ("^aXbX", "dfX.", "^"), ("^ab", "xp.", "ba^a")
+    ])
+}
+
+test "vim: visual mode" {
+    check_vim([
+        ("^one two", "v", "[o]ne two"), ("^one two", "vw", "[one t]wo"), ("one t^wo", "vb", "one [tw]o"), ("^one two", "ved", "^ two"), ("^one two", "v$$y$$p", "one twoone tw^o"), ("one ^two x", "viwcz<Esc>", "one ^z x"), ("^a\nb\nc", "Vjd", "^c"), ("a\n^b\nc", "Vkd", "^c"), ("^a\nb", "V", "[a]\nb"), ("^a\nb", "vj", "[a\nb]"), ("^one two", "vllohd", "^ two"), ("^one", "v<Esc>", "^one"), ("^one", "vl<Esc>", "o^ne"), ("^one", "vv", "^one")
+        ("^one", "vV", "[one]"), ("^one two", "vllrx", "^xxx two"), ("^one two", "vllU", "^ONE two"), ("^ONE", "vllu", "^one"), ("^oNe", "vll~", "^OnE"), ("^a\nb\nc", "VjJ", "a^ b\nc"), ("^a\nb", "Vj>", "    ^a\n    b"), ("^one two", "ywwviwp", "one one^ "), ("^a b\nc", "Vyjp", "a b\nc\n^a b"), ("^one two", "vfty", "^one two"), ("f(^a b)", "vi(d", "f(^)"), ("a\n^b", "Vp", "a\n^b"), ("^a\nb", "yyjVp", "a\n^a"), ("^a b c", "v2ld", "^b c".replace("b c", " c")), ("^ab\ncd", "vjld", "^")
+        ("a\n\nb^\nc\n\nd", "vipd", "a\n\n^\nd"), ("^a🌱b", "vld", "^b"), ("^abc", "vlcx<Esc>", "^xc"), ("^a\nb\nc", "Vjcx<Esc>", "^x\nc")
+    ])
+}
+
+test "vim: searching and the line below" {
+    check_vim([
+        ("^one two one two", "/two<CR>", "one ^two one two"), ("^one two one two", "/two<CR>n", "one two one ^two"), ("^one two one two", "/two<CR>nn", "one ^two one two"), ("^one two one two", "/two<CR>N", "one two one ^two"), ("one two one ^x", "?one<CR>", "one two ^one x"), ("one two one ^x", "?one<CR>n", "^one two one x"), ("one two one ^x", "?one<CR>nN", "one two ^one x")
+        ("^one ones one", "*", "one ones ^one"), ("one ones ^one", "#", "^one ones one"), ("^one ones one", "*n", "^one ones one"), ("^a B b", "/b<CR>", "a ^B b"), ("^a b B", "/B<CR>", "a b ^B"), ("^a", "/x<CR>", "^a :?"), ("^a b", "/x<BS><BS>w", "a ^b"), ("^a b", "/x<Esc>w", "a ^b")
+        ("^a", ":w<CR>", "^a :w"), ("^a", ":q<CR>", "^a :q"), ("^a", ":wq<CR>", "^a :wq"), ("^a", ":x<CR>", "^a :wq"), ("^a\nb\nc", ":2<CR>", "a\n^b\nc"), ("^a\nb\nc", ":$$<CR>", "a\nb\n^c"), ("^a", ":!rm<CR>", "^a :?"), ("^a", ":<BS>x", "^"), ("^a b", "3<Esc>w", "a ^b"), ("^a b", "gxw", "a ^b"), ("^a b", "d<Esc>w", "a ^b")
+    ])
+}
+
+test "vim: whatever the keys, the cursor stays on a letter and undo leads back" {
+    let keys = ["w", "b", "e", "h", "j", "k", "l", "0", "$$", "d", "c", "y", "p", "P", "x", "v", "V", "i", "a", "o", "O", "esc", "u", "C-r", "2", "3", "f", "t", "(", "\"", "g", "G", "}", "{", "%", ".", "J", "~", "r", "enter", ">", "<", "s", "S", "D", "Y", "ü", "/", "n", "*", ":", ";", ",", "bs", "I", "A"]
+    let text = "# Hé 🌱\r\n\r\n- (a) \"b c\"\r\n- [ ] d\r\n\r\n| x | y |\r\n|---|---|\r\n| 1 | 2 |\r\n\r\nend.  "
+    let seed: u64 = 11
+    for _ in 0..60 {
+        let d = VimDesk { v: Vim { on: true }, s: text.clone(), at: 0 }
+        for _ in 0..120 {
+            seed = (seed * 1103515245 + 12345) % 2147483648
+            let k = keys[(seed / 65536) % keys.len()].clone()
+            // Backspace in insert mode is the note's own, and this small desk knows only simple letters.
+            if d.v.mode is .Insert && k == "bs" { continue }
+            d.press(k)
+            assert d.at <= d.s.len() && d.s.is_char_boundary(d.at)
+            if d.shown is .Some((a, z)) { assert a <= z && z <= d.s.len() && d.s.is_char_boundary(a) && d.s.is_char_boundary(z) }
+            if d.v.mode is .Normal && d.v.line.is_empty() { assert d.at == on_letter(d.s, d.at) }
+            if d.s.len() > 5000 { break }
+        }
+        if d.v.mode is .Insert || !(d.v.mode is .Normal) { d.press("esc"); d.press("esc") }
+        d.v.line = ""
+        d.v.keys = []
+        while !d.past.is_empty() { d.press("u") }
+        assert d.s == text
+    }
+}
