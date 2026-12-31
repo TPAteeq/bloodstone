@@ -71,7 +71,7 @@ On one Apple silicon laptop, with the 39 demo notes:
   So can parts that are not fully known here, and what is tied to them. Very dense drawings are not shown whole, and say so.
   Renaming a note changes links in the readable part of an `.excalidraw.md` note, which the app and, as far as we know, the plugin
   follow. Links inside the drawing's own data, and in plain `.excalidraw` files, keep the old name.
-- `dataviewjs` and other scripts in queries are shown, not run. Queries do not know `file.ctime`, `file.starred`, `hash()`, `embed()`,
+- `dataviewjs` and other scripts in queries are shown, not run. Queries do not know `file.starred`, `hash()`, `embed()`,
   `currencyformat()` or `csv()`. Of the settings of the Dataview plugin, ticks that add a day or tick what is under a task are not followed. `query` blocks know words, `"exact words"`, `path:` and `tag:`.
   What a query asks for beyond that is named in its place. No more than 1,000 results are shown, and a query that takes too long is stopped.
 - In the light look, letters on a half-transparent dark box in a Mermaid diagram can be hard to read.

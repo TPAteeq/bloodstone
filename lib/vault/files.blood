@@ -1,10 +1,10 @@
 /// The only door to the disk. The app gets this service and not `std.sys.Fs`, so it cannot write.
 namespace vault
 
-/// What the disk says about a file without reading it. `changed` is in milliseconds since 1970.
+/// What the disk says about a file without reading it. `changed` and `made` are in milliseconds since 1970, and 0 where nobody knows.
 /// `file` and `disk` are the same for two paths that lead to one file, and 0 where nobody knows.
 @derive(Copy, Eq, Show)
-pub struct About { size: u64, changed: i64, file: u64 = 0, disk: u64 = 0 }
+pub struct About { size: u64, changed: i64, file: u64 = 0, disk: u64 = 0, made: i64 = 0 }
 
 pub shareable service Files {
     fn list(dir: str) -> Vec<std.sys.DirEntry> fails { std.sys.IoError }
@@ -25,7 +25,8 @@ pub layer Files.Disk: Files needs { std.sys.Fs } {
     fn resolve(path: str) -> str fails { std.sys.IoError } { std.sys.Fs.resolve(path)? }
     fn changed(path: str) -> i64 fails { std.sys.IoError } { std.sys.Fs.stat(path)?.modified.ns }
     fn about(path: str) -> About fails { std.sys.IoError } {
-        let st = std.sys.Fs.stat(path)?
-        About { size: st.len, changed: st.modified.ns / 1_000_000, file: st.inode, disk: st.dev }
+        about_of(std.sys.Fs.stat(path)?)
     }
 }
+
+fn about_of(st: std.sys.Stat) -> About { About { size: st.len, changed: st.modified.ns / 1_000_000, file: st.inode, disk: st.dev } }
