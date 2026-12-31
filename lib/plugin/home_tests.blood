@@ -62,7 +62,7 @@ test "a new version takes the place of the old one, which is kept" {
             assert Home.add("/d/x") == .Ok("goal") && row("goal").runs() && !is_there("/c/removed-plugins")
             put("/d/x/main.js", "two")
             assert Home.add("/d/x") == .Ok("goal") && !row("goal").runs() && text_in("/c/removed-plugins/goal-1", "main.js", 9) == .Ok("one")
-            assert Home.remove("goal") == .Ok("/c/removed-plugins/goal-2") && Home.list().is_empty() && !read_kept("/c/plugins.json").plugins.any({ k => k.id == "goal" })
+            assert Home.remove("goal") == .Ok("/c/removed-plugins/goal-2") && Home.list().is_empty() && !says("/c/plugins.json").contains("goal")
         }
     }
 }
@@ -108,7 +108,112 @@ test "damaged files and too large ones are told, and allow nothing" {
             put("/c/plugins/goal/main.js", "x")
             put("/c/plugins.json", "{\"plugins\":[{\"id\":\"goal\"")
             assert !row("goal").allowed && row("goal").broken.is_empty()
-            assert Home.write_commands("{}") == .Ok(()) && Home.read_commands() == "{}"
+            assert Home.write_commands("{}") == .Ok(()) && Home.read_commands() == .Ok("{}")
+        }
+    }
+}
+
+/// A plugin that is there, allowed and on.
+priv fn plant(id: str) needs { std.sys.Fs, Home } {
+    put("/c/plugins/$id/manifest.json", manifest(id, "Goal $id", ""))
+    put("/c/plugins/$id/main.js", "one")
+    assert Home.allow(id, row(id).print, Made {}) == .Ok(())
+}
+
+priv fn link(to: str, at: str) needs { std.sys.Fs } { try { std.sys.Fs.symlink(to, at)? } catch { std.sys.IoError { .. } => assert false } }
+
+priv fn says(path: str) -> str needs { std.sys.Fs } { try { std.sys.Fs.read_text(path)? } catch { _ => "" } }
+
+test "a link in the place of any folder or file of the app is never followed" {
+    provide { std.sys.MemFs } {
+        provide { Home.Disk("/c") } {
+            put("/out/goal/manifest.json", manifest("goal", "Goal", ""))
+            put("/out/goal/main.js", "one")
+            put("/c/x", "")
+            link("/out", "/c/plugins")
+            assert Home.list().is_empty() && Home.remove("goal") is .Err(_) && is_there("/out/goal/main.js") && !is_there("/c/removed-plugins")
+            assert Home.code("goal", print_of(manifest("goal", "Goal", ""), "one")) is .Err(_) && Home.allow("goal", print_of(manifest("goal", "Goal", ""), "one"), Made {}) is .Err(_)
+            put("/d/x/manifest.json", manifest("other", "Other", ""))
+            put("/d/x/main.js", "one")
+            assert Home.add("/d/x") is .Err(_) && !is_there("/out/other") && Home.folder("goal").is_empty()
+        }
+        // The folder for what was removed, and the files beside it.
+        provide { Home.Disk("/k") } {
+            put("/k/plugins/goal/manifest.json", manifest("goal", "Goal", ""))
+            put("/k/plugins/goal/main.js", "one")
+            put("/out/kept/a", "a")
+            link("/out/kept", "/k/removed-plugins")
+            assert Home.remove("goal") is .Err(_) && is_there("/k/plugins/goal/main.js") && !is_there("/out/kept/goal-1")
+            put("/out/list", "{\"plugins\":[]}")
+            for name in ["plugins.json", "plugins.lock", "commands.json"] { link("/out/list", "/k/$name") }
+            assert Home.allow("goal", row("goal").print, Made {}) is .Err(_) && Home.write_commands("{}") is .Err(_) && says("/out/list") == "{\"plugins\":[]}"
+        }
+    }
+}
+
+test "a folder with a damaged name never stands for the plugin whose name it looks like" {
+    provide { std.sys.MemFs } {
+        provide { Home.Disk("/c") } {
+            plant("goal")
+            try { std.sys.Fs.make_dir_all("/c/plugins/go\u{1}al")? } catch { std.sys.IoError { .. } => assert false }
+            let all = Home.list()
+            assert all.len() == 2 && all.count({ r => r.id == "goal" }) == 1
+            let odd = all.find({ r => !r.broken.is_empty() }) ?? Row { id: "" }
+            assert odd.name == "goal" && !odd.runs()
+            assert Home.remove(odd.id) == .Ok("/c/removed-plugins/damaged-1") && !is_there("/c/plugins/go\u{1}al") && is_there("/c/plugins/goal/main.js") && row("goal").runs()
+        }
+    }
+}
+
+test "what was turned off or removed elsewhere has no code to run" {
+    provide { std.sys.MemFs } {
+        provide { Home.Disk("/c") } {
+            plant("goal")
+            let print = row("goal").print
+            assert Home.code("goal", print) == .Ok("one") && Home.turn("goal", false) == .Ok(()) && Home.code("goal", print) is .Err(_)
+            assert Home.turn("goal", true) == .Ok(()) && Home.code("goal", print) == .Ok("one")
+            put("/c/plugins.json", "{\"plugins\":[]}")
+            assert Home.code("goal", print) is .Err(_)
+        }
+    }
+}
+
+test "numbers in the list of plugins that cannot be right do no harm" {
+    provide { std.sys.MemFs } {
+        provide { Home.Disk("/c") } {
+            plant("goal")
+            let good = says("/c/plugins.json")
+            for n in ["18446744073709551615", "3", "4"] {
+                put("/c/plugins.json", good.replace("\"fails\":0", "\"fails\":$n"))
+                assert row("goal").fails <= MOST_FAILS && Home.went("goal", .Some("no")) >= MOST_FAILS && !row("goal").on
+            }
+            // A command or event that no run could have given: the plugin has to be allowed anew.
+            for made in ["{\"commands\":[\"x\"],\"panel\":\"\",\"events\":[]}", "{\"commands\":[],\"panel\":\"\",\"events\":[\"quit\"]}"] {
+                put("/c/plugins.json", good.replace("{\"commands\":[],\"panel\":\"\",\"events\":[]}", made))
+                assert !row("goal").allowed && Home.code("goal", row("goal").print) is .Err(_)
+            }
+        }
+    }
+}
+
+test "a file that is there and cannot be read is never written over" {
+    provide { std.sys.MemFs } {
+        provide { Home.Disk("/c") } {
+            plant("goal")
+            let print = row("goal").print
+            let long = "{\"version\":1,\"keys\":[],\"macros\":[]}"
+            let large = "$long${" ".repeat(1048577 - long.len())}"
+            put("/c/commands.json", large)
+            assert Home.write_commands("{}") is .Err(_) && says("/c/commands.json") == large && Home.read_commands() is .Err(_)
+            let list = says("/c/plugins.json")
+            for bad in ["$list${" ".repeat(1048577 - list.len())}", "{\"plugins\":[{\"id\":\"goal\"", "", "{\"plugins\":[{\"id\":\"goal\",\"print\":\"\",\"fails\":-1}]}"] {
+                put("/c/plugins.json", bad)
+                assert !row("goal").allowed && Home.allow("goal", print, Made {}) is .Err(why) && why.contains("plugins.json")
+                assert Home.turn("goal", true) is .Err(_) && Home.remove("goal") is .Err(_) && says("/c/plugins.json") == bad && is_there("/c/plugins/goal/main.js")
+            }
+            // Nor is one written that could not be read again.
+            put("/c/commands.json", "{}")
+            assert Home.write_commands(large) is .Err(_) && says("/c/commands.json") == "{}"
         }
     }
 }

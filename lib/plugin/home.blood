@@ -12,6 +12,7 @@ struct Keeping { plugins: Vec<Kept> = [] }
 /// A plugin as the list shows it.
 @derive(Eq, Show)
 pub struct Row {
+    /// The true name of its folder. For one that is no id, `name` has what can be shown.
     id: str
     name: str = ""
     version: str = ""
@@ -42,7 +43,9 @@ pub service Home {
     /// Where the folders of the plugins are, or that of one. It is made when it is not there.
     fn folder(id: str) -> str
     fn list() -> Vec<Row>
-    /// The code of a plugin, if it is still what was allowed. `print` says which one that is.
+    /// The code of a plugin that the user has yet to allow, if it is still what they read. `print` says which one that is.
+    fn look(id: str, print: str) -> Result<str, str>
+    /// The code of a plugin, if at this moment it is on and what was allowed. Another window may have turned it off.
     fn code(id: str, print: str) -> Result<str, str>
     /// The user said yes to exactly `print`.
     fn allow(id: str, print: str, made: Made) -> Result<(), str>
@@ -52,8 +55,8 @@ pub service Home {
     fn remove(id: str) -> Result<str, str>
     /// Copies a plugin in and says its id. Nothing of it runs.
     fn add(from: str) -> Result<str, str>
-    /// Own keys and macros.
-    fn read_commands() -> str
+    /// Own keys and macros: empty when there are none, and why when the file is there and cannot be read.
+    fn read_commands() -> Result<str, str>
     fn write_commands(text: str) -> Result<(), str>
 }
 
@@ -61,15 +64,18 @@ pub service Home {
 pub layer Home.None: Home {
     fn folder(_id: str) -> str { "" }
     fn list() -> Vec<Row> { [] }
+    fn look(_id: str, _print: str) -> Result<str, str> { .Err("There are no plugins here.") }
     fn code(_id: str, _print: str) -> Result<str, str> { .Err("There are no plugins here.") }
     fn allow(_id: str, _print: str, _made: Made) -> Result<(), str> { .Err("There are no plugins here.") }
     fn turn(_id: str, _on: bool) -> Result<(), str> { .Err("There are no plugins here.") }
     fn went(_id: str, _why: Option<str>) -> u64 { 0 }
     fn remove(_id: str) -> Result<str, str> { .Err("There are no plugins here.") }
     fn add(_from: str) -> Result<str, str> { .Err("There are no plugins here.") }
-    fn read_commands() -> str { "" }
+    fn read_commands() -> Result<str, str> { .Ok("") }
     fn write_commands(_text: str) -> Result<(), str> { .Err("This has no place to be kept.") }
 }
+
+const NO_SUCH: str = "There is no such plugin."
 
 priv fn is_folder(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.lstat(path)?.kind is .Dir } catch { std.sys.IoError { .. } => false } }
 
@@ -78,6 +84,34 @@ priv fn is_there(path: str) -> bool needs { std.sys.Fs } {
         let _ = std.sys.Fs.lstat(path)?
         true
     } catch { std.sys.IoError { .. } => false }
+}
+
+/// Where a folder or a file of ours is, or is to be. A link in its place could lead anywhere, so it is refused. `root` itself may be behind one:
+/// people keep their settings where they like.
+priv fn own_place(root: str, name: str, folder: bool) -> Result<str, str> needs { std.sys.Fs } {
+    let at = "$root/$name"
+    try {
+        let kind = std.sys.Fs.lstat(at)?.kind
+        if (folder && kind is .Dir) || (!folder && kind is .File) { .Ok(at) } else { .Err("$at is a link or no plain ${if folder { "folder" } else { "file" }}, so it is left alone.") }
+    } catch { std.sys.IoError { kind, .. } => if kind is .NotFound { .Ok(at) } else { .Err("$at cannot be read.") } }
+}
+
+/// The real folder of an entry of the list, by its true name. All that reads, moves or changes a plugin goes through here.
+priv fn real_folder(root: str, id: str) -> Result<str, str> needs { std.sys.Fs } {
+    if id.is_empty() || id.starts_with(".") || id.contains("/") { return .Err(NO_SUCH) }
+    let all = match own_place(root, "plugins", true) { .Ok(at) => at, .Err(why) => return .Err(why) }
+    // Looked up in the list: a Mac takes `Goal` for `goal`, and here only the very same name counts.
+    let n = try { std.sys.Fs.list(all)?.count({ e => e.kind is .Dir && e.name == id }) } catch { std.sys.IoError { .. } => 0 }
+    if n == 1 { .Ok("$all/$id") } else { .Err(NO_SUCH) }
+}
+
+/// A file of ours: nothing when it is not there, and why when it is and cannot be read. Then it is never written over.
+priv fn own_text(root: str, name: str) -> Result<str, str> needs { std.sys.Fs } {
+    let at = match own_place(root, name, false) { .Ok(at) => at, .Err(why) => return .Err(why) }
+    try { .Ok(std.sys.Fs.read_regular_bounded_nofollow(at, KEPT_LARGEST)?.to_str()?) } catch {
+        std.sys.IoError { kind, .. } => if kind is .NotFound { .Ok("") } else { .Err("$at is too large or cannot be read, so it is not used and not changed.") }
+        std.Malformed { .. } => .Err("$at is not UTF-8 text, so it is not used and not changed.")
+    }
 }
 
 /// A file of a plugin. Links are not followed: one could lead to anything on the computer.
@@ -102,16 +136,22 @@ priv fn read_folder(folder: str) -> Result<Read, str> needs { std.sys.Fs } {
     .Ok(Read { m, manifest, code, print })
 }
 
-priv fn read_kept(path: str) -> Keeping needs { std.sys.Fs } {
-    let text = try { std.sys.Fs.read_regular_bounded_nofollow(path, KEPT_LARGEST)?.to_str()? } catch { _ => return Keeping {} }
-    std.json.decode<Keeping>(text) ?? Keeping {}
+priv fn read_kept(root: str) -> Result<Keeping, str> needs { std.sys.Fs } {
+    let text = match own_text(root, "plugins.json") { .Ok(t) => t, .Err(why) => return .Err(why) }
+    if text.is_empty() && !is_there("$root/plugins.json") { return .Ok(Keeping {}) }
+    let all = std.json.decode<Keeping>(text) ?? return .Err("$root/plugins.json has a mistake, so it is not used and not changed.")
+    // More than so many failures say nothing more, and a number at its end could not grow.
+    for k in mut all.plugins { k.fails = std.num.min(k.fails, MOST_FAILS) }
+    .Ok(all)
 }
 
 /// Changes one plugin's line and says how it is now. The file is read anew each time, as another window may have changed it.
 priv fn change_kept(root: str, id: str, change: |Kept| -> Option<Kept>) -> Result<Kept, str> needs { std.sys.Fs } {
+    let failed: Result<Kept, str> = .Err("What you allowed could not be written to $root/plugins.json.")
+    let lock = match own_place(root, "plugins.lock", false) { .Ok(at) => at, .Err(why) => return .Err(why) }
     try {
-        .Ok(std.sys.Fs.with_lock("$root/plugins.lock", .Exclusive) {
-            let all = read_kept("$root/plugins.json")
+        std.sys.Fs.with_lock(lock, .Exclusive) {
+            let all = match read_kept(root) { .Ok(all) => all, .Err(why) => return .Err(why) }
             let old = Kept { id: id.clone(), print: "" }
             let at = all.plugins.find_index() { k => k.id == id }
             if at is .Some(i) {
@@ -122,10 +162,11 @@ priv fn change_kept(root: str, id: str, change: |Kept| -> Option<Kept>) -> Resul
             if now is .Some(k) { all.plugins.push(k.clone()) }
             all.plugins.sort_by_key() { k => k.id.clone() }
             let text = std.json.encode(all)
+            if text.len() > KEPT_LARGEST { return failed.clone() }
             std.sys.Fs.write_atomic("$root/plugins.json", text)?
-            now ?? old
-        }?)
-    } catch { std.sys.IoError { .. } => .Err("What you allowed could not be written to $root/plugins.json.") }
+            .Ok(now ?? old)
+        }?
+    } catch { std.sys.IoError { .. } => failed }
 }
 
 priv fn done(r: Result<Kept, str>) -> Result<(), str> { match r { .Ok(_) => .Ok(()), .Err(why) => .Err(why.clone()) } }
@@ -144,21 +185,25 @@ priv fn after_run(old: Kept, why: Option<str>) -> Option<Kept> {
     .Some(k)
 }
 
+/// Whether the user allowed exactly this, and what it has to offer is something that a run could have given.
+priv fn is_allowed(k: Kept, r: Read) -> bool { k.id == r.m.id && !r.print.is_empty() && k.print == r.print && made_trouble(k.made, r.m.may) is .None }
+
 priv fn rows_in(root: str) -> Vec<Row> needs { std.sys.Fs } {
-    let names = try { [e.name.clone() for e in std.sys.Fs.list("$root/plugins")? if e.kind is .Dir && !e.name.starts_with(".")] } catch { std.sys.IoError { .. } => return [] }
+    let all = match own_place(root, "plugins", true) { .Ok(at) => at, .Err(_) => return [] }
+    let names = try { [e.name.clone() for e in std.sys.Fs.list(all)? if e.kind is .Dir && !e.name.starts_with(".")] } catch { std.sys.IoError { .. } => return [] }
     names.sort()
-    let kept = read_kept("$root/plugins.json")
+    let kept = match read_kept(root) { .Ok(k) => k, .Err(_) => Keeping {} }
     let out: Vec<Row> = []
     for id in names {
         if out.len() >= MOST_PLUGINS { break }
-        let row = Row { id: clean(id, 40) }
-        match read_folder("$root/plugins/$id") {
+        let row = Row { id: id.clone(), name: clean(id, 40) }
+        match read_folder("$all/$id") {
             .Ok(r) => {
                 row = Row { id: id.clone(), name: r.m.name.clone(), version: r.m.version.clone(), about: r.m.about.clone(), author: r.m.author.clone(), may: r.m.may.clone(), print: r.print.clone() }
                 if r.m.id != id { row.broken = "Its folder must have the name ${r.m.id}." }
                 for k in kept.plugins {
                     if k.id != id { continue }
-                    row.allowed = k.print == r.print
+                    row.allowed = is_allowed(k, r)
                     row.on = k.on && row.allowed
                     row.error = clean(k.error, 300)
                     row.fails = k.fails
@@ -167,43 +212,54 @@ priv fn rows_in(root: str) -> Vec<Row> needs { std.sys.Fs } {
             }
             .Err(why) => { row.broken = why }
         }
-        if row.name.is_empty() { row.name = row.id.clone() }
+        if row.name.is_empty() { row.name = "?" }
         out.push(row)
     }
     // Of two that look alike, the one that the user allowed keeps the name.
     for i in 0..out.len() {
         if out[i].allowed || !out[i].broken.is_empty() { continue }
         for k in 0..out.len() {
-            if k != i && same_name(out[k].name, out[i].name) { out[i].broken = "Its name looks like that of the plugin ${out[k].id}." }
+            if k != i && same_name(out[k].name, out[i].name) { out[i].broken = "Its name looks like that of the plugin ${clean(out[k].id, 40)}." }
         }
     }
     out
 }
 
+/// Reads a plugin that is to run, if it is still what `print` says.
+priv fn read_same(root: str, id: str, print: str) -> Result<Read, str> needs { std.sys.Fs } {
+    if !is_id(id) { return .Err(NO_SUCH) }
+    let at = match real_folder(root, id) { .Ok(at) => at, .Err(why) => return .Err(why) }
+    let r = match read_folder(at) { .Ok(r) => r, .Err(why) => return .Err(why) }
+    if r.print != print || r.m.id != id { return .Err("Its files have changed since you looked at them.") }
+    .Ok(r)
+}
+
 /// `root` is the app's folder for settings, and never inside a vault.
 pub layer Home.Disk(root: str): Home needs { std.sys.Fs } {
     fn folder(id: str) -> str {
-        if is_id(id) && is_folder("$root/plugins/$id") { return "$root/plugins/$id" }
+        if real_folder(root, id) is .Ok(at) { return at }
+        let at = match own_place(root, "plugins", true) { .Ok(at) => at, .Err(_) => return "" }
         try {
-            std.sys.Fs.make_dir_all("$root/plugins")?
-            "$root/plugins"
+            std.sys.Fs.make_dir_all(at)?
+            at
         } catch { std.sys.IoError { .. } => "" }
     }
 
     fn list() -> Vec<Row> { rows_in(root) }
 
+    // What is compared is what runs: the file is not read a second time.
+    fn look(id: str, print: str) -> Result<str, str> { match read_same(root, id, print) { .Ok(r) => .Ok(r.code), .Err(why) => .Err(why) } }
+
     fn code(id: str, print: str) -> Result<str, str> {
-        if !is_id(id) { return .Err("There is no such plugin.") }
-        // What is compared is what runs: the file is not read a second time.
-        let r = match read_folder("$root/plugins/$id") { .Ok(r) => r, .Err(why) => return .Err(why) }
-        if r.print != print { return .Err("Its files have changed since you allowed it.") }
-        .Ok(r.code.clone())
+        let r = match read_same(root, id, print) { .Ok(r) => r, .Err(why) => return .Err(why) }
+        let kept = match read_kept(root) { .Ok(k) => k, .Err(why) => return .Err(why) }
+        let k = kept.plugins.find({ k => k.id == id }) ?? return .Err("It is not allowed any more.")
+        if !is_allowed(k, r) { return .Err("It is not allowed any more.") }
+        if k.on { .Ok(r.code) } else { .Err("It is turned off.") }
     }
 
     fn allow(id: str, print: str, made: Made) -> Result<(), str> {
-        if !is_id(id) { return .Err("There is no such plugin.") }
-        let r = match read_folder("$root/plugins/$id") { .Ok(r) => r, .Err(why) => return .Err(why) }
-        if r.print != print || r.m.id != id { return .Err("Its files have changed while you read this. Look again.") }
+        let r = match read_same(root, id, print) { .Ok(r) => r, .Err(why) => return .Err(why) }
         let now = Kept { id: id.clone(), print: print.clone(), may: [m.word() for m in r.m.may], on: true, made: made.clone() }
         done(change_kept(root, id) { _old => .Some(now.clone()) })
     }
@@ -217,21 +273,23 @@ pub layer Home.Disk(root: str): Home needs { std.sys.Fs } {
     }
 
     fn remove(id: str) -> Result<str, str> {
-        if !is_id(id) || !is_there("$root/plugins/$id") { return .Err("There is no such plugin.") }
+        // First, or it would be gone and still be allowed.
+        if read_kept(root) is .Err(why) { return .Err(why) }
         let to = match put_away(root, id) { .Ok(to) => to, .Err(why) => return .Err(why) }
-        match change_kept(root, id, { _old => .None }) { .Ok(_) => .Ok(to), .Err(why) => .Err(why) }
+        match change_kept(root, id, { _old => .None }) { .Ok(_) => .Ok(to), .Err(why) => .Err("Its files are in $to. $why") }
     }
 
     fn add(from: str) -> Result<str, str> {
         let r = match read_folder(from) { .Ok(r) => r, .Err(why) => return .Err(why) }
         let id = r.m.id.clone()
-        let to = "$root/plugins/$id"
-        for other in rows_in(root) { if other.id != id && same_name(other.name, r.m.name) { return .Err("The name ${r.m.name} looks like that of the plugin ${other.id}, which is there already.") } }
+        let all = match own_place(root, "plugins", true) { .Ok(at) => at, .Err(why) => return .Err(why) }
+        let to = "$all/$id"
+        for other in rows_in(root) { if other.id != id && same_name(other.name, r.m.name) { return .Err("The name ${r.m.name} looks like that of the plugin ${clean(other.id, 40)}, which is there already.") } }
         try {
-            std.sys.Fs.make_dir_all("$root/plugins")?
+            std.sys.Fs.make_dir_all(all)?
             if is_there(to) {
                 // The same again, or the folder it is in.
-                if read_folder(to) is .Ok(old) && old.print == r.print { return .Ok(id) }
+                if real_folder(root, id) is .Ok(at) && read_folder(at) is .Ok(old) && old.print == r.print { return .Ok(id) }
                 match put_away(root, id) { .Ok(_) => (), .Err(why) => return .Err(why) }
             }
             std.sys.Fs.make_dir_all(to)?
@@ -242,9 +300,11 @@ pub layer Home.Disk(root: str): Home needs { std.sys.Fs } {
         } catch { std.sys.IoError { .. } => .Err("The plugin could not be copied to $to.") }
     }
 
-    fn read_commands() -> str { try { std.sys.Fs.read_regular_bounded_nofollow("$root/commands.json", KEPT_LARGEST)?.to_str()? } catch { _ => "" } }
+    fn read_commands() -> Result<str, str> { own_text(root, "commands.json") }
 
     fn write_commands(text: str) -> Result<(), str> {
+        if own_text(root, "commands.json") is .Err(why) { return .Err(why) }
+        if text.len() > KEPT_LARGEST { return .Err("These are too many keys and macros, so they were not kept.") }
         try {
             std.sys.Fs.make_dir_all(root)?
             std.sys.Fs.write_atomic("$root/commands.json", text)?
@@ -255,14 +315,17 @@ pub layer Home.Disk(root: str): Home needs { std.sys.Fs } {
 
 /// Moves a plugin out of the way, where it can be found again.
 priv fn put_away(root: str, id: str) -> Result<str, str> needs { std.sys.Fs } {
+    let from = match real_folder(root, id) { .Ok(at) => at, .Err(why) => return .Err(why) }
+    let all = match own_place(root, "removed-plugins", true) { .Ok(at) => at, .Err(why) => return .Err(why) }
+    let name = if is_id(id) { id.clone() } else { "damaged" }
     try {
-        std.sys.Fs.make_dir_all("$root/removed-plugins")?
+        std.sys.Fs.make_dir_all(all)?
         for n in 1u64..10000 {
-            let to = "$root/removed-plugins/$id-$n"
+            let to = "$all/$name-$n"
             if is_there(to) { continue }
-            std.sys.Fs.rename("$root/plugins/$id", to)?
+            std.sys.Fs.rename(from, to)?
             return .Ok(to)
         }
     } catch { std.sys.IoError { .. } => () }
-    .Err("The plugin could not be moved to $root/removed-plugins.")
+    .Err("The plugin could not be moved to $all.")
 }
