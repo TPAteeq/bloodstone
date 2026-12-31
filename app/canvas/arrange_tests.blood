@@ -120,10 +120,12 @@ test "a canvas in a note is a picture with the words of its cards, and tags in c
             // The picture follows the canvas.
             put("/e/b.canvas", YARD.replace("Straw", "Hay"))
             s.heard(["b.canvas"])
+            s.refresh(vault.list_all("/e"))
             tell(mut s, .Noted)
             assert s.pane.reader.page.note.blocks.any({ b => b.info == BOARD_VIEW && b.text.plain.contains("Hay") })
             put("/e/b.canvas", "{ broken")
             s.heard(["b.canvas"])
+            s.refresh(vault.list_all("/e"))
             tell(mut s, .Noted)
             assert s.pane.reader.page.note.blocks.any({ b => b.text.plain.contains("is damaged") })
             assert board_picture("{}", 300.0, s.kind.kit) is .Err(_) && board_picture("x", 300.0, s.kind.kit) is .Err(_)

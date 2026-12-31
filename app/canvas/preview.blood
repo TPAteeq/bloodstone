@@ -145,6 +145,8 @@ fn board_picture(src: str, room: f32, kit: draw.Kit) -> Result<draw.Drawing, dra
         let (p0, p1, p2, p3) = (view_point(l, 0, x, y, z), view_point(l, 1, x, y, z), view_point(l, 2, x, y, z), view_point(l, 3, x, y, z))
         let text = kit.cut(l.label.lines()[0], small, .Body, 200.0)
         let wide = kit.width(text, small, .Body) + 8.0
+        // Without room between the cards it would lie on them.
+        if wide > std.f32.abs(p3.x - p0.x) && small * 2.8 > std.f32.abs(p3.y - p0.y) { continue }
         let mid = draw.Pt { x: (p0.x + 3.0 * p1.x + 3.0 * p2.x + p3.x) / 8.0, y: (p0.y + 3.0 * p1.y + 3.0 * p2.y + p3.y) / 8.0 }
         let at = draw.Area { x: std.num.clamp(mid.x - wide / 2.0, 0.0, std.num.max(d.w - wide, 0.0)), y: mid.y - small * 0.7, w: wide, h: small * 1.4 }
         d.fill_box("line $i ground", at, draw.ink(look.color.ground), 3.0)
