@@ -53,7 +53,7 @@ priv fn time_scroll(mut s: State, mut sh: ui.Window, mut w: ui.Scene<Msg>) needs
 }
 
 /// Times typing in the middle of the open note. Nothing is saved, because only the window loop saves.
-priv fn time_typing(mut s: State, mut sh: ui.Window, mut w: ui.Scene<Msg>) needs { ui.WindowHost, std.sys.Stdio, vault.Files } {
+priv fn time_typing(mut s: State, mut sh: ui.Window, mut w: ui.Scene<Msg>, name: str) needs { ui.WindowHost, std.sys.Stdio, vault.Files, Speller } {
     let _ = s.pane.reader.list.scroll_to(s.pane.reader.list.rows.total() / 2)
     let _ = ready(mut s, sh)
     w.invalidate()
@@ -68,8 +68,13 @@ priv fn time_typing(mut s: State, mut sh: ui.Window, mut w: ui.Scene<Msg>) needs
         return
     }
     let times: Vec<u64> = []
+    let spells: Vec<u64> = []
     for n in 0..300 {
+        // A pause now and then, in which spelling is checked.
+        s.now += if n % 10 == 9 { 1_000_000_000 } else { 100_000_000 }
         let from = std.perf.now_ns()
+        let _ = s.tend_spelling()
+        spells.push(std.perf.now_ns() - from)
         if n % 20 == 19 { w.input_with(mut s, .Key { key: .Enter }, draw, update) }
         else if n % 7 == 6 { w.input_with(mut s, .Key { key: .Down }, draw, update) }
         else if n % 5 == 4 { w.input_with(mut s, .Key { key: .Backspace }, draw, update) }
@@ -79,7 +84,8 @@ priv fn time_typing(mut s: State, mut sh: ui.Window, mut w: ui.Scene<Msg>) needs
         times.push(std.perf.now_ns() - from)
         let _ = sh.present_offscreen(mut w, kind, false)
     }
-    report("typing, per key", move times)
+    report("$name, per key", move times)
+    if s.spell.works() { report("  of it handing over paragraphs and hearing answers, ${s.spell.known.len()} texts checked, ${s.spell.flaws.len()} unknown words on show", move spells) }
 }
 
 /// Ctrl+E must bring the keyboard to the side that is in use, wherever it is. Nothing is saved here either.
@@ -211,7 +217,7 @@ priv fn tell_memory() needs { std.sys.Fs, std.sys.Stdio } {
     for line in status.lines() { if line.starts_with("VmHWM") { say("memory at most, after opening all notes: ${line[6..line.len()].trim()}") } }
 }
 
-pub fn check_vault(args: Args) -> bool needs { std.sys.Env, std.sys.Clock, ui.WindowHost, std.sys.Fs, std.sys.Stdio, vault.Files, std.os.Libc, Native } {
+pub fn check_vault(args: Args) -> bool needs { std.sys.Env, std.sys.Clock, ui.WindowHost, std.sys.Fs, std.sys.Stdio, vault.Files, std.os.Libc, Native, Speller } {
     let saved = sized(args, state.Saved {})
     let sh = ui.Window.open(saved.width, saved.height, "Bloodstone", .Dark, .Headless { scale: .Scale1x })
     if !sh.is_open() { return false }
@@ -301,7 +307,9 @@ pub fn check_vault(args: Args) -> bool needs { std.sys.Env, std.sys.Clock, ui.Wi
         s.pane.reader = Reader.say("")
         s.open(target, "", true)
         let _ = ready(mut s, sh)
-        time_typing(mut s, mut sh, mut w)
+        time_typing(mut s, mut sh, mut w, "typing")
+        s.spell.may = on_mac()
+        if s.spell.may { time_typing(mut s, mut sh, mut w, "typing with spelling") }
         if !try_sides(mut s, mut sh, mut w) { return false }
     }
     true
