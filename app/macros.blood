@@ -1,0 +1,122 @@
+/// Macros: several commands, one after another, under one name.
+namespace bloodsidian
+
+const MOST_STEPS: u64 = 50
+const MOST_MACROS: u64 = 50
+
+/// A macro that runs. `at` is its next step.
+pub struct MacroRun { name: str, steps: Vec<str>, at: u64 = 0 }
+
+/// Whether a command can be a step. Macros in macros could go round for ever.
+fn may_be_step(c: Command) -> bool { !(c.msg is .More { act: .Plug { act: .RunMacro { .. } | .Open { .. } | .Add } }) }
+
+fn State.act_on_macro(mut s: State, act: PlugAct) {
+    let n = s.more.plug.own.macros.len()
+    match act {
+        .AddStep { at, name } => {
+            if at >= n { return }
+            if s.more.plug.own.macros[at].steps.len() >= MOST_STEPS { s.more.plug.said = "A macro has at most $MOST_STEPS steps." } else {
+                s.more.plug.own.macros[at].steps.push(name.clone())
+                s.keep_own()
+                s.open_plug(.Macro { at })
+            }
+        }
+        .DropStep { at, step } => {
+            if at >= n || step >= s.more.plug.own.macros[at].steps.len() { return }
+            let all = s.more.plug.own.macros[at].steps.clone()
+            s.more.plug.own.macros[at].steps = [all[i].clone() for i in 0..all.len() if i != step]
+            s.keep_own()
+        }
+        .RaiseStep { at, step } => {
+            if at >= n || step == 0 || step >= s.more.plug.own.macros[at].steps.len() { return }
+            let up = s.more.plug.own.macros[at].steps[step - 1].clone()
+            s.more.plug.own.macros[at].steps[step - 1] = s.more.plug.own.macros[at].steps[step].clone()
+            s.more.plug.own.macros[at].steps[step] = up
+            s.keep_own()
+        }
+        .DropMacro { at } => {
+            if at >= n { return }
+            let name = s.more.plug.own.macros[at].name.clone()
+            s.more.plug.own.macros.retain() { m => m.name != name }
+            s.more.plug.own.keys.retain() { k => k.name != "Macro: $name" }
+            s.keep_own()
+            s.open_plug(.Macros)
+        }
+        .NameMacro { at } => s.ask(.MacroName { at, was: match at { .Some(i) => if i < n { s.more.plug.own.macros[i].name.clone() } else { "" }, .None => "" } })
+        .RunMacro { name } => {
+            let i = s.more.plug.own.macros.find_index({ m => m.name == name }) ?? return
+            let m = s.more.plug.own.macros[i].clone()
+            s.close_plug()
+            if m.steps.is_empty() {
+                s.notice = "The macro $name has no steps yet."
+                return
+            }
+            s.more.plug.going = .Some(MacroRun { name: m.name, steps: m.steps })
+        }
+        _ => ()
+    }
+}
+
+/// Takes the name that was typed for a macro. False when it cannot be used.
+fn State.name_macro(mut s: State, at: Option<u64>, text: str) -> bool {
+    let name = text.trim()
+    if plugin.name_trouble(name, 40) is .Some(why) {
+        s.ask.trouble = "This name $why."
+        return false
+    }
+    let all = s.more.plug.own.macros
+    for i in 0..all.len() { if at != Option.Some(i) && all[i].name == name {
+        s.ask.trouble = "There is a macro with this name already."
+        return false
+    } }
+    match at {
+        .Some(i) => {
+            if i >= all.len() { return true }
+            let was = "Macro: ${all[i].name}"
+            s.more.plug.own.macros[i].name = name.clone()
+            for k in mut s.more.plug.own.keys { if k.name == was { k.name = "Macro: $name" } }
+            s.keep_own()
+        }
+        .None => {
+            if all.len() >= MOST_MACROS {
+                s.ask.trouble = "There are $MOST_MACROS macros already."
+                return false
+            }
+            s.more.plug.own.macros.push(Macro { name })
+            s.keep_own()
+            s.open_plug(.Macro { at: s.more.plug.own.macros.len() - 1 })
+        }
+    }
+    true
+}
+
+/// A question was answered with no, or a step failed: the rest is not done.
+fn State.stop_macro(mut s: State) {
+    if s.more.plug.going is .Some(g) {
+        s.notice = "The macro ${g.name} stopped before step ${g.at + 1} of ${g.steps.len()}."
+        s.more.plug.going = .None
+    }
+}
+
+/// The next step of a macro, once the one before is over: no question or panel is open, nothing is being written or done.
+fn State.go_on_macro(mut s: State) -> bool {
+    let .Some(g) = s.more.plug.going.clone() else { return false }
+    if s.has_panel() || !s.jobs.is_empty() || !s.ops.is_empty() || !s.more.plug.busy.is_empty() { return false }
+    // The note of the step before is still being read.
+    if !s.path().is_empty() && s.pane.reader.page.path != s.path() { return false }
+    if g.at >= g.steps.len() {
+        s.more.plug.going = .None
+        return true
+    }
+    let want = g.steps[g.at].clone()
+    let found: Option<Msg> = .None
+    for c in s.plain_commands() { if c.lasting() == want && may_be_step(c) { found = .Some(c.msg.clone()) } }
+    let .Some(msg) = found else {
+        s.stop_macro()
+        s.notice = "The macro ${g.name} stopped: “$want” is not possible here."
+        return true
+    }
+    s.more.plug.going = .Some(MacroRun { at: g.at + 1, ..g.clone() })
+    let _ = update(mut s, move msg, ui.Cmds.new<Msg>())
+    true
+}
