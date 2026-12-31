@@ -148,8 +148,14 @@
   cells through the note's draft. Of a `.base` only `order:` and `sort:` of a view ever change: `lib/base/change.blood` rewrites
   their lines, reads the result again, and refuses when anything else differs. `columns.blood` asks for it, through a `Draft` of the base. `--show columns`.
   `app/losses_tests.blood` does everything to many odd boards and bases and looks for lost words, comments and bytes. Add new changes there.
-  `--show cards|list|groups|sorted|cell` with
+  `--show cards|list|groups|sorted|cell|board|moving` with
   `--note "Seeds/Seeds.base"` draws one; `just open-all` times every view.
+- **Boards of bases:** `app/bases/kanban.blood` lays out, drags and draws a `type: kanban` view; `lib/base/board.blood` finds the numbers for an order by hand and says which
+  property holds it (`View.by_hand`: the first one in `sort:`, by its name, as Obsidian has no key for it). A drop is a `KanMove`: all notes are compared and read again first, then
+  all change or none, as one `BaseStep` for undo. `lib/note/put.blood` writes the value. `columnWidth` is only known from real vaults; the other keys are in Obsidian's help.
+- **Time zones:** a time in a base is what the clocks here showed. `World.zones` (`lib/base/zones.blood`, filled by `State.tell_time`) turns UTC into that for the time itself; never add
+  today's shift to a time of another day. `vault.Files.Real` alone knows when a file was made (`lib/vault/native`).
+- **Bases in exported pages:** a strict page asks for a base like for a query (`put_base`, `State.base_answer`), so it is made of what the notes say to others.
 - **Queries:** `lib/dataview` reads `dataview` and `tasks` blocks and answers them in slices, with the values and dates of `lib/base`; what it does
   not know is named, never guessed. Its answers are ordinary note blocks. `app/queries/run.blood` reads the notes together with bases and works
   between frames, `page.blood` puts the answers in the place of the code (`GroupKind.Found`, `Page.asks`, `Library.answers`). A tick in an answer
