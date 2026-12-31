@@ -24,6 +24,7 @@ pub struct Data {
     fresh: Option<FreshPlan> = .None
     cards: Cards = Cards {}
     kin: index.Kin = index.Kin.none("")
+    kin_again: KinAgain = KinAgain {}
 }
 
 fn data(act: DataAct) -> Msg { .Data { act: act.clone() } }

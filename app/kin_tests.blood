@@ -47,3 +47,44 @@ test "related notes stand in the links panel with the reason, without those that
         assert s.data.kin.path == "b.md" && kin_shown(s).len() == 1
     }
 }
+
+test "related notes follow what is written, and the old ones stay until then" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        for i in 0..40 { put("/k/n$i.md", "Common words about nothing $i") }
+        put("/k/a.md", "pergola wisteria")
+        put("/k/b.md", "pergola wisteria")
+        put("/k/c.md", "orchard ladder")
+        let kind = Type { kit: draw.Kit { adv: rich.Advances.fixed(0.5), look: theme.Theme.plain() }, rise: [0.3 for _ in 0..rich.FACES] }
+        let s = State.new("/k", vault.list_all("/k"), move kind, 1400.0, 800.0)
+        s.may_edit = true
+        s.now = 1_000_000_000
+        s.open("a.md", "", false)
+        beat(mut s)
+        ask_for(mut s, .Around { act: .Show { tab: .Links } })
+        settle_kin(mut s)
+        assert kin_shown(s) == ["= 1", "b.md: both say pergola, wisteria"]
+        let i = s.draft_for("a.md") ?? 99
+        for (text, want) in [("unrelated", ["= 0", "No other note is like this one."]), ("an orchard with a ladder", ["= 1", "c.md: both say orchard, ladder"])] {
+            let was = kin_shown(s)
+            s.drafts[i].change([index.Edit { from: 0, to: s.drafts[i].doc.len(), text: text.clone() }])
+            s.changed_draft(i)
+            s.now += 500_000_000
+            settle_kin(mut s)
+            // Not while someone still types.
+            assert kin_shown(s) == was
+            s.now += 2_000_000_000
+            for _ in 0..400 {
+                // In this order the window does it, too.
+                let b = s.run_kin()
+                let a = s.run_around()
+                if !a && !b { break }
+                assert kin_shown(s) == was || kin_shown(s) == want
+                assert !kin_shown(s).contains("Looking…")
+            }
+            assert kin_shown(s) == want
+        }
+        // Nothing changed, so nothing is done.
+        s.now += 9_000_000_000
+        assert !s.run_kin()
+    }
+}
