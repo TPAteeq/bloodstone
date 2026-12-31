@@ -383,6 +383,7 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
     let line = Workers {
         sights: std.sync.Channel.unbounded<SightAsk>(), sight_ends: std.sync.Channel.unbounded<u64>(), sighted: std.sync.Channel.unbounded<SightSaid>()
         spots: std.sync.Channel.unbounded<SpotAsk>(), spotted: std.sync.Channel.unbounded<SpotSaid>()
+        brings: std.sync.Channel.unbounded<str>(), brought: std.sync.Channel.unbounded<ImportSaid>()
         asks: std.sync.Channel.unbounded<AskJob>(), ask_ends: std.sync.Channel.unbounded<u64>(), asked: std.sync.Channel.unbounded<AskSaid>()
         ask_runs: std.sync.Channel.unbounded<runner.Job>(), ask_news: std.sync.Channel.unbounded<runner.News>()
         runs: std.sync.Channel.unbounded<runner.Job>(), stops: std.sync.Channel.unbounded<u64>(), news: std.sync.Channel.unbounded<runner.News>()
@@ -403,6 +404,7 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
         // Script blocks run beside the window, so that none of them can hold it up.
         let player = fork { run_scripts(scripts, shown) }
         let hand = fork { runner.serve(line.runs, line.stops, line.news) }
+        let bringer = fork { serve_imports(line.brings, line.brought) }
         let asker = fork { serve_asks(line.asks, line.ask_runs, line.ask_news, line.asked, around) }
         let speaker = fork { runner.serve(line.ask_runs, line.ask_ends, line.ask_news) }
         let mapper = fork { place_graphs(line.webs, line.placed) }
@@ -419,6 +421,7 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
         line.spots.close()
         line.ask_ends.close()
         line.asks.close()
+        line.brings.close()
         line.ask_runs.close()
         line.stops.close()
         line.runs.close()
@@ -436,6 +439,7 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
         speaker.join_ok()
         line.ask_news.close()
         asker.join_ok()
+        bringer.join_ok()
         clerk.join_ok()
         keeper.join_ok()
         paster.join_ok()
@@ -467,6 +471,8 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
     line.spots.release()
     line.spotted.release()
     line.asks.release()
+    line.brings.release()
+    line.brought.release()
     line.ask_ends.release()
     line.asked.release()
     line.ask_runs.release()
@@ -497,6 +503,8 @@ priv struct Workers {
     sighted: std.sync.Channel<SightSaid>
     spots: std.sync.Channel<SpotAsk>
     spotted: std.sync.Channel<SpotSaid>
+    brings: std.sync.Channel<str>
+    brought: std.sync.Channel<ImportSaid>
     asks: std.sync.Channel<AskJob>
     ask_ends: std.sync.Channel<u64>
     asked: std.sync.Channel<AskSaid>
@@ -521,7 +529,7 @@ priv struct Workers {
 /// A scene with room for all shortcuts. The library makes room for what is on show, and would leave out the last keys of a nearly empty window.
 fn new_scene(w: f32, h: f32) -> ui.Scene<Msg> { ui.Scene.open<Msg>(256, w, h) }
 
-priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u64, jobs: std.sync.Channel<str>, done: std.sync.Channel<Decoded>, changes: std.sync.Channel<str>, saves: std.sync.Channel<SaveJob>, saved_ones: std.sync.Channel<SaveAnswer>, scripts: std.sync.Channel<ScriptJob>, script_ends: std.sync.Channel<ScriptDone>, calls: std.sync.Channel<bridge.Call>, replies: std.sync.Channel<bridge.Reply>, line: Workers) needs { ui.WindowHost, std.sys.Stdio, std.sys.Clock, vault.Files, state.Shelf, Turns, state.LookFile, save.Notes, export.Outbox, Browser, Heap, Native, CaptureKey, Speller, SpotClicks, SpotIndex, LinkCalls } {
+priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u64, jobs: std.sync.Channel<str>, done: std.sync.Channel<Decoded>, changes: std.sync.Channel<str>, saves: std.sync.Channel<SaveJob>, saved_ones: std.sync.Channel<SaveAnswer>, scripts: std.sync.Channel<ScriptJob>, script_ends: std.sync.Channel<ScriptDone>, calls: std.sync.Channel<bridge.Call>, replies: std.sync.Channel<bridge.Reply>, line: Workers) needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio, std.sys.Clock, vault.Files, state.Shelf, Turns, state.LookFile, save.Notes, export.Outbox, Browser, Heap, Native, CaptureKey, Speller, SpotClicks, SpotIndex, LinkCalls } {
     let _ = s.tend_look(std.sys.Clock.now())
     s.notice = if s.looks.trouble.is_empty() { "" } else { s.notice.clone() }
     let w = new_scene(s.width, s.height)
@@ -571,6 +579,10 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
         }
         while line.news.try_recv() is .Ok(n) {
             s.hear_run(n)
+            w.invalidate()
+        }
+        while line.brought.try_recv() is .Ok(a) {
+            s.hear_import(move a)
             w.invalidate()
         }
         while line.asked.try_recv() is .Ok(a) {
@@ -634,6 +646,14 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
         if s.tend_captured(name, false) { w.invalidate() }
         if s.tend_spelling() { w.invalidate() }
         if s.run_jobs() { w.invalidate() }
+        if s.tend_import(BRING_NS) { w.invalidate() }
+        if std.mem.replace(mut s.more.reach.imports.picks, false) && args.off_screen == 0 {
+            if choose_import() is .Some(at) {
+                s.more.reach.imports.reading = true
+                let _ = line.brings.send(at)
+            } else if !on_mac() { s.notice = "Choosing a file works only on a Mac." }
+            w.invalidate()
+        }
         if s.tell_capture_failed() { CaptureKey.failed() }
         if s.tend_look(now) { w.invalidate() }
         if s.run_export() { w.invalidate() }

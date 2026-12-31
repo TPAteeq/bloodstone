@@ -1,0 +1,97 @@
+namespace imports
+
+priv const ID: str = "0123456789abcdef0123456789abcdef"
+priv const ID2: str = "ffffffffffffffffffffffffffffffff"
+
+priv fn says(p: Plan, path: str) -> str {
+    for n in p.notes { if n.path == path { return n.text.clone() } }
+    "nothing at $path; there is ${std.text.join([n.path.clone() for n in p.notes], ", ")}"
+}
+
+test "sums, base64 and tables" {
+    assert md5(std.bytes.of_str("").view_of()) == "d41d8cd98f00b204e9800998ecf8427e"
+    assert md5(std.bytes.of_str("The quick brown fox jumps over the lazy dog").view_of()) == "9e107d9d372bb6826bd81d3542a419d6"
+    assert md5(std.bytes.of_str("a".repeat(119)).view_of()) == "8a7bd0732ed6a28ce75f6dabc90e1613"
+    assert unpacked("aGVs\nbG8=") is .Some(b) && std.text.from_utf8_lossy(b.view_of()) == "hello" && unpacked("<x>") is .None
+    assert read_csv("\u{feff}a,\"b \"\"c\"\"\nd\",e\r\n1,,3\n\n", 9) == [["a", "b \"c\"\nd", "e"], ["1", "", "3"]]
+    assert read_csv("a,\"never ends", 9).len() == 1 && read_csv("", 9).is_empty()
+}
+
+test "values are written in the kind they have" {
+    assert value_of("12.5") == "12.5" && value_of("007") == "\"007\"" && value_of("Yes") == "true" && value_of("January 2, 2026") == "2026-01-02"
+    assert value_of("January 2, 2026 12:04 PM") == "2026-01-02T12:04:00" && value_of("a: \"b\"") == "\"a: \\\"b\\\"\"" && tag_of("big boat!") == "big-boat" && tag_of("12") == ""
+}
+
+test "a Notion export: names, links, pictures, a database" {
+    let p = read_notion([
+        Leaf { path: "Home $ID.md", text: .Some("# Home\n\nSee [the *boat*](Home/Boats%20$ID2/Red%20Boat%20$ID2.md) and [web](https://x.org).\n\n![photo.png](Home/photo.png)\n\n```\n[a](Home/photo.png)\n```\n\n[old](https://www.notion.so/me/Red-Boat-$ID2?pvs=4)\n") }
+        Leaf { path: "Home/photo.png" }
+        Leaf { path: "Home/run.sh" }
+        Leaf { path: "Home/Boats $ID2.csv", text: .Some("Name,Length,Tags,Built\nRed: Boat,3\n") }
+        Leaf { path: "Home/Boats ${ID2}_all.csv", text: .Some("\u{feff}Name,Length,Tags,Built\nRed: Boat,3,\"wood, big one\",\"January 2, 2020\"\nLost,4,,\n") }
+        Leaf { path: "Home/Boats $ID2/Red Boat $ID2.md", text: .Some("# Red: Boat\r\n\r\nLength: 3\r\nTags: wood, big one\r\nBuilt: January 2, 2020\r\n\r\nA line: with a colon <% x %>\r\n") }
+    ])
+    assert says(p, "Home.md") == "See [[Home 2/Boats/Red Boat|the *boat*]] and [web](https://x.org).\n\n![[Home 2/photo.png]]\n\n```\n[a](Home/photo.png)\n```\n\n[[Home 2/Boats/Red Boat|old]]\n" || says(p, "Home.md") == "See [[Home/Boats/Red Boat|the *boat*]] and [web](https://x.org).\n\n![[Home/photo.png]]\n\n```\n[a](Home/photo.png)\n```\n\n[[Home/Boats/Red Boat|old]]\n"
+    let boat = says(p, "Home/Boats/Red Boat.md")
+    assert boat == "---\naliases:\n  - \"Red: Boat\"\n\"Length\": 3\ntags:\n  - wood\n  - big-one\n\"Built\": 2020-01-02\n---\nA line: with a colon <\\% x %>\n"
+    assert says(p, "Home/Boats/Lost.md") == "---\n\"Length\": 4\n---\n"
+    let base = says(p, "Home/Boats.base")
+    assert base.contains("file.inFolder(\"Home/Boats\")") && base.contains("- \"note.Length\"") && base.contains("- \"note.tags\"")
+    assert p.files == [NewFile { path: "Home/photo.png", from: .Beside { path: "Home/photo.png" } }] && p.said.len() == 1
+}
+
+test "Notion pages of the same name stay apart, and nothing leaves the folder" {
+    let p = read_notion([
+        Leaf { path: "A $ID.md", text: .Some("# A\n[b](../../etc/x.md) [c](a%20$ID2.md)\n") }
+        Leaf { path: "a $ID2.md", text: .Some("# a\n") }
+        Leaf { path: "../../evil/.hidden $ID.md", text: .Some("x") }
+        Leaf { path: "Plain.md", text: .Some("") }
+    ])
+    assert says(p, "A.md") == "[b](../../etc/x.md) [[a 2|c]]\n" && says(p, "a 2.md").len() < 40
+    for n in p.notes { assert !n.path.contains("..") && !n.path.starts_with("/") && !n.path.contains("/.") }
+}
+
+test "an Evernote file: words, lists, tasks, tables, pictures and what cannot come" {
+    let sum = md5(std.bytes.of_str("hello").view_of())
+    let page = "<?xml version=\"1.0\"?><!DOCTYPE en-note SYSTEM \"x\"><en-note><h1>Plan</h1><div>One &amp; <b>two </b>*stars*</div><div><br/></div><ul><li><div>a</div><ul><li>b</li></ul></li><li>c</li></ul><div><en-todo checked=\"true\"/>done</div><div><en-todo/>open</div><div><a href=\"https://x.org/a(b)\">site</a> <a href=\"javascript:x\">bad</a></div><en-media type=\"image/png\" hash=\"$sum\"/><table><tr><td>x|y</td><td><div>1</div><div>2</div></td></tr><tr><td>z</td><td/></tr></table><pre>a *b*\n  c</pre><en-crypt>c2VjcmV0</en-crypt><div># no heading</div></en-note>"
+    let src = "<?xml version=\"1.0\"?><en-export><note><title>My/Note &amp; more</title><content><![CDATA[$page]]></content><created>20260102T030405Z</created><tag>big boat</tag><note-attributes><source-url>https://x.org</source-url></note-attributes><resource><data encoding=\"base64\">aGVs\nbG8=</data><mime>image/png</mime><resource-attributes><file-name>../../a.png</file-name></resource-attributes></resource><resource><data encoding=\"base64\">aGVs</data><mime>application/x-sh</mime></resource></note><note><title>My Note &amp; more</title><content><![CDATA[<en-note>x</en-note>]]></content></note></en-export>"
+    let p = read_enex(src)
+    assert p.notes.len() == 2
+    assert p.notes[1].path == "My Note & more 2.md"
+    assert p.notes[1].text == "x\n"
+    let t = says(p, "My Note & more.md")
+    assert t.starts_with("---\naliases:\n  - \"My/Note & more\"\ncreated: 2026-01-02T03:04:05\nsource: \"https://x.org\"\ntags:\n  - big-boat\n---\n# Plan\n")
+    for part in ["One & **two** \\*stars\\*\n", "- a\n    - b\n- c\n", "- [x] done\n- [ ] open\n", "[site](https://x.org/a%28b%29) bad\n", "![[Attachments/a.png]]", "| x\\|y | 1<br>2 |\n| --- | --- |\n| z |  |\n", "```\na *b*\n  c\n```\n", "stays in Evernote", "\\# no heading"] { assert t.contains(part) || "$part|$t" == "" }
+    assert !t.contains("c2VjcmV0") && !t.contains("javascript")
+    assert p.files == [NewFile { path: "Attachments/a.png", from: .Packed { text: "aGVs\nbG8=" } }] && p.said.len() == 1
+    assert read_enex("<en-export><note><title>x").notes.is_empty() && read_enex("").notes.is_empty()
+}
+
+test "Kindle marks: one note for each book, and the second time only what is new" {
+    let src = "\u{feff}The Sea (2nd ed.) (Ann (A.) Field)\r\n- Your Highlight on page 12 | Location 170-172 | Added on Monday, 5 January 2026 10:00:00\r\n\r\nWaves are *high*.\r\n==========\r\nThe Sea (2nd ed.) (Ann (A.) Field)\r\n- Your Note on page 12 | Location 172 | Added on Monday, 5 January 2026 10:01:00\r\n\r\ntrue!\r\n==========\r\nThe Sea (2nd ed.) (Ann (A.) Field)\r\n- Your Bookmark on page 13 | Location 180 | Added on Monday\r\n\r\n\r\n==========\r\nAnderes\r\n- Ihre Markierung auf Seite 3 | Hinzugefügt am Montag\r\n\r\nÜber\r\n==========\r\n"
+    assert is_kindle(src)
+    let all = read_kindle(src)
+    assert all.len() == 2 && all[0].title == "The Sea (2nd ed.)" && all[0].author == "Ann (A.) Field" && all[0].marks.len() == 1
+    let text = all[0].write()
+    assert text.contains("> Waves are \\*high\\*.\n>\n> **Note:** true!\n>\n> — page 12, Location 170-172\n\n^mark-") && all[0].file() == "The Sea (2nd ed.).md"
+    assert all[0].missing(text) == ("", 0)
+    let again = Book { title: all[0].title.clone(), author: all[0].author.clone(), marks: all[0].marks.clone() }
+    again.add(Mark { text: "New" })
+    let (more, n) = again.missing(text)
+    assert n == 1 && more.starts_with("> New\n")
+    assert all[1].marks[0].place == "Ihre Markierung auf Seite 3" && read_kindle("x").is_empty()
+}
+
+test "a Readwise table" {
+    let rows = read_csv("Highlight,Book Title,Book Author,Amazon Book ID,Note,Color,Tags,Location Type,Location,Highlighted at,Document tags\n\"a, b\",Sea,Ann,,my note,yellow,\"x,big one\",page,12,2026-01-01,water\nc,Sea,Ann,,,,,,,,\n,Sea,Ann,,,,,,,,\n", 100)
+    assert is_readwise(rows[0]) && !is_readwise(["Name"])
+    let all = read_readwise(rows)
+    assert all.len() == 1 && all[0].marks.len() == 2 && all[0].tags == ["water"] && all[0].marks[0].note == "my note #x #big-one" && all[0].marks[0].place == "page 12"
+}
+
+test "broken and mean files end" {
+    for bad in ["<note><content>", "<note></note>", "<note><title>&#x0;&#99999999;&bogus;</title><content>&lt;p</content></note>", "<note><resource><data>!!</data></resource></note>"] { let _ = read_enex("<en-export>$bad</en-export>") }
+    let _ = markdown_of("<b><i><ul><li><table><td></ol></a></pre><pre><", std.Map.new())
+    let _ = relinked("[a](b [c](d(e)) ](", "", Places { of: std.Map.new(), by_id: std.Map.new(), folders: std.Map.new(), taken: std.Set.new() })
+    assert spelled("&#233;&#x1f422;&") == "é🐢&"
+}

@@ -295,7 +295,7 @@ priv fn cli_root(name: str) -> Result<str, str> needs { vault.Files, state.Shelf
     .Err("Which vault? Use --vault with its name or folder.")
 }
 
-priv fn is_folder_here(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.stat(path)?.mode & 0xF000u16 == 0x4000u16 } catch { std.sys.IoError { .. } => false } }
+priv fn is_folder_here(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.stat(path)?.kind is .Dir } catch { std.sys.IoError { .. } => false } }
 
 priv fn put_out(text: str) needs { std.sys.Stdio } { let _ = try { std.sys.Stdio.write_out(std.bytes.of_str(text).view_of())? } catch { std.sys.IoError { .. } => return } }
 

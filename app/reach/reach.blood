@@ -7,6 +7,7 @@ pub enum ReachAct {
     Link { act: LinkAct }
     Ask { act: AskAct }
     Sync { act: SyncAct }
+    Import { act: ImportAct }
     /// Copies the command that makes `bloodstone` work in the Terminal.
     CopyInstall
 }
@@ -15,6 +16,7 @@ pub struct Ties {
     links: Links = Links {}
     ask: Helper = Helper {}
     sync: Syncing = Syncing {}
+    imports: Importing = Importing {}
     cli: CliTurn = CliTurn {}
     /// The program inside the Mac app, for the command line.
     program: str = ""
@@ -28,6 +30,7 @@ fn State.act_on_reach(mut s: State, act: ReachAct, mut cmds: ui.Cmds<Msg>) {
         .Link { act: a } => s.act_on_link(a)
         .Ask { act: a } => s.act_on_ask(a)
         .Sync { act: a } => s.act_on_sync(a)
+        .Import { act: a } => s.act_on_import(a)
         .CopyInstall => s.copy_install()
     }
     if s.more.reach.ask.on && s.more.reach.ask.focus {
@@ -38,20 +41,21 @@ fn State.act_on_reach(mut s: State, act: ReachAct, mut cmds: ui.Cmds<Msg>) {
 }
 
 /// Whether one of their panels is open.
-fn Ties.is_open(r: Ties) -> bool { r.links.on is .Some(_) || r.ask.on }
+fn Ties.is_open(r: Ties) -> bool { r.links.on is .Some(_) || r.ask.on || r.imports.on }
 
 fn Ties.close(mut r: Ties) {
     r.links.on = .None
     r.ask.on = false
+    r.imports.close()
 }
 
 /// Their keys, while one of their panels is open.
 fn draw_reach_keys(s: State, mut v: ui.View<Msg>) {
-    if s.more.reach.links.on is .Some(_) { draw_link_keys(mut v) } else if s.more.reach.ask.on { draw_helper_keys(s, mut v) }
+    if s.more.reach.links.on is .Some(_) { draw_link_keys(mut v) } else if s.more.reach.ask.on { draw_helper_keys(s, mut v) } else if s.more.reach.imports.on { v.key(.Escape, ui.Mods {}, importing(.No)) }
 }
 
 fn draw_reach(s: State, mut v: ui.View<Msg>) {
-    if s.more.reach.links.on is .Some(w) { draw_link_ask(s, w, mut v) } else if s.more.reach.ask.on { draw_helper(s, mut v) }
+    if s.more.reach.links.on is .Some(w) { draw_link_ask(s, w, mut v) } else if s.more.reach.ask.on { draw_helper(s, mut v) } else if s.more.reach.imports.on { draw_import(s, mut v) }
 }
 
 fn State.reach_commands(s: State, mut out: Vec<Command>) {
@@ -59,6 +63,7 @@ fn State.reach_commands(s: State, mut out: Vec<Command>) {
     s.link_commands(mut out)
     s.ask_commands(mut out)
     s.sync_commands(mut out)
+    if s.may_edit { out.push(command("Import from Notion, Evernote, Kindle or Readwise", "", importing(.Open))) }
     if !s.more.reach.program.is_empty() { out.push(command("Use Bloodstone in the Terminal: copy the command", "", reaching(.CopyInstall))) }
 }
 
@@ -67,6 +72,7 @@ fn State.show_reach(mut s: State, name: str) -> bool {
         "link" | "clip" => s.show_link(name)
         "ask" | "ask-first" => s.show_ask(name)
         "push" => s.show_push()
+        "import" | "import-first" => s.show_import(name)
         _ => return false
     }
     s.now += 1_000_000_000

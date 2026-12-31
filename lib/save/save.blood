@@ -29,6 +29,8 @@ pub shareable service Notes {
     fn create(path: str, text: str) -> Outcome
     /// Makes a new picture. An existing file is left alone.
     fn picture(path: str, bytes: [u8]) -> Outcome
+    /// Makes a file of another harmless kind, for an import. An existing file is left alone.
+    fn attachment(_path: str, _bytes: [u8]) -> Outcome { .Failed { why: "this cannot be written here" } }
     /// Makes a folder of the vault, with those above it. Done as well when it is there.
     fn folder(path: str) -> Outcome
     fn rename(from: str, to: str) -> Outcome
@@ -87,6 +89,12 @@ pub layer Notes.On(root: str, backup: str): Notes needs { Disk, std.sys.Fs, std.
             create_file(place_in(root, path)?, bytes)?
         } catch { std.sys.IoError { kind, .. } => .Failed { why: say_why(kind) } }
     }
+    fn attachment(path: str, bytes: [u8]) -> Outcome {
+        try {
+            if !is_attachment(path) { fail std.sys.io(.Invalid, path) }
+            create_file(place_in(root, path)?, bytes)?
+        } catch { std.sys.IoError { kind, .. } => .Failed { why: say_why(kind) } }
+    }
     fn folder(path: str) -> Outcome {
         try { make_folder(root, path)? } catch { std.sys.IoError { kind, .. } => .Failed { why: say_why(kind) } }
     }
@@ -129,6 +137,7 @@ pub layer Notes.Disk(root: str, backup: str): Notes needs { std.sys.Fs, std.sys.
     fn write(path: str, base: str, text: str, keep: bool) -> Outcome { provide { Disk.Unknown } { provide { Notes.On(root, backup) } { Notes.write(path, base, text, keep) } } }
     fn create(path: str, text: str) -> Outcome { provide { Disk.Unknown } { provide { Notes.On(root, backup) } { Notes.create(path, text) } } }
     fn picture(path: str, bytes: [u8]) -> Outcome { provide { Disk.Unknown } { provide { Notes.On(root, backup) } { Notes.picture(path, bytes) } } }
+    fn attachment(path: str, bytes: [u8]) -> Outcome { provide { Disk.Unknown } { provide { Notes.On(root, backup) } { Notes.attachment(path, bytes) } } }
     fn folder(path: str) -> Outcome { provide { Disk.Unknown } { provide { Notes.On(root, backup) } { Notes.folder(path) } } }
     fn rename(from: str, to: str) -> Outcome { provide { Disk.Unknown } { provide { Notes.On(root, backup) } { Notes.rename(from, to) } } }
     fn move_folder(from: str, to: str) -> Outcome { provide { Disk.Unknown } { provide { Notes.On(root, backup) } { Notes.move_folder(from, to) } } }

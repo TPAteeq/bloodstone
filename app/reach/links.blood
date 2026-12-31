@@ -7,6 +7,8 @@ pub extern service LinkCalls {
     fn listen() -> () = "bloodstone_links_listen";
     /// The oldest link. Without room it only tells the length.
     fn take(mut into: [u8]) -> i64 = "bloodstone_links_take";
+    /// Asks for a file or a folder to import.
+    fn choose(mut into: [u8]) -> i64 = "bloodstone_choose_import";
 }
 
 /// What a link would write. `path` is empty for today's note. With `only` a taken name is no reason to take another one, and `call` is

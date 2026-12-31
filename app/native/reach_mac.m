@@ -34,3 +34,23 @@ int64_t bloodstone_links_take(uint8_t *into, size_t cap) {
     }
     return (int64_t)it.length;
 }
+
+// Asks for a folder or a file to import. Main thread only, after a click. The same answers as bloodstone_choose_folder.
+int64_t bloodstone_choose_import(uint8_t *into, size_t cap) {
+    if (![NSThread isMainThread]) return -1;
+    @autoreleasepool {
+        NSOpenPanel *panel = [NSOpenPanel openPanel];
+        panel.canChooseFiles = YES;
+        panel.canChooseDirectories = YES;
+        panel.allowsMultipleSelection = NO;
+        panel.message = @"Choose an unpacked Notion export, an .enex file, My Clippings.txt or a Readwise CSV.";
+        panel.prompt = @"Look Inside";
+        if ([panel runModal] != NSModalResponseOK || panel.URL == nil) return 0;
+        const char *path = panel.URL.fileSystemRepresentation;
+        if (path == NULL) return -1;
+        size_t n = strlen(path);
+        if (n > cap) return -1;
+        memcpy(into, path, n);
+        return (int64_t)n;
+    }
+}

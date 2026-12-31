@@ -44,7 +44,7 @@ priv fn hex(c: u8) -> Option<u8> {
 }
 
 /// `%20` and the like as letters. Nothing when the result is not text.
-fn decoded(s: str) -> Option<str> {
+pub fn decoded(s: str) -> Option<str> {
     let out: Vec<u8> = []
     let i: u64 = 0
     while i < s.len() {

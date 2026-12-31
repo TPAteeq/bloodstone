@@ -1,0 +1,134 @@
+/// What was marked in books: `My Clippings.txt` of a Kindle, and the table that Readwise exports. Each book gets a note, and each mark an id
+/// of its own at its end, so that the next import adds only what is new.
+namespace imports
+
+@derive(Eq, Show)
+pub struct Mark { text: str, place: str = "", note: str = "", id: str = "" }
+
+@derive(Eq, Show)
+pub struct Book { title: str, author: str = "", tags: Vec<str> = [], marks: Vec<Mark> = [] }
+
+/// The same words in the same book have the same id, on every computer.
+priv fn id_of(title: str, text: str) -> str { "mark-${md5(std.bytes.of_str("$title\u{0}${text.trim()}").view_of())[0..10]}" }
+
+fn Book.add(mut b: Book, move m: Mark) {
+    m.id = id_of(b.title, m.text)
+    if !b.marks.any({ o => o.id == m.id }) { b.marks.push(move m) }
+}
+
+priv fn book_at(mut all: Vec<Book>, mut where: std.Map<str, u64>, title: str, author: str) -> u64 {
+    let key = "$title\u{0}$author"
+    if where.get_cloned(key) is .Some(i) { return i }
+    all.push(Book { title: title.clone(), author: author.clone() })
+    where.insert(key, all.len() - 1)
+    all.len() - 1
+}
+
+pub fn is_kindle(src: str) -> bool { src.contains("\n==========") && src.contains("\n- ") }
+
+pub fn read_kindle(src: str) -> Vec<Book> {
+    let all: Vec<Book> = []
+    let where: std.Map<str, u64> = std.Map.new()
+    for part in src.replace("\u{feff}", "").replace("\r\n", "\n").split("\n==========") {
+        let lines = part.trim_start().split("\n")
+        if lines.len() < 3 || !lines[1].starts_with("- ") { continue }
+        let text = std.text.join([l.clone() for l in lines[2..]], "\n").trim()
+        if text.is_empty() { continue }
+        let (title, author) = (lines[0].trim(), "")
+        // `Title (Author)`: the last pair of brackets is the author.
+        if title.ends_with(")") {
+            let i = title.len() - 1
+            let deep: u64 = 0
+            while i > 0 {
+                i -= 1
+                if title.byte(i) == ')' { deep += 1 }
+                if title.byte(i) == '(' {
+                    if deep == 0 { break }
+                    deep -= 1
+                }
+            }
+            if i > 0 {
+                author = title[i + 1..title.len() - 1].trim()
+                title = title[0..i].trim()
+            }
+        }
+        let about = [p.trim() for p in lines[1][2..].clone().split("|")]
+        let kind = std.text.lower(about[0])
+        // The place without `Your Highlight on`. In other languages the whole of it stays.
+        let place = about[0].clone()
+        for lead in ["your highlight on ", "your note on ", "your highlight at ", "your note at "] { if kind.starts_with(lead) { place = about[0][lead.len()..].clone() } }
+        if about.len() > 2 { place = "$place, ${about[1]}" }
+        let b = book_at(mut all, mut where, title, author)
+        // A note of one's own comes right after what it is about, or alone.
+        if kind.starts_with("your note") && !all[b].marks.is_empty() && all[b].marks[all[b].marks.len() - 1].note.is_empty() && touches(all[b].marks[all[b].marks.len() - 1].place, place) {
+            all[b].marks[all[b].marks.len() - 1].note = text
+        } else { all[b].add(Mark { text, place }) }
+    }
+    all
+}
+
+/// Whether two places are one: a note stands at the end of what it is about.
+priv fn touches(mark: str, note: str) -> bool {
+    let ends = std.text.lower(note).split(" ")
+    let last = ends[ends.len() - 1].clone()
+    let mine = mark.split(" ")
+    let range = mine[mine.len() - 1].split("-")
+    range[range.len() - 1] == last || range[0] == last
+}
+
+pub fn is_readwise(head: Vec<str>) -> bool { head.any({ c => c == "Highlight" }) && head.any({ c => c == "Book Title" }) }
+
+priv fn cell(head: Vec<str>, r: Vec<str>, name: str) -> str { match head.find_index({ c => c == name }) { .Some(i) => (r.get_cloned(i) ?? "").trim(), .None => "" } }
+
+pub fn read_readwise(rows: Vec<Vec<str>>) -> Vec<Book> {
+    let all: Vec<Book> = []
+    if rows.is_empty() { return all }
+    let where: std.Map<str, u64> = std.Map.new()
+    let head = rows[0].clone()
+    for r in rows[1..] {
+        let (text, title) = (cell(head, r, "Highlight"), cell(head, r, "Book Title"))
+        if text.is_empty() || title.is_empty() { continue }
+        let b = book_at(mut all, mut where, title, cell(head, r, "Book Author"))
+        for t in cell(head, r, "Document tags").split(",") {
+            let tag = tag_of(t)
+            if !tag.is_empty() && !all[b].tags.contains(tag) { all[b].tags.push(tag) }
+        }
+        let place = "${std.text.lower(cell(head, r, "Location Type"))} ${cell(head, r, "Location")}".trim()
+        let tags = [tag_of(t) for t in cell(head, r, "Tags").split(",") if !tag_of(t).is_empty()]
+        let note = cell(head, r, "Note")
+        if !tags.is_empty() { note = "$note ${std.text.join(["#$t" for t in tags], " ")}".trim() }
+        all[b].add(Mark { text, place: if cell(head, r, "Location").is_empty() { "" } else { place }, note })
+    }
+    all
+}
+
+fn Mark.write(m: Mark) -> str {
+    let out = ""
+    for l in m.text.replace("\r", "").split("\n") { out.push(if l.trim_view().is_empty() { ">\n" } else { "> ${plain_words(l.trim())}\n" }) }
+    if !m.note.is_empty() { out.push(">\n> **Note:** ${reach.tamed(m.note.replace("\r", "").replace("\n", " "))}\n") }
+    if !m.place.is_empty() { out.push(">\n> — ${plain_words(m.place)}\n") }
+    // The id of a quote stands in a line of its own below it.
+    "$out\n^${m.id}\n"
+}
+
+/// The note for a new book.
+pub fn Book.write(b: Book) -> str {
+    let out = "---\ntitle: ${reach.quoted(b.title)}\nauthor: ${if b.author.is_empty() { "" } else { reach.quoted(b.author) }}\ntags:\n  - book\n"
+    for t in b.tags { if t != "book" { out.push("  - $t\n") } }
+    out.push("---\n")
+    for m in b.marks { out.push("\n${m.write()}") }
+    out
+}
+
+/// What is missing in the note that is there, and how many marks that is.
+pub fn Book.missing(b: Book, has: str) -> (str, u64) {
+    let (out, n): (str, u64) = ("", 0)
+    for m in b.marks {
+        if has.contains("^${m.id}") { continue }
+        out.push("${if n > 0 { "\n" } else { "" }}${m.write()}")
+        n += 1
+    }
+    (out, n)
+}
+
+pub fn Book.file(b: Book) -> str { "${reach.name_of(b.title)}.md" }

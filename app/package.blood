@@ -23,6 +23,7 @@ Package {
         Dep { name: "motion_steps" },
         Dep { name: "eyes", caps: [.Clock, .Process] },
         Dep { name: "reach" },
+        Dep { name: "imports" },
         Dep { name: "repo", caps: [.Process] },
         Dep { name: "runner", caps: [.Clock, .Process] },
         Dep { name: "script", caps: [.Clock] },
