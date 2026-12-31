@@ -54,7 +54,7 @@ priv fn State.kan_title(s: State) -> f32 { s.look.text.comment.line }
 fn State.lay_kan(s: State, q: Sheet, v: base.View) -> Kan {
     let tab = q.id.is_empty()
     let k = Kan { on: true }
-    let groups: Vec<base.Group> = if v.group is .None { [base.Group { name: "All", from: 0, to: q.shown.order.len() }] } else { q.shown.groups.clone() }
+    let groups: Vec<base.Group> = if v.group is .None && q.table.bands.is_empty() { [base.Group { name: "All", from: 0, to: q.shown.order.len() }] } else { q.shown.groups.clone() }
     let bands = if q.table.bands.is_empty() { 1 } else { q.table.bands.len() }
     let per = std.num.max(groups.len() / bands, 1)
     let n = per.to_f32()
@@ -112,7 +112,10 @@ fn Sheet.keep_kan(mut q: Sheet, move k: Kan) {
     if k.on {
         k.along = q.kan.along
         k.deep = q.kan.deep
-        for l in mut k.lanes { if q.kan.lanes.find_index({ o => o.name == l.name && o.top == l.top }) is .Some(i) { l.down = q.kan.lanes[i].down } }
+        // Only lanes that were scrolled matter.
+        let was: std.Map<str, f32> = std.Map.new()
+        for l in q.kan.lanes { if l.down > 0.0 { was.insert("${l.top} ${l.name}", l.down) } }
+        if !was.is_empty() { for l in mut k.lanes { l.down = was.get_cloned("${l.top} ${l.name}") ?? 0.0 } }
     } else if !q.kan.lanes.is_empty() {
         // Notes are read again: what was there tells how far it was scrolled.
         q.kan.on = false
@@ -120,7 +123,7 @@ fn Sheet.keep_kan(mut q: Sheet, move k: Kan) {
         return
     }
     q.kan = move k
-    for l in 0..q.kan.lanes.len() { q.scroll_kan(.Some(l), 0.0, 0.0) }
+    q.scroll_kan(.None, 0.0, 0.0)
 }
 
 priv fn KanLane.tall(l: KanLane) -> f32 { l.ys[l.ys.len() - 1] }
@@ -164,7 +167,7 @@ fn Kan.seen(k: Kan, lane: u64) -> (u64, u64) {
 }
 
 /// How many lanes stand side by side.
-priv fn Kan.columns(k: Kan) -> u64 { if k.bands.is_empty() { k.lanes.len() } else { std.num.max(k.lanes.len() / k.bands.len(), 1) } }
+fn Kan.columns(k: Kan) -> u64 { if k.bands.is_empty() { k.lanes.len() } else { std.num.max(k.lanes.len() / k.bands.len(), 1) } }
 
 fn Sheet.scroll_kan(mut q: Sheet, lane: Option<u64>, dx: f32, dy: f32) {
     let all = q.kan.columns().to_f32() * (q.kan.wide + LANE_GAP) - LANE_GAP
@@ -268,16 +271,17 @@ fn State.kan_spot(s: State, q: Sheet, v: base.View, x: f32, y: f32) -> KanSpot {
 }
 
 /// The lane under the pointer or the nearest one, and the card in front of which something would land.
-priv fn Kan.goal(k: Kan, at: BoardPoint) -> (u64, u64) {
+priv fn Kan.goal(k: Kan, at: BoardPoint) -> Option<(u64, u64)> {
+    if k.lanes.is_empty() { return .None }
     let far = (at.x + k.along + LANE_GAP / 2.0) / (k.wide + LANE_GAP)
     let lane = std.num.min(std.num.max(far, 0.0).to_u64(), k.columns() - 1)
     // The last row of lanes that begins above the pointer.
     for b in 1..k.bands.len() { if at.y + k.deep >= k.bands[b].1 { lane += k.columns() } }
-    let l = k.lanes[lane]
+    let l = k.lanes.get_view(lane) ?? return .None
     let y = at.y - k.lane_y(lane) - LANE_HEAD + l.down
     let n = l.first_below(y)
     if n < l.ys.len() - 1 && y > (l.ys[n] + l.ys[n + 1] - CARD_GAP) / 2.0 { n += 1 }
-    (lane, n)
+    .Some((lane, n))
 }
 
 // ---- what the pointer does ----
@@ -297,7 +301,7 @@ fn State.why_fixed(s: State, q: Sheet, v: base.View, r: u64) -> Option<str> {
     if !q.id.is_empty() { return .Some("Cards can be moved when the base is open in a tab of its own.") }
     let hand = v.by_hand()
     let name = lane_name(v)
-    if hand is .None && name is .Err(why) { return .Some(why.clone()) }
+    if hand is .None && q.table.bands.is_empty() && name is .Err(why) { return .Some(why.clone()) }
     let file = q.table.rows[r].file
     let title = base.bare_name(s.bases.world.files[file].path)
     if file >= s.lib.notes { return .Some("$title is no note, so it has no properties that could be changed.") }
@@ -342,7 +346,7 @@ fn State.act_on_kan(mut s: State, i: u64, block: Option<u64>, act: KanAct) -> Op
             let (room, high) = (s.bases.sheets[i].room, s.bases.sheets[i].kan.high)
             let dx: f32 = if x < 36.0 { -14.0 } else if x > room - 36.0 { 14.0 } else { 0.0 }
             let dy: f32 = if y < (if s.bases.sheets[i].kan.bands.is_empty() { LANE_HEAD } else { 0.0 }) + 20.0 { -12.0 } else if y > high - 24.0 { 12.0 } else { 0.0 }
-            let (lane, _) = s.bases.sheets[i].kan.goal(BoardPoint { x, y })
+            let (lane, _) = s.bases.sheets[i].kan.goal(BoardPoint { x, y }) ?? return .None
             s.bases.sheets[i].scroll_kan(.Some(lane), dx, dy)
         }
         .Release { tab } => {
@@ -353,7 +357,7 @@ fn State.act_on_kan(mut s: State, i: u64, block: Option<u64>, act: KanAct) -> Op
             if h.spot is .Add { lane } { return s.ask_fresh(i, .Some(lane), .None) }
             let r = s.bases.sheets[i].kan_row(h.lane, h.card) ?? return .None
             if h.moves {
-                let (lane, at) = s.bases.sheets[i].kan.goal(h.at)
+                let (lane, at) = s.bases.sheets[i].kan.goal(h.at) ?? return .None
                 match s.planned(i, v, h.lane, h.card, lane, at) {
                     .Ok(notes) => { if !notes.is_empty() { s.bases.moves.push(KanMove { notes: notes.clone() }) } }
                     .Err(why) => { s.notice = why.clone() }
@@ -429,11 +433,12 @@ fn State.planned(s: State, i: u64, v: base.View, lane: u64, card: u64, to: u64, 
     }
     if v.by_hand() is .Some((hand, down)) {
         if to == lane && (at == card || at == card + 1) { return .Ok([]) }
-        // A search may hide some cards of the lane, which keep their places as well.
-        let whole = [k for k in 0..q.table.rows.len() if (v.group is .None || q.table.rows[k].part == to) && k != r]
+        // A search may hide some cards of the lane, which keep their places as well. A list may put a note into this lane as well as into
+        // the one it comes from: it has one place, the one it is given now.
+        let whole = [k for k in 0..q.table.rows.len() if q.table.rows[k].part == to && q.table.rows[k].file != file]
         let shown = [q.shown.order[k] for k in q.kan.lanes[to].from..q.kan.lanes[to].to]
         let (above, below): (Option<u64>, Option<u64>) = (.None, .None)
-        for k in 0..shown.len() { if shown[k] != r { if k < at { above = .Some(shown[k]) } else if below is .None { below = .Some(shown[k]) } } }
+        for k in 0..shown.len() { if q.table.rows[shown[k]].file != file { if k < at { above = .Some(shown[k]) } else if below is .None { below = .Some(shown[k]) } } }
         let place: u64 = if below is .Some(b) { whole.find_index({ x => x == b }) ?? 0 } else if above is .Some(a) { (whole.find_index({ x => x == a }) ?? 0) + 1 } else { 0 }
         let numbers: Vec<Option<f64>> = []
         for k in whole {
@@ -489,6 +494,27 @@ priv fn State.with_writes(s: State, path: str, src: str, writes: Vec<KanWrite>) 
     .Ok(text)
 }
 
+/// The same changes with each note once, or why they cannot be one: all of them are worked out from one text.
+fn one_each(all: Vec<(str, Vec<KanWrite>)>) -> Result<Vec<(str, Vec<KanWrite>)>, str> {
+    let out: Vec<(str, Vec<KanWrite>)> = []
+    let at: std.Map<str, u64> = std.Map.new()
+    for (path, writes) in all {
+        let i = at.get_cloned(path) ?? out.len()
+        if i == out.len() {
+            at.insert(path.clone(), i)
+            out.push((path.clone(), []))
+        }
+        for one in writes {
+            let low = std.text.lower(one.name)
+            match out[i].1.find({ o => std.text.lower(o.name) == low }) {
+                .Some(other) => if other.was != one.was || other.to != one.to { return .Err("${one.name} of ${file_title(path)} would be written in two different ways") }
+                .None => out[i].1.push(one.clone())
+            }
+        }
+    }
+    .Ok(out)
+}
+
 /// Writes what cards were moved for. True when there was something to do.
 fn State.run_moves(mut s: State) -> bool needs { vault.Files } {
     if s.bases.moves.is_empty() { return false }
@@ -498,7 +524,14 @@ fn State.run_moves(mut s: State) -> bool needs { vault.Files } {
         // All notes are looked at before the first one changes.
         let ready: Vec<(str, str)> = []
         let whole = true
-        for (path, writes) in m.notes {
+        let notes = match one_each(m.notes) {
+            .Ok(n) => n
+            .Err(why) => {
+                s.notice = "This card stays where it was: $why."
+                continue
+            }
+        }
+        for (path, writes) in notes {
             let i = s.draft_for(path) ?? { whole = false; break }
             match s.with_writes(path, s.drafts[i].doc.to_str(), writes) {
                 .Ok(text) => ready.push((path.clone(), text.clone()))
@@ -552,7 +585,7 @@ fn draw_kan(s: State, q: Sheet, view: base.View, block: Option<u64>, at: ui.Rect
     let clip = v.style(ui.Style { clip_children: true })
     v.stack("kan", around(at)) { mut v =>
         v.stack("on", within(at, clip)) { mut v =>
-            let goal: Option<(u64, u64)> = if k.held is .Some(h) && h.moves { .Some(k.goal(h.at)) } else { .None }
+            let goal: Option<(u64, u64)> = if k.held is .Some(h) && h.moves { k.goal(h.at) } else { .None }
             let covers: Vec<(ui.Rect, f32, f32, u64)> = []
             for lane in 0..k.lanes.len() {
                 let x = k.lane_x(lane)
