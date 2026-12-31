@@ -167,7 +167,7 @@ priv fn draw_tree_row(s: State, row: u64, entry: u64, e: vault.Entry, open: bool
         let face = s.face_of(e.path, folder)
         let lead = face.wide(size.size)
         let name = if e.error.is_empty() { if e.kind is .Note { s.title_of(e.path) ?? e.name } else { e.name.clone() } } else { "${e.name} (${e.error})" }
-        let sign = if folder { if s.way.keep.counts && e.error.is_empty() { "${s.files_in(entry)}" } else { "" } } else { sheet_sign(e.path) }
+        let sign = if folder { if s.way.keep.counts && e.error.is_empty() { "${s.files_in(entry, false)}" } else { "" } } else { sheet_sign(e.path) }
         draw_slot(s, row, width, size.line, mut v)
         let dots = folder && s.shows_dots(e.path)
         let tag: f32 = if dots { DOTS } else if sign.is_empty() { 0.0 } else { 54.0 }
