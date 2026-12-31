@@ -284,7 +284,10 @@ These are in the command palette (`Cmd+P`).
   addresses, tags, formulas and properties are left alone, and so is the word you are typing. `Cmd+Shift+;` offers up to five words for the one at the
   cursor or for the next unknown one, and can ignore it or add it to the Mac's own dictionary, which counts in all apps. All of it stays on this Mac. **Do not mark
   unknown words while writing** in the command palette turns it off.
-- `Cmd+Shift+G` opens the git panel: tick the files to commit, or put a commit into the open note. It never pushes.
+- `Cmd+Shift+G` opens the git panel: tick the files to commit, or put a commit into the open note. Committing pushes nothing.
+  *Pull and push* works only when you click it, and names the remote and the branch before the first time. It goes forward or joins cleanly; it
+  never forces and never settles a conflict: then nothing changes and you are told. It never asks for a password. In the settings, the vault
+  can be committed by itself every 10, 30 or 60 minutes when something changed. That is off at first, and never pushes.
 
 ### Agents in your terminal
 
@@ -357,7 +360,7 @@ These are in the command palette (`Cmd+P`).
 | `Cmd+Shift+S` | Star the note, or take the star away |
 | `Cmd+N`, `F2`, `Delete` | New note, rename or move, delete (Delete only while not writing) |
 | `Cmd+Shift+Y` | Versions of this note: compare, copy, restore |
-| `Cmd+Shift+G` | Git panel: commit ticked files or insert a commit (never pushes) |
+| `Cmd+Shift+G` | Git panel: commit ticked files or insert a commit, or pull and push with its button |
 | `F5` | Show a note step by step; arrow keys go on and back |
 | `Cmd+Shift+M` | Turn all movement off or on |
 | `Cmd+,` | Settings; there `Up` and `Down` choose, `Left`, `Right`, `Enter` and `Space` change |

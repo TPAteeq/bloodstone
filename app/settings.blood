@@ -3,7 +3,7 @@
 namespace bloodsidian
 
 @derive(Copy, Eq, Show)
-pub enum SetKey { Colors, TextSize, NoteWidth, Side, Week, Motion, Sidebar, Calendar, Props, Counts, Bar, Order, Spelling, Capture, Spotlight, Obsidian, LinkWrites }
+pub enum SetKey { Colors, TextSize, NoteWidth, Side, Week, Motion, Sidebar, Calendar, Props, Counts, Bar, Order, Spelling, Capture, Spotlight, Obsidian, LinkWrites, CommitEvery }
 
 @derive(Copy, Eq, Show)
 pub enum SettingsAct {
@@ -231,6 +231,7 @@ priv fn State.put_setting(mut s: State, key: SetKey, to: u64) -> Option<Msg> {
         .Capture => return .Some(.More { act: .QuickCapture })
         .Spotlight => return .Some(.Spot { act: if to == 1 { .Ask } else { .Stop } })
         .LinkWrites => return .Some(linking(.Refuse))
+        .CommitEvery => return .Some(syncing(.Every { minutes: COMMIT_TIMES[std.num.min(to, COMMIT_TIMES.len() - 1)] }))
         .Obsidian => ()
     }
     .None

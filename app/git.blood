@@ -7,9 +7,18 @@ pub enum GitJob {
     Log { root: str }
     Files { root: str, id: str }
     Patch { root: str, id: str, file: str }
+    /// Where a pull and push would go, the pull and push itself, and a commit of everything that changed.
+    Way { root: str }
+    Sync { root: str, way: repo.Way }
+    CommitAll { root: str, message: str }
 }
 
 pub enum GitSaid {
+    Way { way: repo.Way }
+    Synced { done: repo.Synced }
+    NotSynced { why: str }
+    CommittedAll { id: Option<str> }
+    NotCommitted { why: str }
     Status { items: Vec<repo.Item> }
     Done { id: str }
     Log { list: Vec<repo.Commit> }
@@ -83,6 +92,9 @@ fn do_git(job: GitJob) -> GitSaid needs { std.sys.Process } {
         .Log { root } => match repo.log(root, 200) { .Ok(list) => .Log { list }, .Err(why) => .Trouble { why } }
         .Files { root, id } => match repo.files(root, id) { .Ok(list) => .Files { id: id.clone(), list }, .Err(why) => .Trouble { why } }
         .Patch { root, id, file } => match repo.patch(root, id, file) { .Ok(text) => .Patch { id: id.clone(), file: file.clone(), text }, .Err(why) => .Trouble { why } }
+        .Way { root } => match repo.way(root) { .Ok(way) => .Way { way }, .Err(why) => .NotSynced { why } }
+        .Sync { root, way } => match repo.pull_push(root, way) { .Ok(done) => .Synced { done }, .Err(why) => .NotSynced { why } }
+        .CommitAll { root, message } => match repo.commit_all(root, message) { .Ok(id) => .CommittedAll { id }, .Err(why) => .NotCommitted { why } }
     }
 }
 
@@ -94,7 +106,7 @@ pub fn git_field() -> ui.Id { ui.key("root").child("git").child("box").child("in
 
 /// A repository can name programs that git starts, even when it only looks. So nothing is asked of a
 /// repository until the user has said that it is their own.
-priv fn State.ask_git(mut s: State, move job: GitJob) {
+fn State.ask_git(mut s: State, move job: GitJob) {
     if !s.more.git_mine { return }
     s.git.busy = true
     s.git.trouble = ""
@@ -117,6 +129,8 @@ fn State.act_on_git(mut s: State, act: GitAct) {
             s.close_panels()
             s.git.on = true
             s.git.trouble = ""
+            s.more.reach.sync.asks = .None
+            s.more.reach.sync.told = ""
             if !s.more.git_mine {
                 s.git.part = .Ask
                 s.git.unsure = true
@@ -205,6 +219,7 @@ priv fn State.pick_in_git(mut s: State, row: u64) {
 
 /// Takes in what git said.
 pub fn State.hear_git(mut s: State, move said: GitSaid) {
+    if s.hear_sync(said) { return }
     s.git.busy = false
     match move said {
         .Status { items } => {
@@ -239,6 +254,7 @@ pub fn State.hear_git(mut s: State, move said: GitSaid) {
             s.add_op(.AddBlock { text: patch_block(id, file, text) })
         }
         .Trouble { why } => { s.git.trouble = "${note.with_capital(why)}." }
+        _ => ()
     }
 }
 
@@ -302,6 +318,10 @@ pub fn draw_git(s: State, g: Git, mut v: ui.View<Msg>) {
                 draw_git_ask(look, inner, mut v)
                 return
             }
+            if s.more.reach.sync.asks is .Some(way) {
+                draw_sync_ask(s, way, inner, mut v)
+                return
+            }
             v.stack("head", ui.Box { h: .Fixed(line) }) { mut v =>
                 let changes = g.part is .Changes
                 draw_quiet_on("changes", "Changed files", ui.Rect { x: 4.0, y: 4.0, w: 112.0, h: line - 8.0 }, changes, look, mut v, .Git { act: .Show { part: .Changes } })
@@ -310,6 +330,7 @@ pub fn draw_git(s: State, g: Git, mut v: ui.View<Msg>) {
                     let name = std.path.file_name(s.git_root()) ?? ""
                     draw_quiet_on("folder", "In $name", ui.Rect { x: inner - 200.0, y: 4.0, w: 196.0, h: line - 8.0 }, false, look, mut v, .Git { act: .Folder })
                 }
+                if changes { draw_quiet_on("sync", "Pull and push", ui.Rect { x: 204.0, y: 4.0, w: 112.0, h: line - 8.0 }, false, look, mut v, syncing(.Go)) }
                 if changes && !g.items.is_empty() { draw_quiet_on("all", if g.ticked.len() == g.items.len() { "None" } else { "All" }, ui.Rect { x: inner - 64.0, y: 4.0, w: 60.0, h: line - 8.0 }, false, look, mut v, .Git { act: .All }) }
             }
             for i in g.first..std.num.min(g.first + GIT_ROWS, g.rows()) { draw_git_row(g, i, inner, look, s.kind, mut v) }
@@ -327,9 +348,9 @@ pub fn draw_git(s: State, g: Git, mut v: ui.View<Msg>) {
                 }
             }
             v.stack("foot", ui.Box { h: .Fixed(line) }) { mut v =>
-                let hint = if g.busy { "Asking git…" } else { match g.part {
+                let hint = if s.more.reach.sync.running { "Pulling and pushing…" } else if g.busy { "Asking git…" } else if !s.more.reach.sync.told.is_empty() { s.more.reach.sync.told } else { match g.part {
                     .Ask => ""
-                    .Changes => if g.ticked.is_empty() { "Click the files that belong to this commit." } else { "Enter commits ${g.ticked.len()} of ${g.items.len()} files. Nothing is pushed." }
+                    .Changes => if g.ticked.is_empty() { "Click the files that belong to this commit." } else { "Enter commits ${g.ticked.len()} of ${g.items.len()} files. That pushes nothing." }
                     .Commits => "Choose a commit to put it into the open note."
                     .Files => "Choose what to show from ${g.id}."
                 } }

@@ -1,0 +1,75 @@
+namespace bloodsidian
+
+priv fn a_way(url: str) -> repo.Way { repo.Way { remote: "origin", url: url.clone(), branch: "main", there: "main" } }
+
+test "pull and push: only after a click, and it names the place before the first time" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = desk("One\n")
+            let w = reach_scene(mut s)
+            // Not in a repository that is not theirs.
+            s.act_on_sync(.Go)
+            assert s.git.jobs.is_empty()
+            s.more.git_mine = true
+            s.act_on_git(.Open)
+            s.git.jobs = []
+            reach_step(mut s, mut w)
+            assert reach_click(mut s, mut w, "git box head sync on")
+            assert s.git.jobs.len() == 1 && s.git.jobs[0] is .Way { root } && root == "/e"
+            s.git.jobs = []
+            s.hear_git(.Way { way: a_way("https://example.org/a.git") })
+            reach_step(mut s, mut w)
+            assert s.git.jobs.is_empty() && s.more.reach.sync.asks is .Some(_)
+            assert reach_click(mut s, mut w, "git box foot no on") && s.git.jobs.is_empty() && s.more.reach.sync.agreed.is_empty()
+            s.hear_git(.Way { way: a_way("https://example.org/a.git") })
+            reach_step(mut s, mut w)
+            assert reach_click(mut s, mut w, "git box foot yes on") && s.touched
+            assert s.git.jobs.len() == 1 && s.git.jobs[0] is .Sync { way, .. } && way.url == "https://example.org/a.git"
+            s.git.jobs = []
+            s.hear_git(.Synced { done: repo.Synced { came: 2, went: 2, joined: true } })
+            assert s.more.reach.sync.told == "2 commits came in, 1 commit went out, and both were joined."
+            // The second time it goes at once, but to another address it asks again.
+            s.git.jobs = []
+            s.hear_git(.Way { way: a_way("https://example.org/a.git") })
+            assert s.git.jobs.len() == 1 && s.git.jobs[0] is .Sync { .. }
+            s.git.jobs = []
+            s.hear_git(.Way { way: a_way("https://example.org/b.git") })
+            assert s.git.jobs.is_empty() && s.more.reach.sync.asks is .Some(_)
+            s.more.reach.sync.asks = .None
+            // Words that are not on the disk yet are saved first.
+            tell(mut s, .Begin)
+            s.add_op(.Type { text: "x" })
+            s.run_ops()
+            s.act_on_sync(.Go)
+            assert s.git.jobs.is_empty() && s.git.trouble.contains("being saved")
+        }
+    }
+}
+
+test "commits by themselves: off at first, in time, and they stop when one fails" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = desk("One\n")
+            s.more.git_mine = true
+            s.tend_commits(1)
+            s.tend_commits(100 * MINUTE_NS)
+            assert s.git.jobs.is_empty()
+            s.act_on_sync(.Every { minutes: 10 })
+            s.tend_commits(1)
+            s.tend_commits(9 * MINUTE_NS)
+            assert s.git.jobs.is_empty()
+            s.tend_commits(11 * MINUTE_NS)
+            s.tend_commits(40 * MINUTE_NS)
+            assert s.git.jobs.len() == 1 && s.git.jobs[0] is .CommitAll { message, .. } && message.starts_with("Notes of ")
+            s.git.jobs = []
+            s.hear_git(.CommittedAll { id: .None })
+            s.tend_commits(41 * MINUTE_NS)
+            assert s.git.jobs.len() == 1
+            s.git.jobs = []
+            s.hear_git(.NotCommitted { why: "who are you" })
+            assert s.notice.contains("who are you")
+            s.tend_commits(90 * MINUTE_NS)
+            assert s.git.jobs.is_empty()
+        }
+    }
+}

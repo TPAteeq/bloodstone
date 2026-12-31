@@ -56,7 +56,7 @@
   unchanged part. Places are only true for the text they were found in, and the number of a text begins anew after another program's change: `stands` compares the word before anything is offered or changed.
   The list is the one for names (`Offer.Spelling`). `--show spelling|suggest` with `--edit --at` asks the real dictionaries; tests use `FakeSpell`.
 - **Code in notes:** `docs/diff-block.md` has the formats. `lib/diff_note` reads patches and gives lines stable names for S8;
-  `lib/coderef` finds live code; both are drawn by `app/blocks/diff.blood`. `lib/repo` alone starts `git`, and never pushes. It is not started in a vault
+  `lib/coderef` finds live code; both are drawn by `app/blocks/diff.blood`. `lib/repo` alone starts `git`. Only `sync.blood` in it reaches a remote, after a click: never forced, and a conflict leaves everything as it was. It is not started in a vault
   before the user has said that the repository is theirs (`State.ask_git`, `More.git_mine`): a repository can name programs that git starts.
 - **Running code:** only `lib/runner` starts it, only through `State.want_run` after a click, and it asks once per note and
   again for every new text. `tools/write-places.sh` fails if `lib/bridge`, `lib/script`, `mcp/` or `app/agent.blood` can reach it.

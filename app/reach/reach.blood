@@ -5,12 +5,16 @@ namespace bloodsidian
 @derive(Eq)
 pub enum ReachAct {
     Link { act: LinkAct }
+    Ask { act: AskAct }
+    Sync { act: SyncAct }
     /// Copies the command that makes `bloodstone` work in the Terminal.
     CopyInstall
 }
 
 pub struct Ties {
     links: Links = Links {}
+    ask: Helper = Helper {}
+    sync: Syncing = Syncing {}
     cli: CliTurn = CliTurn {}
     /// The program inside the Mac app, for the command line.
     program: str = ""
@@ -22,35 +26,47 @@ fn State.act_on_reach(mut s: State, act: ReachAct, mut cmds: ui.Cmds<Msg>) {
     let was = s.more.reach.is_open()
     match act {
         .Link { act: a } => s.act_on_link(a)
+        .Ask { act: a } => s.act_on_ask(a)
+        .Sync { act: a } => s.act_on_sync(a)
         .CopyInstall => s.copy_install()
     }
-    if s.more.reach.is_open() && !was { cmds.focus(ui.Id.none()) }
+    if s.more.reach.ask.on && s.more.reach.ask.focus {
+        s.more.reach.ask.focus = false
+        cmds.focus(helper_field())
+    } else if s.more.reach.is_open() && !was { cmds.focus(ui.Id.none()) }
     if was && !s.more.reach.is_open() && s.pane.editing { cmds.focus(s.note_field()) }
 }
 
 /// Whether one of their panels is open.
-fn Ties.is_open(r: Ties) -> bool { r.links.on is .Some(_) }
+fn Ties.is_open(r: Ties) -> bool { r.links.on is .Some(_) || r.ask.on }
 
-fn Ties.close(mut r: Ties) { r.links.on = .None }
+fn Ties.close(mut r: Ties) {
+    r.links.on = .None
+    r.ask.on = false
+}
 
 /// Their keys, while one of their panels is open.
 fn draw_reach_keys(s: State, mut v: ui.View<Msg>) {
-    if s.more.reach.links.on is .Some(_) { draw_link_keys(mut v) }
+    if s.more.reach.links.on is .Some(_) { draw_link_keys(mut v) } else if s.more.reach.ask.on { draw_helper_keys(s, mut v) }
 }
 
 fn draw_reach(s: State, mut v: ui.View<Msg>) {
-    if s.more.reach.links.on is .Some(w) { draw_link_ask(s, w, mut v) }
+    if s.more.reach.links.on is .Some(w) { draw_link_ask(s, w, mut v) } else if s.more.reach.ask.on { draw_helper(s, mut v) }
 }
 
 fn State.reach_commands(s: State, mut out: Vec<Command>) {
     if s.in_page { return }
     s.link_commands(mut out)
+    s.ask_commands(mut out)
+    s.sync_commands(mut out)
     if !s.more.reach.program.is_empty() { out.push(command("Use Bloodstone in the Terminal: copy the command", "", reaching(.CopyInstall))) }
 }
 
 fn State.show_reach(mut s: State, name: str) -> bool {
     match name {
         "link" | "clip" => s.show_link(name)
+        "ask" | "ask-first" => s.show_ask(name)
+        "push" => s.show_push()
         _ => return false
     }
     s.now += 1_000_000_000
@@ -62,6 +78,7 @@ fn State.reach_rows(s: State) -> Vec<SetRow> {
     [
         heading("Other programs")
         one_of(.LinkWrites, "Links that write", ["Ask", "Allow"], .Some(if s.more.reach.links.trusted { 1 } else { 0 }), "Links from other programs and web pages, in this vault.")
+        one_of(.CommitEvery, "Commit to git by itself", ["Off", "10 min", "30 min", "60 min"], .Some(s.more.reach.sync.every_row()), "Everything that changed in this vault. Nothing is pushed.")
     ]
 }
 

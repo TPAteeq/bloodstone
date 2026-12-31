@@ -1,0 +1,140 @@
+namespace bloodsidian
+
+priv const CLAUDE_SAYS: str = "{\"type\":\"system\",\"subtype\":\"init\",\"tools\":[\"Read\"]}
+{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_start\",\"content_block\":{\"type\":\"tool_use\",\"name\":\"mcp__bloodstone__read_note\"}}}
+{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_start\",\"content_block\":{\"type\":\"text\",\"text\":\"\"}}}
+{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"See [[ot\"}}}
+{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"her]] é 🐢\"}}}
+{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"See [[other]]\"}]}}
+{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"See\"}
+"
+
+/// Asks a pretended program that prints `says` and ends with `code`. What it was started with comes back too.
+priv fn pretend(who: Who, says: str, code: u8, stop: bool = false) -> (Vec<AskSaid>, str) needs { std.sys.Process, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let room = "/tmp/bloodstone-ask-${std.perf.now_ns()}"
+    std.sys.Fs.make_dir_all("$room/my vault")?
+    std.sys.Fs.write("$room/says", std.bytes.of_str(says))?
+    std.sys.Fs.write("$room/fake", std.bytes.of_str("#!/bin/sh\nfor a in \"$$@\"; do echo \"$$a\" >> '$room/args'; done\npwd >> '$room/args'\ncat >> '$room/args'\n${if stop { "sleep 30\n" } else { "" }}cat '$room/says'\necho 'about itself' >&2\nexit $code\n"))?
+    let ends: std.sync.Channel<u64> = std.sync.Channel.unbounded<u64>()
+    let said: std.sync.Channel<AskSaid> = std.sync.Channel.unbounded<AskSaid>()
+    if stop { let _ = ends.send(5) }
+    let c = ask_command(who, "/bin/sh", "/usr/bin:/bin", "$room/my vault", room, "/x/bloodstone-mcp", "What é?\n")
+    // The pretended program is a script, so the shell gets its name first.
+    let args: Vec<str> = [c.args[0].clone(), c.args[1].clone(), "$room/fake"]
+    for i in 2..c.args.len() { args.push(c.args[i].clone()) }
+    c.args = args
+    let runs: std.sync.Channel<runner.Job> = std.sync.Channel.unbounded<runner.Job>()
+    let news: std.sync.Channel<runner.News> = std.sync.Channel.unbounded<runner.News>()
+    // One after the other: first it runs, then what it printed is read.
+    let _ = runs.send(runner.Job { id: 5, command: c.clone() })
+    runs.close()
+    runner.serve(runs, ends, news)
+    let again: std.sync.Channel<runner.Job> = std.sync.Channel.unbounded<runner.Job>()
+    ask_now(5, who, c, again, news, said)
+    again.release()
+    runs.release()
+    news.release()
+    let out: Vec<AskSaid> = []
+    while said.try_recv() is .Ok(a) { out.push(a) }
+    ends.release()
+    said.release()
+    let given = if stop { "" } else { std.sys.Fs.read_text("$room/args")?.replace(room, "ROOM") }
+    std.sys.Fs.remove_tree(room)?
+    (out, given)
+}
+
+test "claude is asked with nothing but reading, and its words come as they are said" {
+    provide { std.sys.Host } {
+        let (said, args) = pretend(.Claude, CLAUDE_SAYS, 0u8)?
+        let words = ""
+        for a in said { if a is .Text { text, .. } { words.push(text) } }
+        assert words.trim() == "See [[other]] é 🐢"
+        assert said.contains(.Doing { id: 5, what: "Reading…" }) && said[said.len() - 1] == .End { id: 5, why: "" }
+        let all = args.lines()
+        for must in ["--restricted", "Read,Grep,Glob", "dontAsk", "--strict-mcp-config", "--no-session-persistence", "ROOM/my vault"] { assert all.contains(must) }
+        assert args.contains("mcp__bloodstone__read_note,") && args.ends_with("ROOM\nWhat é?\n")
+        for never in ["dangerously", "bypass", "acceptEdits", "Bash", "Write", "Web", "open_note", "change_look"] { assert !args.contains(never) }
+    }
+}
+
+test "codex is asked in a sandbox that only reads" {
+    provide { std.sys.Host } {
+        let says = "{\"type\":\"thread.started\",\"thread_id\":\"x\"}\n{\"type\":\"item.started\",\"item\":{\"id\":\"1\",\"type\":\"command_execution\",\"command\":\"ls\"}}\n{\"type\":\"item.completed\",\"item\":{\"id\":\"2\",\"type\":\"agent_message\",\"text\":\"Two\\nlines\"}}\n{\"type\":\"turn.completed\",\"usage\":{}}\n"
+        let (said, args) = pretend(.Codex, says, 0u8)?
+        assert said.contains(.Text { id: 5, text: "\n\nTwo\nlines" }) && said[said.len() - 1] == .End { id: 5, why: "" }
+        assert args.contains("--sandbox\nread-only\n") && args.contains("--ephemeral") && args.contains("--ignore-user-config") && args.contains("enabled_tools=[\"get_context\"")
+        for never in ["dangerously", "bypass", "danger-full", "workspace-write", "full-auto", "approve-for-me"] { assert !args.contains(never) }
+    }
+}
+
+test "what goes wrong is said" {
+    provide { std.sys.Host } {
+        let (a, _) = pretend(.Claude, "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\"result\":\"Not signed in\"}\n", 1u8)?
+        assert a[a.len() - 1] == .End { id: 5, why: "Not signed in" }
+        let (b, _) = pretend(.Codex, "not json\n{\"type\":", 1u8)?
+        assert b[b.len() - 1] is .End { why, .. } && why.contains("about itself")
+        let (c, _) = pretend(.Claude, "", 0u8, true)?
+        assert c == [.End { id: 5, why: "Stopped." }]
+        assert ask_trouble(.Claude, "error: unknown option '--restricted'\n").contains("too old")
+        assert !ask_places("/h", ".::bin:/usr/bin").contains(".") && ask_places("", "/usr/bin").contains("/usr/bin")
+    }
+}
+
+test "asking: a question first, then the answer, its links, and its way into the note" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = desk("One\n")
+            let w = reach_scene(mut s)
+            s.act_on_ask(.Open { all: false })
+            assert s.more.reach.ask.jobs == [.Find]
+            s.more.reach.ask.jobs = []
+            // Before anything is known, and before the yes, nothing can be sent.
+            s.more.reach.ask.text = "Why?"
+            s.act_on_ask(.Send)
+            s.hear_ask(.Found { all: [.Claude, .Codex] })
+            reach_step(mut s, mut w)
+            s.act_on_ask(.Send)
+            assert s.more.reach.ask.jobs.is_empty() && s.more.reach.ask.may.is_empty()
+            assert reach_click(mut s, mut w, "ask-agent box foot b0 on") && s.more.reach.ask.may == ["claude"] && s.touched
+            // The other program is another company, so it is asked about again.
+            s.act_on_ask(.Choose { who: .Codex })
+            s.act_on_ask(.Send)
+            assert s.more.reach.ask.jobs.is_empty()
+            s.act_on_ask(.Choose { who: .Claude })
+            reach_step(mut s, mut w)
+            assert reach_click(mut s, mut w, "ask-agent box input field")
+            reach_key(mut s, mut w, .Enter)
+            assert s.more.reach.ask.jobs.len() == 1 && s.more.reach.ask.jobs[0] is .Go { id, who, root, prompt } && id == 1 && who == .Claude && root == "/e" && prompt.contains("n.md") && prompt.contains("Question: Why?")
+            // One at a time.
+            s.more.reach.ask.text = "Again"
+            s.act_on_ask(.Send)
+            assert s.more.reach.ask.jobs.len() == 1
+            s.hear_ask(.Text { id: 1, text: "\n\nSee [[other]] and [web](https://example.org/x).\n\n```psycho\nx\n```\n![p](https://example.org/p.png)" })
+            s.hear_ask(.Text { id: 9, text: "from an older question" })
+            reach_step(mut s, mut w)
+            assert s.tend_ask() || !s.more.reach.ask.pane.reader.rows.is_empty()
+            assert !talk_of(s.more.reach.ask.turns).contains("psycho") && !talk_of(s.more.reach.ask.turns).contains("![")
+            assert reach_click(mut s, mut w, "ask-agent box foot stop on") && s.more.reach.ask.ends == [1]
+            s.hear_ask(.End { id: 1, why: "Stopped." })
+            let _ = s.tend_ask()
+            reach_step(mut s, mut w)
+            assert reach_click(mut s, mut w, "ask-agent box foot put on") && !s.more.reach.ask.on
+            reach_step(mut s, mut w)
+            assert s.drafts[0].doc.to_str().starts_with("One\n\nSee [[other]] and") && s.ask_prompt().contains("Answer: See [[other]]")
+            reach_key(mut s, mut w, .Char { ch: 'z' }, ui.Mods { cmd: true })
+            assert s.drafts[0].doc.to_str() == "One\n"
+            // A link in the answer opens the note, one to the web does not.
+            s.act_on_ask(.Open { all: false })
+            let b = (s.more.reach.ask.pane.reader.page.note.blocks.find_index({ x => x.text.plain.starts_with("See") })) ?? 0
+            let row = (s.more.reach.ask.pane.reader.rows.find_index({ x => x.block == b })) ?? 0
+            s.act_on_ask(.In { msg: std.Box.new(.Follow { row, cell: 0, mark: 1, tab: false }) })
+            assert s.errands.url.is_empty() && s.notice.contains("example.org")
+            s.act_on_ask(.In { msg: std.Box.new(.Follow { row, cell: 0, mark: 0, tab: false }) })
+            assert !s.more.reach.ask.on
+            let _ = s.load()
+            assert s.path() == "other.md"
+            s.act_on_ask(.Forbid)
+            assert s.more.reach.ask.may.is_empty()
+        }
+    }
+}

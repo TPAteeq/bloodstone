@@ -60,6 +60,7 @@ fn ready(mut s: State, sh: ui.Window) -> bool needs { ui.WindowHost, vault.Files
         if s.run_graph() { loaded = true }
         if s.run_around() { loaded = true }
         if s.run_peek() { loaded = true }
+        if s.tend_ask() { loaded = true }
         loaded
     }
 }
@@ -364,6 +365,8 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
     if program_path() is .Some(exe) && bundle_of(exe) is .Some(_) { s.more.reach.program = exe }
     s.may_switch = program_path() is .Some(exe) && bundle_of(exe) is .Some(_)
     let shelf = state_folder(args.root)
+    // The way for agents lies beside this program.
+    let around = AskPlaces { programs: ask_places(std.sys.Env.var("HOME") ?? "", std.sys.Env.var("PATH") ?? "/usr/bin:/bin"), shelf: shelf.clone(), socket: bridge.place(), helper: if program_path() is .Some(exe) { "${std.path.parent(exe) ?? ""}/bloodstone-mcp" } else { "" } }
     let sight = sight_place(args.root, shelf)
     s.sight.on = on_mac()
     s.spot.may = on_mac() && s.may_switch && shelf is .Some(_)
@@ -380,6 +383,8 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
     let line = Workers {
         sights: std.sync.Channel.unbounded<SightAsk>(), sight_ends: std.sync.Channel.unbounded<u64>(), sighted: std.sync.Channel.unbounded<SightSaid>()
         spots: std.sync.Channel.unbounded<SpotAsk>(), spotted: std.sync.Channel.unbounded<SpotSaid>()
+        asks: std.sync.Channel.unbounded<AskJob>(), ask_ends: std.sync.Channel.unbounded<u64>(), asked: std.sync.Channel.unbounded<AskSaid>()
+        ask_runs: std.sync.Channel.unbounded<runner.Job>(), ask_news: std.sync.Channel.unbounded<runner.News>()
         runs: std.sync.Channel.unbounded<runner.Job>(), stops: std.sync.Channel.unbounded<u64>(), news: std.sync.Channel.unbounded<runner.News>()
         webs: std.sync.Channel.unbounded<GraphJob>(), placed: std.sync.Channel.unbounded<GraphDone>()
         maps: std.sync.Channel.unbounded<graphify.Job>(), map_ends: std.sync.Channel.unbounded<u64>(), mapped: std.sync.Channel.unbounded<graphify.News>()
@@ -398,6 +403,8 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
         // Script blocks run beside the window, so that none of them can hold it up.
         let player = fork { run_scripts(scripts, shown) }
         let hand = fork { runner.serve(line.runs, line.stops, line.news) }
+        let asker = fork { serve_asks(line.asks, line.ask_runs, line.ask_news, line.asked, around) }
+        let speaker = fork { runner.serve(line.ask_runs, line.ask_ends, line.ask_news) }
         let mapper = fork { place_graphs(line.webs, line.placed) }
         let guide = fork { graphify.serve(line.maps, line.map_ends, line.mapped) }
         let clerk = fork { serve_git(line.gits, line.said) }
@@ -410,6 +417,9 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
         line.sight_ends.close()
         line.sights.close()
         line.spots.close()
+        line.ask_ends.close()
+        line.asks.close()
+        line.ask_runs.close()
         line.stops.close()
         line.runs.close()
         line.gits.close()
@@ -423,6 +433,9 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
         teller.join_ok()
         mapper.join_ok()
         hand.join_ok()
+        speaker.join_ok()
+        line.ask_news.close()
+        asker.join_ok()
         clerk.join_ok()
         keeper.join_ok()
         paster.join_ok()
@@ -453,6 +466,11 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
     line.sighted.release()
     line.spots.release()
     line.spotted.release()
+    line.asks.release()
+    line.ask_ends.release()
+    line.asked.release()
+    line.ask_runs.release()
+    line.ask_news.release()
     line.runs.release()
     line.stops.release()
     line.news.release()
@@ -479,6 +497,11 @@ priv struct Workers {
     sighted: std.sync.Channel<SightSaid>
     spots: std.sync.Channel<SpotAsk>
     spotted: std.sync.Channel<SpotSaid>
+    asks: std.sync.Channel<AskJob>
+    ask_ends: std.sync.Channel<u64>
+    asked: std.sync.Channel<AskSaid>
+    ask_runs: std.sync.Channel<runner.Job>
+    ask_news: std.sync.Channel<runner.News>
     runs: std.sync.Channel<runner.Job>
     stops: std.sync.Channel<u64>
     news: std.sync.Channel<runner.News>
@@ -550,6 +573,10 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
             s.hear_run(n)
             w.invalidate()
         }
+        while line.asked.try_recv() is .Ok(a) {
+            s.hear_ask(a)
+            w.invalidate()
+        }
         while line.placed.try_recv() is .Ok(d) {
             s.hear_graph(move d)
             w.invalidate()
@@ -581,6 +608,7 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
         s.tend_spotlight()
         if on_mac() && args.off_screen == 0 { while next_link() is .Some(url) { s.hear_link(url) } }
         if s.tend_links() { w.invalidate() }
+        s.tend_commits(now)
         if std.mem.replace(mut s.more.reach.links.away, .None) is .Some((folder, url)) {
             if program_path() is .Some(exe) && bundle_of(exe) is .Some(app) { Browser.open_link(app, folder, url) } else { s.notice = "The link is for another vault, and this program cannot open a second window." }
         }
@@ -627,6 +655,8 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
         for job in move starts { let _ = line.runs.send(move job) }
         for id in s.pics.run_stops { let _ = line.stops.send(id) }
         s.pics.run_stops = []
+        for job in std.mem.take(mut s.more.reach.ask.jobs) { let _ = line.asks.send(job.clone()) }
+        for id in std.mem.take(mut s.more.reach.ask.ends) { let _ = line.ask_ends.send(id) }
         let webs: Vec<GraphJob> = []
         std.mem.swap(mut webs, mut s.graph.jobs)
         for job in move webs { let _ = line.webs.send(move job) }

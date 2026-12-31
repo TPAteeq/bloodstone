@@ -49,6 +49,11 @@ pub struct Saved {
     git_mine: bool = false
     /// Links from other programs may write in this vault without a question.
     links_write: bool = false
+    /// The programs that may be asked about the notes of this vault: `claude`, `codex`.
+    may_ask: Vec<str> = []
+    /// Where a pull and push may go, as the user saw it, and after how many minutes changes are committed; 0 is never.
+    pushes_to: str = ""
+    commit_every: u64 = 0
     /// The key for a line from other apps is on in this vault.
     capture: bool = false
     /// Unknown words are not marked in this vault.
@@ -82,6 +87,14 @@ pub fn last_vault(folder: str) -> Option<str> needs { std.sys.Fs } {
         let path = std.sys.Fs.read_text("$folder/last-vault")?
         if path.starts_with("/") && std.sys.Fs.exists(path)? { .Some(path) } else { .None }
     } catch { std.sys.IoError { .. } | std.Malformed { .. } => .None }
+}
+
+/// An empty folder, for programs that would otherwise read what lies around them.
+pub fn quiet_room(folder: str) -> Option<str> needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.make_dir_all("$folder/quiet")?
+        .Some("$folder/quiet")
+    } catch { std.sys.IoError { .. } => .None }
 }
 
 pub fn keep_last_vault(folder: str, path: str) needs { std.sys.Fs } {

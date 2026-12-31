@@ -240,14 +240,14 @@ priv struct CliWrite { root: str, path: str, text: str, add: bool, only: bool }
 @derive(std.Json)
 priv struct CliShow { root: str, link: str }
 
-fn is_from_cli(method: str) -> bool { method == "cli_write" || method == "cli_show" }
+fn is_from_cli(method: str) -> bool { method == "cli_write" || method == "cli_show" || method == "cli_vault" }
 
 priv fn elsewhere() -> Result<str, bridge.Trouble> { .Err(bridge.Trouble { code: bridge.NO_METHOD, message: "Another vault is open." }) }
 
 /// Answers the command line. Nothing while the note is on its way to the disk; then it is asked again.
 fn State.answer_cli(mut s: State, c: bridge.Call, late: bool) -> Option<bridge.Reply> {
     let answer: Result<str, bridge.Trouble> = try {
-        if c.method == "cli_show" {
+        if c.method == "cli_vault" { .Ok(std.json.encode(SaidPath { path: s.lib.root.clone() })) } else if c.method == "cli_show" {
             let p = std.json.decode<CliShow>(c.params)?
             if p.root != s.lib.root { elsewhere() } else {
                 s.hear_link(p.link)

@@ -172,6 +172,9 @@ fn More.to_save(m: More, exists: std.Map<str, bool>, mut saved: state.Saved) {
     saved.no_bar = m.bar.off
     saved.git_mine = m.git_mine
     saved.links_write = m.reach.links.trusted
+    saved.may_ask = m.reach.ask.may.clone()
+    saved.pushes_to = m.reach.sync.agreed.clone()
+    saved.commit_every = m.reach.sync.every
     for path in m.folds.keys() {
         if exists.contains(path) && m.folds.get_cloned(path) is .Some(shut) { saved.folds.push(state.Folds { path: path.clone(), shut }) }
     }
@@ -183,6 +186,9 @@ fn More.restore(mut m: More, saved: state.Saved) {
     m.bar.off = saved.no_bar
     m.git_mine = saved.git_mine
     m.reach.links.trusted = saved.links_write
+    m.reach.ask.may = saved.may_ask.clone()
+    m.reach.sync.agreed = saved.pushes_to.clone()
+    m.reach.sync.every = saved.commit_every
     for f in saved.folds { m.folds.insert(f.path.clone(), f.shut.clone()) }
 }
 
