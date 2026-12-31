@@ -77,11 +77,18 @@ priv fn grid_line(src: view str, from: u64, lead: u64, to: u64, eol: str) -> Opt
     .Some(GridLine { lead: src[from..start].clone(), open, cells: move cells, at: move at, shut, tail: if shut { src[end..to].clone() } else { "" }, eol: eol.clone(), end: to })
 }
 
-/// Where the cells of the table's line that starts at `from` are, with their blanks. Nothing when it is not cut here as when it is read.
-pub fn row_cells(src: view str, from: u64) -> Option<Vec<(u64, u64)>> {
+/// Where the cells of the table's line that starts at `from` are, with their blanks. The first line of a table starts `lead` bytes
+/// in, behind the sign of a list. Nothing when it is not cut here as when it is read.
+pub fn row_cells(src: view str, from: u64, lead: u64 = 0) -> Option<Vec<(u64, u64)>> {
     let (_, to) = line_around(src, from)
-    let l = grid_line(src, from, lead_of(src[from..to]), to, "")?
+    let l = grid_line(src, from, std.num.max(lead_of(src[from..to]), lead), to, "")?
     .Some([(l.at[c], l.at[c] + l.cells[c].len()) for c in 0..l.cells.len()])
+}
+
+/// Whether the block stands in so many lines. A remark over several lines gives a table more lines than rows.
+pub fn Block.has_lines(b: Block, src: view str, count: u64) -> bool {
+    let end = std.num.min(b.end, src.len())
+    b.start <= end && std.bytes.count_byte(src[b.start..end].trim_end_view(), '\n') + 1 == count
 }
 
 /// The table with byte `at`. Nothing when it is not cut into cells here as it is when the note is read.
@@ -93,6 +100,7 @@ pub fn Note.grid_at(n: Note, src: view str, at: u64) -> Option<Grid> {
         let from = line_around(src, b.start).0
         if from > at { break }
         let count = b.cells.len() / cols + 1
+        if !b.has_lines(src, count) { if at <= b.end { return .None } else { continue } }
         let line = from
         let lines: Vec<GridLine> = []
         for k in 0..count {

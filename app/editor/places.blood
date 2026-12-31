@@ -97,9 +97,9 @@ fn Reader.point_of(mut r: Reader, at: u64, src: view str, pics: Pictures, kind: 
     let last = row
     while last + 1 < r.rows.len() && r.rows[last + 1].block == r.rows[row].block { last += 1 }
     let best: Option<Point> = .None
-    // In a table only the row of that line can have it. The second line holds only signs.
+    // In a table only the row of that line can have it. The second line holds only signs. With a remark over lines, all are searched.
     let b = r.page.note.blocks.get_view(r.rows[row].block) ?? return .None
-    if b.kind is .Table { .. } && r.host(r.rows[row].block) is .None && last > row {
+    if b.kind is .Table { .. } && r.host(r.rows[row].block) is .None && last > row && b.has_lines(src, last - row + 2) {
         let line: u64 = 0
         let i = note.next_line(src, b.start)
         while i <= at && i > b.start && line < last - row + 1 {
