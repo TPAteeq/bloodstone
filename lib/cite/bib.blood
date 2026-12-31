@@ -1,7 +1,12 @@
 /// BibTeX, as Zotero, JabRef and others write it.
 namespace cite
 
-priv struct Bib { src: str, i: u64 = 0, words: std.Map<str, str> = std.Map.new() }
+/// The words that `@string` names can stand in very many places, and in each other. Of all these together no more than this is taken, and
+/// no more than this for one value.
+const MOST_NAMED: u64 = 2_000_000
+const MOST_VALUE: u64 = 20_000
+
+priv struct Bib { src: str, i: u64 = 0, words: std.Map<str, str> = std.Map.new(), named: u64 = 0, accents: std.Map<str, str> = accents_known() }
 
 priv fn Bib.skip(mut b: Bib) { while b.i < b.src.len() && b.src.byte(b.i) <= ' ' { b.i += 1 } }
 priv fn Bib.at(b: Bib, c: u8) -> bool { b.i < b.src.len() && b.src.byte(b.i) == c }
@@ -46,7 +51,10 @@ priv fn Bib.value(mut b: Bib) -> str {
             if b.i < b.src.len() { b.i += 1 }
         } else {
             let word = b.name()
-            out.push(b.words.get_cloned(std.text.lower(word)) ?? word)
+            if b.words.get_cloned(std.text.lower(word)) is .Some(w) {
+                b.named += w.len()
+                if b.named <= MOST_NAMED && out.len() + w.len() <= MOST_VALUE { out.push(w) }
+            } else { out.push(word) }
         }
         b.skip()
         if !b.at('#') { return out }
@@ -100,19 +108,19 @@ pub fn read_bib(src: str) -> Vec<Source> {
             b.i += 1
             let raw = b.value()
             match field {
-                "author" => { s.authors = names_in(raw) }
-                "editor" => { editors = names_in(raw) }
-                "title" => { s.title = unlatex(raw) }
-                "year" => { if s.year.is_empty() { s.year = unlatex(raw) } }
-                "date" => { s.year = unlatex(raw).split("-")[0].clone() }
-                "journal" | "journaltitle" | "booktitle" => { s.within = unlatex(raw) }
-                "publisher" | "institution" | "school" => { s.publisher = unlatex(raw) }
-                "volume" => { s.volume = unlatex(raw) }
-                "number" | "issue" => { s.issue = unlatex(raw) }
-                "pages" => { s.pages = unlatex(raw) }
+                "author" => { s.authors = names_in(raw, b.accents) }
+                "editor" => { editors = names_in(raw, b.accents) }
+                "title" => { s.title = unlatex(raw, b.accents) }
+                "year" => { if s.year.is_empty() { s.year = unlatex(raw, b.accents) } }
+                "date" => { s.year = unlatex(raw, b.accents).split("-")[0].clone() }
+                "journal" | "journaltitle" | "booktitle" => { s.within = unlatex(raw, b.accents) }
+                "publisher" | "institution" | "school" => { s.publisher = unlatex(raw, b.accents) }
+                "volume" => { s.volume = unlatex(raw, b.accents) }
+                "number" | "issue" => { s.issue = unlatex(raw, b.accents) }
+                "pages" => { s.pages = unlatex(raw, b.accents) }
                 "doi" => { s.doi = raw.replace("\\_", "_").trim() }
                 "url" => { s.url = raw.replace("\\_", "_").replace("\\%", "%").trim() }
-                "abstract" => { s.about = unlatex(raw) }
+                "abstract" => { s.about = unlatex(raw, b.accents) }
                 _ => ()
             }
         }
@@ -129,7 +137,7 @@ fn is_key(key: str) -> bool {
 }
 
 /// `Field, Ann and Moss, Bo` and `Ann Field and {The Society}`.
-priv fn names_in(raw: str) -> Vec<Name> {
+priv fn names_in(raw: str, accents: std.Map<str, str>) -> Vec<Name> {
     let out: Vec<Name> = []
     for one in raw.replace("\n", " ").replace("\t", " ").split(" and ") {
         let t = one.trim()
@@ -139,15 +147,15 @@ priv fn names_in(raw: str) -> Vec<Name> {
             continue
         }
         if t.starts_with("{") && t.ends_with("}") {
-            out.push(Name { family: unlatex(t) })
+            out.push(Name { family: unlatex(t, accents) })
             continue
         }
-        let parts = [unlatex(p) for p in t.split(",")]
+        let parts = [unlatex(p, accents) for p in t.split(",")]
         if parts.len() > 1 {
             out.push(Name { family: parts[0].clone(), given: parts[parts.len() - 1].clone() })
             continue
         }
-        let words = unlatex(t).split(" ")
+        let words = unlatex(t, accents).split(" ")
         // `van`, `de` and their like belong to the last name.
         let at = words.len() - 1
         while at > 1 && !words[at - 1].is_empty() && std.text.lower(words[at - 1]) == words[at - 1] { at -= 1 }
@@ -156,10 +164,16 @@ priv fn names_in(raw: str) -> Vec<Name> {
     out
 }
 
-const ACCENTS: str = "\"aä \"oö \"uü \"AÄ \"OÖ \"UÜ \"eë \"iï 'aá 'eé 'ií 'oó 'uú 'yý 'AÁ 'EÉ 'IÍ 'OÓ 'UÚ 'cć 'nń 'sś 'zź `aà `eè `iì `oò `uù `AÀ `EÈ ^aâ ^eê ^iî ^oô ^uû ^AÂ ^EÊ ~nñ ~aã ~oõ ~NÑ ~AÃ ~OÕ cçc ccç cCÇ vcč všš vsš vzž všŠ vSŠ vCČ vZŽ všs vrř veě vnň =aā =eē =iī =oō =uū .zż .ZŻ .eė .IİHoő Hoő Huű kaą keę raå rAÅ ruů "
+const ACCENTS: str = "\"aä \"oö \"uü \"AÄ \"OÖ \"UÜ \"eë \"iï 'aá 'eé 'ií 'oó 'uú 'yý 'AÁ 'EÉ 'IÍ 'OÓ 'UÚ 'cć 'nń 'sś 'zź `aà `eè `iì `oò `uù `AÀ `EÈ ^aâ ^eê ^iî ^oô ^uû ^AÂ ^EÊ ~nñ ~aã ~oõ ~NÑ ~AÃ ~OÕ ccç cCÇ vcč vsš vzž vSŠ vCČ vZŽ vrř veě vnň =aā =eē =iī =oō =uū .zż .ZŻ .eė Hoő Huű kaą keę raå rAÅ ruů .Iİ"
+
+priv fn accents_known() -> std.Map<str, str> {
+    let out: std.Map<str, str> = std.Map.new()
+    for a in ACCENTS.split(" ") { if a.len() > 2 { out.insert(a[0..2].clone(), a[2..].clone()) } }
+    out
+}
 
 /// Text of LaTeX as people read it. What is not known loses only its braces and its backslash.
-fn unlatex(raw: str) -> str {
+fn unlatex(raw: str, accents: std.Map<str, str>) -> str {
     let s = raw.replace("\n", " ").replace("\r", " ").replace("\t", " ")
     let out = ""
     let i: u64 = 0
@@ -215,9 +229,7 @@ fn unlatex(raw: str) -> str {
             continue
         }
         let sign = "${s[i + 1..i + 2]}${s[j..j + 1]}"
-        let found = s[j..j + 1].clone()
-        for a in ACCENTS.split(" ") { if a.len() > 2 && a.starts_with(sign) { found = a[2..].clone() } }
-        out.push(found)
+        out.push(accents.get_cloned(sign) ?? s[j..j + 1].clone())
         i = j + 1
     }
     let words = [w.clone() for w in out.split(" ") if !w.is_empty()]
