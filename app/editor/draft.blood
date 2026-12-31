@@ -66,6 +66,10 @@ pub struct Draft {
     /// While a change is tried, what it wrote so far: each edit at its place in the text as it was then.
     trying: bool = false
     wrote: Vec<index.Edit> = []
+    /// The step for undo that put these letters in.
+    late_step: Option<u64> = .None
+    /// How many versions of the text there were before this document.
+    age: u64 = 0
     /// Where Tab goes in a text that was just put in.
     hop: Option<Hop> = .None
     /// Only what belongs to the block with this byte is on show.
@@ -98,6 +102,9 @@ pub fn Draft.new(path: str, src: str) -> Draft {
 }
 
 pub fn Draft.text(d: Draft) -> view str from { d } { d.doc.text() }
+
+/// A number that no other text of this note had, also after the file was read again.
+fn Draft.version(d: Draft) -> u64 { d.age + d.doc.rev() }
 
 pub fn Draft.is_dirty(d: Draft) -> bool { d.card is .None && d.doc.text() != d.disk }
 
@@ -224,6 +231,7 @@ pub fn Draft.undo(mut d: Draft) {
         let last = d.trail[d.trail.len() - 1].clone()
         let delta = d.doc.apply(d.doc.rev(), .Undo) ?? return
         d.trail.truncate(d.trail.len() - 1)
+        if d.late_step is .Some(n) && n >= d.trail.len() { d.late_step = .None }
         d.follow(delta)
         for p in last.spots {
             d.spots.retain() { q => q.id != p.id }
@@ -794,6 +802,7 @@ pub fn Draft.replace_all(mut d: Draft, text: str) {
     fresh.aims = d.aims.clone()
     fresh.aim = d.aim
     fresh.hop = d.hop.clone()
+    fresh.age = d.version() + 1
     d = move fresh
 }
 
