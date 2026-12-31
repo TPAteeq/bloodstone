@@ -19,7 +19,7 @@ pub fn icon_for(style: str) -> Icon {
     }
 }
 
-priv fn strokes(points: Vec<(f32, f32)>, unit: f32, st: ui.canvas.StrokeStyle, mut ctx: ui.canvas.Ctx) {
+fn strokes(points: Vec<(f32, f32)>, unit: f32, st: ui.canvas.StrokeStyle, mut ctx: ui.canvas.Ctx) {
     for i in 1..points.len() {
         let (ax, ay) = points[i - 1]
         let (bx, by) = points[i]
