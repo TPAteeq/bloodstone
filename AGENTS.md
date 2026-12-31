@@ -39,9 +39,9 @@
   Names come from `Names.take` in `lib/draw/names.blood`, one per shape. Numbers of a reader are checked (`count_in`), and text is cut at letters only.
 - **Notes in notes:** `app/embeds.blood`. `Pane.inner` is the shown note that has the cursor; its text is that note's own draft.
   `app/editor/aimed.blood` decides once which note a click or key is for, when it comes (`State.wish_here`, `State.wish`): never push a bare `Wish`,
-  and never look for the note again later. A place that cannot be found for sure is refused with a line. A tool that takes chosen text asks `State.chosen_in` which note it is from. `--show embed` puts the cursor in the first one.
+  and never look for the note again later. A place that cannot be found for sure is refused with a line. What is drawn on a block and changes it (a box, a button) asks `State.ask_block`. A tool that takes chosen text asks `State.chosen_in` which note it is from. `--show embed` puts the cursor in the first one.
 - **Slides and the map:** `lib/note/slides.blood` says where slides end, `app/slides.blood` and `app/mind.blood` draw over the whole window.
-  What others may see is made from `note.watched_text`, before anything reads the note: never skip the speaker's words later.
+  What others may see is made from `note.watched_text`, before anything reads the note. Only `Block.speech_at` of the read note says what is speech, never the raw letters.
   `--show slides|slides-next|speech|mind|mind-folded|export-slides|save-mind`; the last two write a file, so set `BLOODSTONE_EXPORTS`.
 - **Stand-ins:** `app/blocks/given_blocks.blood` puts blocks in the place of `ad-` and `toc` code, in a group `Found` like a query's answer,
   so that they take no cursor and no ticks. `app/blocks/captions.blood` reads what stands behind the `|` of a picture.
