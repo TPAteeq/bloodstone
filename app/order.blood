@@ -1,0 +1,194 @@
+/// An order of one's own in the tree: rows are dragged between others, and each folder may be sorted in its own way. What is kept, and
+/// where, says `lib/vault/arranged.blood`.
+namespace bloodsidian
+
+/// A place between two rows. `before` is the name of what comes after it, as the file has it, or empty for the end of the folder.
+/// `line` is the row above which it is drawn.
+@derive(Eq, Show)
+pub struct Slot { folder: str, before: str, line: u64, depth: u64 }
+
+/// What the menu of a row does here.
+@derive(Eq, Show)
+pub enum OrderPick { Page, Sort { word: str } }
+
+/// The orders of one folder, in the menu.
+fn State.sort_page(s: State, path: str) -> Vec<(str, MenuPick)> {
+    let now = if s.way.arranged.room(path) is .Some(i) { s.way.arranged.rooms[i].sort.clone() } else { "" }
+    let hand = s.way.arranged.room(path) is .Some(i) && !s.way.arranged.rooms[i].names.is_empty()
+    let out: Vec<(str, MenuPick)> = []
+    for (word, name) in [("", "Like the others"), ("hand", "By hand"), ("name", "Name, A to Z"), ("name-back", "Name, Z to A"), ("newest", "Newest first"), ("oldest", "Oldest first")] {
+        if word == "hand" && !hand { continue }
+        out.push((if word == now { "✓ $name" } else { name.clone() }, .Order { pick: .Sort { word: word.clone() } }))
+    }
+    out
+}
+
+fn State.pick_order(mut s: State, m: TreeMenu, pick: OrderPick) {
+    match pick {
+        .Page => { s.tidying.menu = .Some(TreeMenu { path: m.path.clone(), folder: true, x: m.x, y: m.y, items: s.sort_page(m.path) }) }
+        .Sort { word } => s.want_order([.Sort { path: m.path.clone(), sort: word.clone() }])
+    }
+}
+
+/// All ops of one step, to be written before the next frame.
+fn State.want_order(mut s: State, ops: Vec<vault.ArrangeOp>) { s.jobs.push(.Arrange { ops: ops.clone(), undoes: false }) }
+
+/// Where the entries directly in a folder begin and what they are. The vault itself is the empty path.
+fn State.held_in(s: State, folder: str) -> Vec<u64> {
+    let (from, depth) = if folder.is_empty() { (0u64, 0u64) } else {
+        let e = s.tree.find(folder) ?? return []
+        (e + 1, s.tree.entries[e].depth + 1)
+    }
+    let out: Vec<u64> = []
+    for i in from..s.tree.entries.len() {
+        let d = s.tree.entries[i].depth
+        if d < depth { break }
+        if d == depth { out.push(i) }
+    }
+    out
+}
+
+/// The place between two rows at a height of the tree, for something that is held. Nothing in the middle of a row that would take it in.
+fn State.slot_under(s: State, held: str, y: f32) -> Option<Slot> {
+    if y < 0.0 || y > s.tree_view() { return .None }
+    let at = (y + ui.engine.points(s.tree.list.offset())) / s.tree_row()
+    let row = at.to_u64()
+    if row >= s.tree.rows.len() { return .None }
+    let part = at - row.to_f32()
+    let i = s.tree.rows[row]
+    let e = s.tree.entries[i].clone()
+    let home = std.path.parent(e.path) ?? ""
+    let folder = e.kind is .Folder
+    let edge: f32 = if folder { 0.25 } else if s.with_chosen(held).all({ p => (std.path.parent(p) ?? "") == home }) { 0.5 } else { 0.3 }
+    let slot = if part < edge { Slot { folder: home, before: vault.arranged_name(e), line: row, depth: e.depth } } else if part < 1.0 - edge { return .None } else if folder && s.tree.open[i] {
+        let first = s.held_in(e.path)
+        if first.is_empty() { return .None }
+        Slot { folder: e.path.clone(), before: vault.arranged_name(s.tree.entries[first[0]]), line: row + 1, depth: e.depth + 1 }
+    } else {
+        let all = s.held_in(home)
+        let n = all.find_index() { k => k == i } ?? return .None
+        Slot { folder: home, before: if n + 1 < all.len() { vault.arranged_name(s.tree.entries[all[n + 1]]) } else { "" }, line: row + 1, depth: e.depth }
+    }
+    // Only a move takes a file elsewhere, and bases keep their folder.
+    for p in s.with_chosen(held) { if lies_in(slot.folder, p) || (slot.folder != (std.path.parent(p) ?? "") && !s.is_folder(p) && !save.is_plain(p)) { return .None } }
+    .Some(slot)
+}
+
+/// What was held is let go between two rows.
+fn State.drop_between(mut s: State, held: str, slot: Slot) {
+    let all = s.with_chosen(held)
+    let moves = [p.clone() for p in all if (std.path.parent(p) ?? "") != slot.folder]
+    for p in moves {
+        let name = std.path.file_name(p) ?? p
+        if !s.taken(if slot.folder.is_empty() { name.clone() } else { "${slot.folder}/$name" }, p) { continue }
+        s.notice = "There is already something called $name in ${if slot.folder.is_empty() { s.title.clone() } else { slot.folder.clone() }}."
+        return
+    }
+    let going = [if s.is_folder(p) { "${std.path.file_name(p) ?? p}/" } else { std.path.file_name(p) ?? p.clone() } for p in all]
+    let now = [vault.arranged_name(s.tree.entries[i]) for i in s.held_in(slot.folder)]
+    s.put_names(slot.folder, now, going, slot.before)
+    if moves.len() == 1 && all.len() == 1 {
+        let name = std.path.file_name(moves[0]) ?? moves[0].clone()
+        s.jobs.push(.Rename { from: moves[0].clone(), to: if slot.folder.is_empty() { name } else { "${slot.folder}/$name" }, undo: [] })
+    } else if !moves.is_empty() { s.jobs.push(.Folder { ask: .MoveAll { paths: moves, into: slot.folder.clone() } }) }
+}
+
+/// Puts the names in `going` before another one. Nothing is written when they stand there already.
+priv fn State.put_names(mut s: State, folder: str, now: Vec<str>, going: Vec<str>, before: str) {
+    // When it goes before one that goes along, the next one that stays counts.
+    let at = now.find_index() { n => n == before } ?? now.len()
+    while at < now.len() && going.contains(now[at]) { at += 1 }
+    let stop = now.get_cloned(at) ?? ""
+    let names: Vec<str> = []
+    for n in now {
+        if n == stop { for g in going { names.push(g.clone()) } }
+        if !going.contains(n) { names.push(n.clone()) }
+    }
+    if stop.is_empty() { for g in going { names.push(g.clone()) } }
+    if names != now { s.want_order([.Order { path: folder.clone(), names }]) }
+}
+
+/// The same with the keyboard, for what the cursor is on.
+fn State.shift_row(mut s: State, down: bool) {
+    let i = s.tree.rows.get_cloned(s.tree.cursor) ?? return
+    if !s.may_edit { return }
+    let e = s.tree.entries[i].clone()
+    let folder = std.path.parent(e.path) ?? ""
+    let now = [vault.arranged_name(s.tree.entries[k]) for k in s.held_in(folder)]
+    let name = vault.arranged_name(e)
+    let at = now.find_index() { n => n == name } ?? return
+    if (down && at + 1 >= now.len()) || (!down && at == 0) { return }
+    s.put_names(folder, now, [name], if down { now.get_cloned(at + 2) ?? "" } else { now[at - 1].clone() })
+}
+
+fn State.order_commands(s: State, mut out: Vec<Command>) {
+    if !s.may_edit { return }
+    let i = s.tree.rows.get_cloned(s.tree.cursor) ?? return
+    let name = s.tree.entries[i].name.clone()
+    out.push(command("Move $name up in the sidebar", "", way(.Shift { down: false })))
+    out.push(command("Move $name down in the sidebar", "", way(.Shift { down: true })))
+}
+
+/// How often the file is read again when another program writes it.
+const ARRANGE_TRIES: u64 = 4
+
+/// Makes the changes to the file as it is now. False when it could not be written.
+fn State.write_order(mut s: State, ops: Vec<vault.ArrangeOp>) -> bool needs { save.Notes, vault.Files } {
+    let outcome = save.Outcome.Done
+    for _ in 0..ARRANGE_TRIES {
+        let was = vault.arranged_text(s.lib.root)
+        let a = vault.read_arranged_text(was)
+        for op in ops { a.change(op) }
+        outcome = save.Notes.sidebar(was, a.text())
+        if outcome.is_done() {
+            if was.is_empty() { s.notice = "The order of the sidebar is kept in ${vault.ARRANGED} in this vault, so it goes along to other Macs." }
+            s.way.arranged = a
+            return true
+        }
+        if !(outcome is .Changed { .. }) { break }
+    }
+    s.say_failed("Cannot keep the order of the sidebar", outcome)
+    false
+}
+
+/// What brings back how things were before `op`.
+priv fn before_op(a: vault.Arranged, op: vault.ArrangeOp) -> Vec<vault.ArrangeOp> {
+    let path = match op { .Order { path, .. } => path.clone(), .Sort { path, .. } => path.clone(), .Dress { path, .. } => path.clone(), .Moved { .. } => return [] }
+    let was = if a.room(path) is .Some(i) { a.rooms[i].clone() } else { vault.Room { path: path.clone() } }
+    match op {
+        .Dress { .. } => [.Dress { path, icon: was.icon, color: was.color }]
+        .Sort { .. } => [.Sort { path, sort: was.sort }]
+        _ => [.Order { path: path.clone(), names: was.names }, .Sort { path, sort: was.sort }]
+    }
+}
+
+/// True when the tree has a new order.
+fn State.run_order(mut s: State, ops: Vec<vault.ArrangeOp>, undoes: bool) -> bool needs { save.Notes, vault.Files } {
+    let back: Vec<vault.ArrangeOp> = []
+    let now = vault.read_arranged(s.lib.root)
+    for op in ops { for b in before_op(now, op) { back.push(b.clone()) } }
+    if !s.write_order(ops) { return false }
+    s.renamed = if undoes { .None } else { .Some(Renamed { from: "", to: "", notes: [], order: back }) }
+    s.refresh(vault.list_all(s.lib.root))
+    true
+}
+
+/// A note or folder has a new name or place: its place in the order and the look of a folder go along.
+fn State.order_moved(mut s: State, from: str, to: str, folder: bool) needs { save.Notes, vault.Files } {
+    if s.way.arranged.knows(from, to, folder) { let _ = s.write_order([.Moved { from: from.clone(), to: to.clone(), folder }]) }
+}
+
+/// The rows of the tree in their order, with what the vault says about it now.
+fn State.in_my_order(mut s: State, move entries: Vec<vault.Entry>) -> Vec<vault.Entry> needs { vault.Files } {
+    s.way.arranged = vault.read_arranged(s.lib.root)
+    vault.arrange(s.lib.root, move entries, s.tools.order, s.way.keep.mixed, s.way.arranged)
+}
+
+/// The line that says where a dragged row would go.
+fn draw_slot(s: State, row: u64, width: f32, high: f32, mut v: ui.View<Msg>) {
+    let .Some(slot) = s.way.slot else { return }
+    let last = slot.line == row + 1 && slot.line == s.tree.rows.len()
+    if slot.line != row && !last { return }
+    let x = s.look.space.row_corner * 2.0 + slot.depth.to_f32() * s.look.space.row_indent
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y: if last { high - 2.0 } else { 0.0 }, w: std.num.max(width - x, 1.0), h: 2.0 }, fill: rgb(s.look.color.blue), radius: 1.0 })
+}

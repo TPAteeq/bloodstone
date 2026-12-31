@@ -2,8 +2,8 @@
 namespace bloodsidian
 
 /// The last renaming, until something else is changed. Without names, the last change in many notes.
-/// `several` has the single moves when many went at once.
-pub struct Renamed { from: str, to: str, notes: Vec<Followed>, several: Vec<Renamed> = [] }
+/// `several` has the single moves when many went at once, `order` what brings back the order of the sidebar.
+pub struct Renamed { from: str, to: str, notes: Vec<Followed>, several: Vec<Renamed> = [], order: Vec<vault.ArrangeOp> = [] }
 
 /// A note whose links were changed: its path before, what it says since, and the changes that bring its old text back.
 @derive(Eq, Show)
@@ -109,6 +109,7 @@ fn State.rename_note(mut s: State, from: str, typed: str, undo: Vec<Followed>) -
             .Err(_) => missed.push(file_title(path))
         }
     }
+    s.order_moved(from, to, whole)
     s.heard(touched)
     s.refresh(vault.list_all(s.lib.root))
     if whole {
@@ -169,6 +170,10 @@ fn State.undo_rename(mut s: State) -> bool {
     std.mem.swap(mut taken, mut s.renamed)
     let .Some(r) = move taken else { return false }
     if !r.several.is_empty() { return s.undo_several(r.several) }
+    if !r.order.is_empty() {
+        s.jobs.push(.Arrange { ops: r.order.clone(), undoes: true })
+        return true
+    }
     // Another kind of change in many notes was the last one.
     if r.from.is_empty() { return s.undo_sweep() }
     s.jobs.push(.Rename { from: r.to.clone(), to: r.from.clone(), undo: if r.notes.is_empty() { [Followed { path: r.to.clone(), after: "", back: [] }] } else { r.notes.clone() } })
