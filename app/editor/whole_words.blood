@@ -1,0 +1,144 @@
+/// Offers whole words while they are typed: those near the cursor first, then those of the vault. Nothing in the list is chosen until Down is
+/// pressed, so Enter and Tab stay what they are.
+namespace bloodsidian
+
+/// A list opens after so many letters, and only for words that are longer by at least as many as `WORD_GAIN`.
+const WORD_LETTERS: u64 = 3
+const WORD_GAIN: u64 = 2
+const WORD_LONGEST: u64 = 40
+const WORDS_OFFERED: u64 = 5
+/// So far around the cursor the note itself is searched.
+const WORDS_NEAR: u64 = 20_000
+/// The words of the vault are gathered again after this long, when they are wanted.
+const WORDS_OLD_NS: u64 = 600_000_000_000
+const WORDS_SLICE_NS: u64 = 4_000_000
+
+/// `all` is in order of the small letters, each with the word as it is written and how often. `next` is the note to read next.
+pub struct WholeWords { on: bool = false, wanted: bool = false, at: u64 = 0, all: Vec<(str, str, u64)> = [], count: std.Map<str, u64> = std.Map.new(), next: Option<u64> = .None }
+
+/// The words of a text that are long enough to be offered.
+priv fn long_words(text: view str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < text.len() {
+        if !is_word_byte(text.byte(i)) {
+            i += 1
+            continue
+        }
+        let from = i
+        let digits = false
+        while i < text.len() && is_word_byte(text.byte(i)) {
+            if std.text.is_ascii_digit(text.byte(i)) || text.byte(i) == '_' { digits = true }
+            i += 1
+        }
+        if !digits && i - from >= WORD_LETTERS + WORD_GAIN && i - from <= WORD_LONGEST { out.push(text[from..i].clone()) }
+    }
+    out
+}
+
+/// Gathers the words of some notes. True when another frame is needed.
+fn State.run_whole_words(mut s: State) -> bool needs { vault.Files } {
+    if !s.more.assist.words.on || !s.more.assist.words.wanted { return false }
+    if s.more.assist.words.at > 0 && s.now < s.more.assist.words.at + WORDS_OLD_NS {
+        s.more.assist.words.wanted = false
+        return false
+    }
+    s.find.used = s.now
+    if s.read_books() { return true }
+    let n = s.more.assist.words.next ?? 0
+    let begun = std.perf.now_ns()
+    while n < s.books.docs.len() {
+        for w in long_words(s.books.docs[n].text()) { s.more.assist.words.count.insert(w.clone(), (s.more.assist.words.count.get_cloned(w) ?? 0) + 1) }
+        n += 1
+        if std.perf.now_ns() - begun > WORDS_SLICE_NS { break }
+    }
+    s.more.assist.words.next = .Some(n)
+    if n < s.books.docs.len() { return true }
+    let all: Vec<(str, str, u64)> = []
+    for w in s.more.assist.words.count.keys() { all.push((std.text.lower(w), w.clone(), s.more.assist.words.count.get_cloned(w) ?? 0)) }
+    // Of a word in large and small letters, the way it is written most stays.
+    all.sort_by() { a, b => if a.0 == b.0 { b.2.cmp(a.2) } else { a.0.cmp(b.0) } }
+    let whole: Vec<(str, str, u64)> = []
+    for w in move all {
+        let n = whole.len()
+        if n > 0 && whole[n - 1].0 == w.0 { whole[n - 1].2 += w.2 } else { whole.push(w) }
+    }
+    s.more.assist.words.all = move whole
+    s.more.assist.words.count = std.Map.new()
+    s.more.assist.words.next = .None
+    s.more.assist.words.at = std.num.max(s.now, 1)
+    s.more.assist.words.wanted = false
+    false
+}
+
+/// The words of the vault that begin with `want`, those used most first.
+priv fn WholeWords.like(w: WholeWords, want: str) -> Vec<str> {
+    let (low, high) = (0u64, w.all.len())
+    while low < high {
+        let mid = (low + high) / 2
+        if w.all[mid].0 < want { low = mid + 1 } else { high = mid }
+    }
+    let found: Vec<(u64, str)> = []
+    while low < w.all.len() && found.len() < 400 && w.all[low].0.starts_with(want) {
+        found.push((w.all[low].2, w.all[low].1.clone()))
+        low += 1
+    }
+    found.sort_by() { a, b => if a.0 != b.0 { b.0.cmp(a.0) } else { a.1.len().cmp(b.1.len()) } }
+    [f.1.clone() for f in found]
+}
+
+/// Offers words for the one that ends at the cursor.
+fn State.offer_whole_words(mut s: State, i: u64) {
+    if !s.more.assist.words.on || s.drafts[i].has_selection() || s.drafts[i].in_code() { return }
+    let src = s.drafts[i].text()
+    let at = s.drafts[i].sel.caret
+    if at < src.len() && is_word_byte(src.byte(at)) { return }
+    let from = at
+    while from > 0 && at - from <= WORD_LONGEST && is_word_byte(src.byte(from - 1)) { from -= 1 }
+    if at - from > WORD_LONGEST { return }
+    let typed = src[from..at].clone()
+    let letters: u64 = 0
+    for _ in typed.chars() { letters += 1 }
+    if letters < WORD_LETTERS || std.text.is_ascii_digit(typed.byte(0)) { return }
+    let want = std.text.lower(typed)
+    let near = ui.doc.boundary(src, from - std.num.min(from, WORDS_NEAR), .Before)
+    let past = ui.doc.boundary(src, std.num.min(at + WORDS_NEAR, src.len()), .After)
+    // Those written last come first.
+    let all = long_words(src[near..from])
+    all.reverse()
+    for w in long_words(src[at..past]) { all.push(w.clone()) }
+    for w in s.more.assist.words.like(want) { all.push(w.clone()) }
+    s.more.assist.words.wanted = true
+    let (seen, hits): (Vec<str>, Vec<str>) = ([], [])
+    for w in all {
+        let low = std.text.lower(w)
+        if low.len() < want.len() + WORD_GAIN || !low.starts_with(want) || seen.contains(low) { continue }
+        seen.push(low)
+        hits.push("$typed${behind_letters(w, letters)}")
+        if hits.len() == WORDS_OFFERED { break }
+    }
+    s.offer(i, .Word, from, hits)
+    s.names.list.labels = [(h.clone(), "") for h in hits]
+    s.names.list.chosen = hits.len()
+}
+
+/// The word without its first `n` letters.
+priv fn behind_letters(w: str, n: u64) -> str {
+    let (out, k) = ("", 0u64)
+    for c in w.chars() {
+        if k >= n { out.push(std.text.from_scalar(c)) }
+        k += 1
+    }
+    out
+}
+
+/// Puts only what is missing behind the letters that are there.
+fn State.put_whole_word(mut s: State, i: u64, from: u64, at: u64, word: str) {
+    let typed = s.drafts[i].text()[from..at].clone()
+    if word.starts_with(typed) { s.drafts[i].paste(word[typed.len()..].clone()) }
+}
+
+/// Whether a list is open in which nothing was chosen yet. It takes only Down and Escape.
+fn State.only_offers(s: State) -> bool { s.names.kind is .Word && s.names.list.chosen >= s.names.list.hits.len() }
+
+fn State.step_name(mut s: State, down: bool) { if s.only_offers() { s.names.list.chosen = 0 } else { s.names.list.step(down) } }

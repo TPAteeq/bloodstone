@@ -45,7 +45,7 @@ fn click_bar(mut s: State, mut w: ui.Scene<Msg>, n: u64) needs { vault.Files, Ru
     w.invalidate()
     let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
     let box = s.bar_box() ?? return
-    let (x, y) = (box.x + box.w * (n.to_f32() + 0.5) / 5.0, box.y + box.h / 2.0)
+    let (x, y) = (box.x + box.w * (n.to_f32() + 0.5) / (if s.more.bar.colors { BAR_COLORS + 2 } else { BUTTONS }).to_f32(), box.y + box.h / 2.0)
     w.input_with(mut s, .Down { x, y }, draw, update)
     w.input_with(mut s, .Up { x, y }, draw, update)
     turn(mut s)
@@ -79,10 +79,10 @@ test "the bar comes over words chosen with the pointer, and its buttons work" {
         assert draft_text(s) == WORDS.replace("plain", "==plain==")
         click_bar(mut s, mut w, 2)
         for signs in ["# ", "## ", "### ", ""] {
-            click_bar(mut s, mut w, 4)
+            click_bar(mut s, mut w, 5)
             assert draft_text(s) == WORDS.replace("Some", "${signs}Some") && chosen(s) == "plain" && s.bar_box() is .Some(_)
         }
-        click_bar(mut s, mut w, 3)
+        click_bar(mut s, mut w, 4)
         assert draft_text(s) == WORDS.replace("plain", "[plain]()") && s.bar_box() is .None
         // The keyboard stayed with the note.
         w.input_with(mut s, .Commit { text: "x" }, draw, update)
@@ -143,7 +143,7 @@ test "the bar stays away from code and several blocks, and can be turned off" {
         drag_over(mut s, mut w, "an item", "item")
         assert s.bar_box() is .Some(_)
         // An item of a list is no heading.
-        click_bar(mut s, mut w, 4)
+        click_bar(mut s, mut w, 5)
         assert draft_text(s) == WORDS
         assert by_name(mut s, "Hide the bar over chosen words") && s.bar_box() is .None
         rest(mut s, mut w)

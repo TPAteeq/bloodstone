@@ -40,6 +40,8 @@ pub enum MoreAct {
     /// The button in block `block` of the note was pressed.
     Press { block: u64 }
     NewButton
+    /// What helps with writing: see `editor/assist.blood`.
+    Assist { act: AssistAct }
 }
 
 /// What these helpers remember.
@@ -67,6 +69,7 @@ pub struct More {
     daylight: DaylightSeen = DaylightSeen {}
     /// The command that a button was allowed to do, for the next frame.
     press: str = ""
+    assist: Assist = Assist {}
 }
 
 fn State.act_on_more(mut s: State, act: MoreAct, mut cmds: ui.Cmds<Msg>) {
@@ -81,6 +84,7 @@ fn State.act_on_more(mut s: State, act: MoreAct, mut cmds: ui.Cmds<Msg>) {
         }
         .Focus => s.turn_focus(!s.more.focus, mut cmds)
         .Hush => s.hush()
+        .Assist { act } => s.assist(act, mut cmds)
         .Star => s.star()
         .OpenStar { at, tab } => s.open_star(at, tab)
         .OpenAny => s.open_any()
@@ -182,6 +186,7 @@ fn State.more_commands(s: State, mut out: Vec<Command>) {
     s.spell_commands(mut out)
     s.reach_commands(mut out)
     s.way_commands(mut out)
+    s.assist_commands(mut out)
     if s.path().is_empty() { return }
     out.push(command(if s.more.stars.contains(s.path()) { "Take the star from this note" } else { "Give this note a star" }, "Ctrl+Shift+S", .More { act: .Star }))
     if !s.pane.reader.message.is_empty() || !(s.pane.sheet() is .Note) { return }
@@ -197,6 +202,8 @@ fn State.more_commands(s: State, mut out: Vec<Command>) {
         out.push(command("Move the selection to a new note and show it here", "", .Ask { question: .Extract { embed: true } }))
     }
     out.push(command("Insert a button", "", .More { act: .NewButton }))
+    s.write_commands(mut out)
+    s.zoom_commands(mut out)
     out.push(command("Insert a template", "", .More { act: .Templates }))
 }
 
@@ -210,6 +217,7 @@ fn More.to_save(m: More, exists: std.Map<str, bool>, mut saved: state.Saved) {
     saved.may_ask = m.reach.ask.may.clone()
     saved.pushes_to = m.reach.sync.agreed.clone()
     saved.commit_every = m.reach.sync.every
+    m.assist.to_save(mut saved)
     for path in m.folds.keys() {
         if exists.contains(path) && m.folds.get_cloned(path) is .Some(shut) { saved.folds.push(state.Folds { path: path.clone(), shut }) }
     }
@@ -224,6 +232,7 @@ fn More.restore(mut m: More, saved: state.Saved) {
     m.reach.ask.may = saved.may_ask.clone()
     m.reach.sync.agreed = saved.pushes_to.clone()
     m.reach.sync.every = saved.commit_every
+    m.assist.restore(saved)
     for f in saved.folds { m.folds.insert(f.path.clone(), f.shut.clone()) }
 }
 
@@ -274,7 +283,7 @@ fn State.show_more(mut s: State, name: str) -> bool {
             if name == "settings-end" { for _ in 0..40 { let _ = s.act_on_settings(.Step { down: true }) } }
             s.now += 1_000_000_000
         }
-        _ => return s.show_reach(name) || s.show_plug(name) || s.show_way(name)
+        _ => return s.show_reach(name) || s.show_plug(name) || s.show_way(name) || s.show_assist(name)
     }
     true
 }

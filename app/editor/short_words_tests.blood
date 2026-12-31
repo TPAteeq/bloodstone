@@ -1,0 +1,84 @@
+/// Short words that grow, typed letter by letter into a note.
+namespace bloodsidian
+
+priv fn short_desk(text: str, own: bool, math: bool) -> State needs { std.sys.Fs, vault.Files, Ruler, Board } {
+    put("/e/Snippets.md", "```snippets\n;s => one ¤1 two ¤{2:words}\\nlast¤0\nbtw => by the way\n;bar => a|b\n```\n".replace("¤", "$$"))
+    let s = desk(text)
+    s.more.assist.short = ShortWords { own, math }
+    turn(mut s)
+    s.pane.editing = true
+    s
+}
+
+priv fn type_at(mut s: State, at: u64, typed: str) needs { vault.Files, Ruler, Board } {
+    s.add_op(.Select { from: at, to: at })
+    for ch in typed.chars() { s.add_op(.Commit { text: std.text.from_scalar(ch) }) }
+    turn(mut s)
+}
+
+test "a short word grows in the note, Tab goes through its places, and one undo takes it back" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = short_desk("> - \r\n", true, false)
+        type_at(mut s, 4, ";s")
+        assert draft_text(s) == "> - one  two words\r\n> last\r\n" && caret(s) == 8
+        act(mut s, .Commit { text: "ü" })
+        act(mut s, .Indent { back: false })
+        assert s.drafts[0].selected() == "words"
+        act(mut s, .Commit { text: "w" })
+        act(mut s, .Indent { back: false })
+        assert draft_text(s) == "> - one ü two w\r\n> last\r\n" && ahead(s, 2) == "\r\n" && s.drafts[0].hop is .None
+        let n: u64 = 0
+        while draft_text(s) != "> - ;s\r\n" && n < 6 {
+            act(mut s, .Undo)
+            n += 1
+        }
+        assert draft_text(s) == "> - ;s\r\n" && n == 3
+        act(mut s, .Redo)
+        assert draft_text(s) == "> - one  two words\r\n> last\r\n" && caret(s) == 8
+        // Undo right after it leaves what was typed, which does not grow again by itself.
+        act(mut s, .Undo)
+        act(mut s, .Commit { text: "x" })
+        assert draft_text(s) == "> - ;sx\r\n"
+    }
+}
+
+test "nothing grows when it is off, in code, in its own list or as pasted text, and a table stays whole" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let off = short_desk("a ", false, false)
+        type_at(mut off, 2, "btw ")
+        assert draft_text(off) == "a btw "
+        let code = short_desk("```\n\n```", true, true)
+        type_at(mut code, 4, "btw ")
+        assert draft_text(code) == "```\nbtw \n```"
+        let pasted = short_desk("a ", true, false)
+        pasted.add_op(.Select { from: 2, to: 2 })
+        act(mut pasted, .Put { text: "btw " })
+        act(mut pasted, .Type { text: "xbtw " })
+        assert draft_text(pasted) == "a btw xbtw "
+        let grid = short_desk("| a | b |\n|---|---|\n| x | y |", true, false)
+        let at = draft_text(grid).find("x") ?? 0
+        type_at(mut grid, at + 1, " btw ;bar;s")
+        assert draft_text(grid) == "| a | b |\n|---|---|\n| x by the way ;bar;s | y |"
+    }
+}
+
+test "formulas have a set of their own, and a change of the list counts at once" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = short_desk("so $$$$ and // it", true, true)
+        type_at(mut s, 4, "//")
+        act(mut s, .Commit { text: "a" })
+        act(mut s, .Indent { back: false })
+        act(mut s, .Commit { text: "b" })
+        act(mut s, .Indent { back: false })
+        act(mut s, .Commit { text: "+" })
+        assert draft_text(s) == "so $$\\frac{a}{b}+$$ and // it"
+        type_at(mut s, 0, "btw ")
+        assert draft_text(s).starts_with("by the way so")
+        put("/e/Snippets.md", "```snippets\nbtw => bis\n```")
+        s.refresh(vault.list_all("/e"))
+        turn(mut s)
+        s.pane.editing = true
+        type_at(mut s, 0, "btw ")
+        assert draft_text(s).starts_with("bis by the way so")
+    }
+}

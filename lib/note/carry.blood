@@ -1,0 +1,167 @@
+/// Moves a paragraph, a section, or a list item with all that is under it to another place at once, for dragging.
+namespace note
+
+/// The innermost block with a byte of the file in it, outside of other notes shown in place.
+priv fn Note.block_over(n: Note, at: u64) -> Option<u64> {
+    let found: Option<u64> = .None
+    for i in 0..n.blocks.len() { if !n.is_embedded(n.blocks[i]) && n.blocks[i].start <= at && !n.blocks[i].is_foot() && (found is .None || n.blocks[found ?? 0].start <= n.blocks[i].start) { found = .Some(i) } }
+    found
+}
+
+priv fn Block.is_plain_item(b: Block) -> bool { !(b.marker is .None) && b.group is .None && b.quote == 0 && !b.is_foot() }
+
+/// The lines that move when the block at `at` is dragged, from the start of the first to the end of the last. Quotes, callouts, tables and code
+/// go as a whole. Nothing for what has no lines of its own.
+pub fn Note.carried(n: Note, src: str, at: u64) -> Option<(u64, u64)> {
+    let i = n.block_over(at)?
+    let b = n.blocks.get_view(i)?
+    if b.is_foot() { return .None }
+    if b.group is .Some(inner) {
+        let g = inner
+        while n.groups[g].parent is .Some(p) { g = p }
+        // One in a list goes with its item.
+        while i > 0 && n.is_within(n.blocks[i - 1].group, g) { i -= 1 }
+    }
+    // Text under an item belongs to it.
+    while i > 0 && n.blocks[i].depth > 0 && !n.blocks[i].is_plain_item() { i -= 1 }
+    let last = n.under(i) - 1
+    let from = line_around(src, n.blocks[i].start).0
+    let to = line_around(src, std.num.max(n.blocks[last].end, n.blocks[i].start + 1) - 1).1
+    for k in i..=last { to = std.num.max(to, line_around(src, std.num.max(n.blocks[k].end, 1) - 1).1) }
+    // The closing line of code or of a frame.
+    let p = match n.piece_at(from) { .Ok(p) => p, .Err(_) => return .None }
+    if last + 1 == (if p + 1 < n.pieces.len() { n.pieces[p + 1].block } else { n.blocks.len() }) { to = std.num.max(to, n.pieces[p].end) }
+    .Some((from, to))
+}
+
+/// Puts the lines `from..to` in front of the line that starts at `goal`, or at the end. Gives the smallest change, and where the lines are then.
+/// Nothing when anything would be read as something else.
+pub fn Note.carry(n: Note, src: str, from: u64, to: u64, goal: u64) -> Result<Moved, Halt> {
+    let behind = next_line(src, to)
+    if goal >= from && goal <= behind { return .Err(.End) }
+    let i = n.blocks.find_index({ b => b.start >= from && b.start < to && !n.is_embedded(b) }) ?? return .Err(.Unsafe)
+    let item = n.blocks[i].is_plain_item()
+    let eol = if src.contains("\r\n") { "\r\n" } else { "\n" }
+    // The items that the goal lies between.
+    let next: Option<u64> = .None
+    let prev: Option<u64> = .None
+    for k in 0..n.blocks.len() {
+        let b = n.blocks.get_view(k) ?? break
+        if n.is_embedded(b) || b.is_foot() { continue }
+        let start = line_around(src, b.start).0
+        if start >= goal { if next is .None { next = .Some(k) } } else if !(start >= from && start < to) { prev = .Some(k) }
+    }
+    while item && prev is .Some(p) && n.blocks[p].depth > 0 && !n.blocks[p].is_plain_item() && p > 0 { prev = .Some(p - 1) }
+    let beside: Option<u64> = if !item { .None } else if next is .Some(k) && n.blocks[k].is_plain_item() { next } else if prev is .Some(k) && n.blocks[k].is_plain_item() { prev } else { .None }
+    // Between two items nothing but an item has a place.
+    if !item && next is .Some(k) && n.blocks[k].depth > 0 && prev is .Some(p) && n.blocks[p].piece == n.blocks[k].piece { return .Err(.Unsafe) }
+    let old = lead_text(whole_rows(src[from..to]), 0)
+    let part = src[from..to].clone()
+    let (text, at) = (part.clone(), goal)
+    if beside is .Some(k) {
+        let line = line_around(src, n.blocks[k].start)
+        let lead = lead_text(whole_rows(src[line.0..line.1]), 0)
+        text = with_other_lead(part, old, lead)
+        if beside == next {
+            // It takes the number of the item whose place it takes.
+            text = with_digits(text, digits_of(src[line.0..line.1].clone()))
+            let above = if goal > 0 { line_around(src, goal - 1) } else { (0u64, 0u64) }
+            text = "$text$eol${if goal > 0 && prev is .Some(p) && n.blocks[p].depth > 0 && is_void(src[above.0..above.1]) { eol } else { "" }}"
+        } else {
+            at = n.end_of_item(src, k)
+            text = "$eol$text"
+        }
+    } else {
+        if item { text = with_other_lead(part, old, "") }
+        if next is .Some(_) { text = "$text$eol$eol" } else {
+            at = src.trim_end_view().len()
+            text = "$eol$eol$text"
+        }
+    }
+    // What is left closes up: the empty lines behind it go, or at the end those before it.
+    let (a, z) = (from, behind)
+    let gap = z
+    while gap < src.len() && is_void(src[gap..line_around(src, gap).1]) && !src[gap..line_around(src, gap).1].contains(">") && next_line(src, gap) > gap { gap = next_line(src, gap) }
+    let open_above = from == 0 || is_void(src[line_around(src, from - 1).0..line_around(src, from - 1).1])
+    if gap > z && (open_above || from == n.front) && at != gap { z = gap } else if gap > z && at == gap && open_above { z = gap }
+    if z >= src.len() && !(at > from) {
+        a = src[0..from].clone().trim_end().len()
+        if a < n.front { a = n.front }
+        z = src.trim_end_view().len()
+    }
+    if at > a && at < z { return .Err(.Unsafe) }
+    let tail = src[z..].clone()
+    if item && at != z && z < src.len() && (from == 0 || digits_of(src[line_around(src, from - 1).0..line_around(src, from - 1).1].clone()).is_empty()) {
+        // It was the first one of its list, so the next one is now.
+        let line = line_around(src, z)
+        if lead_text(whole_rows(src[line.0..line.1]), 0) == old { tail = with_digits(tail, digits_of(part)) }
+    }
+    let new = if at <= a { "${src[0..at]}$text${src[at..a]}$tail" } else { "${src[0..a]}${tail[0..at + tail.len() - src.len()]}$text${src[at..]}" }
+    let start = (if at <= a { at } else { at - (z - a) }) + (text.len() - text.trim_start_view().len())
+    let len = text.trim().len()
+    if !n.is_kept_by(src, from, to, new, line_around(new, start).0, len + start - line_around(new, start).0) { return .Err(.Unsafe) }
+    if item {
+        let counted = new.clone()
+        for place in [start, if at <= a { a + text.len() } else { a }] { counted = read(counted).count_at(counted, place) }
+        if kinds_in(read(counted), 0, 0) == kinds_in(read(new), 0, 0) && counted.len() == new.len() { new = counted }
+    }
+    let (x, y, z) = difference(src, new)
+    .Ok(Moved { from: x, to: y, text: new[x..z].clone(), anchor: start, caret: start })
+}
+
+/// The first line with this number, if it has one.
+priv fn with_digits(text: str, digits: str) -> str {
+    let was = digits_of(text[0..line_around(text, 0).1].clone())
+    if was.is_empty() || digits.is_empty() || was.len() != digits.len() { return text.clone() }
+    let at = lead_of(text)
+    "${text[0..at]}$digits${text[at + was.len()..]}"
+}
+
+/// Where the lines of item `k` end, with all that is under it.
+priv fn Note.end_of_item(n: Note, src: str, k: u64) -> u64 {
+    let to: u64 = 0
+    for i in k..n.under(k) { to = std.num.max(to, line_around(src, std.num.max(n.blocks[i].end, 1) - 1).1) }
+    to
+}
+
+priv fn with_other_lead(part: str, old: str, new: str) -> str {
+    if old == new { return part.clone() }
+    let out = ""
+    for r in whole_rows(part) { out.push(if is_void(r.text) { "${r.text}${r.eol}" } else if r.text.starts_with(old) { "$new${r.text[old.len()..]}${r.eol}" } else { "$new${r.text[lead_of(r.text)..]}${r.eol}" }) }
+    out
+}
+
+/// Numbers the list at a place again, if it has numbers.
+priv fn Note.count_at(n: Note, src: str, at: u64) -> str {
+    let p = match n.piece_at(std.num.min(at, src.len())) { .Ok(p) => n.pieces[p], .Err(_) => return src.clone() }
+    if !n.blocks.any({ b => b.marker is .Number { .. } && b.start >= p.start && b.start < p.end }) { return src.clone() }
+    "${src[0..p.start]}${renumbered(src[p.start..p.end].clone())}${src[p.end..]}"
+}
+
+/// What the blocks are and say, without those that start in `from..to`.
+priv fn kinds_in(n: Note, from: u64, to: u64) -> Vec<str> {
+    let out = ["${b.depth} ${b.quote} ${b.kind} ${b.text.plain}" for b in n.blocks if !(b.start >= from && b.start < to)]
+    out.sort()
+    out
+}
+
+/// Whether all other blocks are what they were, and those that moved say the same.
+priv fn Note.is_kept_by(n: Note, src: str, from: u64, to: u64, new: str, start: u64, len: u64) -> bool {
+    let after = read(new)
+    if kinds_in(n, from, to) != kinds_in(after, start, start + len) { return false }
+    let was = ["${b.kind} ${b.text.plain}" for b in n.blocks if b.start >= from && b.start < to]
+    let now = ["${b.kind} ${b.text.plain}" for b in after.blocks if b.start >= start && b.start < start + len]
+    was == now
+}
+
+/// The part of `a` that is another one in `b`: `a[x..y]` became `b[x..z]`.
+priv fn difference(a: str, b: str) -> (u64, u64, u64) {
+    let least = std.num.min(a.len(), b.len())
+    let x: u64 = 0
+    while x < least && a.byte(x) == b.byte(x) { x += 1 }
+    while x > 0 && !(a.is_char_boundary(x) && b.is_char_boundary(x)) { x -= 1 }
+    let t: u64 = 0
+    while t < least - x && a.byte(a.len() - 1 - t) == b.byte(b.len() - 1 - t) { t += 1 }
+    while t > 0 && !(a.is_char_boundary(a.len() - t) && b.is_char_boundary(b.len() - t)) { t -= 1 }
+    (x, a.len() - t, b.len() - t)
+}

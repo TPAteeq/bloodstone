@@ -1,0 +1,62 @@
+/// Pastes what was copied from a web page as Markdown. `lib/note/from_html.blood` reads it.
+namespace bloodsidian
+
+/// Whether something is to be pasted, so that the window should ask for the HTML as well.
+fn State.wants_page(s: State) -> bool { !s.more.assist.no_pages && s.ops.any({ w => w.op is .Paste }) }
+
+/// Pastes the copied part of a page. False when plain text is right. `text` is the same as plain text.
+fn State.paste_page(mut s: State, i: u64, text: str) -> bool {
+    let html = std.mem.take(mut s.more.assist.page)
+    if html.is_empty() || s.more.assist.no_pages { return false }
+    let d = s.drafts.get_view(i) ?? return false
+    // A copied picture has no words, and an address over chosen words becomes their link.
+    if text.trim_view().is_empty() || d.in_code() || d.grid() is .Some(_) { return false }
+    if d.has_selection() && is_address(text) { return false }
+    let words = note.from_html(html) ?? return false
+    s.drafts[i].paste_blocks(words)
+    true
+}
+
+priv fn is_address(text: str) -> bool {
+    let t = text.trim()
+    (t.starts_with("http://") || t.starts_with("https://")) && !t.contains(" ") && !t.contains("\n")
+}
+
+/// Whether this must stand on lines of its own.
+priv fn is_block_text(text: str) -> bool {
+    if text.contains("\n") { return true }
+    for sign in ["#", ">", "- ", "```", "---", "| "] { if text.starts_with(sign) { return true } }
+    text.starts_with("1. ")
+}
+
+/// Puts Markdown at the cursor. Blocks get an empty line on both sides, and words go into the line. One step for undo.
+fn Draft.paste_blocks(mut d: Draft, text: str) {
+    if !is_block_text(text) {
+        d.paste(text)
+        return
+    }
+    let src = d.doc.text()
+    let (low, high) = (d.low(), d.high())
+    let (line, _) = note.line_around(src, low)
+    let (_, end) = note.line_around(src, high)
+    // In a quote every line gets its signs.
+    let sign = src[line..low]
+    let quoted = sign.contains(">") && sign_of(sign).quote == sign.len()
+    if quoted {
+        let lead = sign.clone()
+        d.paste(text.replace("\n", "\n$lead"))
+        return
+    }
+    let before = src[line..low].trim_view().is_empty()
+    let after = src[high..end].trim_view().is_empty()
+    let above = line <= d.note.front || note.line_of(src, line - 1).trim_view().is_empty()
+    let below = end >= src.len() || note.line_of(src, note.next_line(src, end)).trim_view().is_empty()
+    let from = if before { line } else { low }
+    let lead = if !before { "\n\n" } else if above { "" } else { "\n" }
+    let tail = if !after { "\n\n" } else if below { "" } else { "\n" }
+    d.go(from, false)
+    d.go(high, true)
+    d.paste("$lead$text$tail")
+    if !tail.is_empty() { d.go(d.sel.caret - tail.len() * d.line_break().len(), false) }
+    if d.trail.len() > 0 { d.trail[d.trail.len() - 1].after = d.sel }
+}

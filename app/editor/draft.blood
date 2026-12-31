@@ -66,6 +66,10 @@ pub struct Draft {
     /// While a change is tried, what it wrote so far: each edit at its place in the text as it was then.
     trying: bool = false
     wrote: Vec<index.Edit> = []
+    /// Where Tab goes in a text that was just put in.
+    hop: Option<Hop> = .None
+    /// Only what belongs to the block with this byte is on show.
+    zoom: Option<u64> = .None
     defined: bool
     trail: Vec<Trail> = []
     undone: Vec<Trail> = []
@@ -789,6 +793,7 @@ pub fn Draft.replace_all(mut d: Draft, text: str) {
     fresh.late = d.late
     fresh.aims = d.aims.clone()
     fresh.aim = d.aim
+    fresh.hop = d.hop.clone()
     d = move fresh
 }
 

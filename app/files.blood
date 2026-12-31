@@ -44,6 +44,9 @@ pub enum Question {
     MacroName { at: Option<u64>, was: str }
     /// Whether a button in a note may do this command.
     Press { command: str }
+    /// Which template new notes in a folder start with, and what a template asks.
+    FreshTemplate
+    TemplateWords { ask: note.TemplateAsk }
 }
 
 /// Whether the question has no field, only yes and no.
@@ -75,6 +78,8 @@ pub enum FileJob {
     Create { path: str, template: str }
     /// The same for a note from a base, with what `Data.fresh` has for it.
     Fresh { path: str, template: str }
+    /// Makes a note with this text, and opens it.
+    WriteNew { path: str, text: str }
     /// With `undo`, a renaming is taken back.
     Rename { from: str, to: str, undo: Vec<Followed> }
     Heading { path: str, start: u64, was: str, to: str }
@@ -114,15 +119,18 @@ fn State.ask(mut s: State, q: Question) {
     // An enlarged picture would hide it.
     s.large = .None
     s.capture_key.held = []
-    let folder = if q is .New | .NewCanvas | .NewDrawing { s.new_place() } else { "" }
+    let folder = if q is .New | .NewCanvas | .NewDrawing | .FreshTemplate { s.new_place() } else { "" }
     s.tidying.asked = .None
-    let kinds: Vec<str> = if q is .New { s.templates() } else if q is .Capture { [k.clone() for k in CAPTURES] } else { [] }
+    s.more.assist.fresh.picked = false
+    let kinds: Vec<str> = if q is .New | .FreshTemplate { s.fresh_kinds(folder) } else if q is .Capture { [k.clone() for k in CAPTURES] } else { [] }
     s.ask = Ask {
         // A plain note is what most new notes are.
-        kind: if q is .Capture { s.tools.capture } else { kinds.find_index() { k => std.text.lower(file_title(k)) == "note" } ?? 0 }
+        kind: if q is .Capture { s.tools.capture } else { s.fresh_kind(kinds, folder) }
         kinds: move kinds
         text: match q {
             .New | .NewCanvas | .NewDrawing => if folder.is_empty() { "" } else { "$folder/" }
+            .FreshTemplate => folder.clone()
+            .TemplateWords { ask } => ask.first.clone()
             .Label { id, line, .. } => s.label_now(id, line)
             .Rename { path } => without_ending(path)
             .Heading { was, .. } => was.clone()
@@ -152,6 +160,7 @@ fn State.templates(s: State) -> Vec<str> {
 /// Chooses another template.
 fn State.step_ask(mut s: State, down: bool) {
     let n = s.ask.kinds.len()
+    s.more.assist.fresh.picked = true
     if n > 0 { s.ask.kind = (s.ask.kind + if down { 1 } else { n - 1 }) % n }
 }
 
@@ -204,6 +213,11 @@ fn State.answer(mut s: State) -> bool {
     }
     if q is .Folder { ask } { return s.answer_folder(ask) }
     if q is .Way { ask } { return s.answer_way(ask) }
+    if q is .FreshTemplate { return s.keep_fresh_rule() }
+    if q is .TemplateWords { .. } {
+        s.answer_template()
+        return true
+    }
     if q is .Spotlight {
         s.agree_to_spotlight()
         return true
@@ -309,23 +323,13 @@ fn local_seconds() -> i64 needs { std.sys.Clock } {
 }
 
 /// The same time of the clock on another day.
-priv fn seconds_of(day: Option<i64>) -> i64 needs { std.sys.Clock } {
+fn seconds_of(day: Option<i64>) -> i64 needs { std.sys.Clock } {
     let now = local_seconds()
     match day { .Some(d) => d * 86400 + now % 86400, .None => now }
 }
 
 /// The text of a new note at `path`.
-fn State.text_from(mut s: State, template: str, path: str, day: Option<i64> = .None) -> str needs { vault.Files, std.sys.Clock } {
-    if template.is_empty() { return "" }
-    let from = if std.text.lower(template).ends_with(".md") { template.clone() } else { "$template.md" }
-    match vault.read_note(s.lib.root, from) {
-        .Ok(src) => note.fill_template(src, note.Filling { title: file_title(path), seconds: seconds_of(day), date: s.vault.date.clone(), time: s.vault.time.clone() })
-        .Err(_) => {
-            s.notice = "The template ${file_title(from)} cannot be read, so the note is empty."
-            ""
-        }
-    }
-}
+fn State.text_from(mut s: State, template: str, path: str, day: Option<i64> = .None) -> str needs { vault.Files, std.sys.Clock } { s.fresh_text(template, path, seconds_of(day), .None) ?? "" }
 
 /// Why no note can be named with this format. Another name than Obsidian's would make a second note for the same day.
 fn name_trouble(format: str) -> Option<str> {
@@ -334,7 +338,7 @@ fn name_trouble(format: str) -> Option<str> {
 }
 
 /// The path of the note of this day or week, which is made when there is none. True when it was made.
-fn State.make_diary(mut s: State, week: bool, day: Option<i64> = .None) -> Result<(str, bool), str> needs { save.Notes, vault.Files, std.sys.Clock } {
+fn State.make_diary(mut s: State, week: bool, day: Option<i64> = .None, job: Option<FileJob> = .None) -> Result<(str, bool), str> needs { save.Notes, vault.Files, std.sys.Clock } {
     let d = if week { s.vault.week.clone() } else { s.vault.day.clone() }
     if name_trouble(d.format) is .Some(why) { return .Err(why) }
     let name = "${note.date_text(seconds_of(day), d.format)}.md"
@@ -344,7 +348,8 @@ fn State.make_diary(mut s: State, week: bool, day: Option<i64> = .None) -> Resul
     }
     if !s.may_edit { return .Err("There is no note ${file_title(path)} yet, and this vault is open for reading only.") }
     let _ = save.Notes.folder(std.path.parent(path) ?? "")
-    let outcome = save.Notes.create(path, s.text_from(d.template, path, day))
+    let text = s.fresh_text(d.template, path, seconds_of(day), job) ?? return .Err("")
+    let outcome = save.Notes.create(path, text)
     // Another program may have made it just now.
     let there = outcome is .Failed { why } && why.contains("exists")
     if !(outcome is .Done) && !there {
@@ -357,10 +362,11 @@ fn State.make_diary(mut s: State, week: bool, day: Option<i64> = .None) -> Resul
 
 /// Opens the note of this day or week. True when it was made.
 priv fn State.open_diary(mut s: State, week: bool, day: Option<i64>) -> bool needs { save.Notes, vault.Files, std.sys.Clock } {
-    match s.make_diary(week, day) {
+    match s.make_diary(week, day, .Some(.Diary { week, day })) {
         .Ok((path, made)) => {
             if made { s.show_in_tree(path) }
             s.open(path, "", false)
+            if made { s.go_to_stops() }
             made
         }
         .Err(why) => {
@@ -415,8 +421,9 @@ pub fn State.run_jobs(mut s: State) -> bool needs { save.Notes, vault.Files, std
         match job {
             .Create { path: typed, template } => {
                 let path = s.as_on_disk(typed)
+                let text = match sheet_of(path) { .Canvas => "{}", .Sketch => sketch.blank(), _ => s.fresh_text(template, path, local_seconds(), .Some(.Create { path: path.clone(), template: template.clone() })) ?? continue }
                 let _ = save.Notes.folder(std.path.parent(path) ?? "")
-                let outcome = save.Notes.create(path, match sheet_of(path) { .Canvas => "{}", .Sketch => sketch.blank(), _ => s.text_from(template, path) })
+                let outcome = save.Notes.create(path, text)
                 if outcome is .Done {
                     changed = true
                     s.refresh(vault.list_all(s.lib.root))
@@ -424,6 +431,17 @@ pub fn State.run_jobs(mut s: State) -> bool needs { save.Notes, vault.Files, std
                     s.open(path, "", false)
                     if sheet_of(path) is .Sketch { s.pane.easel.begin = path.clone() }
                     s.add_op(.Begin)
+                    s.go_to_stops()
+                } else { s.say_failed("Cannot make this note", outcome) }
+            }
+            .WriteNew { path, text } => {
+                let _ = save.Notes.folder(std.path.parent(path) ?? "")
+                let outcome = save.Notes.create(path, text)
+                if outcome is .Done {
+                    changed = true
+                    s.refresh(vault.list_all(s.lib.root))
+                    s.show_in_tree(path)
+                    s.open(path, "", false)
                 } else { s.say_failed("Cannot make this note", outcome) }
             }
             .Fresh { path, template } => { if s.make_fresh(path, template) { changed = true } }
@@ -664,7 +682,7 @@ priv fn draw_kinds(s: State, room: f32, mut v: ui.View<Msg>) {
         let style = v.style(ui.Style { radius: look.space.row_corner, bg: if on { .Some(rgb(c.chosen)) } else { .None }, hover_bg: .Some(rgb(c.chosen)) })
         v.stack("k$i", ui.Box { h: .Fixed(size.line), style }) { mut v =>
             let name = if s.ask.on is .Some(.Capture) { s.ask.kinds[i].clone() } else if i == 0 { "No template" } else { file_title(s.ask.kinds[i]) }
-            let _ = v.paint_text(name, mark_at(12.0, room, size, rgb(if i == 0 && s.ask.on is .Some(.New) { c.muted } else { c.text }), .Body))
+            let _ = v.paint_text(name, mark_at(12.0, room, size, rgb(if i == 0 && s.ask.on is .Some(.New | .FreshTemplate) { c.muted } else { c.text }), .Body))
             v.on_click(.AskPick { at: i })
         }
     }
@@ -685,6 +703,8 @@ pub fn draw_ask(s: State, q: Question, mut v: ui.View<Msg>) {
         .New => ("New note", if s.ask.kinds.is_empty() { "Enter makes the note. A folder in front, such as Projects/Name, puts it there." } else { "Enter makes the note. The arrow keys choose a template." })
         .FreshRow => (if s.data.fresh is .Some(p) && !p.body.is_empty() { "New note with tasks" } else { "New note in this base" }, s.fresh_hint())
         .LaneLimit { lane } => ("How many cards should $lane have at most?", "Enter saves the number in the base. Without a number there is no limit.")
+        .FreshTemplate => ("Template for new notes", s.template_hint())
+        .TemplateWords { ask } => (if ask.words.is_empty() { "The template asks for some words" } else { ask.words.clone() }, "The template asks this. Enter goes on, Escape changes nothing.")
         .NewCanvas => ("New canvas", "Enter makes it. A folder in front, such as Projects/Name, puts it there.")
         .NewDrawing => ("New drawing", "Enter makes it. A folder in front, such as Projects/Name, puts it there.")
         .DrawWords { .. } => ("Words for the drawing", "Enter puts them there.")
@@ -725,7 +745,7 @@ pub fn draw_ask(s: State, q: Question, mut v: ui.View<Msg>) {
             let h = size.size * 1.5
             v.stack("input", ui.Box { h: .Fixed(if still { 0.0 } else { size.line }), pad: ui.Insets { top: if still { 0.0 } else { (size.line - h) / 2.0 } } }) { mut v =>
                 if !still {
-                    v.field("field", if q is .Capture { "What is it?" } else if q is .DrawWords { .. } { "Words" } else if q is .Folder { ask: .MoveAll { .. } } { "Folder, such as Projects/Boat" } else { "Name" }, s.ask.text, ui.FieldSpec { h: .Fixed { pt: h }, font: .Some(font(.Body, size.size)), style: ink }) { move text => .AskType { text } }
+                    v.field("field", if q is .Capture { "What is it?" } else if q is .DrawWords { .. } { "Words" } else if q is .Folder { ask: .MoveAll { .. } } { "Folder, such as Projects/Boat" } else if q is .FreshTemplate { "Any folder" } else if q is .TemplateWords { .. } { "Your words" } else { "Name" }, s.ask.text, ui.FieldSpec { h: .Fixed { pt: h }, font: .Some(font(.Body, size.size)), style: ink }) { move text => .AskType { text } }
                     v.on_key(.Enter, ui.Mods {}, .AskEnter)
                     v.on_key(.Escape, ui.Mods {}, .AskClose)
                     v.on_key(.Up, ui.Mods {}, .AskStep { down: false })

@@ -9,6 +9,10 @@ pub struct Reading { path: str, spot: Spot }
 @derive(Eq, Show, std.Json)
 pub struct Folds { path: str, shut: Vec<u32> }
 
+/// The template that new notes in a folder start with.
+@derive(Eq, Show, std.Json)
+pub struct ForFolder { folder: str = "", template: str = "" }
+
 @derive(Eq, Show, std.Json)
 pub struct Saved {
     version: u64 = 1
@@ -60,6 +64,28 @@ pub struct Saved {
     unspelled: bool = false
     /// The sidebar, names and tabs.
     way: Way = Way {}
+    /// The user's own templates for new notes.
+    fresh: Vec<ForFolder> = []
+    /// Short words grow: the user's own, and those for formulas.
+    short_words: bool = false
+    math_words: bool = false
+    /// No days are offered after `@`, and no emoji after `:`.
+    no_days: bool = false
+    no_emoji: bool = false
+    /// Web pages are pasted as plain text.
+    no_pages: bool = false
+    /// There is no handle beside lines.
+    no_grip: bool = false
+    vim: bool = false
+    /// Which rules for tidying a note are chosen.
+    tidy: Vec<bool> = []
+    typewriter: bool = false
+    dim: bool = false
+    whole_words: bool = false
+    /// The goal of words for a day, the day that was counted last, and its words.
+    goal: u64 = 0
+    goal_day: i64 = 0
+    goal_words: i64 = 0
 }
 
 /// The only code in the app that writes. It takes a name, not a path, so it cannot reach another folder.

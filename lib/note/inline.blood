@@ -10,6 +10,7 @@ struct Builder {
     strike: u64 = 0
     link: Link = .None
     mark: bool = false
+    tint: u32 = 0
     /// Where addresses stand that were written without brackets. A `==` in one is part of it.
     urls: Vec<(u64, u64)> = []
     /// How many `==` were written that may close a highlight, up to `counted`.
@@ -37,6 +38,7 @@ fn Builder.add_as(mut b: Builder, text: [u8], given: Style, move link: Link) {
     if text.len == 0 { return }
     let style = given
     if b.mark { style.mark = true }
+    if b.tint != 0 { style.tint = b.tint }
     let start = b.out.len()
     b.out.push_bytes(text)
     let plain = style == (Style {})
@@ -58,7 +60,10 @@ priv fn Builder.take(mut b: Builder, x: md.Inline, src: view str, held: Vec<Held
         .Code { text } => b.add(as_written(text, held), true)
         .Html { text } => {
             let tag = as_written(text, held)
-            if std.text.lower(tag).starts_with("<br") { b.add_as("\n", Style { hard: true }, .None) } else { b.add(tag, false) }
+            if mark_tag(tag, 0) is .Some(t) {
+                b.tint = t.tint
+                b.mark = !t.closes && t.tint == 0
+            } else if std.text.lower(tag).starts_with("<br") { b.add_as("\n", Style { hard: true }, .None) } else { b.add(tag, false) }
         }
         .Autolink { text, kind, .. } => {
             let shown = as_written(text, held)

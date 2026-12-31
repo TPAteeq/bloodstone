@@ -1,0 +1,687 @@
+/// Turns copied web content into Markdown. The HTML comes from anywhere: it is only read, its size and depth are limited, only
+/// ordinary web addresses stay, and its text cannot become a sign that means something in a note.
+namespace note
+
+/// Longer HTML is not read, and no page has more parts or deeper ones than this.
+pub const HTML_MOST: u64 = 2_000_000
+const PARTS_MOST: u64 = 60_000
+const HTML_DEEP: u64 = 90
+
+/// An element with what is in it. Text has no name.
+priv struct Elem { name: str, attrs: Vec<(str, str)> = [], text: str = "", kids: Vec<Elem> = [] }
+
+/// What is drawn on lines of its own.
+const BLOCKS: [str; 37] = [
+    "p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "blockquote", "pre", "hr", "table", "section", "article", "main", "header", "footer", "nav", "aside", "figure", "figcaption", "address", "dl", "dt", "dd"
+    "details", "summary", "form", "fieldset", "body", "html", "center", "tr", "tbody"
+]
+/// What nobody sees on the page, or what is no text.
+const UNSEEN: [str; 22] = ["script", "style", "head", "title", "meta", "link", "template", "noscript", "svg", "math", "iframe", "object", "embed", "video", "audio", "canvas", "select", "textarea", "button", "base", "map", "dialog"]
+/// These have no end.
+const EMPTY: [str; 11] = ["br", "hr", "img", "input", "meta", "link", "wbr", "col", "area", "base", "embed"]
+/// Languages that a fence may name. Others could be the name of a block that does something in a note.
+const PLAIN_CODE: [str; 46] = [
+    "bash", "sh", "shell", "zsh", "console", "powershell", "c", "cpp", "c++", "csharp", "cs", "java", "kotlin", "swift", "objectivec", "go", "rust", "zig", "python", "py", "ruby", "php", "perl", "lua", "r"
+    "scala", "haskell", "elixir", "erlang", "clojure", "dart", "javascript", "js", "typescript", "ts", "jsx", "tsx", "json", "yaml", "toml", "xml", "html", "css", "scss", "sql", "dockerfile"
+]
+const NAMED: [(str, str); 44] = [
+    ("amp", "&"), ("lt", "<"), ("gt", ">"), ("quot", "\""), ("apos", "'"), ("nbsp", " "), ("ndash", "–"), ("mdash", "—"), ("hellip", "…"), ("lsquo", "‘"), ("rsquo", "’"), ("ldquo", "“"), ("rdquo", "”"), ("laquo", "«"), ("raquo", "»"), ("bull", "•")
+    ("middot", "·"), ("copy", "©"), ("reg", "®"), ("trade", "™"), ("deg", "°"), ("plusmn", "±"), ("times", "×"), ("divide", "÷"), ("euro", "€"), ("pound", "£"), ("yen", "¥"), ("cent", "¢"), ("sect", "§"), ("para", "¶"), ("larr", "←"), ("rarr", "→"), ("uarr", "↑")
+    ("darr", "↓"), ("auml", "ä"), ("ouml", "ö"), ("uuml", "ü"), ("Auml", "Ä"), ("Ouml", "Ö"), ("Uuml", "Ü"), ("szlig", "ß"), ("eacute", "é"), ("egrave", "è"), ("shy", "")
+]
+
+priv fn is_one_of(name: str, all: [str]) -> bool {
+    for a in all { if a == name { return true } }
+    false
+}
+
+priv fn is_html_space(c: u8) -> bool { c == ' ' || c == '\n' || c == '\t' || c == '\r' || c == 12 }
+
+/// Text with its signs such as `&amp;` and `&#8211;` written out.
+fn plain_html(s: view str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        if c == '&' {
+            let z = i + 1
+            while z < s.len() && z - i < 12 && (std.text.is_ascii_alnum(s.byte(z)) || s.byte(z) == '#') { z += 1 }
+            if z < s.len() && s.byte(z) == ';' && html_sign(s[i + 1..z].clone()) is .Some(t) {
+                out.push(t)
+                i = z + 1
+                continue
+            }
+        }
+        // Signs that draw nothing have no place in a note.
+        if c < 32 && !is_html_space(c) || c == 127 { i += 1; continue }
+        let z = i + 1
+        while z < s.len() && !s.is_char_boundary(z) { z += 1 }
+        let one = s[i..z]
+        if one == "\u{a0}" { out.push(" ") } else if one != "\u{ad}" && one != "\u{200b}" && one != "\u{feff}" { out.push(one.clone()) }
+        i = z
+    }
+    out
+}
+
+priv fn html_sign(name: str) -> Option<str> {
+    if name.starts_with("#") {
+        let hex = name.len() > 2 && (name.byte(1) == 'x' || name.byte(1) == 'X')
+        let n: u64 = 0
+        for i in (if hex { 2u64 } else { 1 })..name.len() {
+            let c = name.byte(i)
+            let d: u64 = if std.text.is_ascii_digit(c) { (c - '0').to_u64() } else if hex && c >= 'a' && c <= 'f' { (c - 'a').to_u64() + 10 } else if hex && c >= 'A' && c <= 'F' { (c - 'A').to_u64() + 10 } else { return .None }
+            n = n * (if hex { 16 } else { 10 }) + d
+            if n > 0x10ffff { return .None }
+        }
+        if n == 160 { return .Some(" ") }
+        if n < 32 || n == 127 || n == 173 || n >= 0xd800 && n < 0xe000 { return if n == 9 || n == 10 { .Some(" ") } else { .Some("") } }
+        return .Some(std.text.from_scalar(n.to_u32()))
+    }
+    for (word, sign) in NAMED { if word == name { return .Some(sign.clone()) } }
+    .None
+}
+
+priv struct HtmlReader { src: str, at: u64 = 0, parts: u64 = 0, stack: Vec<Elem> = [] }
+
+/// The name and the attributes behind a `<`. Leaves the place behind the `>`.
+priv fn HtmlReader.tag(mut r: HtmlReader) -> Elem {
+    let s = r.src
+    let from = r.at
+    while r.at < s.len() && (std.text.is_ascii_alnum(s.byte(r.at)) || s.byte(r.at) == '-' || s.byte(r.at) == ':') { r.at += 1 }
+    let e = Elem { name: std.text.lower(s[from..r.at].clone()) }
+    loop {
+        while r.at < s.len() && (is_html_space(s.byte(r.at)) || s.byte(r.at) == '/') { r.at += 1 }
+        if r.at >= s.len() { return e }
+        if s.byte(r.at) == '>' {
+            r.at += 1
+            return e
+        }
+        let a = r.at
+        while r.at < s.len() && !is_html_space(s.byte(r.at)) && s.byte(r.at) != '=' && s.byte(r.at) != '>' && s.byte(r.at) != '/' { r.at += 1 }
+        let name = std.text.lower(s[a..r.at].clone())
+        while r.at < s.len() && is_html_space(s.byte(r.at)) { r.at += 1 }
+        let value = ""
+        if r.at < s.len() && s.byte(r.at) == '=' {
+            r.at += 1
+            while r.at < s.len() && is_html_space(s.byte(r.at)) { r.at += 1 }
+            if r.at >= s.len() { return e }
+            let q = s.byte(r.at)
+            if q == '"' || q == '\'' {
+                let end = try { s.find_from(if q == '"' { "\"" } else { "'" }, r.at + 1)? } catch { std.NotFound { .. } => s.len() }
+                value = plain_html(s[r.at + 1..end])
+                r.at = std.num.min(end + 1, s.len())
+            } else {
+                let v = r.at
+                while r.at < s.len() && !is_html_space(s.byte(r.at)) && s.byte(r.at) != '>' { r.at += 1 }
+                value = plain_html(s[v..r.at])
+            }
+        } else if r.at == a { r.at += 1 }
+        if e.attrs.len() < 40 && is_one_of(name, ["href", "src", "alt", "style", "class", "type", "checked", "start", "hidden", "colspan", "width", "height", "aria-hidden"]) { e.attrs.push((name, value)) }
+    }
+}
+
+priv fn Elem.attr(e: Elem, name: str) -> Option<str> {
+    for (n, v) in e.attrs { if n == name { return .Some(v.clone()) } }
+    .None
+}
+
+/// Puts the innermost open element into the one around it.
+priv fn HtmlReader.close_one(mut r: HtmlReader) {
+    if r.stack.len() < 2 { return }
+    let e = std.mem.take(mut r.stack[r.stack.len() - 1].kids)
+    let last = r.stack.len() - 1
+    let done = Elem { name: r.stack[last].name.clone(), attrs: r.stack[last].attrs.clone(), kids: move e }
+    r.stack.truncate(last)
+    r.stack[last - 1].kids.push(move done)
+}
+
+/// Closes the nearest open `name`, but looks no further than one of `walls`.
+priv fn HtmlReader.close(mut r: HtmlReader, name: str, walls: Vec<str>) {
+    let i = r.stack.len()
+    while i > 1 {
+        i -= 1
+        if r.stack[i].name == name {
+            while r.stack.len() > i { r.close_one() }
+            return
+        }
+        if walls.contains(r.stack[i].name) { return }
+    }
+}
+
+/// Reads all of it into one element. Nothing when it is too much.
+priv fn read_html(src: str) -> Option<Elem> {
+    if src.len() > HTML_MOST { return .None }
+    let r = HtmlReader { src: src.clone(), stack: [Elem { name: "" }] }
+    while r.at < r.src.len() {
+        r.parts += 1
+        if r.parts > PARTS_MOST { return .None }
+        let next = try { r.src.find_from("<", r.at)? } catch { std.NotFound { .. } => r.src.len() }
+        if next > r.at {
+            let text = plain_html(r.src[r.at..next])
+            let last = r.stack.len() - 1
+            if !text.is_empty() { r.stack[last].kids.push(Elem { name: "", text }) }
+            r.at = next
+            continue
+        }
+        let rest = r.src[r.at..]
+        if rest.starts_with("<!--") {
+            r.at = try { r.src.find_from("-->", r.at + 4)? + 3 } catch { std.NotFound { .. } => r.src.len() }
+            continue
+        }
+        let c: u8 = if rest.len() > 1 { rest.byte(1) } else { ' ' }
+        if c == '!' || c == '?' {
+            r.at = try { r.src.find_from(">", r.at)? + 1 } catch { std.NotFound { .. } => r.src.len() }
+            continue
+        }
+        if c == '/' {
+            r.at += 2
+            let e = r.tag()
+            r.close(e.name, if e.name == "li" { ["ul", "ol"] } else if e.name == "p" { ["td", "th", "li", "blockquote"] } else { ["table"] })
+            continue
+        }
+        if !std.text.is_ascii_alnum(c) {
+            let last = r.stack.len() - 1
+            r.stack[last].kids.push(Elem { name: "", text: "<" })
+            r.at += 1
+            continue
+        }
+        r.at += 1
+        let e = r.tag()
+        // What is in these is no text and may hold anything, so it is skipped up to its end.
+        if is_one_of(e.name, UNSEEN) && !is_one_of(e.name, EMPTY) {
+            r.skip_to_end(e.name)
+            continue
+        }
+        // What HTML lets people leave out.
+        if is_one_of(e.name, BLOCKS) { r.close("p", ["td", "th", "li", "blockquote", "table", "div"]) }
+        match e.name {
+            "li" => r.close("li", ["ul", "ol"])
+            "tr" => r.close("tr", ["table"])
+            "td" | "th" => {
+                r.close("td", ["tr", "table"])
+                r.close("th", ["tr", "table"])
+            }
+            "dt" | "dd" => {
+                r.close("dt", ["dl"])
+                r.close("dd", ["dl"])
+            }
+            _ => ()
+        }
+        let last = r.stack.len() - 1
+        if is_one_of(e.name, EMPTY) { r.stack[last].kids.push(move e) } else if r.stack.len() < HTML_DEEP { r.stack.push(move e) }
+    }
+    while r.stack.len() > 1 { r.close_one() }
+    let all = std.mem.take(mut r.stack[0].kids)
+    .Some(Elem { name: "", kids: move all })
+}
+
+priv fn HtmlReader.skip_to_end(mut r: HtmlReader, name: str) {
+    let deep: u64 = 1
+    let raw = name == "script" || name == "style" || name == "textarea" || name == "title"
+    while deep > 0 {
+        let at = try { r.src.find_from("<", r.at)? } catch { std.NotFound { .. } => r.src.len() }
+        if at >= r.src.len() {
+            r.at = at
+            return
+        }
+        let ends = at + 1 < r.src.len() && r.src.byte(at + 1) == '/'
+        let from = at + if ends { 2 } else { 1 }
+        let z = std.num.min(from + name.len(), r.src.len())
+        let same = r.src.is_char_boundary(z) && std.text.lower(r.src[from..z].clone()) == name && (z == r.src.len() || !std.text.is_ascii_alnum(r.src.byte(z)))
+        r.at = from
+        if same && ends { deep -= 1 } else if same && !raw { deep += 1 }
+        if same && deep == 0 { r.at = try { r.src.find_from(">", at)? + 1 } catch { std.NotFound { .. } => r.src.len() } }
+    }
+}
+
+priv fn Elem.is_hidden(e: Elem) -> bool {
+    if e.attr("hidden") is .Some(_) || e.attr("aria-hidden") == .Some("true") { return true }
+    let look = squeezed(e.attr("style") ?? "")
+    look.contains("display:none") || look.contains("visibility:hidden") || look.contains("font-size:0;") || look.ends_with("font-size:0")
+}
+
+/// A style without spaces, in small letters.
+priv fn squeezed(s: str) -> str { std.text.lower(s.replace(" ", "")) }
+
+priv fn Elem.has_block(e: Elem) -> bool { e.kids.any() { k => is_one_of(k.name, BLOCKS) || k.has_block() } }
+
+/// Which marks are on already, so that none is written twice.
+@derive(Copy)
+priv struct Marks { bold: bool = false, italic: bool = false, strike: bool = false, mark: bool = false, code: bool = false, link: bool = false, cell: bool = false }
+
+/// Writes Markdown. `rich` says whether anything was more than plain text.
+priv struct HtmlWriter { rich: bool = false }
+
+/// The sign that this element puts around its words, or none.
+priv fn Elem.sign(e: Elem, on: Marks) -> str {
+    let look = if e.attr("style") is .Some(s) { squeezed(s) } else { "" }
+    // Google's documents are one large bold element that says it is not bold.
+    let (light, heavy) = (look.contains("font-weight:normal") || look.contains("font-weight:400"), look.contains("font-weight:bold") || look.contains("font-weight:600") || look.contains("font-weight:700") || look.contains("font-weight:800"))
+    match e.name {
+        "b" | "strong" => if on.bold || light { "" } else { "**" }
+        "i" | "em" | "cite" | "dfn" | "var" => if on.italic || look.contains("font-style:normal") { "" } else { "*" }
+        "s" | "del" | "strike" => if on.strike { "" } else { "~~" }
+        "mark" => if on.mark { "" } else { "==" }
+        "span" | "font" => if heavy && !on.bold { "**" } else if look.contains("font-style:italic") && !on.italic { "*" } else if look.contains("line-through") && !on.strike { "~~" } else { "" }
+        _ => ""
+    }
+}
+
+/// The words of an element on one line, with their marks.
+priv fn HtmlWriter.line(mut w: HtmlWriter, e: Elem, on: Marks) -> str {
+    let out = ""
+    // The sign that the last piece ends with. Two pieces with the same one are one piece.
+    let last = ""
+    for k in e.kids {
+        let (piece, sign) = w.piece(k, on)
+        if piece.is_empty() { continue }
+        if (out.ends_with(" ") || out.ends_with("\n")) && !on.code { piece = piece.trim_start() }
+        if piece.is_empty() { continue }
+        if !sign.is_empty() && sign == last && out.ends_with(sign) && piece.starts_with(sign) {
+            out = out[0..out.len() - sign.len()].clone()
+            piece = piece[sign.len()..].clone()
+        }
+        // A link behind this sign would be a picture.
+        if out.ends_with("!") && piece.starts_with("[") { out = "${out[0..out.len() - 1]}\\!" }
+        out.push(piece)
+        last = sign
+    }
+    out
+}
+
+priv fn HtmlWriter.piece(mut w: HtmlWriter, k: Elem, on: Marks) -> (str, str) {
+    if k.name.is_empty() && !k.text.is_empty() { return (if on.code { k.text.clone() } else { safe_words(one_spaced(k.text), on.cell) }, "") }
+    if k.is_hidden() || is_one_of(k.name, UNSEEN) { return ("", "") }
+    match k.name {
+        "br" => return (if on.cell || on.link { " " } else { "\n" }, "")
+        "img" => return (w.picture(k, on), "")
+        "input" => return ("", "")
+        "code" | "kbd" | "samp" | "tt" => {
+            if on.code { return (w.line(k, on), "") }
+            let words = w.line(k, Marks { code: true, ..on })
+            return (w.code_words(words, on.cell), "")
+        }
+        "a" => {
+            let to = web_address(k.attr("href") ?? "")
+            let words = w.line(k, Marks { link: true, ..on }).replace("\n", " ")
+            if on.link || on.code || to.is_empty() || words.trim_view().is_empty() { return (words, "") }
+            w.rich = true
+            let (lead, tail) = (if words.starts_with(" ") { " " } else { "" }, if words.ends_with(" ") { " " } else { "" })
+            // An address that shows itself needs no words, if nothing in it means something.
+            let bare = to == words.trim() && !to.contains("*") && !to.contains("_") && !to.contains("|")
+            return ("$lead${if bare { to } else { "[${words.trim()}](${if on.cell { to.replace("|", "%7C") } else { to }})" }}$tail", "")
+        }
+        "sup" | "sub" => {
+            let words = w.line(k, on)
+            // The number of a note on another page says nothing here.
+            if on.code || words.is_empty() || words.contains("](") || words.contains("\\[") || words.contains("[") { return (words, "") }
+            w.rich = true
+            return ("<${k.name}>$words</${k.name}>", "")
+        }
+        _ => ()
+    }
+    let sign = if on.code { "" } else { k.sign(on) }
+    if sign.is_empty() {
+        let words = w.line(k, on)
+        // Two blocks in one line are kept apart.
+        return (if is_one_of(k.name, BLOCKS) && !words.is_empty() { " $words " } else { words }, "")
+    }
+    let next = match sign { "**" => Marks { bold: true, ..on }, "*" => Marks { italic: true, ..on }, "~~" => Marks { strike: true, ..on }, _ => Marks { mark: true, ..on } }
+    let words = w.line(k, next)
+    let bare = words.trim()
+    if bare.is_empty() { return (words, "") }
+    w.rich = true
+    let lead = words[0..words.len() - words.trim_start().len()].clone()
+    let tail = words[words.trim_end().len()..].clone()
+    // A mark holds only within a paragraph, so each line gets its own.
+    let whole = "$lead$sign${bare.replace("\n", "$sign\n$sign")}$sign$tail"
+    (whole, if tail.is_empty() { sign } else { "" })
+}
+
+/// A picture with an address on the web. Those of a point or two only count readers.
+priv fn HtmlWriter.picture(mut w: HtmlWriter, k: Elem, on: Marks) -> str {
+    let alt = safe_words(one_spaced(k.attr("alt") ?? ""), on.cell).replace("[", "\\[").replace("\\\\[", "\\[").replace("]", "\\]").replace("\\\\]", "\\]").trim()
+    let to = web_address(k.attr("src") ?? "")
+    for side in ["width", "height"] { if k.attr(side) is .Some(n) && (n == "0" || n == "1" || n == "2") { return "" } }
+    if to.is_empty() || on.code { return alt }
+    w.rich = true
+    "![$alt]($to)"
+}
+
+/// Words of code between as many signs as they need. What a plugin would run as a question stays plain text.
+priv fn HtmlWriter.code_words(mut w: HtmlWriter, words: str, cell: bool) -> str {
+    let one = words.replace("\r", "").replace("\n", " ")
+    let bare = one.trim()
+    if bare.is_empty() { return one }
+    if bare.starts_with("=") || bare.starts_with("$$") || bare.contains("<%") { return safe_words(one, cell) }
+    w.rich = true
+    let n = longest_run(bare, '`') + 1
+    let fence = "`".repeat(n)
+    let gap = if bare.starts_with("`") || bare.ends_with("`") { " " } else { "" }
+    "$fence$gap${if cell { bare.replace("|", "\\|") } else { bare }}$gap$fence"
+}
+
+priv fn longest_run(s: str, sign: u8) -> u64 {
+    let (most, now) = (0u64, 0u64)
+    for i in 0..s.len() {
+        if s.byte(i) == sign { now += 1 } else { now = 0 }
+        most = std.num.max(most, now)
+    }
+    most
+}
+
+/// All spaces and line breaks in a row are one space on a page.
+priv fn one_spaced(s: str) -> str {
+    let out = ""
+    let gap = false
+    let from: u64 = 0
+    for i in 0..s.len() {
+        if is_html_space(s.byte(i)) {
+            if !gap {
+                out.push(s[from..i].clone())
+                out.push(" ")
+            }
+            gap = true
+            from = i + 1
+        } else { gap = false }
+    }
+    out.push(s[from..].clone())
+    out
+}
+
+/// An address that may be written into a note, or nothing. No other kind than these can be followed without harm.
+priv fn web_address(url: str) -> str {
+    let to = url.trim()
+    let low = std.text.lower(to)
+    if to.len() > 4000 || !(low.starts_with("https://") || low.starts_with("http://") || low.starts_with("mailto:")) { return "" }
+    let out = ""
+    for ch in to.chars() {
+        match ch {
+            '(' => out.push("%28")
+            ')' => out.push("%29")
+            '<' => out.push("%3C")
+            '>' => out.push("%3E")
+            '\\' => out.push("%5C")
+            '"' => out.push("%22")
+            '`' => out.push("%60")
+            '[' => out.push("%5B")
+            ']' => out.push("%5D")
+            _ => { if ch <= 32 { out.push("%20") } else { out.push_char(ch) } }
+        }
+    }
+    out
+}
+
+/// Text in which no letter means anything to Markdown or Obsidian.
+fn safe_words(s: str, cell: bool) -> str {
+    let out = ""
+    let from: u64 = 0
+    let dollars = longest_count(s, '$')
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        let before: u8 = if i > 0 { s.byte(i - 1) } else { ' ' }
+        let after: u8 = if i + 1 < s.len() { s.byte(i + 1) } else { ' ' }
+        let means = match c {
+            '\\' => !std.text.is_ascii_alnum(after) && after != ' '
+            '*' | '`' => true
+            '_' => !(is_joined(before) && is_joined(after))
+            '[' => after == '[' || after == '^' || after == '!'
+            ']' => after == '(' || after == ':' || after == '[' || i + 1 == s.len()
+            '<' => std.text.is_ascii_alnum(after) || after == '/' || after == '!' || after == '?' || after == '%' || i + 1 == s.len()
+            '~' => after == '~' || before == '~'
+            '=' => after == '=' || before == '='
+            '%' => after == '%' || before == '%'
+            '$' => dollars > 1
+            '#' => before == ' ' && (after >= 128 || std.text.is_ascii_alnum(after) || after == '_' || after == '/')
+            '&' => std.text.is_ascii_alnum(after) || after == '#'
+            '|' => cell
+            _ => false
+        }
+        if !means { continue }
+        out.push(s[from..i].clone())
+        // Only a sign that ends with `;` would be read as another letter.
+        if c == '&' { out.push(if html_end(s, i) { "&amp;" } else { "&" }) } else {
+            out.push("\\")
+            out.push_byte(c)
+        }
+        from = i + 1
+    }
+    out.push(s[from..].clone())
+    out
+}
+
+priv fn is_joined(c: u8) -> bool { c >= 128 || std.text.is_ascii_alnum(c) }
+
+priv fn longest_count(s: str, sign: u8) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.len() { if s.byte(i) == sign { n += 1 } }
+    n
+}
+
+priv fn html_end(s: str, at: u64) -> bool {
+    let z = at + 1
+    while z < s.len() && z < at + 34 && (std.text.is_ascii_alnum(s.byte(z)) || s.byte(z) == '#') { z += 1 }
+    z < s.len() && s.byte(z) == ';'
+}
+
+/// A paragraph whose lines begin with nothing that would make them something else.
+priv fn safe_lines(text: str) -> str {
+    let out: Vec<str> = []
+    for l in text.split("\n") {
+        let line = l.trim()
+        if line.is_empty() { continue }
+        let c = line.byte(0)
+        let second: u8 = if line.len() > 1 { line.byte(1) } else { ' ' }
+        let n: u64 = 0
+        while n < line.len() && std.text.is_ascii_digit(line.byte(n)) { n += 1 }
+        if c == '#' || c == '>' || c == '|' || (c == '-' || c == '+') && (second == ' ' || second == c) || c == '=' && second == '=' && !line[2..].contains("==") || c == '~' && second == '~' && line.len() > 2 && line.byte(2) == '~' || c == ':' && second == ' ' { line = "\\$line" }
+        else if n > 0 && n < 10 && n < line.len() && (line.byte(n) == '.' || line.byte(n) == ')') && (n + 1 == line.len() || line.byte(n + 1) == ' ') { line = "${line[0..n]}\\${line[n..]}" }
+        out.push(line)
+    }
+    std.text.join(out, "\n")
+}
+
+/// The blocks of an element, each without an empty line around it.
+priv fn HtmlWriter.blocks(mut w: HtmlWriter, e: Elem) -> Vec<str> {
+    let out: Vec<str> = []
+    let loose = Elem { name: "" }
+    for k in e.kids {
+        let own = is_one_of(k.name, BLOCKS) || k.has_block()
+        if !own {
+            loose.kids.push(k.clone())
+            continue
+        }
+        w.end_loose(mut loose, mut out)
+        if k.is_hidden() { continue }
+        for b in w.block(k) { out.push(b.clone()) }
+    }
+    w.end_loose(mut loose, mut out)
+    out
+}
+
+priv fn HtmlWriter.end_loose(mut w: HtmlWriter, mut loose: Elem, mut out: Vec<str>) {
+    if loose.kids.is_empty() { return }
+    let text = safe_lines(w.line(loose, Marks {}))
+    loose.kids = []
+    if !text.is_empty() { out.push(text) }
+}
+
+priv fn HtmlWriter.block(mut w: HtmlWriter, k: Elem) -> Vec<str> {
+    match k.name {
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+            let words = one_spaced(w.line(k, Marks { bold: true, cell: false, ..Marks {} })).trim()
+            if words.is_empty() { return [] }
+            w.rich = true
+            ["${"#".repeat((k.name.byte(1) - '0').to_u64())} $words"]
+        }
+        "hr" => {
+            w.rich = true
+            ["---"]
+        }
+        "ul" | "ol" => w.list(k)
+        "blockquote" => {
+            let inner = std.text.join(w.blocks(k), "\n\n")
+            if inner.is_empty() { return [] }
+            w.rich = true
+            [with_lead(inner, "> ", "> ")]
+        }
+        "pre" => w.code_block(k)
+        "table" => w.table(k)
+        _ => w.blocks(k)
+    }
+}
+
+/// Puts `first` before the first line and `rest` before the others.
+priv fn with_lead(text: str, first: str, rest: str) -> str {
+    let out: Vec<str> = []
+    for l in text.split("\n") {
+        let lead = if out.is_empty() { first } else { rest }
+        out.push(if l.is_empty() { lead.trim_end() } else { "$lead$l" })
+    }
+    std.text.join(out, "\n")
+}
+
+priv fn HtmlWriter.list(mut w: HtmlWriter, k: Elem) -> Vec<str> {
+    let items: Vec<str> = []
+    let spread = false
+    let n: u64 = try { std.num.parse_u64(k.attr("start") ?? "1")? } catch { std.Malformed { .. } => 1, std.Overflow { .. } => 1 }
+    if n > 99_999_999 { n = 1 }
+    for item in k.kids {
+        if item.name.is_empty() && item.text.trim_view().is_empty() || item.is_hidden() { continue }
+        // A list that stands beside the items belongs to the one before it.
+        if item.name == "ul" || item.name == "ol" {
+            let under = std.text.join(w.list(item), "\n")
+            if under.is_empty() { continue }
+            if items.is_empty() { items.push(under) } else {
+                let last = items.len() - 1
+                items[last] = "${items[last]}\n${with_lead(under, "    ", "    ")}"
+            }
+            continue
+        }
+        let parts: Vec<str> = if item.name == "li" || item.has_block() { w.blocks(item) } else { [safe_lines(w.line(Elem { name: "", kids: [item.clone()] }, Marks {}))] }
+        let tick = item.tick()
+        let sign = "${if k.name == "ol" { "$n. " } else { "- " }}${match tick { .Some(true) => "[x] ", .Some(false) => "[ ] ", .None => "" }}"
+        if parts.is_empty() && tick is .None { continue }
+        n += 1
+        // What lies under an item stands four spaces in, which is right for bullets and numbers up to 99.
+        let body = ""
+        for i in 0..parts.len() {
+            if i > 0 {
+                let is_list = parts[i].starts_with("- ") || std.text.is_ascii_digit(parts[i].byte(0)) && !parts[i].contains("\\.")
+                if !is_list { spread = true }
+                body.push(if is_list { "\n" } else { "\n\n" })
+            }
+            body.push(parts[i].clone())
+        }
+        items.push(with_lead(body, sign, "    "))
+    }
+    if items.is_empty() { return [] }
+    w.rich = true
+    [std.text.join(items, if spread { "\n\n" } else { "\n" })]
+}
+
+/// Whether an item begins with a box, and whether that is ticked.
+priv fn Elem.tick(e: Elem) -> Option<bool> {
+    for k in e.kids {
+        if k.name == "input" && k.attr("type") == .Some("checkbox") { return .Some(k.attr("checked") is .Some(_)) }
+        if k.name.is_empty() && k.text.trim_view().is_empty() { continue }
+        if k.name == "ul" || k.name == "ol" { return .None }
+        return k.tick()
+    }
+    .None
+}
+
+/// All letters of code as they are.
+priv fn Elem.raw_text(e: Elem, mut out: str) {
+    if e.is_hidden() { return }
+    if e.name == "br" { out.push("\n") }
+    out.push(e.text.clone())
+    for k in e.kids { k.raw_text(mut out) }
+    // Some pages put each line of code into a block.
+    if (e.name == "div" || e.name == "li" || e.name == "tr" || e.name == "p") && !out.ends_with("\n") { out.push("\n") }
+}
+
+priv fn Elem.language(e: Elem) -> str {
+    for word in (e.attr("class") ?? "").split(" ") {
+        for lead in ["language-", "lang-", "highlight-source-", "brush:"] { if word.starts_with(lead) && is_one_of(std.text.lower(word[lead.len()..].clone()), PLAIN_CODE) { return std.text.lower(word[lead.len()..].clone()) } }
+    }
+    for k in e.kids { if k.name == "code" { return k.language() } }
+    ""
+}
+
+priv fn HtmlWriter.code_block(mut w: HtmlWriter, k: Elem) -> Vec<str> {
+    let text = ""
+    for c in k.kids { c.raw_text(mut text) }
+    let body = text.replace("\r\n", "\n").replace("\r", "\n").trim_end()
+    while body.starts_with("\n") { body = body[1..].clone() }
+    if body.is_empty() { return [] }
+    w.rich = true
+    let fence = "`".repeat(std.num.max(longest_run(body, '`') + 1, 3))
+    ["$fence${k.language()}\n$body\n$fence"]
+}
+
+/// The rows of a table, not those of a table in one of its cells.
+priv fn Elem.rows(e: Elem, mut out: Vec<Elem>) {
+    for k in e.kids {
+        if k.is_hidden() { continue }
+        if k.name == "tr" { out.push(k.clone()) } else if k.name == "thead" || k.name == "tbody" || k.name == "tfoot" { k.rows(mut out) }
+    }
+}
+
+priv fn HtmlWriter.table(mut w: HtmlWriter, k: Elem) -> Vec<str> {
+    let rows: Vec<Elem> = []
+    k.rows(mut rows)
+    let cols: u64 = 0
+    let all: Vec<Vec<str>> = []
+    // Pages are also laid out with tables: one with a single column, or with other tables in it, is none.
+    let nested = false
+    for r in rows {
+        let cells: Vec<str> = []
+        for c in r.kids {
+            if c.name != "td" && c.name != "th" { continue }
+            if c.has_table() { nested = true }
+            cells.push(one_spaced(w.line(c, Marks { cell: true, bold: c.name == "th", ..Marks {} })).trim())
+            let span = try { std.num.parse_u64(c.attr("colspan") ?? "1")? } catch { std.Malformed { .. } => 1, std.Overflow { .. } => 1 }
+            for _ in 1..std.num.clamp(span, 1, 50) { cells.push("") }
+        }
+        if cells.is_empty() || cells.len() > 200 { continue }
+        cols = std.num.max(cols, cells.len())
+        all.push(move cells)
+    }
+    if cols < 2 || nested {
+        let out: Vec<str> = []
+        for r in rows { for c in r.kids { for b in w.blocks(c) { out.push(b.clone()) } } }
+        return out
+    }
+    w.rich = true
+    let lines: Vec<str> = []
+    for n in 0..all.len() {
+        while all[n].len() < cols { all[n].push("") }
+        lines.push("| ${std.text.join(all[n], " | ")} |")
+        if n == 0 { lines.push("|${" --- |".repeat(cols)}") }
+    }
+    [std.text.join(lines, "\n")]
+}
+
+priv fn Elem.has_table(e: Elem) -> bool { e.kids.any() { k => k.name == "table" || k.has_table() } }
+
+/// An editor for code copies its text as HTML that keeps every space. That is plain text.
+priv fn Elem.is_code_view(e: Elem) -> bool {
+    for k in e.kids {
+        if k.name.is_empty() && k.text.trim_view().is_empty() || k.name == "meta" { continue }
+        if k.name == "html" || k.name == "body" { return k.is_code_view() }
+        let look = squeezed(k.attr("style") ?? "")
+        return k.name != "pre" && (look.contains("white-space:pre;") || look.ends_with("white-space:pre")) && look.contains("font-family")
+    }
+    false
+}
+
+/// Copied HTML as Markdown. Nothing when it says no more than plain text does, or is too much to read.
+pub fn from_html(src: str) -> Option<str> {
+    let all = read_html(src)?
+    if all.is_code_view() { return .None }
+    let w = HtmlWriter {}
+    let inline = !all.has_block()
+    let text = if inline { safe_lines(w.line(all, Marks {})) } else { std.text.join(w.blocks(all), "\n\n") }
+    if w.rich && !text.is_empty() { .Some(text) } else { .None }
+}

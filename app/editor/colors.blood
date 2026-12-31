@@ -1,0 +1,77 @@
+/// Colours behind words. `lib/note/tints.blood` reads and writes them.
+namespace bloodsidian
+
+/// How many colours the bar shows. The palette has all of them.
+const BAR_COLORS: u64 = 6
+
+/// A colour of a note on the page's ground. Each may let the ground through.
+fn tint_ground(tint: u32, look: theme.Theme) -> u32 {
+    let a = tint / 0x100_0000
+    let out: u32 = 0
+    for by in [65536u32, 256, 1] { out = out * 256 + ((tint / by % 256) * a + (look.color.ground / by % 256) * (255 - a)) / 255 }
+    out
+}
+
+/// The ink that can be read on it: the usual one, or black or white.
+fn tint_ink(tint: u32, look: theme.Theme) -> u32 {
+    let ground = brightness(tint_ground(tint, look))
+    let usual = contrast(brightness(look.color.text), ground)
+    if usual >= 4.5 { return look.color.text }
+    if contrast(0.0, ground) >= contrast(1.0, ground) { 0x111111 } else { 0xffffff }
+}
+
+/// How bright a colour is to the eye, from 0 to 1. The square is close enough to the curve of a screen.
+priv fn brightness(c: u32) -> f32 {
+    0.2126 * squared(c / 65536 % 256) + 0.7152 * squared(c / 256 % 256) + 0.0722 * squared(c % 256)
+}
+
+priv fn squared(n: u32) -> f32 { (n.to_f32() / 255.0) * (n.to_f32() / 255.0) }
+
+priv fn contrast(a: f32, b: f32) -> f32 { (std.num.max(a, b) + 0.05) / (std.num.min(a, b) + 0.05) }
+
+/// Puts the colour behind the chosen words or the word at the cursor. The same colour again, or none, takes it away.
+fn Draft.color_words(mut d: Draft, hex: str) -> bool {
+    let (from, to) = if d.has_selection() { d.chosen_words() } else { d.word_at(d.sel.caret) }
+    if from >= to || from < d.note.front || d.note.blocks.any({ b => b.kind is .Code | .Html && b.start < to && b.end > from }) { return false }
+    let (a, z, text, x, y) = note.tinted(d.doc.to_str(), from, to, hex) ?? return false
+    let steps = d.trail.len()
+    d.swap(a, z, text)
+    d.sel = ui.doc.Selection { anchor: a + x, caret: a + y }
+    d.end_step(steps)
+    true
+}
+
+/// The colour that the chosen words have, for the bar.
+fn Draft.tint_here(d: Draft) -> u32 {
+    let (from, to) = d.chosen_words()
+    if from >= to { return 0 }
+    match note.tag_around(d.doc.text(), from, to) { .Some((_, _, tint)) => tint, .None => 0 }
+}
+
+fn State.color_commands(s: State, mut out: Vec<Command>) {
+    for (name, hex) in note.TINTS { out.push(command("Highlight in ${std.text.lower(name)}", "", write(.Color { hex: hex.clone() }))) }
+    out.push(command("Take the colour away", "", write(.Color { hex: "" })))
+}
+
+priv fn bar(move act: BarAct) -> Msg { .More { act: .Bar { act } } }
+
+/// The buttons of the bar once it shows colours: the usual highlight, the colours, and a cross that takes all signs away.
+fn draw_bar_colors(s: State, d: Draft, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let c = s.look.color
+    let now = d.tint_here()
+    for n in 0..BAR_COLORS + 2 {
+        let hex = if n > 0 && n <= BAR_COLORS { note.TINTS[n - 1].1.clone() } else { "" }
+        let on = !hex.is_empty() && now == note.tint_of(hex)
+        let button = v.style(ui.Style { radius: s.look.space.row_corner, bg: if on { .Some(rgb(c.chosen)) } else { .None }, hover_bg: .Some(rgb(c.chosen)) })
+        v.stack("color-$n", ui.Box { w: .Fixed(w), h: .Fixed(h), style: button }) { mut v =>
+            if n > BAR_COLORS {
+                let _ = v.paint_text("×", mark_to(0.0, w, theme.TextSize { size: s.look.text.section.size, line: h }, rgb(c.text), .Body, .Center))
+                v.on_click(bar(.Clean))
+            } else {
+                let side = std.num.min(w, h) * 0.58
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: (w - side) / 2.0, y: (h - side) / 2.0, w: side, h: side }, fill: rgb(if n == 0 { c.blue } else { tint_ground(note.tint_of(hex), s.look) }), radius: if n == 0 { 3.0 } else { side / 2.0 } })
+                v.on_click(bar(if n == 0 { .Sign { sign: "==" } } else { .Color { hex } }))
+            }
+        }
+    }
+}

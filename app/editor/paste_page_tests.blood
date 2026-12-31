@@ -1,0 +1,66 @@
+/// Pasting from a web page, with its HTML handed in as the window does.
+namespace bloodsidian
+
+/// What was copied, as plain text.
+layer PlainBoard(text: str): Board {
+    fn read() -> str { text.clone() }
+    fn write(_text: str) {}
+}
+
+/// Pastes over what stands between `[` and `]`, or at `^`, and gives the text with `^` at the cursor.
+priv fn paste_into(given: str, html: str, op: Op) -> str needs { std.sys.Fs, vault.Files, Ruler, Board } {
+    let from = given.find("«") ?? given.find("^") ?? given.len()
+    let bare = given.replace("«", "").replace("^", "")
+    let to = if given.contains("«") { (given.find("»") ?? given.len()) - 2 } else { from }
+    let s = desk(bare.replace("»", ""))
+    turn(mut s)
+    s.add_op(.Select { from, to })
+    s.add_op(op)
+    if s.wants_page() { s.more.assist.page = html.clone() }
+    turn(mut s)
+    let (out, at) = (draft_text(s), caret(s))
+    act(mut s, .Undo)
+    if draft_text(s) != bare.replace("»", "") { return "undo: ${draft_text(s)}" }
+    "${out[0..at]}^${out[at..]}"
+}
+
+test "a copied page keeps its form, and blocks stand on their own" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, PlainBoard("Head\none") } {
+        let page = "<h2>Head</h2><ul><li>one</li></ul>"
+        assert paste_into("^", page, .Paste) == "## Head\n\n- one^"
+        assert paste_into("a\r\n^\r\nb", page, .Paste) == "a\r\n\r\n## Head\r\n\r\n- one^\r\n\r\nb"
+        assert paste_into("ab^cd", page, .Paste) == "ab\n\n## Head\n\n- one^\n\ncd"
+        assert paste_into("> ^", page, .Paste) == "> ## Head\n> \n> - one^"
+        assert paste_into("the «old» way", "<b>new</b>", .Paste) == "the **new**^ way"
+        // Plain text where a page has no place, and when it was asked for.
+        assert paste_into("^", page, .Write { act: .PastePlain }) == "Head\none^"
+        assert paste_into("```\n^\n```", page, .Paste) == "```\nHead\none^\n```"
+        assert paste_into("^", "<p>Head</p>", .Paste) == "Head\none^"
+        assert paste_into("| a | b |\n|---|---|\n| ^ | y |", page, .Paste).contains("| y |")
+        let s = desk("")
+        turn(mut s)
+        s.pane.editing = true
+        let _ = update(mut s, assist(.Turn { key: .Pages }), ui.Cmds.new<Msg>())
+        s.add_op(.Paste)
+        assert !s.wants_page()
+    }
+}
+
+test "an address goes over chosen words as before, and a copied picture is a picture" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide } {
+        provide { PlainBoard("https://a.org/x") } { assert paste_into("see «this» now", "<a href=\"https://a.org/x\">https://a.org/x</a>", .Paste) == "see [this](https://a.org/x)^ now" }
+        provide { PlainBoard("") } {
+            let s = desk("x")
+            turn(mut s)
+            s.pane.editing = true
+            s.add_op(.Paste)
+            s.more.assist.page = "<img src=\"https://a.org/p.png\">"
+            turn(mut s)
+            assert draft_text(s) == "x" && s.errands.picture is .Some(_)
+        }
+    }
+}
+
+test "the keys for pasting with and without the form of a page" {
+    for (shift, want) in [(false, Op.Paste), (true, .Write { act: .PastePlain })] { for ch in [0x76u32, 0x56] { assert op_for(.Char { ch }, ui.Mods { cmd: true, shift }, true) == .Some(want.clone()) } }
+}

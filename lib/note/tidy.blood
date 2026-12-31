@@ -1,0 +1,217 @@
+/// Tidies the Markdown of a note: how it is written, never what it says. Every rule gives the smallest changes, and one after which the note
+/// would read otherwise is left out.
+namespace note
+
+@derive(Copy, Eq, Show)
+pub enum TidyRule { Ends, Gaps, Bullets, Order, Levels }
+
+pub const TIDY_RULES: [TidyRule; 5] = [.Ends, .Gaps, .Bullets, .Order, .Levels]
+
+/// `from..to` becomes `text`.
+@derive(Eq, Show)
+pub struct TidyEdit { from: u64, to: u64, text: str }
+
+/// The tidy text, the changes that lead to it one after the other, the rules that found something, and those that were left out as the note would say something else.
+pub struct Tidy { text: str, steps: Vec<Vec<TidyEdit>> = [], did: Vec<TidyRule> = [], left: Vec<TidyRule> = [] }
+
+pub fn tidied(src: str, rules: Vec<TidyRule>) -> Tidy {
+    let out = Tidy { text: src.clone() }
+    for r in TIDY_RULES {
+        if !rules.contains(r) { continue }
+        let n = read(out.text)
+        let edits = match r { .Ends => bare_ends(out.text, n), .Gaps => even_gaps(out.text, n), .Bullets => same_bullets(out.text, n), .Order => ordered_props(out.text, n), .Levels => even_levels(out.text, n) }
+        if edits.is_empty() { continue }
+        let next = with_edits(out.text, edits)
+        if says_same(n, read(next), out.text, next, r) {
+            out.text = next
+            out.did.push(r)
+            out.steps.push(edits)
+        } else { out.left.push(r) }
+    }
+    out
+}
+
+priv fn with_edits(src: str, edits: Vec<TidyEdit>) -> str {
+    let out = ""
+    let at: u64 = 0
+    for e in edits {
+        out.push(src[at..e.from])
+        out.push(e.text)
+        at = e.to
+    }
+    out.push(src[at..])
+    out
+}
+
+/// Whether both readings show the same words in the same blocks. Only the rule for them may change levels, and only the one for them the order
+/// of properties.
+priv fn says_same(a: Note, b: Note, was: str, now: str, r: TidyRule) -> bool {
+    if a.blocks.len() != b.blocks.len() { return false }
+    for i in 0..a.blocks.len() {
+        let x = a.blocks[i]
+        let y = b.blocks[i]
+        let kinds = x.kind == y.kind || r is .Levels && x.kind is .Heading { .. } && y.kind is .Heading { .. }
+        if !kinds || x.text != y.text || x.cells != y.cells || x.marker != y.marker || x.depth != y.depth || x.target != y.target || x.info != y.info { return false }
+    }
+    let (p, q) = (read_props(was, a.front), read_props(now, b.front))
+    p.len() == q.len() && p.all({ v => q.any({ w => w.name == v.name && w.value == v.value }) })
+}
+
+/// The lines behind the properties, each with whether it is ordinary writing from its start on, and at its end.
+priv struct TidyLine { from: u64, to: u64, open: bool, end_open: bool }
+
+priv fn tidy_lines(src: str, n: Note) -> Vec<TidyLine> {
+    let s = stretches(src, n.front)
+    let shut: Vec<(u64, u64)> = [(x.from, x.to) for x in s.all if x.kind is .Code | .Html]
+    for r in s.remarks { shut.push(r) }
+    shut.sort_by_key() { x => x.0 }
+    let out: Vec<TidyLine> = []
+    let at = n.front
+    let k: u64 = 0
+    while at < src.len() {
+        let (from, to) = line_around(src, at)
+        while k < shut.len() && shut[k].1 <= from { k += 1 }
+        let (open, end_open) = (true, true)
+        let j = k
+        while j < shut.len() && shut[j].0 <= to {
+            if shut[j].0 <= from && shut[j].1 > from { open = false }
+            if shut[j].0 < to && shut[j].1 >= to || shut[j].0 <= from && shut[j].1 > to { end_open = false }
+            j += 1
+        }
+        out.push(TidyLine { from, to, open, end_open })
+        let next = next_line(src, at)
+        if next == at { break }
+        at = next
+    }
+    out
+}
+
+priv fn is_blank_at(src: str, l: TidyLine) -> bool { src[l.from..l.to].trim_view().is_empty() }
+
+/// Spaces at the end of a line. Two of them before another line of the paragraph are a line break, and stay.
+priv fn bare_ends(src: str, n: Note) -> Vec<TidyEdit> {
+    let lines = tidy_lines(src, n)
+    let out: Vec<TidyEdit> = []
+    for i in 0..lines.len() {
+        let l = lines[i]
+        if !l.end_open { continue }
+        let end = l.to
+        while end > l.from && (src.byte(end - 1) == ' ' || src.byte(end - 1) == '\t') { end -= 1 }
+        if end == l.to { continue }
+        if end > l.from {
+            // An item that was just begun needs its space.
+            let last = src.byte(end - 1)
+            if last == '-' || last == '*' || last == '+' || last == '.' && end - l.from < 6 || last == ')' && end - l.from < 6 || last == ']' || last == '#' { continue }
+            let goes_on = i + 1 < lines.len() && !is_blank_at(src, lines[i + 1])
+            if goes_on && src[end..l.to].starts_with("  ") {
+                if l.to - end > 2 { out.push(TidyEdit { from: end + 2, to: l.to, text: "" }) }
+                continue
+            }
+        }
+        out.push(TidyEdit { from: end, to: l.to, text: "" })
+    }
+    out
+}
+
+priv fn is_head_line(line: str) -> bool {
+    let i: u64 = 0
+    while i < line.len() && line.byte(i) == '#' { i += 1 }
+    i > 0 && i < 7 && i < line.len() && line.byte(i) == ' '
+}
+
+priv fn is_item_line(line: str) -> bool {
+    let t = line.trim_start()
+    if t.starts_with("- ") || t.starts_with("* ") || t.starts_with("+ ") { return true }
+    let i: u64 = 0
+    while i < t.len() && std.text.is_ascii_digit(t.byte(i)) { i += 1 }
+    i > 0 && i < 10 && i + 1 < t.len() && (t.byte(i) == '.' || t.byte(i) == ')') && t.byte(i + 1) == ' '
+}
+
+/// One empty line around headings and before lists, and never two in a row.
+priv fn even_gaps(src: str, n: Note) -> Vec<TidyEdit> {
+    let lines = tidy_lines(src, n)
+    let eol = if src.contains("\r\n") { "\r\n" } else { "\n" }
+    let out: Vec<TidyEdit> = []
+    for i in 1..lines.len() {
+        let (l, up) = (lines[i], lines[i - 1])
+        if !l.open || !up.end_open && !is_fence_end(src, up) { continue }
+        let (text, above) = (src[l.from..l.to].clone(), src[up.from..up.to].clone())
+        if text.trim_view().is_empty() {
+            if above.trim_view().is_empty() && l.from < next_line(src, l.from) { out.push(TidyEdit { from: l.from, to: next_line(src, l.from), text: "" }) }
+            continue
+        }
+        if above.trim_view().is_empty() { continue }
+        let list = is_item_line(text) && !text.starts_with(" ") && !text.starts_with("\t") && !is_item_line(above) && !above.starts_with(" ") && !above.starts_with("\t") && !above.starts_with(">") && !item_above(src, lines, i - 1)
+        if is_head_line(text) || is_head_line(above) && up.open || list { out.push(TidyEdit { from: l.from, to: l.from, text: eol.clone() }) }
+    }
+    out
+}
+
+priv fn is_fence_end(src: str, l: TidyLine) -> bool { let t = src[l.from..l.to].trim(); t.starts_with("```") || t.starts_with("~~~") || t == "$$$$" }
+
+/// Whether the words in line `i` go on in an item above them.
+priv fn item_above(src: str, lines: Vec<TidyLine>, i: u64) -> bool {
+    let k = i
+    loop {
+        let t = src[lines[k].from..lines[k].to].clone()
+        if t.trim_view().is_empty() { return false }
+        if is_item_line(t) { return true }
+        if k == 0 { return false }
+        k -= 1
+    }
+    false
+}
+
+/// `-` for every bullet.
+priv fn same_bullets(src: str, n: Note) -> Vec<TidyEdit> {
+    let out: Vec<TidyEdit> = []
+    for l in tidy_lines(src, n) {
+        if !l.open { continue }
+        let i = l.from
+        while i < l.to && (src.byte(i) == ' ' || src.byte(i) == '\t' || src.byte(i) == '>') { i += 1 }
+        if i + 1 < l.to && (src.byte(i) == '*' || src.byte(i) == '+') && (src.byte(i + 1) == ' ' || src.byte(i + 1) == '\t') { out.push(TidyEdit { from: i, to: i + 1, text: "-" }) }
+    }
+    // Lines such as `* * *`, and words that only look like an item.
+    let own: Vec<(u64, u64)> = [line_around(src, b.start) for b in n.blocks if b.marker is .Bullet | .Task { .. }]
+    out.retain() { e => own.any({ o => e.from >= o.0 && e.from < o.1 }) }
+    out
+}
+
+/// Properties by name. A comment or anything else that is no property keeps the order as it is.
+priv fn ordered_props(src: str, n: Note) -> Vec<TidyEdit> {
+    let props = read_props(src, n.front)
+    if props.len() < 2 { return [] }
+    let parts: Vec<(str, str)> = []
+    let from = line_around(src, props[0].start).0
+    let at = from
+    for p in props {
+        if line_around(src, p.start).0 != at { return [] }
+        let last = std.num.max(p.end, p.start + 1) - 1
+        let end = next_line(src, last)
+        let text = src[at..end].clone()
+        if text.contains("#") { return [] }
+        parts.push((std.text.lower(p.name), text))
+        at = end
+    }
+    if from != next_line(src, 0) || next_line(src, at) != n.front && at != n.front { return [] }
+    parts.sort_by_key() { p => p.0.clone() }
+    let text = std.text.join([p.1.clone() for p in parts], "")
+    if text == src[from..at] { [] } else { [TidyEdit { from, to: at, text }] }
+}
+
+/// No heading is more than one level below the one it belongs to.
+priv fn even_levels(src: str, n: Note) -> Vec<TidyEdit> {
+    let out: Vec<TidyEdit> = []
+    // The levels that are open, as they were and as they are now.
+    let open: Vec<(u64, u64)> = []
+    for b in n.blocks {
+        let .Heading { level } = b.kind else { continue }
+        let (from, to) = line_around(src, b.start)
+        if !is_head_line(src[from..to].clone()) { continue }
+        while !open.is_empty() && open[open.len() - 1].0 >= level { open.truncate(open.len() - 1) }
+        let now = if open.is_empty() { level } else { open[open.len() - 1].1 + 1 }
+        open.push((level, now))
+        if now < level { out.push(TidyEdit { from: from + now, to: from + level, text: "" }) }
+    }
+    out
+}

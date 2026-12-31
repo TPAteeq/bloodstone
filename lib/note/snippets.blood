@@ -1,0 +1,225 @@
+/// Short words that grow while they are typed, from a list in one note, and a set of them for formulas.
+namespace note
+
+@derive(Eq, Show)
+pub struct Snippet {
+    short: str
+    /// `$1`, `$2` and so on are the places for the cursor, `${1:words}` one with words in it, and `$0` the last one.
+    long: str
+    /// Only between the signs of a formula.
+    math: bool = false
+    /// Grows with its last letter. Others wait until a space or a sign follows, so that no longer word is cut.
+    at_once: bool = false
+}
+
+/// What grows at the cursor: the text from `from` on becomes `text`, and `stops` are its places, in their order.
+@derive(Eq, Show)
+pub struct Growth { from: u64, text: str, stops: Vec<(u64, u64)> = [] }
+
+/// A line of the list says `short => what it becomes`.
+const GROWS: str = " => "
+/// A list has no more lines than this, and a short word no more bytes.
+const SNIPPETS_MOST: u64 = 2000
+const SHORT_MOST: u64 = 40
+
+/// Reads the blocks of code that are marked `snippets`, and `snippets math` for formulas. Also says how many lines are no snippet.
+pub fn read_snippets(src: str) -> (Vec<Snippet>, u64) {
+    let out: Vec<Snippet> = []
+    let odd: u64 = 0
+    let (inside, math) = (false, false)
+    for raw in src.replace("\r\n", "\n").split("\n") {
+        let line = raw.trim()
+        if line.starts_with("```") {
+            let info = line[3..].trim()
+            math = info == "snippets math"
+            inside = !inside && (math || info == "snippets")
+            continue
+        }
+        if !inside || line.is_empty() || line.starts_with("//") || out.len() >= SNIPPETS_MOST { continue }
+        let cut = line.find(GROWS) ?? {
+            odd += 1
+            continue
+        }
+        let (short, long) = (line[0..cut].trim(), line[cut + GROWS.len()..].trim())
+        if short.is_empty() || long.is_empty() || short.len() > SHORT_MOST || short.contains(" ") {
+            odd += 1
+            continue
+        }
+        // In formulas a backslash starts a name such as \nu.
+        out.push(Snippet { at_once: !starts_as_word(short), long: if math { long } else { long.replace("\\n", "\n") }, short, math })
+    }
+    (settle_order(out), odd)
+}
+
+priv fn starts_as_word(short: view str) -> bool { short.byte(0) >= 128 || std.text.is_ascii_alnum(short.byte(0)) }
+
+/// The longest come first, and one that others begin with waits for them.
+priv fn settle_order(all: Vec<Snippet>) -> Vec<Snippet> {
+    let out: Vec<Snippet> = []
+    for a in all { out.push(Snippet { at_once: a.at_once && !all.any({ b => b.math == a.math && b.short.len() > a.short.len() && b.short.starts_with(a.short) }), ..a.clone() }) }
+    out.sort_by() { a, b => b.short.len().cmp(a.short.len()) }
+    out
+}
+
+/// Whether letter `c` can go on with a word.
+priv fn joins_word(c: u8) -> bool { c >= 128 || std.text.is_ascii_alnum(c) || c == '_' }
+
+/// What the last letter before `at` makes grow, or nothing. `formula` says whether the cursor is in a formula, and is asked only when it matters.
+pub fn grow_at(src: view str, at: u64, all: Vec<Snippet>, formula: () -> bool) -> Option<Growth> {
+    if at == 0 || at > src.len() { return .None }
+    let last = src.byte(at - 1)
+    let (line, _) = line_around(src, at)
+    let known: Option<bool> = .None
+    for s in all {
+        // One that waits needs the sign behind it, which is no part of it.
+        if !s.at_once && (joins_word(last) || at < 2) { continue }
+        let end = if s.at_once { at } else { at - 1 }
+        let n = s.short.len()
+        if end < line + n || !src.is_char_boundary(end - n) || !src.is_char_boundary(end) || src[end - n..end] != s.short { continue }
+        let from = end - n
+        let before: u8 = if from > line { src.byte(from - 1) } else { ' ' }
+        // A word starts at its first letter, and a name with a backslash is spelled out already.
+        if before == '\\' || starts_as_word(s.short) && joins_word(before) && !(s.math && may_follow(src, line, from, s.at_once)) { continue }
+        if s.math && src[line..from].contains("\\text{") && in_words(src[line..from]) { continue }
+        if known is .None { known = .Some(formula()) }
+        if (known ?? false) != s.math { continue }
+        let (text, stops) = lay_places(s.long)
+        // A space that only said "now" would stand behind the places.
+        let tail = if s.at_once || !stops.is_empty() && last == ' ' { "" } else { src[end..at].clone() }
+        return .Some(Growth { from, text: "$text$tail", stops: [(from + p.0, from + p.1) for p in stops] })
+    }
+    .None
+}
+
+/// In a formula a short word may stand right behind a number, and one that does not wait also behind a single letter.
+priv fn may_follow(src: view str, line: u64, from: u64, at_once: bool) -> bool {
+    if std.text.is_ascii_digit(src.byte(from - 1)) { return true }
+    at_once && src.byte(from - 1) < 128 && (from - 1 == line || !joins_word(src.byte(from - 2)) && src.byte(from - 2) != '\\')
+}
+
+/// Whether plain words are being written in a formula.
+priv fn in_words(before: view str) -> bool {
+    let at = before.rfind("\\text{") ?? return false
+    !before[at..].contains("}")
+}
+
+/// The text without the signs for its places, and those places in their order.
+priv fn lay_places(long: str) -> (str, Vec<(u64, u64)>) {
+    let out = ""
+    let found: Vec<(u64, u64, u64)> = []
+    let i: u64 = 0
+    while i < long.len() {
+        let c = long.byte(i)
+        let next: u8 = if i + 1 < long.len() { long.byte(i + 1) } else { 0 }
+        if c == '\\' && next == '$' {
+            out.push("$$")
+            i += 2
+            continue
+        }
+        if c == '$' && std.text.is_ascii_digit(next) {
+            found.push((order_of(next), out.len(), out.len()))
+            i += 2
+            continue
+        }
+        if c == '$' && next == '{' && i + 3 < long.len() && std.text.is_ascii_digit(long.byte(i + 2)) && (long.byte(i + 3) == ':' || long.byte(i + 3) == '}') {
+            let close: Option<u64> = try { .Some(long.find_from("}", i + 3)?) } catch { std.NotFound { .. } => .None }
+            if close is .Some(z) {
+                let words = if long.byte(i + 3) == ':' { long[i + 4..z].clone() } else { "" }
+                found.push((order_of(long.byte(i + 2)), out.len(), out.len() + words.len()))
+                out.push(words)
+                i = z + 1
+                continue
+            }
+        }
+        let z = i + 1
+        while z < long.len() && !long.is_char_boundary(z) { z += 1 }
+        out.push(long[i..z].clone())
+        i = z
+    }
+    found.sort_by() { a, b => if a.0 != b.0 { a.0.cmp(b.0) } else { a.1.cmp(b.1) } }
+    (out, [(p.1, p.2) for p in found])
+}
+
+/// `$0` comes last.
+priv fn order_of(digit: u8) -> u64 { if digit == '0' { 10 } else { (digit - '0').to_u64() } }
+
+/// Whether `at` is inside a formula of the paragraph that `text` is: between two `$`, or two `$$`. A price is none, as the
+/// first sign of a formula has no space behind it and its last one no space in front.
+pub fn in_formula(text: view str, at: u64) -> bool {
+    let i: u64 = 0
+    while i < text.len() && i < at {
+        let c = text.byte(i)
+        if c == '\\' { i += 2; continue }
+        if c == '`' {
+            // Code hides the sign.
+            let n: u64 = 1
+            while i + n < text.len() && text.byte(i + n) == '`' { n += 1 }
+            let k = i + n
+            let found = false
+            while k < text.len() {
+                if text.byte(k) != '`' { k += 1; continue }
+                let m: u64 = 1
+                while k + m < text.len() && text.byte(k + m) == '`' { m += 1 }
+                k += m
+                if m == n { found = true; break }
+            }
+            if found && at < k { return false }
+            i = if found { k } else { i + n }
+            continue
+        }
+        if c != '$' { i += 1; continue }
+        let double = i + 1 < text.len() && text.byte(i + 1) == '$'
+        let n: u64 = if double { 2 } else { 1 }
+        let open = i + n
+        // Between two signs that belong to each other, before anything is written.
+        if at < open { return double }
+        if !double && (open >= text.len() || text.byte(open) <= 32 && at != open) { i = open; continue }
+        // Where it ends.
+        let k = open
+        let end: Option<u64> = .None
+        while k < text.len() {
+            let d = text.byte(k)
+            if d == '\\' { k += 2; continue }
+            if d == '$' {
+                let twice = k + 1 < text.len() && text.byte(k + 1) == '$'
+                let priced = k + 1 < text.len() && std.text.is_ascii_digit(text.byte(k + 1))
+                if double == twice && (double || !priced && (k == at || k == open || text.byte(k - 1) > 32)) { end = .Some(k); break }
+                k += if twice { 2 } else { 1 }
+                continue
+            }
+            k += 1
+        }
+        let close = end ?? {
+            i = open
+            continue
+        }
+        if at <= close { return true }
+        i = close + n
+    }
+    false
+}
+
+/// The set for formulas: what is typed, and what it becomes. Those with a `.` in front wait for a space or a sign.
+const MATH_WORDS: [(str, str); 101] = [
+    ("//", "\\frac{$1}{$2}$0"), ("sq", "\\sqrt{$1}$0"), ("sr", "^2"), ("cb", "^3"), ("td", "^{$1}$0"), ("__", "_{$1}$0"), ("^^", "^{$1}$0"), ("invs", "^{-1}")
+    (".sum", "\\sum_{$1}^{$2} $0"), (".prod", "\\prod_{$1}^{$2} $0"), (".lim", "\\lim_{$1 \\to $2} $0"), (".int", "\\int_{$1}^{$2} $0"), ("oo", "\\infty"), ("->", "\\to"), ("=>", "\\implies"), ("<->", "\\leftrightarrow")
+    ("<=", "\\le"), (">=", "\\ge"), ("!=", "\\ne"), ("~~", "\\approx"), ("+-", "\\pm"), ("xx", "\\times"), ("**", "\\cdot"), ("...", "\\dots"), ("===", "\\equiv"), ("!>", "\\mapsto")
+    (".inn", "\\in"), (".notin", "\\notin"), (".subs", "\\subset"), (".sube", "\\subseteq"), (".cup", "\\cup"), (".cap", "\\cap"), (".empty", "\\emptyset"), (".forall", "\\forall"), (".exists", "\\exists"), (".nabla", "\\nabla"), (".partial", "\\partial")
+    ("RR", "\\mathbb{R}"), ("NN", "\\mathbb{N}"), ("ZZ", "\\mathbb{Z}"), ("QQ", "\\mathbb{Q}"), ("CC", "\\mathbb{C}")
+    (".text", "\\text{$1}$0"), (".bf", "\\mathbf{$1}$0"), (".cal", "\\mathcal{$1}$0"), (".hat", "\\hat{$1}$0"), (".bar", "\\overline{$1}$0"), (".vec", "\\vec{$1}$0"), (".dot", "\\dot{$1}$0"), (".tilde", "\\tilde{$1}$0")
+    (".pmat", "\\begin{pmatrix} $1 \\end{pmatrix}$0"), (".bmat", "\\begin{bmatrix} $1 \\end{bmatrix}$0"), (".cases", "\\begin{cases} $1 \\end{cases}$0"), (".lr", "\\left( $1 \\right)$0")
+    (".sin", "\\sin"), (".cos", "\\cos"), (".tan", "\\tan"), (".arcsin", "\\arcsin"), (".arccos", "\\arccos"), (".arctan", "\\arctan"), (".log", "\\log"), (".ln", "\\ln"), (".exp", "\\exp"), (".max", "\\max"), (".min", "\\min"), (".det", "\\det")
+    ("@a", "\\alpha"), ("@b", "\\beta"), ("@g", "\\gamma"), ("@G", "\\Gamma"), ("@d", "\\delta"), ("@D", "\\Delta"), ("@e", "\\epsilon"), ("@v", "\\varepsilon"), ("@z", "\\zeta"), ("@h", "\\eta"), ("@t", "\\theta"), ("@T", "\\Theta")
+    ("@i", "\\iota"), ("@k", "\\kappa"), ("@l", "\\lambda"), ("@L", "\\Lambda"), ("@m", "\\mu"), ("@n", "\\nu"), ("@x", "\\xi"), ("@X", "\\Xi"), ("@p", "\\pi"), ("@P", "\\Pi"), ("@r", "\\rho"), ("@s", "\\sigma"), ("@S", "\\Sigma")
+    ("@u", "\\tau"), ("@f", "\\phi"), ("@F", "\\Phi"), ("@c", "\\chi"), ("@y", "\\psi"), ("@Y", "\\Psi"), ("@o", "\\omega"), ("@O", "\\Omega"), ("@q", "\\varphi"), (".deg", "^\\circ")
+]
+
+pub fn formula_snippets() -> Vec<Snippet> {
+    let out: Vec<Snippet> = []
+    for (sign, long) in MATH_WORDS {
+        // The next letter would be taken into a name like \to.
+        let waits = sign.len() > 1 && sign.byte(0) == '.' && sign.byte(1) != '.'
+        out.push(Snippet { short: if waits { sign[1..].clone() } else { sign.clone() }, long: if !waits && !long.contains("$$") && long.starts_with("\\") && std.text.is_ascii_alnum(long.byte(long.len() - 1)) { "$long " } else { long.clone() }, math: true, at_once: !waits })
+    }
+    settle_order(out)
+}

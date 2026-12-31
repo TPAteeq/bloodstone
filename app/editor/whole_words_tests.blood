@@ -1,0 +1,44 @@
+/// Words that are offered while they are typed.
+namespace bloodsidian
+
+priv fn words_on_offer(s: State) -> str { if s.names.on { std.text.join(s.names.list.hits, " ") } else { "" } }
+
+test "whole words: from the note and the vault, only when Down was pressed, and one step back" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        put("/e/more.md", "Navigation navigation navigator. Naïveté. Éclairage\n")
+        let s = desk("The navigable canal.\n\nEnd")
+        turn(mut s)
+        s.pane.editing = true
+        act(mut s, .Go { way: .Bottom, extend: false, word: false })
+        // Off by default.
+        act(mut s, .Type { text: " nav" })
+        assert words_on_offer(s).is_empty() && !s.more.assist.words.wanted
+        act(mut s, .Undo)
+        assert by_name(mut s, "Offer whole words: turn on")
+        act(mut s, .Type { text: " Nav" })
+        assert words_on_offer(s) == "Navigable"
+        for _ in 0..200 { let _ = s.run_offers() }
+        act(mut s, .Type { text: "i" })
+        assert words_on_offer(s) == "Navigable Navigation Navigator"
+        // Enter and Tab are still those of the note.
+        let w = ui.Scene.new<Msg>(1200.0, 800.0)
+        assert !(key_op(s, .Enter, ui.Mods {}) is .Some(.PutName { .. })) && !(key_op(s, .Tab, ui.Mods {}) is .Some(.PutName { .. })) && !(key_op(s, .Up, ui.Mods {}) is .Some(.StepName { .. }))
+        act(mut s, .StepName { down: true })
+        act(mut s, .StepName { down: true })
+        let op = key_op(s, .Enter, ui.Mods {}) ?? Op.Enter
+        act(mut s, op)
+        assert draft_text(s).ends_with("End Navigation") && !s.names.on
+        act(mut s, .Undo)
+        assert draft_text(s).ends_with("End Navi")
+        // Accents, and a word that is whole already.
+        act(mut s, .Type { text: " écl" })
+        assert words_on_offer(s) == "éclairage"
+        act(mut s, .Type { text: "airage" })
+        assert words_on_offer(s).is_empty()
+        // Escape is quiet for the rest of this word.
+        act(mut s, .Type { text: " nav" })
+        act(mut s, .NoNames)
+        act(mut s, .Type { text: "i" })
+        assert words_on_offer(s).is_empty()
+    }
+}

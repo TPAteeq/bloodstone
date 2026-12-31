@@ -1,0 +1,61 @@
+namespace note
+
+/// Dollar signs mean something in the text of a program, so the tests write `¤`.
+priv fn dollars(t: str) -> str { t.replace("¤", "$$") }
+
+/// Types `typed` letter by letter behind the text before `^`, as the editor does, and gives the text with `^` at the cursor.
+priv fn grown(all: Vec<Snippet>, given: str, typed: str) -> str {
+    let start = dollars(given)
+    let at = start.find("^") ?? start.len()
+    let src = start.replace("^", "")
+    for ch in typed.chars() {
+        let one = std.text.from_scalar(ch)
+        src = "${src[0..at]}$one${src[at..]}"
+        at += one.len()
+        let g = grow_at(src, at, all, { => in_formula(src, at) }) ?? continue
+        src = "${src[0..g.from]}${g.text}${src[at..]}"
+        at = if g.stops.is_empty() { g.from + g.text.len() } else { g.stops[0].0 }
+    }
+    "${src[0..at]}^${src[at..]}"
+}
+
+const WORD_LIST: str = "# Mine\n\nold => not in a block\n\n```snippets\n;sig => Kind regards,\\nTo\nbtw => by the way\ndear => Dear ¤{1:name}, ¤2.¤0\nüb => über\n;a => one\n;ab => two\nno arrow\nprice => \\¤5\n// a remark\n```\n\n```snippets math\nabs => |¤1|¤0\n;n => \\nu\n```\n"
+
+test "own short words grow at their end, and not inside other words" {
+    let (all, odd) = read_snippets(dollars(WORD_LIST))
+    assert all.len() == 9 && odd == 1
+    for (start, typed, want) in [
+        ("", ";sig", "Kind regards,\nTo^"), ("Hi ", "btw ", "Hi by the way ^"), ("Hi ", "btw.", "Hi by the way.^"), ("", "btwx ", "btwx ^"), ("a", "btw ", "abtw ^"), ("ä", "btw ", "äbtw ^")
+        ("", "dear ", "Dear ^name, ."), ("", "üb ", "über ^"), ("", ";ab", "two^"), ("", ";a ", "one ^"), ("", "price,", "¤5,^"), ("", "old ", "old ^")
+        ("¤^¤", "btw ", "¤btw ^¤"), ("¤^¤", "abs ", "¤|^|¤"), ("abs", " ", "abs ^"), ("¤^¤", ";n", "¤\\nu^¤"), ("x", ";sig", "xKind regards,\nTo^")
+    ] { assert grown(all, start, typed) == dollars(want) }
+}
+
+test "the set for formulas grows only in formulas" {
+    let all = formula_snippets()
+    for (start, typed, want) in [
+        ("¤^¤", "//", "¤\\frac{^}{}¤"), ("¤x^¤", "sr", "¤x^2^¤"), ("¤2^¤", "sr", "¤2^2^¤"), ("¤^¤", "@a+@b", "¤\\alpha +\\beta ^¤"), ("¤^¤", "sum ", "¤\\sum_{^}^{} ¤"), ("¤^¤", "sum(", "¤\\sum_{^}^{} (¤")
+        ("¤^¤", "sin(x)", "¤\\sin(x)^¤"), ("¤^¤", "\\sin(x)", "¤\\sin(x)^¤"), ("¤^¤", "sinh ", "¤sinh ^¤"), ("¤\\text{^}¤", "wood ", "¤\\text{wood ^}¤"), ("¤\\x^¤", "sr", "¤\\xsr^¤"), ("¤^¤", "abs oo", "¤abs \\infty ^¤"), ("¤^¤", "x->oo", "¤x\\to \\infty ^¤"), ("¤^¤", "<->", "¤\\leftrightarrow ^¤")
+        ("costs ¤5 ^and", "// ->", "costs ¤5 // ->^and"), ("costs ¤5 ^and ¤6", "//", "costs ¤5 //^and ¤6"), ("", "a -> b", "a -> b^"), ("¤¤\n^\n¤¤", "//", "¤¤\n\\frac{^}{}\n¤¤"), ("`¤^¤`", "//", "`¤//^¤`")
+    ] {
+        // `^` is also a sign of formulas, so only the first one of the start is the cursor.
+        assert grown(all, start, typed) == dollars(want)
+    }
+    // Every one of them can be reached: none is hidden by another.
+    for s in all {
+        let src = "$$${s.short}${if s.at_once { "" } else { " " }}$$"
+        let g = grow_at(src, src.len() - 1, all, { => true })
+        assert g is .Some(x) && x.from == 1
+    }
+}
+
+test "where a formula begins and ends" {
+    for (text, inside) in [
+        ("¤^x¤", true), ("¤x^¤", true), ("¤x¤^", false), ("^¤x¤", false), ("¤^¤", true), ("¤ ^x ¤", false), ("a ¤5 and ^¤6", false), ("¤¤^¤¤", true), ("¤¤ a ^ b ¤¤", true), ("\\¤^x¤", false), ("`¤`^¤x¤", false), ("¤a¤ ^ ¤b¤", false), ("¤a¤ ¤^b¤", true)
+        ("¤x^", false), ("¤¤ x^", false)
+    ] {
+        let text = dollars(text)
+        let at = text.find("^") ?? 0
+        assert (text.clone(), in_formula(text.replace("^", ""), at)) == (text.clone(), inside)
+    }
+}

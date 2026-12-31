@@ -1,0 +1,157 @@
+/// What a new note starts with: which template belongs to its folder, and what that asks before it can be filled in.
+namespace bloodsidian
+
+pub struct Fresh {
+    /// The user's own choice, which comes before that of Templater. It is remembered.
+    rules: Vec<vault.FolderTemplate> = []
+    /// The user chose a template in the open box, so the folder decides no more.
+    picked: bool = false
+    /// What waits for an answer, and the answers so far.
+    waiting: Option<FileJob> = .None
+    answers: Vec<str> = []
+    /// Where the cursor goes in the text that was made last.
+    stops: Vec<u64> = []
+    /// A question came up between frames, and its field needs the keyboard.
+    calls: bool = false
+}
+
+/// The question was closed, so nothing is made.
+fn Fresh.give_up(mut f: Fresh) {
+    f.waiting = .None
+    f.answers = []
+}
+
+fn with_md(path: str) -> str { if path.is_empty() || std.text.lower(path).ends_with(".md") { path.clone() } else { "$path.md" } }
+
+/// The template for a new note at `path`, or nothing.
+fn State.fresh_template(s: State, path: str) -> str {
+    let folder = std.path.parent(path) ?? ""
+    with_md(vault.template_for(s.more.assist.fresh.rules, folder) ?? vault.template_for(s.vault.by_folder, folder) ?? "")
+}
+
+/// The template and the time for a note that a link makes: a daily note is like the one that the command makes for its day.
+fn State.template_of_link(s: State, path: str) -> (str, i64) needs { std.sys.Clock } {
+    let day = s.day_of_note(path)
+    (if day is .Some(_) { s.vault.day.template.clone() } else { s.fresh_template(path) }, seconds_of(day))
+}
+
+/// The templates that the box for a new note offers. One from outside the usual folder is there as well.
+fn State.fresh_kinds(s: State, folder: str) -> Vec<str> {
+    let out = s.templates()
+    let own = s.fresh_template("$folder/x")
+    if !own.is_empty() && s.tree.find(own) is .Some(_) && !out.contains(own) { if out.is_empty() { out = ["", own] } else { out.push(own) } }
+    out
+}
+
+/// The one of them that is chosen at first: that of the folder, or one called Note, as before.
+fn State.fresh_kind(s: State, kinds: Vec<str>, folder: str) -> u64 {
+    let own = s.fresh_template("$folder/x")
+    if own.is_empty() && vault.template_for(s.more.assist.fresh.rules, folder) is .None { return kinds.find_index() { k => std.text.lower(file_title(k)) == "note" } ?? 0 }
+    kinds.find_index() { k => k == own } ?? 0
+}
+
+/// The folder in front of the typed name brings its template along.
+fn State.template_follows(mut s: State) {
+    if !(s.ask.on is .Some(.New | .FreshTemplate)) || s.more.assist.fresh.picked { return }
+    let folder = if s.ask.on is .Some(.New) { std.path.parent(s.ask.text) ?? "" } else { s.ask.text.trim() }
+    let kinds = s.fresh_kinds(folder)
+    s.ask.kind = s.fresh_kind(kinds, folder)
+    s.ask.kinds = kinds
+}
+
+/// Opens the box that gives a folder its template.
+fn State.ask_fresh_rule(mut s: State) -> bool {
+    if s.templates().is_empty() {
+        s.notice = "There are no templates. Obsidian's settings for templates name the folder that holds them."
+        return false
+    }
+    s.ask(.FreshTemplate)
+    true
+}
+
+fn State.keep_fresh_rule(mut s: State) -> bool {
+    let folder = std.text.join([p.trim() for p in s.ask.text.split("/") if !p.trim_view().is_empty()], "/")
+    if !folder.is_empty() && !s.is_folder(folder) {
+        s.ask.trouble = "There is no folder called $folder."
+        return false
+    }
+    let template = s.ask.kinds.get_cloned(s.ask.kind) ?? ""
+    s.more.assist.fresh.rules.retain() { r => r.folder != folder }
+    // No template is a rule only where another one would be used.
+    if !template.is_empty() || !s.fresh_template("$folder/x").is_empty() { s.more.assist.fresh.rules.push(vault.FolderTemplate { folder: folder.clone(), template: template.clone() }) }
+    s.touched = true
+    let what = if folder.is_empty() { "New notes" } else { "New notes in $folder" }
+    s.notice = if template.is_empty() { "$what start empty." } else { "$what start with ${file_title(template)}." }
+    true
+}
+
+fn State.template_hint(s: State) -> str {
+    let rules = s.more.assist.fresh.rules
+    if rules.is_empty() { return "A folder, or nothing for all notes. The arrow keys choose the template." }
+    let said = [if r.folder.is_empty() { "all: ${if r.template.is_empty() { "none" } else { file_title(r.template) }}" } else { "${r.folder}: ${if r.template.is_empty() { "none" } else { file_title(r.template) }}" } for r in rules]
+    "Now ${std.text.join(said, ", ")}. An empty field means all notes."
+}
+
+/// The question of a template was answered: what waited is tried again.
+fn State.answer_template(mut s: State) {
+    let job = std.mem.take(mut s.more.assist.fresh.waiting) ?? return
+    s.more.assist.fresh.answers.push(s.ask.text.clone())
+    s.jobs.push(job)
+}
+
+/// The text that a template gives for the note at `path`. Nothing when it has to ask first: then `job` is done again after the
+/// answer. Without a job it asks nothing.
+fn State.fresh_text(mut s: State, template: str, path: str, seconds: i64, job: Option<FileJob>) -> Option<str> needs { vault.Files, std.sys.Clock } {
+    s.more.assist.fresh.stops = []
+    let answers = std.mem.take(mut s.more.assist.fresh.answers)
+    if template.is_empty() { return .Some("") }
+    let from = with_md(template)
+    let src = match vault.read_note(s.lib.root, from) {
+        .Ok(t) => t
+        .Err(_) => {
+            s.notice = "The template ${file_title(from)} cannot be read, so the note is empty."
+            return .Some("")
+        }
+    }
+    let facts = note.TemplateFacts {
+        title: file_title(path), folder: std.path.parent(path) ?? "", path: path.clone(), seconds, answers: answers.clone(), may_ask: job is .Some(_), date: s.vault.date.clone(), time: s.vault.time.clone()
+    }
+    facts.made = seconds
+    facts.changed = seconds
+    // A note that is there already knows its own times.
+    if src.contains("_date") && s.tree.find(path) is .Some(_) {
+        let shift = local_seconds() - std.sys.Clock.wall().ns / 1_000_000_000
+        let about: Option<vault.About> = try { .Some(vault.Files.about("${s.lib.root}/$path")?) } catch { std.sys.IoError { .. } => .None }
+        if about is .Some(a) {
+            facts.changed = a.changed / 1000 + shift
+            facts.made = if a.made > 0 { a.made / 1000 + shift } else { facts.changed }
+        }
+    }
+    let out = note.fill_signs(src, facts)
+    if out.asks is .Some(ask) {
+        s.ask(.TemplateWords { ask: ask.clone() })
+        s.more.assist.fresh.waiting = job.clone()
+        s.more.assist.fresh.answers = answers
+        s.more.assist.fresh.calls = true
+        return .None
+    }
+    if !out.unknown.is_empty() {
+        let more = out.unknown.len() - 1
+        s.notice = "The template has a sign that is not known here, so it was left as it is: ${short_sign(out.unknown[0])}${if more == 0 { "" } else { " and $more more" }}"
+    }
+    s.more.assist.fresh.stops = out.stops.clone()
+    .Some(out.text)
+}
+
+/// A sign on one short line.
+priv fn short_sign(sign: str) -> str {
+    let line = sign.replace("\r", "").replace("\n", " ")
+    if line.len() <= 60 { return line }
+    "${line[0..line.floor_char_boundary(56)]}… %>"
+}
+
+/// Puts the cursor where the template of the note that was just made wants it.
+fn State.go_to_stops(mut s: State) {
+    let at = std.mem.take(mut s.more.assist.fresh.stops)
+    if !at.is_empty() { s.add_op(.Write { act: .Hop { at } }) }
+}

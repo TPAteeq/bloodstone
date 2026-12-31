@@ -1,0 +1,217 @@
+/// Work on whole lines and on the letters of words: sorting, numbering again, large and small letters, and what lies under a line.
+namespace note
+
+/// The line without the signs of a quote, of an item and of its box.
+priv fn words_in_line(line: str) -> str {
+    let g = item_sign(line) ?? return line[lead_of(line)..].trim()
+    let i = g.lead + g.digits + 1
+    while i < line.len() && is_blank(line.byte(i)) { i += 1 }
+    if i + 2 < line.len() && line.byte(i) == '[' && line.byte(i + 2) == ']' && (i + 3 == line.len() || is_blank(line.byte(i + 3))) { i += 3 }
+    line[i..].trim()
+}
+
+/// Whole lines that go together, and the words they are sorted by. `gap` is what stands behind them, and it stays where it is.
+pub struct Chunk { text: str, words: str, gap: str }
+
+/// The lines of `part`, which may end with a line break.
+priv fn whole_rows(part: str) -> Vec<Row> {
+    let out: Vec<Row> = []
+    let at: u64 = 0
+    while at < part.len() || out.is_empty() {
+        let (_, to) = line_around(part, at)
+        let next = next_line(part, at)
+        out.push(Row { text: part[at..to].clone(), eol: part[to..next].clone(), was: out.len() })
+        if next <= at { break }
+        at = next
+    }
+    out
+}
+
+/// Cuts lines into what is sorted: an item with all that is under it, or a single line. `title` stays at the top.
+pub fn line_chunks(part: str) -> (str, Vec<Chunk>) {
+    let rows = whole_rows(part)
+    let least: u64 = 0xffff
+    let listed = false
+    for r in rows {
+        if is_void(r.text) { continue }
+        let at = column_at(r.text, lead_of(r.text))
+        if at < least {
+            least = at
+            listed = item_sign(r.text) is .Some(_)
+        }
+    }
+    let title = ""
+    let out: Vec<Chunk> = []
+    for n in 0..rows.len() {
+        let r = rows.get_view(n) ?? break
+        let lead = lead_of(r.text)
+        if n == 0 && r.text.contains(">") && r.text[lead..].starts_with("[!") {
+            title = "${r.text}${r.eol}"
+            continue
+        }
+        let own = !is_void(r.text) && column_at(r.text, lead) == least && (!listed || item_sign(r.text) is .Some(_))
+        if own || out.is_empty() {
+            out.push(Chunk { text: r.text.clone(), words: words_in_line(r.text.clone()), gap: r.eol.clone() })
+            continue
+        }
+        let last = out.len() - 1
+        if is_void(r.text) { out[last].gap.push("${r.text}${r.eol}") } else {
+            out[last].text = "${out[last].text}${out[last].gap}${r.text}"
+            out[last].gap = r.eol.clone()
+        }
+    }
+    (title, move out)
+}
+
+priv struct Count { column: u64, number: u64, close: u8 }
+
+/// Numbers the items of ordered lists one after the other, each list from its first number on. What is under an item moves with its words.
+pub fn renumbered(part: str) -> str {
+    let out = ""
+    let open: Vec<Count> = []
+    let fence: Option<str> = .None
+    let gap = false
+    // The lines under the item at this column get so many spaces more.
+    let (under, more): (u64, u64) = (0, 0)
+    for r in whole_rows(part) {
+        let text = r.text.clone()
+        let lead = lead_of(text)
+        let at = column_at(text, lead)
+        let words = text[lead..].clone()
+        let item: Option<ItemSign> = if fence is .Some(_) { .None } else { item_sign(text) }
+        if fence is .Some(f) { if words.starts_with(f) { fence = .None } } else if words.starts_with("```") { fence = .Some("```") } else if words.starts_with("~~~") { fence = .Some("~~~") }
+        if is_void(text) {
+            gap = true
+            out.push("$text${r.eol}")
+            continue
+        }
+        if more > 0 && at > under { text = "${text[0..lead]}${" ".repeat(more)}${text[lead..]}" } else { more = 0 }
+        if item is .Some(g) {
+            while !open.is_empty() && open[open.len() - 1].column > at { open.truncate(open.len() - 1) }
+            let same = !open.is_empty() && open[open.len() - 1].column == at
+            if g.digits == 0 { if same { open.truncate(open.len() - 1) } } else {
+                let next = g.number
+                if same && open[open.len() - 1].close == g.close { next = open[open.len() - 1].number + 1 }
+                if same { open.truncate(open.len() - 1) }
+                open.push(Count { column: at, number: next, close: g.close })
+                let sign = "$next"
+                let start = text.len() - words.len()
+                if next != g.number { text = "${text[0..start]}$sign${text[start + g.digits..]}" }
+                if next != g.number && sign.len() > g.digits {
+                    under = at
+                    more += sign.len() - g.digits
+                }
+            }
+        } else if gap && fence is .None { while !open.is_empty() && open[open.len() - 1].column >= at { open.truncate(open.len() - 1) } }
+        gap = false
+        out.push("$text${r.eol}")
+    }
+    out
+}
+
+@derive(Copy, Eq, Show)
+pub enum Letters { Upper, Lower, Title }
+
+const SMALL_WORDS: [str; 18] = ["a", "an", "and", "as", "at", "but", "by", "for", "from", "in", "nor", "of", "on", "or", "the", "to", "with", "via"]
+
+/// The words in large or small letters. Addresses, names of notes, tags, code and formulas stay as they are.
+pub fn in_letters(s: str, how: Letters) -> str {
+    let out = ""
+    let from: u64 = 0
+    let i: u64 = 0
+    let first = true
+    let loud = std.text.upper(s) == s && std.text.lower(s) != s
+    loop {
+        let keep = if i < s.len() { kept_to(s, i) } else { i }
+        if keep > i || i >= s.len() {
+            out.push(cased_words(s[from..i].clone(), how, loud, mut first))
+            if i >= s.len() { return out }
+            out.push(s[i..keep].clone())
+            first = false
+            i = keep
+            from = i
+            continue
+        }
+        i += 1
+        while i < s.len() && !s.is_char_boundary(i) { i += 1 }
+    }
+    out
+}
+
+/// Behind the next `sign` from `from` on, or `i` when there is none.
+priv fn past_sign(s: str, i: u64, sign: str, from: u64) -> u64 { try { s.find_from(sign, from)? + sign.len() } catch { std.NotFound { .. } => i } }
+
+/// Where something ends that starts at `i` and has to keep its letters, or `i`.
+priv fn kept_to(s: str, i: u64) -> u64 {
+    let c = s.byte(i)
+    if c == '`' { return past_sign(s, i, "`", i + 1) }
+    if c == '$' && i + 1 < s.len() && s.byte(i + 1) > 32 { return past_sign(s, i, "$$", i + 1) }
+    if c == '<' && i + 1 < s.len() && (std.text.is_ascii_alnum(s.byte(i + 1)) || s.byte(i + 1) == '/') { return past_sign(s, i, ">", i + 1) }
+    if c == '(' && i > 0 && s.byte(i - 1) == ']' { return past_sign(s, i, ")", i + 1) }
+    if c == '[' && has(s, i, "[[") {
+        let z = past_sign(s, i, "]]", i + 2)
+        // Words that are shown in the place of the name can change.
+        return try { let bar = s[i..z].clone().find_from("|", 0)?; i + bar } catch { std.NotFound { .. } => z }
+    }
+    let begins = i == 0 || !is_joined(s.byte(i - 1))
+    if !begins || c <= 32 { return i }
+    let z = i
+    while z < s.len() && s.byte(z) > 32 && s.byte(z) != ')' && s.byte(z) != ']' && s.byte(z) != '|' { z += 1 }
+    if c == '#' && z > i + 1 || s[i..z].contains("://") || s[i..z].contains("@") { z } else { i }
+}
+
+priv fn cased_words(s: str, how: Letters, loud: bool, mut first: bool) -> str {
+    if how is .Upper { return std.text.upper(s) }
+    if how is .Lower { return std.text.lower(s) }
+    let out = ""
+    let i: u64 = 0
+    while i < s.len() {
+        let z = i
+        while z < s.len() && (is_joined(s.byte(z)) || s.byte(z) == '\'') { z += 1 }
+        if z == i {
+            z += 1
+            out.push(s[i..z].clone())
+            i = z
+            continue
+        }
+        let word = s[i..z].clone()
+        if loud { word = std.text.lower(word) }
+        if first || !is_one_of(std.text.lower(word), SMALL_WORDS) {
+            let n: u64 = 1
+            while n < word.len() && !word.is_char_boundary(n) { n += 1 }
+            word = "${std.text.upper(word[0..n].clone())}${word[n..]}"
+        } else { word = std.text.lower(word) }
+        first = false
+        out.push(word)
+        i = z
+    }
+    out
+}
+
+/// The level of a heading, or 0.
+pub fn Block.level(b: Block) -> u64 { match b.kind { .Heading { level } => level, .Raw { level, .. } => level, _ => 0 } }
+
+/// The end of what belongs to block `at`: its section, or all that is under a list item. Another block is alone, and one in a frame goes with the whole frame.
+pub fn Note.under(n: Note, at: u64) -> u64 {
+    let b = n.blocks.get_view(at) ?? return at
+    let level = b.level()
+    let i = at + 1
+    while i < n.blocks.len() {
+        let o = n.blocks.get_view(i) ?? break
+        if b.group is .Some(g) { if !n.is_within(o.group, g) { break } }
+        else if level > 0 && b.depth == 0 { if o.group is .None && o.level() > 0 && o.level() <= level { break } }
+        else if !(b.marker is .None) { if o.depth < b.depth || o.depth == b.depth && !(o.marker is .None) { break } }
+        else { break }
+        i += 1
+    }
+    i
+}
+
+fn Note.is_within(n: Note, group: Option<u64>, g: u64) -> bool {
+    let at = group
+    while at is .Some(x) {
+        if x == g { return true }
+        at = n.groups[x].parent
+    }
+    false
+}

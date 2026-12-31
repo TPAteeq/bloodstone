@@ -28,7 +28,7 @@ struct Fence { tables: Vec<FencedTable>, sel: ui.doc.Selection }
 struct BeforeTry {
     doc: ui.doc.Document, trail: Vec<Trail>, undone: Vec<Trail>
     sel: ui.doc.Selection, group: u64, doing: Doing, lack: Option<Lack>, wish_x: Option<f32>
-    marked: Vec<(u64, u64)>, spots: Vec<AgentSpot>, aims: Vec<u64>, aim: Option<u64>, late: Option<(u64, u64)>, composing: str
+    marked: Vec<(u64, u64)>, spots: Vec<AgentSpot>, aims: Vec<u64>, aim: Option<u64>, late: Option<(u64, u64)>, composing: str, hop: Option<Hop>, zoom: Option<u64>
     due_ns: u64, since_ns: u64
 }
 
@@ -39,7 +39,7 @@ priv fn State.meant_by(s: State, i: u64, op: Op) -> Option<Vec<(u64, u64)>> {
     match op {
         .Replace { edits, rev } => if rev == d.doc.rev() && !edits.is_empty() { .Some([(e.from, e.to) for e in edits]) } else { .None }
         .Enter | .Indent { .. } => if d.high() > d.low() && d.grid() is .None { .Some([(d.low(), d.high())]) } else { .None }
-        .Type { .. } | .Commit { .. } | .Erase { .. } | .EraseLine { .. } | .Kill | .Cut | .Paste | .Put { .. } | .Wrap { .. } | .Link | .NextHeading | .EndCompose => .Some([(d.low(), d.high())])
+        .Type { .. } | .Commit { .. } | .Erase { .. } | .EraseLine { .. } | .Kill | .Cut | .Paste | .Put { .. } | .Wrap { .. } | .Link | .NextHeading | .EndCompose | .Write { .. } => .Some([(d.low(), d.high())])
         .Late { .. } => if d.late is .Some(at) { .Some([at]) } else { .None }
         .PutName { .. } => if !s.names.on { .None } else if s.names.kind is .Spelling { .Some([(s.names.from, s.spell.to)]) } else { .Some([(std.num.min(s.names.from, d.low()), d.high())]) }
         _ => .None
@@ -143,7 +143,7 @@ priv fn Draft.set_aside(mut d: Draft) -> BeforeTry {
     d.trying = true
     BeforeTry {
         doc: move doc, trail: std.mem.take(mut d.trail), undone: std.mem.take(mut d.undone), sel: d.sel, group: d.group, doing: d.doing, lack: d.lack, wish_x: d.wish_x, marked: d.marked.clone()
-        spots: d.spots.clone(), aims: d.aims.clone(), aim: d.aim, late: d.late, composing: d.composing.clone(), due_ns: d.due_ns, since_ns: d.since_ns
+        spots: d.spots.clone(), aims: d.aims.clone(), aim: d.aim, late: d.late, composing: d.composing.clone(), due_ns: d.due_ns, since_ns: d.since_ns, hop: d.hop.clone(), zoom: d.zoom
     }
 }
 
@@ -169,6 +169,8 @@ priv fn Draft.put_back(mut d: Draft, move was: BeforeTry) {
     d.aim = was.aim
     d.late = was.late
     d.composing = was.composing
+    d.hop = was.hop
+    d.zoom = was.zoom
     d.due_ns = was.due_ns
     d.since_ns = was.since_ns
 }
@@ -197,6 +199,7 @@ priv fn Draft.keep_try(mut d: Draft, move was: BeforeTry) {
 
 /// Does `op`, and makes sure of the tables it starts in: what it comes to is worked out and read before the document changes.
 fn State.run_guarded(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, Board } {
+    if s.vim_op(i, op) { return }
     let .Some(f) = s.fence(i, op) else {
         s.run_op(i, op)
         return

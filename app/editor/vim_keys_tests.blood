@@ -1,0 +1,146 @@
+/// Vim's keys in the real note: its draft, its undo, its tables and what hides its signs.
+namespace bloodsidian
+
+priv fn vim_desk(text: str) -> State needs { std.sys.Fs, vault.Files, Ruler, Board } {
+    let s = desk(text)
+    turn(mut s)
+    s.pane.editing = true
+    s.turn_assist(.Vim)
+    act(mut s, .Go { way: .Top, extend: false, word: false })
+    s
+}
+
+/// Types all in one go, as when a frame is late. `~` is Escape and `|` is Enter.
+priv fn vim_hit(mut s: State, keys: str) needs { vault.Files, Ruler, Board } {
+    for c in keys.chars() {
+        let one = std.text.from_scalar(c)
+        let op: Op = if one == "~" { key_op(s, .Escape, ui.Mods {}) ?? return } else if one == "|" { key_op(s, .Enter, ui.Mods {}) ?? return } else { .Commit { text: one } }
+        let _ = update(mut s, .Edit { op }, ui.Cmds.new<Msg>())
+    }
+    turn(mut s)
+}
+
+priv fn vim_view(s: State) -> str { let t = draft_text(s); "${t[0..caret(s)]}^${t[caret(s)..]}" }
+
+test "vim in a note: commands, one step back for each, and letters that wait for the same frame" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = vim_desk("# One\n\nTwo **bold** words.\n\n- a\n- b\n")
+        vim_hit(mut s, "jcwThree four~")
+        assert draft_text(s) == "# One\n\nThree four **bold** words.\n\n- a\n- b\n"
+        assert s.vim_sign() == "NORMAL"
+        vim_hit(mut s, "u")
+        assert draft_text(s) == "# One\n\nTwo **bold** words.\n\n- a\n- b\n"
+        act(mut s, .Redo)
+        assert draft_text(s).contains("Three four **bold**")
+        vim_hit(mut s, "uGonew item~")
+        assert draft_text(s).ends_with("- a\n- b\n- new item\n")
+        vim_hit(mut s, "uggdd")
+        assert draft_text(s).starts_with("\nTwo")
+        vim_hit(mut s, "u")
+        assert draft_text(s) == "# One\n\nTwo **bold** words.\n\n- a\n- b\n"
+    }
+}
+
+test "vim in a note: motions pass hidden signs and undrawn lines, there and back" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = vim_desk("# One\n\nTwo **bold** and ==more== words\n\n- [ ] task *x*\n- b\n\n> quote\n\nEnd")
+        let places: Vec<u64> = [caret(s)]
+        for _ in 0..60 {
+            let was = caret(s)
+            vim_hit(mut s, "w")
+            if caret(s) == was { break }
+            assert caret(s) > was
+            places.push(caret(s))
+        }
+        assert ahead(s, 3) == "d"
+        for _ in 0..60 {
+            let was = caret(s)
+            vim_hit(mut s, "b")
+            if caret(s) == was { break }
+            assert caret(s) < was
+        }
+        assert caret(s) <= places[0]
+        for _ in 0..12 { vim_hit(mut s, "j") }
+        assert note.line_around(draft_text(s), caret(s)).0 == draft_text(s).len() - 3
+        for _ in 0..12 { vim_hit(mut s, "k") }
+        assert note.line_around(draft_text(s), caret(s)).0 == 0
+        for k in ["h", "l"] {
+            for _ in 0..80 { vim_hit(mut s, k) }
+            assert note.line_around(draft_text(s), caret(s)).0 == 0
+        }
+    }
+}
+
+test "vim in a note: a table stays a table, and properties stay" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let text = "---\ntags: a\n---\nTop\n\n| x | y |\n|---|---|\n| one two | 2 |\n\nEnd"
+        let s = vim_desk(text)
+        vim_hit(mut s, "ggdgg")
+        assert draft_text(s).starts_with("---\ntags: a\n---\n")
+        let s = vim_desk(text)
+        vim_hit(mut s, "/one|")
+        assert ahead(s, 3) == "one"
+        vim_hit(mut s, "cwsix~")
+        assert draft_text(s).contains("| six two | 2 |")
+        // The bar itself is not for typing.
+        vim_hit(mut s, "0d$$")
+        assert s.drafts[0].note.blocks.any({ b => b.kind is .Table { .. } })
+        assert s.vim_sign() == "NORMAL"
+    }
+}
+
+test "vim in a note: the keyboard of the window, accents and the pointer" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = vim_desk("One two\n\nThree")
+        let w = ui.Scene.new<Msg>(1200.0, 800.0)
+        w.prefer(.Instant)
+        click_at(mut s, mut w, "One")
+        assert caret(s) == 0
+        // Commands are not for the input method, words are.
+        assert !s.takes_letters()
+        w.input_with(mut s, .Commit { text: "i" }, draw, update)
+        turn(mut s)
+        assert s.takes_letters() && s.vim_sign() == "INSERT"
+        act(mut s, .Compose { text: "´" })
+        act(mut s, .Compose { text: "" })
+        w.input_with(mut s, .Commit { text: "é" }, draw, update)
+        turn(mut s)
+        assert draft_text(s) == "éOne two\n\nThree"
+        strike(mut s, mut w, .Enter, ui.Mods {})
+        strike(mut s, mut w, .Backspace, ui.Mods {})
+        assert draft_text(s) == "éOne two\n\nThree"
+        strike(mut s, mut w, .Char { ch: '[' }, ui.Mods { ctrl: true })
+        assert !s.takes_letters() && s.pane.editing
+        strike(mut s, mut w, .Escape, ui.Mods {})
+        assert s.pane.editing
+        strike(mut s, mut w, .Char { ch: 'r' }, ui.Mods { ctrl: true })
+        // Command keys are the app's own.
+        strike(mut s, mut w, .Char { ch: 'z' }, ui.Mods { cmd: true })
+        assert draft_text(s) == "One two\n\nThree"
+        strike(mut s, mut w, .Char { ch: 'r' }, ui.Mods { ctrl: true })
+        assert draft_text(s) == "éOne two\n\nThree"
+        // What the pointer chose is visual mode.
+        act(mut s, .Select { from: 0, to: 5 })
+        vim_hit(mut s, "d")
+        assert draft_text(s) == " two\n\nThree"
+        vim_hit(mut s, ":q|")
+        assert s.pane.tabs.is_empty()
+    }
+}
+
+test "vim in a note: off by default, kept, and nothing of it while it is off" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = desk("ab")
+        turn(mut s)
+        assert !s.has_vim() && !s.vim_waits() && s.vim_sign().is_empty()
+        act(mut s, .Go { way: .Top, extend: false, word: false })
+        act(mut s, .Commit { text: "x" })
+        assert draft_text(s) == "xab"
+        assert by_name(mut s, "Vim keys: turn on")
+        let saved = state.Saved {}
+        s.more.assist.to_save(mut saved)
+        let back = Assist {}
+        back.restore(saved)
+        assert back.vim.on
+    }
+}

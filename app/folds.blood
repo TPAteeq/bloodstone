@@ -32,7 +32,7 @@ priv fn Reader.is_under(r: Reader, f: Foldable, at: u64) -> bool {
 fn Reader.may_fold(r: Reader, at: u64) -> bool { r.fold_kind(at) is .Some(f) && r.is_under(f, at + 1) }
 
 /// A name for each block that can be folded, from its words. Of blocks that are alike, each has its own. The others have 0.
-priv fn Reader.fold_names(r: Reader) -> Vec<u32> {
+fn Reader.fold_names(r: Reader) -> Vec<u32> {
     let out: Vec<u32> = Vec.with_capacity(r.prints.len())
     let seen: std.Map<u32, u32> = std.Map.new()
     for i in 0..r.prints.len() {
@@ -57,6 +57,11 @@ priv fn Reader.fold_names(r: Reader) -> Vec<u32> {
 
 /// Which blocks are folded away now. Nothing is worked out for a note without folds.
 fn Reader.tuck(mut r: Reader) {
+    r.tuck_folds()
+    r.tuck_around()
+}
+
+priv fn Reader.tuck_folds(mut r: Reader) {
     r.tucked = []
     if r.shut.is_empty() { return }
     let names = r.fold_names()
@@ -73,7 +78,7 @@ fn Reader.tuck(mut r: Reader) {
 fn Reader.is_tucked(r: Reader, at: u64) -> bool { at < r.tucked.len() && r.tucked[at] }
 
 /// Whether block `at` hides what is under it.
-fn Reader.is_shut(r: Reader, at: u64) -> bool { r.is_tucked(at + 1) && !r.is_tucked(at) }
+fn Reader.is_shut(r: Reader, at: u64) -> bool { r.is_tucked(at + 1) && !r.is_tucked(at) && !(r.within is .Some((_, end)) && at + 1 >= end) }
 
 /// Folds all of these blocks, or opens them. What is at the top of the view stays there.
 priv fn Reader.set_folds(mut r: Reader, move shut: Vec<u32>, view: f32, look: theme.Theme) {
@@ -94,6 +99,7 @@ priv fn Reader.set_folds(mut r: Reader, move shut: Vec<u32>, view: f32, look: th
 /// Opens every fold that hides block `at`. True when there was one.
 fn Reader.untuck(mut r: Reader, at: u64) -> bool {
     if !r.is_tucked(at) { return false }
+    if r.within is .Some((a, z)) && (at < a || at >= z) { r.only = .None }
     let names = r.fold_names()
     for i in 0..at {
         if names[i] == 0 || !r.shut.contains(names[i]) { continue }
@@ -144,7 +150,7 @@ priv fn Reader.reaches(r: Reader, f: Foldable, from: u64, to: u64) -> bool {
     true
 }
 
-priv fn State.wear_folds(mut s: State, shut: Vec<u32>) {
+fn State.wear_folds(mut s: State, shut: Vec<u32>) {
     let view = s.note_view()
     s.pane.reader.set_folds(shut.clone(), view, s.look)
     s.keep_folds()
@@ -167,6 +173,7 @@ fn State.keep_folds(mut s: State) {
 
 /// Folds a note that was just read as it was before.
 fn State.fold_again(mut s: State, path: str, view: f32) {
+    if s.open_draft() is .Some(i) { s.wear_zoom(i) }
     let shut = s.more.folds.get_cloned(path) ?? return
     s.pane.reader.set_folds(shut, view, s.look)
     s.pane.reader.goal = .None
@@ -177,7 +184,8 @@ fn Reader.block_with(r: Reader, byte: u64) -> Option<u64> { note_block_at(r.page
 
 /// Opens the fold that the cursor is in.
 fn State.open_at_caret(mut s: State, i: u64) {
-    if !s.pane.editing || s.pane.reader.shut.is_empty() { return }
+    s.wear_zoom(i)
+    if !s.pane.editing || s.pane.reader.shut.is_empty() && s.pane.reader.only is .None { return }
     let at = s.pane.reader.block_with(s.drafts[i].sel.caret) ?? return
     s.open_fold(at)
 }
@@ -189,6 +197,8 @@ fn State.open_fold(mut s: State, at: u64) {
         s.pane.reader.unfold_to(at, view, s.look)
         s.keep_folds()
     } else { s.pane.reader.unfold_to(at, view, s.look) }
+    // It lies outside of the only part that was on show.
+    if s.pane.reader.only is .None && s.open_draft() is .Some(i) { s.drafts[i].zoom = .None }
 }
 
 /// Folds or opens the section with the cursor, or the one being read.

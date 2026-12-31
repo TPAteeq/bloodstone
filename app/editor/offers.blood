@@ -2,7 +2,7 @@
 namespace bloodsidian
 
 @derive(Copy, Eq, Show)
-pub enum Offer { Note, Slash, Tag, Template, Part, Spelling, Cite }
+pub enum Offer { Note, Slash, Tag, Template, Part, Spelling, Cite, Day, Emoji, Word }
 
 /// What an entry of the menu does with the line. `^` stands where the cursor goes.
 priv enum Piece {
@@ -51,7 +51,7 @@ const TYPED_MAX: u64 = 40
 
 /// Where the word that starts with `sign` begins, and what follows the sign, when the cursor stands in it. The sign must be first on
 /// its line or follow a space.
-priv fn Draft.typed_after(d: Draft, sign: u8, spaces: bool) -> Option<(u64, str)> {
+fn Draft.typed_after(d: Draft, sign: u8, spaces: bool) -> Option<(u64, str)> {
     if d.has_selection() || d.in_code() { return .None }
     let src = d.text()
     let at = d.sel.caret
@@ -87,6 +87,7 @@ fn State.offer_more(mut s: State, i: u64) {
         return
     }
     s.names.on = false
+    if s.offer_quick_words(i) { return }
     if s.drafts[i].typed_after('/', true) is .Some((from, typed)) && !typed.starts_with(" ") {
         let want = std.text.lower(typed)
         // A block or a heading would break the table that the cursor is in.
@@ -94,7 +95,7 @@ fn State.offer_more(mut s: State, i: u64) {
         s.offer(i, .Slash, from, [e.name.clone() for e in entries() if fits(e, want) && !(table && e.piece is .Sign { .. } | .Block { .. } | .Templates)])
         return
     }
-    let (from, typed) = s.drafts[i].typed_after('#', false) ?? return
+    let (from, typed) = s.drafts[i].typed_after('#', false) ?? return s.offer_whole_words(i)
     // A sign alone at the start of a line is on its way to become a heading.
     let (line, _) = note.line_around(s.drafts[i].text(), from)
     if typed.contains("#") || (typed.is_empty() && from == line + 1) { return }
@@ -135,6 +136,7 @@ priv fn State.tags_like(s: State, want: str) -> Vec<str> {
 pub fn State.run_offers(mut s: State) -> bool needs { vault.Files } {
     let read = s.run_parts()
     if s.run_aliases() || read { return true }
+    if s.run_whole_words() { return true }
     if s.more.wants_tags == 0 { return false }
     s.find.used = s.now
     if s.read_books() { return true }
@@ -172,6 +174,13 @@ fn State.put_offer(mut s: State, i: u64, hit: u64) {
         .Note | .Part => ()
         .Spelling => s.put_word(i, hit)
         .Cite => s.put_cite(i, name)
+        .Day => s.put_day(i, from, at, name)
+        .Word => s.put_whole_word(i, from, at, name)
+        .Emoji => {
+            s.drafts[i].go(from - 1, false)
+            s.drafts[i].go(at, true)
+            s.drafts[i].paste(name)
+        }
         .Tag => {
             s.drafts[i].go(from - 1, false)
             s.drafts[i].go(at, true)
@@ -277,18 +286,19 @@ fn State.fill_in(mut s: State, path: str, right: bool, what: Fill) needs { vault
     let text = match what {
         .Date => note.date_text(local_seconds(), s.vault.date)
         .Time => note.date_text(local_seconds(), s.vault.time)
-        .Template { path: from } | .ByButton { path: from, .. } => s.text_from(from, path)
+        .Template { path: from } | .ByButton { path: from, .. } => s.fresh_text(from, path, local_seconds(), .Some(.Fill { path: path.clone(), right, what: what.clone() })) ?? return
     }
+    let stops = std.mem.take(mut s.more.assist.fresh.stops)
     if text.is_empty() { return }
     if what is .ByButton { start, above, .. } {
         s.ops.push(Wish { right, path: path.clone(), op: .FillBy { start, above, text } })
         return
     }
-    s.ops.push(Wish { right, path: path.clone(), op: if what is .Template { .. } { .Fill { text } } else { .Put { text } } })
+    s.ops.push(Wish { right, path: path.clone(), op: if what is .Template { .. } { .Fill { text, stops } } else { .Put { text } } })
 }
 
 /// Puts a template at the cursor. Its properties go to the top, if the note has none of its own. One step for undo.
-fn Draft.fill(mut d: Draft, text: str) -> bool {
+fn Draft.fill(mut d: Draft, text: str, stops: Vec<u64> = []) -> bool {
     let front = note.front_end(text)
     let end = d.line_break()
     let body = text[front..].clone().replace("\r\n", "\n").replace("\n", end)
@@ -301,6 +311,10 @@ fn Draft.fill(mut d: Draft, text: str) -> bool {
         edits.push(index.Edit { from: at, to: high, text: body.clone() })
     }
     d.change(edits)
-    d.go(at + head.len() + body.len(), false)
+    let start = at + head.len()
+    d.go(start + body.len(), false)
+    // A place in the properties cannot be reached with the cursor.
+    let places = [start + text[front..n].clone().replace("\r\n", "\n").replace("\n", end).len() for n in stops if n >= front]
+    d.hop_through(places, start, start + body.len())
     front == 0 || top
 }

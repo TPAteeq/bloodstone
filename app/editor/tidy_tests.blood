@@ -1,0 +1,31 @@
+/// Tidying a note through its panel.
+namespace bloodsidian
+
+test "tidying: the panel shows it first, one step back undoes all of it" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let text = "---\nb: 1\na: 2\n---\n# One\ntext \n\n\n### Two\n* a\n* b\n\n| x | y |\n|---|---|\n| 1 | 2 |\n"
+        let s = desk(text)
+        turn(mut s)
+        let w = ui.Scene.new<Msg>(1200.0, 800.0)
+        w.prefer(.Instant)
+        assert by_name(mut s, "Tidy this note")
+        assert s.lay_tidy() && s.has_panel()
+        assert s.more.assist.tidy.did.len() == 3 && draft_text(s) == text
+        // Down to the order of properties, and Space turns it on.
+        for _ in 0..3 { strike(mut s, mut w, .Down, ui.Mods {}) }
+        strike(mut s, mut w, .Space, ui.Mods {})
+        assert s.lay_tidy() && s.more.assist.tidy.did.len() == 4
+        strike(mut s, mut w, .Enter, ui.Mods {})
+        assert !s.has_panel()
+        assert draft_text(s) == "---\na: 2\nb: 1\n---\n# One\n\ntext\n\n### Two\n\n- a\n- b\n\n| x | y |\n|---|---|\n| 1 | 2 |\n"
+        act(mut s, .Undo)
+        assert draft_text(s) == text
+        // Escape changes nothing, and what was chosen is kept.
+        assert by_name(mut s, "Tidy this note")
+        strike(mut s, mut w, .Escape, ui.Mods {})
+        assert !s.has_panel() && draft_text(s) == text
+        let saved = state.Saved {}
+        s.more.assist.to_save(mut saved)
+        assert saved.tidy == [true, true, true, true, false]
+    }
+}

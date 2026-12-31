@@ -1,0 +1,121 @@
+/// Shows only one section or list item, and folds headings from a level on. Nothing of this is in the note.
+namespace bloodsidian
+
+/// The bytes of the only part that is on show: `at` is in its first block.
+fn Draft.zoomed(d: Draft) -> Option<(u64, u64)> {
+    let i = note_block_at(d.note, std.num.min(d.zoom?, d.doc.len()))?
+    let src = d.doc.text()
+    let last = d.note.under(i) - 1
+    .Some((note.line_around(src, d.note.blocks[i].start).0, std.num.max(d.note.blocks[last].end, d.note.blocks[i].start)))
+}
+
+/// Hides all blocks outside of the part on show. `tuck` calls it after the folds.
+fn Reader.tuck_around(mut r: Reader) {
+    r.within = .None
+    let at = r.only ?? return
+    let n = r.page.note.blocks.len()
+    let i = note_block_at(r.page.note, at) ?? return
+    let end = r.page.note.under(i)
+    r.within = .Some((i, end))
+    if r.tucked.is_empty() { r.tucked = [false for _ in 0..n] }
+    for k in 0..n { if k < i || k >= end { r.tucked[k] = true } }
+}
+
+fn State.wear_zoom(mut s: State, i: u64) {
+    if s.pane.reader.only == s.drafts[i].zoom || s.pane.reader.rows.is_empty() { return }
+    let spot = s.pane.reader.spot()
+    s.pane.reader.only = s.drafts[i].zoom
+    let view = s.note_view()
+    s.pane.reader.build(view, s.look)
+    s.pane.reader.goal = .Some(if s.drafts[i].zoom is .Some(_) { state.Spot {} } else { spot })
+}
+
+/// Shows only what belongs to the block with byte `at`, or all of the note again.
+fn State.zoom_to(mut s: State, at: Option<u64>) {
+    let i = s.open_draft() ?? return
+    if at is .Some(byte) {
+        let k = s.pane.reader.block_with(byte) ?? return
+        s.open_fold(k)
+        if s.pane.reader.is_shut(k) { s.fold_block(k) }
+        s.drafts[i].zoom = .Some(byte)
+        s.wear_zoom(i)
+        s.stay_in_zoom(i)
+        return
+    }
+    let was = s.drafts[i].zoom ?? return
+    s.drafts[i].zoom = .None
+    s.wear_zoom(i)
+    // The part that was on show is still the one to look at.
+    if s.pane.reader.block_with(was) is .Some(k) { s.pane.reader.goal = .Some(s.pane.reader.spot_at(k, s.look)) }
+}
+
+/// The command: the section or item with the cursor, or the section being read. Again, it shows the note.
+fn State.turn_zoom(mut s: State) {
+    let i = s.open_draft() ?? return
+    if s.drafts[i].zoom is .Some(_) { return s.zoom_to(.None) }
+    let from: Option<u64> = .None
+    if s.pane.editing { from = s.pane.reader.block_with(s.drafts[i].sel.caret) } else {
+        let all = s.pane.reader.sections()
+        if s.pane.reader.section_now(all, s.look) is .Some(n) { from = .Some(all[n].0) }
+    }
+    let k = from ?? {
+        s.notice = "There is no heading or list item here."
+        return
+    }
+    let n = s.pane.reader.page.note
+    while k > 0 && n.blocks[k].level() == 0 && n.blocks[k].marker is .None { k -= 1 }
+    if n.blocks[k].level() == 0 && n.blocks[k].marker is .None {
+        s.notice = "There is no heading or list item here."
+        return
+    }
+    let at = n.blocks[k].start
+    s.zoom_to(.Some(at))
+}
+
+/// Moving the cursor and choosing all stay inside of what is on show.
+fn State.stay_in_zoom(mut s: State, i: u64) {
+    let (from, to) = s.drafts[i].zoomed() ?? return
+    let was = s.drafts[i].sel
+    let (a, c) = (std.num.clamp(was.anchor, from, to), std.num.clamp(was.caret, from, to))
+    if (a, c) == (was.anchor, was.caret) { return }
+    s.drafts[i].go(a, false)
+    s.drafts[i].go(c, true)
+}
+
+/// Folds headings of this level and all below them, and opens the others. In a note without headings, the items of lists.
+fn State.fold_to(mut s: State, level: u64) {
+    let r = s.pane.reader
+    let names = r.fold_names()
+    let titled = r.page.note.blocks.any({ b => b.level() > 0 })
+    let all: Vec<u32> = []
+    for i in 0..names.len() {
+        if names[i] == 0 || !r.may_fold(i) { continue }
+        let b = r.page.note.blocks.get_view(i) ?? break
+        let deep = if titled { b.level() } else { b.depth }
+        if deep >= level { all.push(names[i]) }
+    }
+    if all.is_empty() { s.notice = "Nothing of level $level or below can be folded here." }
+    s.wear_folds(all)
+}
+
+fn State.zoom_commands(s: State, mut out: Vec<Command>) {
+    let i = s.open_draft() ?? return
+    out.push(command(if s.drafts[i].zoom is .Some(_) { "Show the whole note again" } else { "Show only this section or list item" }, "", assist(.Zoom)))
+    for level in 1..=6u64 { out.push(command("Fold to level $level", "", assist(.FoldTo { level }))) }
+}
+
+/// The way back, at the top of the note.
+fn draw_zoom(s: State, mut v: ui.View<Msg>) {
+    if s.pane.reader.only is .None || !(s.pane.sheet() is .Note) || s.has_panel() || s.here.on { return }
+    let look = s.look
+    let sp = look.space
+    let (left, room) = s.pane_box(s.right)
+    let (w, h): (f32, f32) = (150.0, if s.is_slim() { 40.0 } else { 28.0 })
+    v.stack("zoom", around(ui.Rect { x: left + room - w - sp.sidebar_pad, y: sp.tabs + sp.tight, w, h })) { mut v =>
+        let style = v.style(ui.Style { radius: sp.row_corner, bg: .Some(rgb(look.color.panel)), hover_bg: .Some(rgb(look.color.chosen)), border_w: sp.rule, border: .Some(rgb(look.color.strong_rule)) })
+        v.stack("back", within(ui.Rect { x: 0.0, y: 0.0, w, h }, style)) { mut v =>
+            let _ = v.paint_text("‹ Whole note", mark_to(0.0, w, theme.TextSize { size: look.text.small.size, line: h }, rgb(look.color.text), .Body, .Center))
+            v.on_click(assist(.Zoom))
+        }
+    }
+}

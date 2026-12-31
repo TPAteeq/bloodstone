@@ -1,0 +1,101 @@
+/// Commands for lines, colours and choosing more, as the palette and the keys give them.
+namespace bloodsidian
+
+/// Does this to what stands between `«` and `»`, or at `^`, and gives the text with the same signs. Undo has to take it back.
+priv fn lined(given: str, what: WriteAct) -> str needs { std.sys.Fs, vault.Files, Ruler, Board } {
+    let bare = given.replace("«", "").replace("»", "").replace("^", "")
+    let s = desk(bare)
+    turn(mut s)
+    s.pane.editing = true
+    let from = given.find("«") ?? given.find("^") ?? 0
+    let to = if given.contains("«") { (given.find("»") ?? 0) - 2 } else { from }
+    s.add_op(.Select { from, to })
+    let _ = update(mut s, write(what.clone()), ui.Cmds.new<Msg>())
+    turn(mut s)
+    let i = s.open_draft() ?? return "no draft"
+    let (out, low, high) = (draft_text(s), s.drafts[i].low(), s.drafts[i].high())
+    let said = s.notice.clone()
+    if out != bare {
+        act(mut s, .Undo)
+        if draft_text(s) != bare { return "undo: ${draft_text(s)}" }
+    } else if !said.is_empty() { return said }
+    if low == high { "${out[0..low]}^${out[low..]}" } else { "${out[0..low]}«${out[low..high]}»${out[high..]}" }
+}
+
+test "lines are doubled, sorted and numbered" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        for (was, act, want) in [
+            ("a\nb^c\nd", LineAct.Double, "a\nbc\nb^c\nd"), ("a\r\n«b\r\nc»", .Double, "a\r\nb\r\nc\r\n«b\r\nc»"), ("«b\na\n»c", .Sort, "«a\nb»\nc"), ("- b\n    - z\n- [ ] a^\n- c", .Sort, "- [ ] a\n- b\n    - z^\n- c")
+            ("3. b\n4. a^", .SortDown, "3. b\n4. a^"), ("3. b\n4. a^", .Sort, "3. a\n4. b^"), ("«note 10\nnote 9»", .Sort, "«note 9\nnote 10»"), ("1. a\n1. b^\n1. c", .Number, "1. a\n2. b^\n3. c")
+            ("«x\n```\nb\na\n```»", .Sort, "There is code between these lines."), ("```\n«b\na»\n```", .Sort, "```\n«a\nb»\n```"), ("| a |\n|---|\n| b^ |", .Sort, "The rows of a table are not sorted here."), ("| a |\n|---|\n| b^ |", .Double, "A row of a table is not doubled.")
+            ("---\na: ^1\n---\nx", .Double, "---\na: 1\n---\nx\n^x"), ("x^", .Number, "There is no numbered list here.")
+        ] { assert lined(was, .Line { act }) == want }
+    }
+}
+
+test "letters, callouts and formatting" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        for (was, act, want) in [
+            ("a wo^rd", LineAct.Upper, "a WO^RD"), ("«a [[b]] C»", .Lower, "«a [[b]] c»"), ("«two words»", .Title, "«Two Words»"), ("a **«b» c**", .Clean, "a **«b» c**"), ("a **«b»** c", .Clean, "a «b» c"), ("«a **b** [c](http://x_y_)»", .Clean, "«a b [c](http://x_y_)»")
+            ("one\ntwo^\n\nthree", .Callout, "> [!note]\n> one\n> two^\n\nthree"), ("> [!note]\n> one\n> two^", .Callout, "one\ntwo^"), ("> [!tip]+ Title^\n> one", .Callout, "Title\n\none^"), ("> ^quote", .Callout, "quote^"), ("`a^b`", .Upper, "`A^B`"), ("```\na^b\n```", .Upper, "Code keeps its letters.")
+        ] { assert lined(was, .Line { act }) == want }
+        assert lined("a «b» c", .Color { hex: "#fff" }) == "a <mark style=\"background: #fff;\">«b»</mark> c"
+        assert lined("```\na^b\n```", .Color { hex: "#fff" }) == "Choose words in one paragraph first."
+        assert lined("| a^b | c |\n|---|---|\n| d | e |", .Color { hex: "#fff" }) == "| <mark style=\"background: #fff;\">«ab»</mark> | c |\n|---|---|\n| d | e |"
+    }
+}
+
+test "choosing more goes from a word to the note, and less goes back" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let src = "# A\n\n- one **two three** four. Five\n    - under\n- six\n\n# B"
+        let s = desk(src)
+        turn(mut s)
+        s.pane.editing = true
+        let at = src.find("wo") ?? 0
+        act(mut s, .Select { from: at, to: at })
+        let w = ui.Scene.new<Msg>(1200.0, 800.0)
+        let steps = ["two", "two three", "**two three**", "one **two three** four.", "one **two three** four. Five", "- one **two three** four. Five", "- one **two three** four. Five\n    - under", "- one **two three** four. Five\n    - under\n- six", "# A\n\n- one **two three** four. Five\n    - under\n- six", src]
+        for want in steps {
+            act(mut s, op_for(.Right, ui.Mods { cmd: true, ctrl: true, shift: true }, true) ?? .Undo)
+            assert s.drafts[0].selected() == want
+        }
+        act(mut s, .Write { act: .Line { act: .More } })
+        for n in 0..steps.len() - 1 {
+            act(mut s, .Write { act: .Line { act: .Less } })
+            assert s.drafts[0].selected() == steps[steps.len() - 2 - n]
+        }
+        act(mut s, .Write { act: .Line { act: .Less } })
+        assert s.drafts[0].low() == at && s.drafts[0].high() == at
+        act(mut s, .Write { act: .Line { act: .Less } })
+        assert s.drafts[0].low() == at
+    }
+}
+
+test "the bar gives words a colour and takes it away" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = desk(WORDS)
+        turn(mut s)
+        let w = ui.Scene.new<Msg>(1200.0, 800.0)
+        w.prefer(.Instant)
+        drag_over(mut s, mut w, "plain", "words")
+        click_bar(mut s, mut w, 3)
+        assert s.more.bar.colors && draft_text(s) == WORDS
+        let red = WORDS.replace("plain", "<mark style=\"background: #FF5582A6;\">plain</mark>")
+        click_bar(mut s, mut w, 1)
+        assert draft_text(s) == red && s.drafts[0].selected() == "plain" && s.bar_box() is .Some(_)
+        click_bar(mut s, mut w, 2)
+        assert draft_text(s) == red.replace("FF5582", "FFB86C")
+        click_bar(mut s, mut w, 7)
+        assert draft_text(s) == WORDS
+    }
+}
+
+test "words on a colour can be read in every look" {
+    for ready in [theme.Ready.Blood, .Dark, .Light] {
+        let .Ok(look) = theme.with_changes(theme.merge([], theme.ready_changes(ready))) else { assert false }
+        for (_, hex) in note.TINTS {
+            let tint = note.tint_of(hex)
+            assert contrast(brightness(tint_ink(tint, look)), brightness(tint_ground(tint, look))) >= 4.5
+        }
+    }
+}

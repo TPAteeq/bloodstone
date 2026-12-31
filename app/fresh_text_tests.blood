@@ -1,0 +1,134 @@
+/// Templates for new notes, by folder and with Templater's signs, on a vault in memory.
+namespace bloodsidian
+
+priv fn fresh_desk() -> State needs { std.sys.Fs, vault.Files } {
+    put("/e/.obsidian/templates.json", "{\"folder\": \"forms\"}")
+    put("/e/forms/Plain.md", "# {{title}}\n")
+    put("/e/forms/Boat.md", "---\nfor: <% tp.system.prompt(\"Whose?\", \"mine\") %>\n---\n# <% tp.file.title %> in <% tp.file.folder() %>\nby <% tp.file.cursor(1) %> and <% tp.file.cursor(2) %>!\n<%* run() %>")
+    put("/e/Boats/one.md", "One")
+    let s = desk("One [[Boats/New one]]")
+    s.vault = vault.read_settings("/e")
+    s
+}
+
+/// Chooses the template for a folder in the box, as a user does.
+priv fn folder_rule(mut s: State, folder: str, template: str) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    round(mut s, .More { act: .Assist { act: .FreshTemplate } })
+    round(mut s, .AskType { text: folder.clone() })
+    let at = s.ask.kinds.find_index() { k => k == template } ?? 99
+    round(mut s, .AskPick { at })
+    round(mut s, .AskEnter)
+}
+
+test "a folder brings its template along, and the nearest one counts" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = fresh_desk()
+            round(mut s, .Noted)
+            folder_rule(mut s, "nowhere", "forms/Plain.md")
+            assert s.ask.trouble.contains("no folder") && s.more.assist.fresh.rules.is_empty()
+            round(mut s, .AskClose)
+            folder_rule(mut s, "", "forms/Plain.md")
+            folder_rule(mut s, "Boats", "")
+            assert s.ask.on is .None && s.more.assist.fresh.rules.len() == 2
+            round(mut s, .Ask { question: .New })
+            assert s.ask.kinds[s.ask.kind] == "forms/Plain.md"
+            round(mut s, .AskType { text: "Boats/x" })
+            assert s.ask.kind == 0
+            // A choice made by hand stays, whatever is typed.
+            round(mut s, .AskStep { down: true })
+            let own = s.ask.kind
+            round(mut s, .AskType { text: "y" })
+            assert s.ask.kind == own
+            round(mut s, .AskClose)
+            round(mut s, .Ask { question: .New })
+            round(mut s, .AskType { text: "All" })
+            round(mut s, .AskEnter)
+            assert said("/e/All.md") == "# All\n"
+            // It is remembered, and an old state has none.
+            let saved = state.Saved {}
+            s.more.assist.to_save(mut saved)
+            let next = Assist {}
+            next.restore(saved)
+            assert next.fresh.rules == s.more.assist.fresh.rules
+            // Without a template of its own a folder needs no rule once the wide one is gone.
+            folder_rule(mut s, "", "")
+            folder_rule(mut s, "Boats", "")
+            assert s.more.assist.fresh.rules.is_empty()
+        }
+    }
+}
+
+test "a template asks, fills in, puts the cursor in its place, and names what it does not know" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = fresh_desk()
+            round(mut s, .Noted)
+            folder_rule(mut s, "Boats", "forms/Boat.md")
+            // A link to a note that is missing makes it, with the template of its folder.
+            s.jobs.push(.Grow { from: "n.md", name: "Boats/New one", spot: .None })
+            round(mut s, .Noted)
+            assert s.ask.on is .Some(.TemplateWords { .. }) && s.ask.text == "mine" && said("/e/Boats/New one.md") == "(gone)"
+            // Escape makes nothing, and forgets the answers.
+            round(mut s, .AskClose)
+            assert said("/e/Boats/New one.md") == "(gone)" && s.more.assist.fresh.waiting is .None
+            s.jobs.push(.Grow { from: "n.md", name: "Boats/New one", spot: .None })
+            round(mut s, .Noted)
+            round(mut s, .AskType { text: "hers <% tp.file.title %>" })
+            round(mut s, .AskEnter)
+            assert s.ask.on is .None && s.notice.contains("<%* run() %>")
+            let text = "---\nfor: hers <% tp.file.title %>\n---\n# New one in Boats\nby  and !\n<%* run() %>"
+            assert said("/e/Boats/New one.md") == text && s.path() == "Boats/New one.md"
+            assert ahead(s, 5) == " and "
+            type_in(mut s, "Red")
+            round(mut s, .Edit { op: .Indent { back: false } })
+            assert ahead(s, 2) == "!\n"
+            type_in(mut s, "blue")
+            assert draft_text(s) == text.replace("by  and !", "by Red and blue!")
+            // No place is left, so Tab is Tab again.
+            round(mut s, .Edit { op: .Indent { back: false } })
+            assert draft_text(s).contains("blue    !")
+        }
+    }
+}
+
+test "a template that is put into a note asks as well, and one undo takes it back" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = fresh_desk()
+            put("/e/n.md", "a\r\nb\r\n")
+            put("/e/forms/Line.md", "<% tp.file.title %>\n<% tp.system.prompt(\"Q\") %><% tp.file.cursor() %>.")
+            s.refresh(vault.list_all("/e"))
+            s.open("n.md", "", false)
+            round(mut s, .Noted)
+            round(mut s, .Edit { op: .Select { from: 3, to: 3 } })
+            s.jobs.push(.Fill { path: "n.md", right: false, what: .Template { path: "forms/Line.md" } })
+            round(mut s, .Noted)
+            round(mut s, .AskType { text: "ü" })
+            round(mut s, .AskEnter)
+            assert draft_text(s) == "a\r\nn\r\nü.b\r\n" && ahead(s, 1) == "."
+            round(mut s, .Edit { op: .Undo })
+            assert draft_text(s) == "a\r\nb\r\n"
+        }
+    }
+}
+
+test "the field of a question that a template asks has the keyboard" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = fresh_desk()
+            let w = ui.Scene.new<Msg>(1200.0, 800.0)
+            w.prefer(.Instant)
+            let shell = ui.FakeShell {}
+            round(mut s, .Edit { op: .Begin })
+            s.jobs.push(.Create { path: "Boats/k.md", template: "forms/Boat.md" })
+            round(mut s, .Noted)
+            for _ in 0..2 {
+                w.invalidate()
+                let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+                s.call_field(mut w)
+            }
+            assert !s.more.assist.fresh.calls && w.focused() == ask_field()
+        }
+    }
+}

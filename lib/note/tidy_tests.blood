@@ -1,0 +1,38 @@
+/// Each rule with what it changes and what it leaves, and that tidying twice changes nothing more.
+namespace note
+
+priv fn check_tidy(all: Vec<(TidyRule, str, str)>) {
+    let wrong: Vec<str> = []
+    for (r, given, want) in all {
+        let (t, again) = (tidied(given, [r]).text.clone(), tidied(want, [r]).text.clone())
+        if t != want || again != want { wrong.push("[$given] gives [$t] and not [$want], and then [$again]") }
+    }
+    assert std.text.join(wrong, "\n\n") == ""
+}
+
+test "tidy: each rule" {
+    check_tidy([
+        (.Ends, "a \nb\t\n\n c  \n", "a\nb\n\n c\n"), (.Ends, "a  \nb   \nc", "a  \nb  \nc"), (.Ends, "```\na \n```\n", "```\na \n```\n"), (.Ends, "- \n- b ", "- \n- b"), (.Ends, "a \r\nb ", "a\r\nb"), (.Ends, "- [ ] \n", "- [ ] \n"), (.Ends, "é🌱 \n", "é🌱\n"), (.Ends, "a\n   \nb", "a\n\nb"), (.Ends, "%%\nx \n%%", "%%\nx \n%%")
+        (.Gaps, "# A\ntext\n## B\n- x", "# A\n\ntext\n\n## B\n\n- x"), (.Gaps, "a\n\n\n\nb\n", "a\n\nb\n"), (.Gaps, "Words:\n- a\n- b\nmore", "Words:\n\n- a\n- b\nmore"), (.Gaps, "- a\n  words\n- b", "- a\n  words\n- b"), (.Gaps, "- a\nlazy\n- b", "- a\nlazy\n- b"), (.Gaps, "```\na\n\n\n# b\nc\n```", "```\na\n\n\n# b\nc\n```"), (.Gaps, "a\r\n# B\r\nc", "a\r\n\r\n# B\r\n\r\nc"), (.Gaps, "---\nx: 1\n---\n# A", "---\nx: 1\n---\n# A"), (.Gaps, "#tag\nword", "#tag\nword"), (.Gaps, "> a\n> - b", "> a\n> - b"), (.Gaps, "```\nx\n```\n# A", "```\nx\n```\n\n# A")
+        (.Bullets, "* a\n    + b\n* [ ] c", "- a\n    - b\n- [ ] c"), (.Bullets, "* * *", "* * *"), (.Bullets, "*a* b\n+1", "*a* b\n+1"), (.Bullets, "```\n* a\n```", "```\n* a\n```"), (.Bullets, "> * a", "> - a")
+        (.Order, "---\nb: 1\na:\n  - x\n  - y\nC: 2\n---\nt", "---\na:\n  - x\n  - y\nb: 1\nC: 2\n---\nt"), (.Order, "---\nb: 1\n# why\na: 2\n---\n", "---\nb: 1\n# why\na: 2\n---\n"), (.Order, "a\nb", "a\nb")
+        (.Levels, "# A\n\n### B\n\n#### C\n\n### D\n\n## E", "# A\n\n## B\n\n### C\n\n## D\n\n## E"), (.Levels, "### A\n\n## B", "### A\n\n## B"), (.Levels, "```\n### A\n```", "```\n### A\n```")
+    ])
+}
+
+test "tidy: whatever the note, it says the same" {
+    let parts = ["# A", "### B", "text ", "more  ", "- a", "* b", "  + c", "1. d", "> q", "> [!note] T", "```", "", "", "| a | b |", "|---|---|", "%%", "<div>", "    code ", "---", "$$$$", "***", "- [ ] t ", "<!-- x", "-->", "Setext", "===", "[^1]: foot"]
+    let seed: u64 = 5
+    for _ in 0..400 {
+        let lines: Vec<str> = []
+        for _ in 0..14 {
+            seed = (seed * 1103515245 + 12345) % 2147483648
+            lines.push(parts[(seed / 65536) % parts.len()].clone())
+        }
+        let src = std.text.join(lines, "\n")
+        let all: Vec<TidyRule> = [r for r in TIDY_RULES]
+        let t = tidied(src, all)
+        let (a, b) = (read(src), read(t.text))
+        assert std.text.join([x.text.plain.clone() for x in a.blocks], "|") == std.text.join([x.text.plain.clone() for x in b.blocks], "|")
+    }
+}

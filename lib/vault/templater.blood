@@ -1,0 +1,35 @@
+/// What Templater's own settings say about new notes. They are read and never written.
+namespace vault
+
+/// The template for new notes in a folder and all folders in it. An empty folder is the vault, and an empty template is none.
+@derive(Eq, Show)
+pub struct FolderTemplate { folder: str = "", template: str = "" }
+
+/// The folder with its templates, and its templates for folders if it uses them by itself.
+priv fn read_templater(root: str) -> (str, Vec<FolderTemplate>) needs { Files } {
+    try {
+        let bytes = Files.read_small("$root/.obsidian/plugins/templater-obsidian/data.json", SETTINGS_BYTES)?
+        let c = std.json.Cursor.new(bytes.view_of())
+        let folder = inside(c.opt_str("templates_folder")? ?? "") ?? ""
+        let out: Vec<FolderTemplate> = []
+        if (c.opt_bool("trigger_on_file_creation")? ?? false) && (c.opt_bool("enable_folder_templates")? ?? false) && c.opt_field("folder_templates")? is .Some(all) {
+            let list = all
+            while list.next_elem()? is .Some(one) {
+                let (.Some(at), .Some(from)) = (inside(one.opt_str("folder")? ?? ""), inside(one.opt_str("template")? ?? "")) else { continue }
+                if !from.is_empty() { out.push(FolderTemplate { folder: at, template: from }) }
+            }
+        }
+        (folder, out)
+    } catch { std.sys.IoError { .. } | std.json.Bad { .. } => ("", []) }
+}
+
+/// The template for a new note in `folder`: that of the nearest folder which has one. Nothing when no rule fits.
+pub fn template_for(rules: Vec<FolderTemplate>, folder: str) -> Option<str> {
+    let best: Option<FolderTemplate> = .None
+    for r in rules {
+        if !(r.folder.is_empty() || r.folder == folder || folder.starts_with("${r.folder}/")) { continue }
+        if best is .Some(b) && b.folder.len() >= r.folder.len() { continue }
+        best = .Some(r.clone())
+    }
+    if best is .Some(b) { .Some(b.template.clone()) } else { .None }
+}

@@ -164,7 +164,10 @@ priv fn draw_pane(s: State, p: Pane, right: bool, mut v: ui.View<Msg>) {
                 let gap = if p.sheet() is .Canvas | .Sketch && s.clash_in(p) is .None { 0.0 } else { s.note_side(right) }
                 v.col("reader", ui.Box { h: .Fill, pad: ui.Insets { left: gap, right: gap } }) { mut v =>
                     draw_agent_marks(s, p, gap, mut v)
-                    if p.sheet() is .Note { draw_folds(s, p, gap, mut v) }
+                    if p.sheet() is .Note {
+                        draw_folds(s, p, gap, mut v)
+                        if right == s.right { draw_grip(s, p, gap, mut v) }
+                    }
                     if s.clash_in(p) is .Some(c) { draw_conflict(s, p, c, mut v) } else {
                         match p.sheet() { .Canvas => draw_canvas(s, p, right, mut v), .Sketch => draw_sketch(s, p, right, mut v), _ => draw_reader(s, p, mut v) }
                     }

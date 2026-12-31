@@ -69,9 +69,11 @@ pub enum Op {
     Suggest { from: u64, to: u64, word: str, picks: Vec<SpellPick> }
     /// Shows the templates at the cursor, or puts a filled one there.
     Templates
-    Fill { text: str }
     /// Puts a filled template above or below the button that starts at `start`.
     FillBy { start: u64, above: bool, text: str }
+    Fill { text: str, stops: Vec<u64> = [] }
+    /// What the helpers for writing do: see `assist.blood`.
+    Write { act: WriteAct }
     Begin
     Leave
     /// The unfinished letters are put in the note as they are.
@@ -85,7 +87,7 @@ pub enum Op {
 /// Whether it changes the text, and needs to know nothing about where letters are on the screen.
 fn Op.is_writing(op: Op) -> bool {
     match op {
-        .Type { .. } | .Commit { .. } | .EndCompose | .Late { .. } | .Enter | .Erase { .. } | .Kill | .Indent { .. } | .Shift { .. } | .Table { .. } | .DropTable | .NextHeading | .Wrap { .. } | .Check | .DropLines | .Link | .Cut | .Paste | .Undo | .Redo | .Tick { .. } | .SetProp { .. } | .AddProp { .. } | .DropProp { .. } | .Replace { .. } | .Put { .. } | .KeepValues { .. } | .Rewrite { .. } | .AddBlock { .. } | .Fill { .. } => true
+        .Type { .. } | .Commit { .. } | .EndCompose | .Late { .. } | .Enter | .Erase { .. } | .Kill | .Indent { .. } | .Shift { .. } | .Table { .. } | .DropTable | .NextHeading | .Wrap { .. } | .Check | .DropLines | .Link | .Cut | .Paste | .Undo | .Redo | .Tick { .. } | .SetProp { .. } | .AddProp { .. } | .DropProp { .. } | .Replace { .. } | .Put { .. } | .KeepValues { .. } | .Rewrite { .. } | .AddBlock { .. } | .Fill { .. } | .Write { .. } => true
         _ => false
     }
 }
@@ -127,6 +129,7 @@ fn note_input(s: State, p: Pane, e: ui.InputEvent, gap: f32) -> ui.Reply<Msg> {
     // Until the user has chosen a version, nothing more is typed.
     if s.clash_in(p) is .Some(_) { return .Pass }
     if sight_input(s, p, e, e.x - gap, e.y, s.look) is .Some(m) { return .Send(m.clone()) }
+    if grip_input(s, p, e, gap) is .Some(m) { return .Send(m.clone()) }
     if fold_input(p, e, gap, s.look) is .Some(m) { return .Send(m.clone()) }
     match e.kind {
         .Wheel { dy, .. } => .Send(.ScrollNote { dy })
@@ -146,12 +149,13 @@ fn note_input(s: State, p: Pane, e: ui.InputEvent, gap: f32) -> ui.Reply<Msg> {
 }
 
 fn key_op(s: State, key: ui.KeyIn, m: ui.Mods) -> Option<Op> {
+    if s.vim_key(key, m) is .Some(op) && (key is .Escape || name_op(s, key, m) is .None) { return .Some(op.clone()) }
     if name_op(s, key, m) is .Some(op) { .Some(op.clone()) } else { op_for(key, m, on_mac()) }
 }
 
 /// The keys that names on offer take for themselves.
 priv fn name_op(s: State, key: ui.KeyIn, m: ui.Mods) -> Option<Op> {
-    if !s.names_fit() || m.cmd || m.opt || m.shift { return .None }
+    if !s.names_fit() || m.cmd || m.opt || m.shift || s.only_offers() && !(key is .Down | .Escape) { return .None }
     match key {
         .Up => .Some(.StepName { down: false })
         .Down => .Some(.StepName { down: true })
@@ -164,6 +168,7 @@ priv fn name_op(s: State, key: ui.KeyIn, m: ui.Mods) -> Option<Op> {
 /// The keys that work in a note. Ctrl arrives as `cmd`. On a Mac, Option goes by words and Command by lines.
 fn op_for(key: ui.KeyIn, m: ui.Mods, mac: bool) -> Option<Op> {
     if m.opt && m.cmd && !m.ctrl && !m.shift && key is .Up | .Down { return .Some(.Shift { way: if key is .Up { .Up } else { .Down }, alone: false }) }
+    if mac && m.ctrl && m.cmd && m.shift && !m.opt && key is .Left | .Right { return .Some(.Write { act: .Line { act: if key is .Right { .More } else { .Less } } }) }
     // Elsewhere Alt belongs to the window: back and forward.
     if m.opt && (!mac || m.cmd) { return .None }
     if mac && m.ctrl { return if m.opt || m.cmd { .None } else { control_op(key, m.shift) } }
@@ -190,7 +195,7 @@ fn op_for(key: ui.KeyIn, m: ui.Mods, mac: bool) -> Option<Op> {
                 "a" => .Some(.All)
                 "c" => .Some(.Copy)
                 "x" => if m.shift { .None } else { .Some(.Cut) }
-                "v" => .Some(.Paste)
+                "v" => .Some(if m.shift { .Write { act: .PastePlain } } else { .Paste })
                 "z" => .Some(if m.shift { .Redo } else { .Undo })
                 "y" => if m.shift { .None } else { .Some(.Redo) }
                 "b" => if m.shift { .None } else { .Some(.Wrap { sign: "**" }) }
@@ -326,6 +331,7 @@ fn State.show_draft(mut s: State, i: u64, always: bool) needs { vault.Files } {
         return
     }
     s.pane.reader.props = move props
+    s.pane.reader.only = s.drafts[i].zoom
     s.pane.reader.change(move page, view, s.look)
 }
 
@@ -406,6 +412,7 @@ priv fn State.run_side(mut s: State, move ops: Vec<(str, Op)>) needs { vault.Fil
     s.drafts[i].settle()
     s.lay_draft(i)
     if follow { s.follow_caret(i) }
+    s.close_for_vim()
 }
 
 /// Shows the draft as it is now, with its rows laid out. When only the cursor moved to another piece, it stays at
@@ -436,7 +443,8 @@ priv fn State.follow_caret(mut s: State, i: u64) needs { Ruler } {
     let view = s.note_view()
     let y = s.caret_height(i) ?? return
     let line = s.look.text.body.line
-    if y < line { let _ = s.pane.reader.list.scroll_by(y - line) }
+    if s.keep_middle(y, view) {}
+    else if y < line { let _ = s.pane.reader.list.scroll_by(y - line) }
     else if y > view - 2.0 * line { let _ = s.pane.reader.list.scroll_by(y - view + 2.0 * line) }
     let width = s.note_width()
     s.pane.reader.prepare(width, view, s.pics, s.kind, s.look)
@@ -454,6 +462,7 @@ fn State.mark_draft(mut s: State) needs { Ruler } {
     }
     let i = s.open_draft() ?? return
     s.pane.reader.mark_places(s.drafts[i].text(), s.drafts[i].sel, s.pics, s.kind, s.look)
+    s.widen_caret(i)
     s.pane.reader.flaws = []
     s.mark_flaws(i)
     s.mark_here()
@@ -482,13 +491,14 @@ fn State.run_op(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, Board 
     if !offers && !(op is .PutName { .. } || op is .StepName { .. } || op is .Save || op is .Release) { s.names.on = false }
     match op {
         .PutName { hit } => s.put_name(i, hit)
-        .StepName { down } => s.names.list.step(down)
+        .StepName { down } => s.step_name(down)
         .NoNames => { s.names.quiet = .Some(s.names.from) }
         .Templates => s.offer_templates(i)
         .FillBy { start, above, text } => { if s.drafts[i].fill_by_button(start, above, text) is .Some(why) { s.notice = why } }
         .Fill { .. } if s.drafts[i].grid() is .Some(_) => { s.notice = "A template does not fit into a table. Choose a place outside of it." }
         .Suggest { from, to, word, picks } => s.offer_words(i, from, to, word, picks)
-        .Fill { text } => { if !s.drafts[i].fill(text) { s.notice = "This note has properties of its own, so those of the template were left out." } }
+        .Write { act } => s.write_act(i, act)
+        .Fill { text, stops } => { if !s.drafts[i].fill(text, stops) { s.notice = "This note has properties of its own, so those of the template were left out." } }
         .Press { x, y, clicks, extend } => {
             s.lay_draft(i)
             let at = std.mem.take(mut s.drafts[i].aim) ?? s.byte_under(i, x, y)
@@ -528,14 +538,18 @@ fn State.run_op(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, Board 
         }
         .Late { text, done } => s.drafts[i].hear_late(text, done)
         .Kill => { if !s.drafts[i].erase_cell(false) { s.drafts[i].kill() } }
-        .Go { way, extend, word } => s.go(i, way, extend, word)
+        .Go { way, extend, word } => {
+            s.go(i, way, extend, word)
+            s.stay_in_zoom(i)
+        }
         .Type { text } | .Commit { text } => {
             s.drafts[i].composing = ""
             if !s.drafts[i].type_in_cell(text, false) { s.drafts[i].type_text(text) }
+            s.grow_word(i, text)
         }
         .Enter => { if !s.drafts[i].enter_in_table() { s.drafts[i].enter() } }
         .Erase { back, word } => { if !s.drafts[i].erase_in_cell(back, if word { .Word } else { .Letter }) { s.drafts[i].erase(back, if word { .Word } else { .Letter }) } }
-        .Indent { back } => { if !s.drafts[i].tab_in_table(back) { s.drafts[i].indent(back) } }
+        .Indent { back } => { if !(!back && s.drafts[i].hop_on()) && !s.drafts[i].tab_in_table(back) { s.drafts[i].indent(back) } }
         .Shift { way, alone } => s.say_why(s.drafts[i].shift(way, alone))
         .Table { act } => s.say_why(s.drafts[i].change_table(act))
         .DropTable => s.drafts[i].drop_table()
@@ -566,6 +580,7 @@ fn State.run_op(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, Board 
             let end = s.drafts[i].doc.len()
             s.drafts[i].go(0, false)
             s.drafts[i].go(end, true)
+            s.stay_in_zoom(i)
         }
         .Copy => { if s.drafts[i].has_selection() { Board.write(s.drafts[i].selected()) } }
         .Cut => {
@@ -576,6 +591,7 @@ fn State.run_op(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, Board 
         }
         .Paste => {
             let text = Board.read()
+            if s.paste_page(i, text) { return s.after_op(i, rev, false) }
             if !text.is_empty() { s.drafts[i].make_cell() }
             // Without text there may be a picture, which takes a moment to fetch.
             if text.is_empty() { s.errands.picture = .Some(ClipAsk { path: s.drafts[i].path.clone(), right: s.right }) } else if !(s.drafts[i].in_one_cell() && s.drafts[i].paste_link(text)) && !s.drafts[i].type_in_cell(text, true) { s.drafts[i].paste(text) }
@@ -597,7 +613,10 @@ fn State.run_op(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, Board 
             let same = note.read_props(src, front).get_cloned(at) is .Some(p) && p.name == name
             if same && note.drop_prop(src, front, at) is .Some(p) { s.drafts[i].swap(p.from, p.to, p.text) } else { s.notice = "The property $name changed in the meantime, so it was left alone." }
         }
-        .Undo => s.drafts[i].undo()
+        .Undo => {
+            s.drafts[i].hop = .None
+            s.drafts[i].undo()
+        }
         .Redo => s.drafts[i].redo()
         .Tick { start } => {
             let found = s.drafts[i].note.blocks.find_index() { b => b.start == start && b.marker is .Task { .. } }
@@ -662,7 +681,7 @@ priv fn State.after_op(mut s: State, i: u64, rev: u64, offers: bool) needs { vau
 /// Says why something was not done, when there is a reason worth telling.
 priv fn State.say_why(mut s: State, why: str) { if !why.is_empty() { s.notice = why.clone() } }
 
-priv fn State.go(mut s: State, i: u64, way: Way, extend: bool, word: bool) needs { vault.Files, Ruler } {
+fn State.go(mut s: State, i: u64, way: Way, extend: bool, word: bool) needs { vault.Files, Ruler } {
     let at = s.drafts[i].sel.caret
     match way {
         .Left | .Right => {

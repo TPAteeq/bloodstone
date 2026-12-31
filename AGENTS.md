@@ -227,6 +227,14 @@
   `app/folds.blood` folds sections and lists (kept in the app's state, never in the note), `app/editor/offers.blood` is the menu after `/`, `#`
   and `[[`, `app/editor/parts.blood` the headings and blocks after `[[Note#`, `app/aliases.blood` the other names of notes for that list and quick open, `app/stars.blood` the stars and Obsidian's bookmarks, `app/counts.blood` the word count, `app/extract.blood` moves text to a new note.
   `lib/note/footnote.blood` numbers footnotes, and `app/feet.blood` puts them at the end of a page that is only read: there the blocks are not in the order of the file, so find one with `note_block_at`. `--show folded|folds|slash|hashtags|templates|stars|focus|extract` draws them.
+- **Writing faster:** `app/editor/assist.blood` joins these helpers: one message (`MoreAct.Assist`), one op (`Op.Write`), one field (`More.assist`), and `assist_rows` makes the
+  settings and the palette. Rules without a window are in `lib/note`: `templater`, `snippets`, `day_words`, `emoji`, `from_html`, `lines`, `carry`, `tints`, `tidy`. HTML from the clipboard is
+  untrusted and only read (`HTML_MOST`, `HTML_DEEP`); it is asked for only when a paste waits. The list for words (`Offer.Word`) has nothing chosen until Down, so it never takes Enter or Tab.
+  `lib/note/tidy.blood` reads the result of each rule again and leaves the rule out when a word or a block differs. `Draft.zoom` hides rows only in the reader; the text stays whole.
+- **Vim keys:** `app/editor/vim.blood` knows only a text, a cursor and a key, and its table in `vim_tests.blood` comes from Vim's documentation: add a row there first.
+  `vim_keys.blood` turns its answers into guarded ops. Keys become commands in `vim_op`, when their turn comes, never when they are heard: several can wait for one frame.
+  `takes_letters` is false in normal mode, which lets the input method rest. All typed in insert mode gets one undo step at `VimDo.Typed`.
+  `--show fresh-template|template-asks|days|emoji|words|zoom|levels|handle|colors|tidy|dim|goal|vim` draws all of this, with `--edit --at`.
 - **Versions:** `lib/save/versions.blood` lists what `lib/save` kept and says what is let go (`to_drop`), by the number in a name, never by the clock; `repo.past` and `repo.text_at` only read git.
   `app/versions.blood` asks both on a thread of its own and restores through the draft; `app/versions_panel.blood` draws. Call
   `State.keep_outgoing` before another program's text replaces a draft's. `--show versions|versions-beside|deleted` draws them (set `XDG_STATE_HOME`).

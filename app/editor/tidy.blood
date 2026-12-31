@@ -1,0 +1,175 @@
+/// "Tidy this note": the rules to choose from, and what they would change, before anything is changed. The rules themselves are in
+/// `lib/note/tidy.blood`.
+namespace bloodsidian
+
+@derive(Copy, Eq, Show)
+pub enum TidyAct { Open, Close, Step { down: bool }, Turn { row: u64 }, TurnChosen, Do, Scroll { dy: f32 }, Unfold { at: u64 } }
+
+pub struct TidyDesk {
+    on: bool = false
+    /// Which rules hold, in the order of `note.TIDY_RULES`.
+    rules: Vec<bool> = [true, true, true, false, false]
+    row: u64 = 0
+    /// The note and the text that `got` was made from.
+    seen: Option<(str, u64)> = .None
+    got: Compared = Compared {}
+    did: Vec<note.TidyRule> = []
+    left: Vec<note.TidyRule> = []
+    panel: Option<DiffPanel> = .None
+    wide: f32 = 0.0
+    top: f32 = 0.0
+    open: Vec<u64> = []
+}
+
+const TIDY_NAMES: [str; 5] = ["No spaces at the end of lines", "One empty line around headings and before lists", "The same sign - for all bullets", "Properties in the order of their names", "No heading skips a level"]
+
+fn tidy_msg(act: TidyAct) -> Msg { assist(.Tidy { act }) }
+
+fn TidyDesk.chosen(t: TidyDesk) -> Vec<note.TidyRule> { [note.TIDY_RULES[i] for i in 0..5u64 if t.rules[i]] }
+
+fn TidyDesk.shut(mut t: TidyDesk) { t = TidyDesk { rules: t.rules.clone() } }
+
+fn State.tidy_act(mut s: State, act: TidyAct, mut cmds: ui.Cmds<Msg>) {
+    match act {
+        .Open => {
+            if !s.may_edit || !(s.pane.sheet() is .Note) || s.open_draft() is .None {
+                s.notice = "Open a note first."
+                return
+            }
+            s.close_panels()
+            s.more.assist.tidy.on = true
+            s.rose = s.now
+            cmds.focus(ui.Id.none())
+        }
+        .Close => {
+            s.more.assist.tidy.shut()
+            if s.pane.editing { cmds.focus(s.note_field()) }
+        }
+        .Step { down } => { s.more.assist.tidy.row = if down { std.num.min(s.more.assist.tidy.row + 1, 4) } else if s.more.assist.tidy.row > 0 { s.more.assist.tidy.row - 1 } else { 0 } }
+        .TurnChosen => s.turn_rule(s.more.assist.tidy.row)
+        .Turn { row } => {
+            s.more.assist.tidy.row = std.num.min(row, 4)
+            s.turn_rule(s.more.assist.tidy.row)
+        }
+        .Do => {
+            if s.more.assist.tidy.did.is_empty() { return }
+            let rules = s.more.assist.tidy.chosen()
+            s.more.assist.tidy.shut()
+            s.add_op(.Write { act: .Tidy { rules } })
+            if s.pane.editing { cmds.focus(s.note_field()) }
+        }
+        .Scroll { dy } => {
+            let most = match s.more.assist.tidy.panel { .Some(p) => std.num.max(p.h - s.tidy_view(), 0.0), .None => 0.0 }
+            s.more.assist.tidy.top = std.num.clamp(s.more.assist.tidy.top + dy, 0.0, most)
+        }
+        .Unfold { at } => {
+            s.more.assist.tidy.open.push(at)
+            s.more.assist.tidy.panel = .None
+        }
+    }
+}
+
+priv fn State.turn_rule(mut s: State, row: u64) {
+    s.more.assist.tidy.rules[row] = !s.more.assist.tidy.rules[row]
+    s.more.assist.tidy.seen = .None
+    s.touched = true
+}
+
+/// Does it, as one step for undo.
+fn Draft.tidy(mut d: Draft, rules: Vec<note.TidyRule>) -> bool {
+    let t = note.tidied(d.doc.to_str(), rules)
+    d.doing = .Nothing
+    for step in t.steps { d.change([index.Edit { from: e.from, to: e.to, text: e.text.clone() } for e in step], .Card) }
+    d.doing = .Nothing
+    !t.steps.is_empty()
+}
+
+/// Works out what would change, before a frame. True when something is new.
+fn State.lay_tidy(mut s: State) -> bool needs { Ruler } {
+    if !s.more.assist.tidy.on { return false }
+    let i = s.open_draft() ?? {
+        s.more.assist.tidy.shut()
+        return true
+    }
+    let now = (s.drafts[i].path.clone(), s.drafts[i].doc.rev())
+    let fresh = s.more.assist.tidy.seen != .Some(now.clone())
+    if fresh {
+        let src = s.drafts[i].doc.to_str()
+        let t = note.tidied(src, s.more.assist.tidy.chosen())
+        s.more.assist.tidy.got = compared(now.0, src, t.text, false)
+        s.more.assist.tidy.did = t.did.clone()
+        s.more.assist.tidy.left = t.left.clone()
+        s.more.assist.tidy.seen = .Some(now)
+        s.more.assist.tidy.panel = .None
+        s.more.assist.tidy.open = []
+        s.more.assist.tidy.top = 0.0
+    }
+    let wide = s.past_inner()
+    if s.more.assist.tidy.panel is .Some(_) && s.more.assist.tidy.wide == wide { return fresh }
+    let .Some(c) = s.more.assist.tidy.got.change.clone() else { return fresh }
+    let p = lay_change(c, Glance { path: "", nth: 0, view: .Some(.Column), open: s.more.assist.tidy.open.clone() }, wide, s.kind, s.look)
+    p.h -= s.look.space.diff_head
+    s.more.assist.tidy.top = std.num.clamp(s.more.assist.tidy.top, 0.0, std.num.max(p.h - s.tidy_view(), 0.0))
+    s.more.assist.tidy.panel = .Some(move p)
+    s.more.assist.tidy.wide = wide
+    true
+}
+
+priv fn State.tidy_view(s: State) -> f32 { std.num.max(s.past_high() - 6.0 * s.look.text.hit.line, 40.0) }
+
+fn draw_tidy_keys(mut v: ui.View<Msg>) {
+    let plain = ui.Mods {}
+    v.key(.Escape, plain, tidy_msg(.Close))
+    v.key(.Up, plain, tidy_msg(.Step { down: false }))
+    v.key(.Down, plain, tidy_msg(.Step { down: true }))
+    v.key(.Space, plain, tidy_msg(.TurnChosen))
+    v.key(.Enter, plain, tidy_msg(.Do))
+    v.key(.PageDown, plain, tidy_msg(.Scroll { dy: 300.0 }))
+    v.key(.PageUp, plain, tidy_msg(.Scroll { dy: -300.0 }))
+}
+
+fn draw_tidy(s: State, t: TidyDesk, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    let sp = look.space
+    let (w, inner) = (s.past_wide(), s.past_inner())
+    let line = look.text.hit.line
+    let veil = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(c.ground, 0.62)), opacity: s.risen(), transition: .Curve(gentle(look)), animate: true })
+    v.col("tidy", ui.Box { h: .Fill, pad: ui.Insets { left: ((s.width - w) / 2.0).floor(), top: s.past_top() }, style: veil }) { mut v =>
+        draw_keys(s, mut v)
+        let box = v.style(ui.Style {
+            pad: ui.Insets.all(sp.quick_pad), radius: sp.quick_corner, bg: .Some(rgb(c.panel)), border_w: sp.rule, border: .Some(rgb(c.strong_rule))
+            enter_dy: -sp.quick_drop, transition: .Curve(gentle(look)), animate: true
+        })
+        v.col("box", ui.Box { w: .Fixed(w), style: box }) { mut v =>
+            v.stack("head", ui.Box { h: .Fixed(s.past_head()) }) { mut v => let _ = v.paint_text(s.kind.kit.cut("Tidy ${file_title(s.path())}", look.text.hit.size, .Bold, inner - 24.0), mark_at(12.0, inner - 16.0, look.text.hit, rgb(c.text), .Bold)) }
+            for i in 0..5u64 {
+                let style = v.style(ui.Style { radius: sp.row_corner, bg: if i == t.row { .Some(rgb(c.chosen)) } else { .None }, hover_bg: .Some(rgb(c.chosen)) })
+                v.stack("r$i", ui.Box { h: .Fixed(line), style }) { mut v =>
+                    draw_tick(ui.Rect { x: 12.0, y: (line - 16.0) / 2.0, w: 16.0, h: 16.0 }, t.rules[i], false, look, mut v)
+                    let skipped = t.left.contains(note.TIDY_RULES[i])
+                    let name = if skipped { "${TIDY_NAMES[i]}: left out, this note would read otherwise" } else { TIDY_NAMES[i].clone() }
+                    let _ = v.paint_text(s.kind.kit.cut(name, look.text.found.size, .Body, inner - 52.0), mark_at(38.0, inner - 44.0, theme.TextSize { size: look.text.found.size, line }, rgb(if skipped { c.muted } else { c.text }), .Body))
+                    v.on_click(tidy_msg(.Turn { row: i }))
+                }
+            }
+            v.stack("say", ui.Box { h: .Fixed(line) }) { mut v =>
+                let said = if t.did.is_empty() { "" } else { past_words((t.got.added, t.got.removed)) }
+                let _ = v.paint_text(said, mark_at(12.0, inner - 16.0, theme.TextSize { size: look.text.small.size, line }, rgb(c.muted), .Body))
+            }
+            v.stack("change", ui.Box { h: .Fixed(s.tidy_view()) }) { mut v =>
+                let empty = if t.did.is_empty() { "Nothing to tidy here with these rules." } else if t.got.change is .None { "This note is too long to be compared here. It can still be tidied." } else { "" }
+                draw_compared(s, t.panel, empty, t.top, inner, s.tidy_view(), mut v, { at => tidy_msg(.Unfold { at }) })
+                v.on_input() { move e => match e.kind { .Wheel { dy, .. } => .Send(tidy_msg(.Scroll { dy })), _ => .Pass } }
+            }
+            v.stack("foot", ui.Box { h: .Fixed(line) }) { mut v =>
+                let hint = "Space turns a rule on or off, Enter tidies. ${keys("Ctrl+Z")} takes it back."
+                let _ = v.paint_text(s.kind.kit.cut(hint, look.text.small.size, .Body, inner - 196.0), mark_at(12.0, inner - 190.0, theme.TextSize { size: look.text.small.size, line }, rgb(c.muted), .Body))
+                draw_quiet_on("close", "Close", ui.Rect { x: inner - 172.0, y: 4.0, w: 72.0, h: line - 8.0 }, false, look, mut v, tidy_msg(.Close))
+                draw_quiet_on("do", "Tidy", ui.Rect { x: inner - 94.0, y: 4.0, w: 90.0, h: line - 8.0 }, !t.did.is_empty(), look, mut v, tidy_msg(.Do))
+            }
+        }
+        v.on_input() { move e => match e.kind { .Down { .. } | .Wheel { .. } => .Take, _ => .Pass } }
+    }
+    v.on_input() { move e => match e.kind { .Down { .. } => .Send(tidy_msg(.Close)), .Wheel { .. } => .Take, _ => .Pass } }
+}

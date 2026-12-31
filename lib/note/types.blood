@@ -11,6 +11,8 @@ pub struct Style {
     given: bool = false
     /// A line break that was asked for, with two spaces or `<br>`. Others may be read as a space.
     hard: bool = false
+    /// The colour behind the words, as 0xAARRGGBB, or 0.
+    tint: u32 = 0
 }
 
 /// What a stretch of code is, for its colour.

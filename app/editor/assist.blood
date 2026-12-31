@@ -1,0 +1,256 @@
+/// Joins the helpers for writing to the shared files: one message (`MoreAct.Assist`), one op (`Op.Write`) and one field
+/// (`More.assist`). Each helper lives in a file of its own.
+namespace bloodsidian
+
+@derive(Eq, Show)
+pub enum AssistAct {
+    /// Chooses the template for new notes.
+    FreshTemplate
+    /// Gives the field of a question the keyboard, when it came up between frames.
+    AnswerHere
+    Turn { key: AssistKey }
+    /// Does this in the open note, and gives it the keyboard.
+    Write { act: WriteAct }
+    /// Shows only the section or item with the cursor, or the note again.
+    Zoom
+    FoldTo { level: u64 }
+    Grip { act: GripAct }
+    /// Opens the note with the user's own short words.
+    ShortWords
+    Tidy { act: TidyAct }
+    Goal { words: u64 }
+}
+
+/// The switches of these helpers.
+@derive(Copy, Eq, Show)
+pub enum AssistKey { ShortWords, MathWords, Days, Emoji, Pages, Grip, Vim, Typewriter, Dim, Words }
+
+/// What they do to a note, at the cursor.
+@derive(Eq, Show)
+pub enum WriteAct {
+    /// Goes to the first of these places, and Tab to the next ones.
+    Hop { at: Vec<u64> }
+    PastePlain
+    Line { act: LineAct }
+    /// Puts a colour behind the chosen words, or takes it away.
+    Color { hex: str }
+    /// Letters and keys while Vim's keys are on.
+    VimText { text: str }
+    VimKey { key: str }
+    Tidy { rules: Vec<note.TidyRule> }
+    Carry { from: u64, to: u64, goal: u64, rev: u64 }
+}
+
+pub struct Assist {
+    fresh: Fresh = Fresh {}
+    short: ShortWords = ShortWords {}
+    /// Nothing is offered after `@` or `:`.
+    no_days: bool = false
+    no_emoji: bool = false
+    /// Copied web pages are pasted as plain text. `page` is the HTML for the paste that is on its way.
+    no_pages: bool = false
+    page: str = ""
+    widths: Widths = Widths {}
+    grip: LineGrip = LineGrip {}
+    vim: Vim = Vim {}
+    tidy: TidyDesk = TidyDesk {}
+    daily: Daily = Daily {}
+    words: WholeWords = WholeWords {}
+    typewriter: bool = false
+    dim: bool = false
+}
+
+fn State.assist(mut s: State, act: AssistAct, mut cmds: ui.Cmds<Msg>) {
+    match act {
+        .FreshTemplate => { if s.ask_fresh_rule() { cmds.focus(ask_field()) } }
+        .Turn { key } => s.turn_assist(key)
+        .ShortWords => s.open_short_words()
+        .Tidy { act } => s.tidy_act(act, mut cmds)
+        .Goal { words } => s.set_goal(words)
+        .Write { act } => {
+            s.add_op(.Begin)
+            s.add_op(.Write { act: act.clone() })
+            cmds.focus(s.note_field())
+        }
+        .Zoom => s.turn_zoom()
+        .FoldTo { level } => s.fold_to(level)
+        .Grip { act } => s.grip_act(act)
+        .AnswerHere => {
+            s.more.assist.fresh.calls = false
+            if s.ask.on is .Some(q) && !q.is_still() { cmds.focus(ask_field()) }
+        }
+    }
+}
+
+fn State.write_act(mut s: State, i: u64, act: WriteAct) needs { vault.Files, Ruler, Board } {
+    match act {
+        .Hop { at } => {
+            s.pane.editing = true
+            let end = s.drafts[i].doc.len()
+            s.drafts[i].hop_through(at, 0, end)
+        }
+        .PastePlain => {
+            let text = Board.read()
+            if !s.drafts[i].type_in_cell(text, true) { s.drafts[i].paste(text) }
+        }
+        .Line { act } => s.line_act(i, act)
+        .Tidy { rules } => { if s.drafts[i].tidy(rules) { s.notice = "Tidied. ${keys("Ctrl+Z")} takes it back." } }
+        // `vim_op` has done these.
+        .VimText { .. } | .VimKey { .. } => {}
+        .Carry { from, to, goal, rev } => {
+            let why = s.drafts[i].carry_lines(from, to, goal, rev)
+            if !why.is_empty() { s.notice = why }
+        }
+        .Color { hex } => { if !s.drafts[i].color_words(hex) { s.notice = "Choose words in one paragraph first." } }
+    }
+}
+
+/// No keyboard has this key. The window sends it to itself, as only a message can move the keyboard to a field.
+pub const CALL_KEY: ui.KeyIn = .F { n: 24 }
+
+fn State.draw_call_key(s: State, mut v: ui.View<Msg>) {
+    if s.more.assist.fresh.calls { v.key(CALL_KEY, ui.Mods {}, .More { act: .Assist { act: .AnswerHere } }) }
+}
+
+/// A question that came up between frames is on the screen now, so its field can get the keyboard.
+fn State.call_field(mut s: State, mut w: ui.Scene<Msg>) {
+    if s.more.assist.fresh.calls { w.input_with(mut s, .Key { key: CALL_KEY, mods: ui.Mods {} }, draw, update) }
+}
+
+/// One switch: its name, whether it is on, and what it does.
+struct AssistRow { key: AssistKey, name: str, on: bool, about: str }
+
+priv fn assist_row(key: AssistKey, name: str, on: bool, about: str) -> AssistRow { AssistRow { key, name: name.clone(), on, about: about.clone() } }
+
+/// All switches, for the settings and the palette.
+fn State.assist_rows(s: State) -> Vec<AssistRow> {
+    if !s.may_edit { return [] }
+    let a = s.more.assist
+    [
+        assist_row(.ShortWords, "Short words that grow", a.short.own, "Your own, from the note $SHORT_NOTE. The command \"Edit my short words\" opens it.")
+        assist_row(.MathWords, "Short words in formulas", a.short.math, "Between dollar signs, // becomes a fraction, @a an alpha, and so on. Tab goes to the next place.")
+        assist_row(.Days, "Days after @", !a.no_days, "Words like @tomorrow or @in 3 days offer the date, a link to that day's note, or the due day of a task.")
+        assist_row(.Emoji, "Emoji after :", !a.no_emoji, "A colon and two letters, such as :ro, offer emoji by name.")
+        assist_row(.Words, "Offer whole words", a.words.on, "From this note and the vault, while you type. Down goes into the list, and only then Enter takes a word.")
+        assist_row(.Pages, "Paste web pages as Markdown", !a.no_pages, "Headings, lists, links and tables stay. ${keys("Ctrl+Shift+V")} pastes plain text.")
+        assist_row(.Grip, "Handle for dragging", !a.grip.off, "Beside the line under the pointer. Drag it to move a paragraph, a list item or a section. A click shows only that.")
+        assist_row(.Vim, "Vim keys", a.vim.on, "Normal, insert and visual mode, as in Vim. The corner says which one is on.")
+        assist_row(.Typewriter, "Keep the cursor in the middle", a.typewriter, "The text moves while you write, and the line you write stays.")
+        assist_row(.Dim, "Dim the other paragraphs", a.dim, "Only the one with the cursor is bright.")
+    ]
+}
+
+fn State.turn_assist(mut s: State, key: AssistKey) {
+    match key {
+        .ShortWords => {
+            s.more.assist.short.own = !s.more.assist.short.own
+            s.more.assist.short.stale = true
+            if s.more.assist.short.own && s.tree.find(SHORT_NOTE) is .None { s.notice = "There is no note $SHORT_NOTE yet. The command “Edit my short words” makes it." }
+        }
+        .MathWords => {
+            s.more.assist.short.math = !s.more.assist.short.math
+            s.more.assist.short.stale = true
+        }
+        .Days => { s.more.assist.no_days = !s.more.assist.no_days }
+        .Emoji => { s.more.assist.no_emoji = !s.more.assist.no_emoji }
+        .Pages => { s.more.assist.no_pages = !s.more.assist.no_pages }
+        .Grip => { s.more.assist.grip.off = !s.more.assist.grip.off }
+        .Vim => {
+            s.more.assist.vim.on = !s.more.assist.vim.on
+            s.more.assist.vim.rest()
+        }
+        .Words => { s.more.assist.words = WholeWords { on: !s.more.assist.words.on } }
+        .Typewriter => { s.more.assist.typewriter = !s.more.assist.typewriter }
+        .Dim => { s.more.assist.dim = !s.more.assist.dim }
+    }
+    s.touched = true
+}
+
+fn assist(move act: AssistAct) -> Msg { .More { act: .Assist { act } } }
+
+fn State.assist_commands(s: State, mut out: Vec<Command>) {
+    if !s.may_edit { return }
+    out.push(command("Choose the template for new notes", "", assist(.FreshTemplate)))
+    out.push(command("Tidy this note", "", tidy_msg(.Open)))
+    out.push(command("Edit my short words", "", assist(.ShortWords)))
+    s.goal_commands(mut out)
+    for r in s.assist_rows() { out.push(command("${r.name}: turn ${if r.on { "off" } else { "on" }}", "", assist(.Turn { key: r.key }))) }
+}
+
+fn write(move act: WriteAct) -> Msg { assist(.Write { act }) }
+
+/// What the palette offers for the open note.
+fn State.write_commands(s: State, mut out: Vec<Command>) {
+    out.push(command("Paste as plain text", "Ctrl+Shift+V", write(.PastePlain)))
+    s.line_commands(mut out)
+    s.color_commands(mut out)
+}
+
+fn Assist.to_save(a: Assist, mut saved: state.Saved) {
+    saved.fresh = [state.ForFolder { folder: r.folder.clone(), template: r.template.clone() } for r in a.fresh.rules]
+    saved.short_words = a.short.own
+    saved.math_words = a.short.math
+    saved.no_days = a.no_days
+    saved.no_emoji = a.no_emoji
+    saved.no_pages = a.no_pages
+    saved.no_grip = a.grip.off
+    saved.vim = a.vim.on
+    saved.tidy = a.tidy.rules.clone()
+    saved.typewriter = a.typewriter
+    saved.dim = a.dim
+    saved.whole_words = a.words.on
+    saved.goal = a.daily.goal
+    saved.goal_day = a.daily.day
+    saved.goal_words = a.daily.words
+}
+
+fn Assist.restore(mut a: Assist, saved: state.Saved) {
+    a.fresh.rules = [vault.FolderTemplate { folder: r.folder.clone(), template: r.template.clone() } for r in saved.fresh]
+    a.short.own = saved.short_words
+    a.short.math = saved.math_words
+    a.no_days = saved.no_days
+    a.no_emoji = saved.no_emoji
+    a.no_pages = saved.no_pages
+    a.grip.off = saved.no_grip
+    a.vim.on = saved.vim
+    a.typewriter = saved.typewriter
+    a.dim = saved.dim
+    a.words.on = saved.whole_words
+    a.daily = Daily { goal: saved.goal, day: saved.goal_day, words: saved.goal_words }
+    if saved.tidy.len() == a.tidy.rules.len() { a.tidy.rules = saved.tidy.clone() }
+}
+
+fn State.show_assist(mut s: State, name: str) -> bool {
+    match name {
+        "fresh-template" => { let _ = s.ask_fresh_rule() }
+        "template-asks" => s.ask(.TemplateWords { ask: note.TemplateAsk { words: "Which boat is it about?", first: "Swallow" } })
+        "days" => s.add_op(.Type { text: " @tomorrow" })
+        "emoji" => s.add_op(.Type { text: " :hea" })
+        "tidy" => {
+            let _ = update(mut s, tidy_msg(.Open), ui.Cmds.new<Msg>())
+            s.now += 1_000_000_000
+        }
+        "words" => {
+            s.more.assist.words.on = true
+            s.add_op(.Go { way: .LineEnd, extend: false, word: false })
+            s.add_op(.Type { text: " Wat" })
+        }
+        "zoom" => s.turn_zoom()
+        "levels" => s.fold_to(1)
+        "colors" => {
+            let _ = s.show_more("chosen")
+            s.more.bar.colors = true
+        }
+        "handle" => {
+            let b = s.pane.reader.writes_block() ?? return true
+            s.more.assist.grip.at = s.pane.reader.grip_block(b)
+        }
+        "dim" => { s.more.assist.dim = true }
+        "goal" => {
+            s.more.assist.daily = Daily { goal: 500, day: s.days.today, words: 340 }
+        }
+        "vim" => { s.more.assist.vim.on = true }
+        _ => return false
+    }
+    true
+}

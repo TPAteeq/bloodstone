@@ -1,0 +1,229 @@
+/// Vim's keys in a note. `vim.blood` says what they mean, and this does it to the draft. Keys only become ops when they are heard: which mode
+/// they meet is known when their turn comes, as several can wait for one frame.
+namespace bloodsidian
+
+/// Whether Vim's keys hold in the text that has the keyboard. A card on a canvas is written as always.
+fn State.has_vim(s: State) -> bool { s.more.assist.vim.on && s.pane.sheet() is .Note }
+
+/// Whether letters are commands now. The input method rests then, so that no accent and no Japanese word begins.
+fn State.vim_waits(s: State) -> bool {
+    let v = s.more.assist.vim
+    s.has_vim() && (v.path != s.pane.reader.page.path || v.is_waiting())
+}
+
+fn State.vim_sign(s: State) -> str {
+    if !s.pane.editing || !s.has_vim() { return "" }
+    if s.more.assist.vim.path != s.pane.reader.page.path { "NORMAL" } else { s.more.assist.vim.sign() }
+}
+
+/// The keys that Vim takes. All with Command go on to the note.
+fn State.vim_key(s: State, key: ui.KeyIn, m: ui.Mods) -> Option<Op> {
+    if !s.has_vim() { return .None }
+    if key is .Escape { return .Some(vim_op_of("esc")) }
+    if m.ctrl && !m.cmd && !m.opt || !on_mac() && m.cmd && s.vim_waits() {
+        let .Char { ch } = key else { return .None }
+        let name = std.text.lower(std.text.from_scalar(ch))
+        if name == "[" { return .Some(vim_op_of("esc")) }
+        return if s.vim_waits() && is_any(name, ["r", "d", "u", "f", "b"]) { .Some(vim_op_of("C-$name")) } else { .None }
+    }
+    if m.cmd || m.opt || m.ctrl || m.shift && !(key is .Enter | .Space | .Backspace) { return .None }
+    let name = match key { .Enter => "enter", .Backspace => "bs", .Left => "left", .Right => "right", .Up => "up", .Down => "down", .Tab => "tab", .Delete => "del", .Space => return .Some(.Write { act: .VimText { text: " " } }), _ => return .None }
+    .Some(vim_op_of(name))
+}
+
+priv fn vim_op_of(key: str) -> Op { .Write { act: .VimKey { key: key.clone() } } }
+
+/// What a key does while text is typed.
+priv fn typing_op(key: str) -> Option<Op> {
+    match key {
+        "enter" => .Some(.Enter)
+        "bs" => .Some(.Erase { back: true, word: false })
+        "del" => .Some(.Erase { back: false, word: false })
+        "tab" => .Some(.Indent { back: false })
+        "left" => .Some(.Go { way: .Left, extend: false, word: false })
+        "right" => .Some(.Go { way: .Right, extend: false, word: false })
+        "up" => .Some(.Go { way: .Up, extend: false, word: false })
+        "down" => .Some(.Go { way: .Down, extend: false, word: false })
+        _ => .None
+    }
+}
+
+/// Does `op` when it is one of Vim's. False when it is not.
+fn State.vim_op(mut s: State, i: u64, op: Op) -> bool needs { vault.Files, Ruler, Board } {
+    if op is .Leave { s.more.assist.vim.rest() }
+    let .Write { act } = op else { return false }
+    if !(act is .VimText { .. } | .VimKey { .. }) { return false }
+    if s.more.assist.vim.path != s.drafts[i].path {
+        s.more.assist.vim.rest()
+        s.more.assist.vim.path = s.drafts[i].path.clone()
+    }
+    match act {
+        .VimText { text } => {
+            if !s.more.assist.vim.is_waiting() {
+                s.run_guarded(i, .Type { text: text.clone() })
+                return true
+            }
+            for c in text.chars() {
+                let one = std.text.from_scalar(c)
+                if s.more.assist.vim.is_waiting() { s.vim_press(i, one) } else { s.run_guarded(i, .Type { text: one }) }
+            }
+        }
+        .VimKey { key } => {
+            if key == "esc" || s.more.assist.vim.is_waiting() { s.vim_press(i, if key == "del" { "x" } else { key.clone() }) }
+            else if typing_op(key) is .Some(o) { s.run_guarded(i, o) }
+        }
+        _ => {}
+    }
+    true
+}
+
+/// A choice made with the pointer is visual mode, and a click ends it.
+priv fn Vim.meet(mut v: Vim, sel: ui.doc.Selection, src: str) {
+    if v.mode is .Insert { return }
+    let (low, high) = (std.num.min(sel.anchor, sel.caret), std.num.max(sel.anchor, sel.caret))
+    if !(v.mode is .Normal) && v.shown == .Some((low, high)) { return }
+    if low == high {
+        v.mode = .Normal
+        return
+    }
+    v.mode = .Visual
+    v.anchor = low
+    v.head = ui.doc.boundary(src, high - 1, .Before)
+    if sel.caret < sel.anchor {
+        v.anchor = v.head
+        v.head = low
+    }
+}
+
+/// Signs that stand at both sides of these are hidden, and a motion that would stay before one goes on behind it.
+const VIM_GOES_ON: [str; 8] = ["b", "B", "w", "W", "e", "E", "h", "l"]
+
+priv fn State.vim_press(mut s: State, i: u64, key: str) needs { vault.Files, Ruler, Board } {
+    s.notice = ""
+    s.names.on = false
+    let src = s.drafts[i].doc.to_str()
+    s.more.assist.vim.meet(s.drafts[i].sel, src)
+    let v = s.more.assist.vim
+    let typed = v.mode is .Insert
+    let start = if v.mode is .Normal { on_letter(src, s.drafts[i].sel.caret) } else if typed { s.drafts[i].sel.caret } else { v.head }
+    let (group, first) = (s.drafts[i].group + 1, s.drafts[i].note.front)
+    let plain = v.mode is .Normal && v.keys.is_empty() && v.line.is_empty() && VIM_GOES_ON.any({ k => k == key })
+    let all = s.more.assist.vim.key(key, src, start, first)
+    if !typed && s.more.assist.vim.mode is .Insert { s.more.assist.vim.group = group }
+    for x in all { if !s.vim_do(i, x) { return } }
+    if !plain { return }
+    // Behind hidden signs, the same key goes on from there.
+    let at = match all.get_view(0) { .Some(.Go { at }) => at, _ => return }
+    for _ in 0..8 {
+        if s.drafts[i].sel.caret != start || at == start { return }
+        let more = s.more.assist.vim.key(key, src, at, first)
+        let next = match more.get_view(0) { .Some(.Go { at }) => at, _ => return }
+        if next == at { return }
+        at = next
+        s.drafts[i].vim_go(at)
+    }
+}
+
+/// False when the note refused it.
+priv fn State.vim_do(mut s: State, i: u64, x: VimDo) -> bool needs { vault.Files, Ruler, Board } {
+    let waits = s.more.assist.vim.is_waiting()
+    match x {
+        .Go { at } => if waits { s.drafts[i].vim_go(at) } else { s.drafts[i].go(at, false) }
+        .Choose { from, to, back } => {
+            s.drafts[i].go(if back { to } else { from }, false)
+            s.drafts[i].go(if back { from } else { to }, true)
+            s.more.assist.vim.shown = .Some((s.drafts[i].low(), s.drafts[i].high()))
+        }
+        .Put { from, to, text, at } => {
+            if s.drafts[i].doc.text()[from..to] != text {
+                let (rev, steps) = (s.drafts[i].doc.rev(), s.drafts[i].trail.len())
+                s.run_guarded(i, .Replace { edits: [index.Edit { from, to, text: text.clone() }], rev })
+                if s.drafts[i].doc.rev() == rev {
+                    s.more.assist.vim.rest()
+                    s.drafts[i].go(s.drafts[i].low(), false)
+                    return false
+                }
+                s.drafts[i].go(at, false)
+                if waits { s.drafts[i].vim_go(at) }
+                s.drafts[i].end_step(steps)
+            } else { s.drafts[i].go(at, false) }
+        }
+        .Indent { from, to, back, at } => {
+            if from == to { return true }
+            let steps = s.drafts[i].trail.len()
+            s.drafts[i].go(from, false)
+            s.drafts[i].go(to, true)
+            s.run_guarded(i, .Indent { back })
+            s.drafts[i].vim_go(first_letter(s.drafts[i].doc.to_str(), std.num.min(s.drafts[i].low(), s.drafts[i].doc.len())))
+            if s.drafts[i].trail.len() > steps { s.drafts[i].trail[steps].before = ui.doc.Selection { anchor: at, caret: at } }
+            s.drafts[i].end_step(steps)
+        }
+        .Undo | .Redo => {
+            s.run_guarded(i, if x is .Undo { .Undo } else { .Redo })
+            let to = on_letter(s.drafts[i].doc.to_str(), s.drafts[i].low())
+            s.drafts[i].go(to, false)
+            s.drafts[i].vim_go(to)
+        }
+        .Save => s.run_guarded(i, .Save)
+        .Close => { s.more.assist.vim.closes = true }
+        .Say { words } => { s.notice = words.clone() }
+        .Typed => {
+            let first = s.more.assist.vim.group
+            for t in mut s.drafts[i].trail { if t.group > first { t.group = first } }
+            s.drafts[i].doing = .Nothing
+        }
+        .Screen { .. } | .Page { .. } => {
+            let (way, times): (Way, u64) = match x {
+                .Page { down } => (if down { .PageDown } else { .PageUp }, 1)
+                .Screen { down, lines } => (if down { .Down } else { .Up }, if lines > 0 { std.num.min(lines, 200) } else { std.num.max((s.note_view() / s.look.text.body.line / 2.0).to_u64(), 1) })
+                _ => return true
+            }
+            let chosen = !(s.more.assist.vim.mode is .Normal)
+            if chosen { s.drafts[i].go(s.more.assist.vim.head, false) }
+            for _ in 0..times { s.go(i, way, false, false) }
+            s.stay_in_zoom(i)
+            let src = s.drafts[i].doc.to_str()
+            let at = on_letter(src, s.drafts[i].sel.caret)
+            if chosen {
+                s.more.assist.vim.head = at
+                let c = s.more.assist.vim.choice(src)
+                return s.vim_do(i, c)
+            }
+            let wish = s.drafts[i].wish_x
+            s.drafts[i].go(at, false)
+            s.drafts[i].wish_x = wish
+        }
+    }
+    true
+}
+
+/// Goes to `at`, or to the next place beside it that can be seen: signs and the empty lines between paragraphs are not drawn.
+priv fn Draft.vim_go(mut d: Draft, at: u64) {
+    let here = d.sel.caret
+    let back = at < here
+    let (a, z) = note.line_around(d.doc.text(), at)
+    let (one, two) = (d.over_gap(at, back), d.over_gap(at, !back))
+    let to = if one >= a && one <= z { one } else if two >= a && two <= z { two } else if one != here { one } else { two }
+    let src = d.doc.to_str()
+    d.go(on_letter(src, to), false)
+    d.wish_x = .None
+}
+
+/// In normal mode the cursor covers its letter.
+fn State.widen_caret(mut s: State, i: u64) {
+    if !s.vim_waits() || s.drafts[i].has_selection() { return }
+    let m = s.pane.reader.caret ?? return
+    let src = s.drafts[i].doc.text()
+    let at = s.drafts[i].sel.caret
+    let (_, z) = note.line_around(src, at)
+    let letter = if at < z { src[at..ui.doc.boundary(src, at + 1, .After)].clone() } else { " " }
+    let w = std.num.clamp(s.kind.kit.width(letter, m.at.h * 0.62, .Body), 6.0, 60.0)
+    s.pane.reader.caret = .Some(Mark { at: ui.Rect { w, ..m.at }, ..m })
+}
+
+/// `:q` was typed.
+fn State.close_for_vim(mut s: State) {
+    if !s.more.assist.vim.closes { return }
+    s.more.assist.vim.closes = false
+    s.close_tab()
+}

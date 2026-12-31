@@ -557,6 +557,7 @@ pub fn State.refresh(mut s: State, move all: vault.Listing) needs { vault.Files 
     s.find.check = true
     s.calendar.stale = true
     s.around.stale = true
+    s.more.assist.short.stale = true
     s.bases.check = true
     s.aliases.check = true
     s.pics.asked = std.Map.new()
@@ -1051,10 +1052,12 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .AskType { text } => {
             s.ask.text = text
             if !s.ask.unseen { s.ask.trouble = "" }
+            s.template_follows()
         }
         .AskStep { down } => s.step_ask(down)
         .AskPick { at } => {
             s.ask.kind = at
+            s.more.assist.fresh.picked = true
             cmds.focus(ask_field())
         }
         .Diary { week } => {
@@ -1078,6 +1081,7 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             if !s.keep_drawn_words() { return cmds }
             s.ask.on = .None
             s.stop_macro()
+            s.more.assist.fresh.give_up()
             if s.pane.editing { cmds.focus(s.note_field()) }
         }
         .Settle { choice } => s.settle(choice)
@@ -1110,6 +1114,7 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
     if s.ask.on is .Some(_) {
         v.key(.Escape, plain, .AskClose)
         v.key(.Enter, plain, .AskEnter)
+        s.draw_call_key(mut v)
         v.key(.Up, plain, .AskStep { down: false })
         v.key(.Down, plain, .AskStep { down: true })
         return
@@ -1197,6 +1202,7 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
     if s.more.settings.on { return draw_settings_keys(mut v) }
     if s.more.reach.is_open() { return draw_reach_keys(s, mut v) }
     if s.more.plug.page is .Some(_) { return draw_plug_keys(s, mut v) }
+    if s.more.assist.tidy.on { return draw_tidy_keys(mut v) }
     if s.graph.on {
         v.key(.Char { ch: 'g' }, ctrl, .Graph { act: .Close })
         v.key(.Escape, plain, .Graph { act: .Back })
@@ -1404,6 +1410,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         }
         if s.names.on && s.pane.editing && s.open_clash() is .None { draw_names(s, s.names, mut v) }
         draw_chosen_bar(s, mut v)
+        draw_zoom(s, mut v)
         if s.here.on && !s.has_panel() { draw_here(s, s.here, mut v) }
         if s.graph.on { draw_graph(s, s.graph, mut v) }
         if s.looks.on { draw_look(s, s.looks, mut v) }
@@ -1426,6 +1433,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         if s.inbox.on { draw_inbox(s, s.inbox, mut v) }
         draw_reach(s, mut v)
         if s.way.bin.on { draw_bin(s, mut v) }
+        if s.more.assist.tidy.on { draw_tidy(s, s.more.assist.tidy, mut v) }
         draw_folders(s, mut v)
         if s.ask.on is .Some(q) { draw_ask(s, q, mut v) }
         if s.large is .Some(d) { draw_large(s, d, mut v) }

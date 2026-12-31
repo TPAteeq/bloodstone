@@ -14,6 +14,8 @@ pub struct Settings {
     fresh_top: bool = false
     /// The folder with the templates. Empty when there is none.
     templates: str = ""
+    /// Templater's templates for new notes in folders.
+    by_folder: Vec<FolderTemplate> = []
     date: str = "YYYY-MM-DD"
     time: str = "HH:mm"
     day: Diary = Diary { format: "YYYY-MM-DD" }
@@ -78,7 +80,10 @@ pub fn read_settings(root: str) -> Settings needs { Files } {
     s.beside = place == "." || place.starts_with("./")
     s.pictures = inside(if s.beside { place[1..].clone() } else { place }) ?? ""
     let t = words(root, "templates.json", "", ["folder", "dateFormat", "timeFormat"])
+    let own = read_templater(root)
     s.templates = inside(t[0]) ?? ""
+    if s.templates.is_empty() { s.templates = own.0.clone() }
+    s.by_folder = own.1.clone()
     s.date = or(t[1], s.date)
     s.time = or(t[2], s.time)
     let d = words(root, "daily-notes.json", "", ["folder", "format", "template"])

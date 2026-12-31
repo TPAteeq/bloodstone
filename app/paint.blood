@@ -35,7 +35,10 @@ fn paint_runs(p: rich.Placed, text: note.Text, at: Pen, set: rich.Setting, kind:
         let .Some(m) = r.mark else { continue }
         let mark = text.marks.get_view(m.to_u64()) ?? continue
         let line_y = at.y + r.line.to_f32() * p.line
-        if mark.style.mark {
+        if mark.style.tint != 0 {
+            let box = ui.Rect { x: at.x + r.x - s.highlight / 2.0, y: line_y + s.highlight, w: r.w + s.highlight, h: p.line - 2.0 * s.highlight }
+            let _ = v.paint_rect(ui.PaintRect { at: box, fill: rgb(tint_ground(mark.style.tint, look)), radius: s.row_corner })
+        } else if mark.style.mark {
             let box = ui.Rect { x: at.x + r.x - s.highlight, y: line_y + s.highlight, w: r.w + 2.0 * s.highlight, h: p.line - 2.0 * s.highlight }
             let _ = v.paint_rect(ui.PaintRect { at: box, fill: rgb(look.color.blue), radius: s.row_corner })
         } else if mark.style.code && !set.code {
@@ -60,6 +63,7 @@ fn paint_runs(p: rich.Placed, text: note.Text, at: Pen, set: rich.Setting, kind:
                 }
             }
             if mark.style.mark { color = look.color.on_blue }
+            if mark.style.tint != 0 { color = tint_ink(mark.style.tint, look) }
             strike = mark.style.strike
         }
         if r.face is .Math && r.mark is .Some(m) {
@@ -390,7 +394,7 @@ priv fn draw_glow(r: Reader, row: u64, look: theme.Theme, mut v: ui.View<Msg>) {
     for m in r.near { if m.row == row { let _ = v.paint_rect(ui.PaintRect { at: m.at, fill: ui.Color.from_rgb(look.color.selection, 0.5) }) } }
     for m in r.glow { if m.row == row { let _ = v.paint_rect(ui.PaintRect { at: m.at, fill: rgb(look.color.selection) }) } }
     if !r.flaws.is_empty() { draw_flaws(r, row, look, mut v) }
-    if r.caret is .Some(m) && m.row == row { let _ = v.paint_rect(ui.PaintRect { at: m.at, fill: rgb(look.color.blue) }) }
+    if r.caret is .Some(m) && m.row == row { let _ = v.paint_rect(ui.PaintRect { at: m.at, fill: ui.Color.from_rgb(look.color.blue, if m.at.w > 4.0 { 0.45 } else { 1.0 }) }) }
 }
 
 /// The bars beside what agents wrote. They stand left of the text, where the rows themselves cannot draw.
@@ -421,12 +425,14 @@ pub fn draw_reader(s: State, p: Pane, mut v: ui.View<Msg>, worn: Option<theme.Th
         return
     }
     let at = r.list.shown()
+    let dim = s.dim_look(p, look)
+    let own: Option<u64> = if dim is .Some(_) { r.writes_block() } else { .None }
     v.list("note", ui.Box { h: .Fill }, at) { mut v =>
         for i in at.first..at.end {
             let see = seen_in_steps(p, i, s)
             let style = if see > 0.0 && see < 1.0 { v.style(ui.Style { opacity: see }) } else { ui.StyleId.none() }
             v.stack("b$i", ui.Box { h: .Fixed(ui.engine.points(r.list.rows.height(i))), style }) { mut v =>
-                if see > 0.0 && i < r.rows.len() && r.rows[i].laid { draw_block(r, i, r.rows[i], r.page.note.blocks[r.rows[i].block], s, p, look, mut v) }
+                if see > 0.0 && i < r.rows.len() && r.rows[i].laid { draw_block(r, i, r.rows[i], r.page.note.blocks[r.rows[i].block], s, p, if dim is .Some(d) && own != .Some(r.rows[i].block) { d } else { look }, mut v) }
                 if i == 0 && r.snug is .None { draw_props(s, r, 0.0, mut v) }
             }
         }
