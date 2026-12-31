@@ -66,22 +66,3 @@ pub fn bells_of(src: str) -> Vec<Bell> {
     for t in tasks_of(src) { if t.bell() is .Some(b) { out.push(b) } }
     out
 }
-
-/// Words from outside, such as the name of an event, so that they stay plain words in a note.
-pub fn as_plain_words(text: str) -> str {
-    let out: Vec<u8> = []
-    let gap = true
-    for i in 0..text.len() {
-        let c = text.byte(i)
-        if c <= 32 {
-            if !gap { out.push(32) }
-            gap = true
-            continue
-        }
-        gap = false
-        let twice = (c == '=' || c == '%' || c == '~') && ((i + 1 < text.len() && text.byte(i + 1) == c) || (i > 0 && text.byte(i - 1) == c))
-        if twice || c == '\\' || c == '`' || c == '*' || c == '_' || c == '[' || c == ']' || c == '<' || c == '#' || c == '$' || c == '|' || c == '^' { out.push('\\') }
-        out.push(c)
-    }
-    std.text.from_utf8_lossy(out.view_of()).trim_end()
-}

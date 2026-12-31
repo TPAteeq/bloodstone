@@ -1,0 +1,50 @@
+/// Words from outside: of a PDF, of the calendar, or of another app. In a note they stay plain words and mean nothing to Markdown.
+namespace note
+
+/// Signs that mean something wherever they stand.
+const LOUD: str = "\\`*_[]<#$$|^"
+
+/// One line that shows just these words: no remark, tag, task, link, heading, list, quote or block name comes of them.
+pub fn as_plain_words(text: str) -> str {
+    let words = std.text.join([w.clone() for w in text.replace("\t", " ").replace("\n", " ").replace("\r", " ").split(" ") if !w.is_empty()], " ")
+    let out: Vec<u8> = []
+    // The number of a list ends with a dot or a bracket.
+    let digits: u64 = 0
+    while digits < words.len() && std.text.is_ascii_digit(words.byte(digits)) { digits += 1 }
+    for i in 0..words.len() {
+        let c = words.byte(i)
+        let (before, after): (u8, u8) = (if i > 0 { words.byte(i - 1) } else { 32 }, if i + 1 < words.len() { words.byte(i + 1) } else { 32 })
+        // `==`, `%%`, `~~` and `::` mean something, and one alone does not.
+        let twice = (c == '=' || c == '%' || c == '~' || c == ':') && (before == c || after == c)
+        let first = i == 0 && (c == '-' || c == '+' || c == '>' || c == '=' || c == '~')
+        let numbered = digits > 0 && i == digits && (c == '.' || c == ')')
+        // `https://`, `www.` and `me@home` would become links, and `&lt;` another sign.
+        let leads = (c == ':' && after == '/') || (c == '@' && before > 32 && after > 32) || (c == '.' && i >= 3 && [1u64, 2, 3].all({ k => words.byte(i - k) == 'w' || words.byte(i - k) == 'W' })) || (c == '&' && after > 32)
+        if twice || first || numbered || leads || is_loud(c) { out.push('\\') }
+        out.push(if c < 32 { 32 } else { c })
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn is_loud(c: u8) -> bool {
+    for i in 0..LOUD.len() { if LOUD.byte(i) == c { return true } }
+    false
+}
+
+/// What words say that were written with backslashes, as `as_plain_words` does.
+pub fn as_said(text: str) -> str {
+    if !text.contains("\\") { return text.clone() }
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < text.len() {
+        if text.byte(i) == '\\' && i + 1 < text.len() && is_escapable(text.byte(i + 1)) { i += 1 }
+        out.push(text.byte(i))
+        i += 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn is_escapable(c: u8) -> bool { (c > 32 && c < '0') || (c > '9' && c < 'A') || (c > 'Z' && c < 'a') || (c > 'z' && c < 127) }
+
+/// Whether a link can name this file. Obsidian ends the name at some signs, and others begin a remark.
+pub fn can_be_linked(path: str) -> bool { !["#", "|", "[", "]", "^", "%%", "<!--"].any({ x => path.contains(x) }) }

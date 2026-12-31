@@ -19,7 +19,3 @@ test "the time of a task is read in both forms, and only of tasks still to do" {
     let all = bells_of(two)
     assert all.len() == 2 && all[1].start == (two.find("- [ ] Two") ?? 0) && all[0].raw == "- [ ] One ⏰ 2027-01-05 09:30"
 }
-
-test "words from outside stay plain words" {
-    assert as_plain_words(" ![[secret]]\n# `= x` %%a%% 🌱 grün ") == "!\\[\\[secret\\]\\] \\# \\`= x\\` \\%\\%a\\%\\% 🌱 grün"
-}

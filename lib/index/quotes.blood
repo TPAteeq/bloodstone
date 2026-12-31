@@ -73,16 +73,28 @@ priv fn words_beside(text: str, l: LinkAt) -> str {
             let bare = line.trim()
             while bare.starts_with(">") { bare = bare[1..].trim() }
             if bare.starts_with("[!") { continue }
-            for k in links_at(bare) { if k.start < k.end { bare = bare.replace(bare[k.start..k.end], "") } }
-            bare = bare.replace("()", "").trim()
+            bare = without_links(bare).replace("()", "").trim()
             if bare.is_empty() { continue }
             words = if words.is_empty() { bare } else { "$words $bare" }
         }
-        if !words.is_empty() { return words }
+        if !words.is_empty() { return note.as_said(words) }
     }
     let shown = text[l.to..l.end]
     let bar = shown.find("|") ?? return ""
     if l.how is .Wiki { shown[bar + 1..std.num.max(shown.len() - 2, bar + 1)].trim() } else { "" }
+}
+
+/// The line without its links. Their places are those of this one text, so it is read from left to right and never changed in between.
+priv fn without_links(text: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    for l in links_at(text) {
+        // A picture in a link is a link in a link.
+        if l.start >= at { out.push(text[at..l.start]) }
+        at = std.num.max(at, l.end)
+    }
+    out.push(text[std.num.min(at, text.len())..])
+    out
 }
 
 priv fn start_of(text: str, at: u64) -> u64 {

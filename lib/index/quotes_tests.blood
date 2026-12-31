@@ -23,3 +23,28 @@ test "quotes from a PDF are found in notes with their words" {
     b.put("b.md", call, [])
     assert b.quotes_from(x, "in/Book.pdf").len() == 4 && b.quotes_from(x, "Other.pdf").len() == 1
 }
+
+test "a line with several links, quotes and highlights is read whole" {
+    let x = Index.new(["Book.pdf", "a.md", "x.md"])
+    let link = "[[Book.pdf#page=1&rect=0,0,10,10]]"
+    assert paper_quotes("> [[x]] $link", "a.md", x, "Book.pdf")[0].words == ""
+    assert paper_quotes("> [[x]] Sow [[x]] $link beans $link [[x|now]]", "a.md", x, "Book.pdf")[0].words == "Sow  beans"
+    // A picture in a link is a link in a link.
+    assert paper_quotes("> [![p](x.md)](x.md) Peas $link", "a.md", x, "Book.pdf")[0].words == "Peas"
+}
+
+const LINE_PARTS: [str; 22] = ["[[x]]", "[[Book.pdf#page=1&rect=0,0,10,10]]", "[[Book.pdf#page=2&selection=1,2,3,4|gr\u{fc}n]]", "[y](Book.pdf#page=1&rect=1,2,3,4)", "[![p](x.md)](x.md)", "==high==", "**b**", "\\[", "\\", "`[[x]]`", "%%", "%%[[x]]%%", "<!-- [[x]] -->", "\n> ", "\n", "> ", "[!", "()", " ", "\u{1f331}", "word", "]]("]
+
+test "random notes with quotes from a PDF never end the app" (seed: u64) {
+    let x = Index.new(["Book.pdf", "a.md", "x.md"])
+    let n = seed + 4711
+    for _ in 0..3000 {
+        let s = "> "
+        n = n.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        for _ in 0..(n / 8589934592) % 14 {
+            n = n.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+            s.push(LINE_PARTS[(n / 8589934592) % 22])
+        }
+        for q in paper_quotes(s, "a.md", x, "Book.pdf") { assert q.at < q.end && q.end <= s.len() && !s[q.at..q.end].is_empty() }
+    }
+}
