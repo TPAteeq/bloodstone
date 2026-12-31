@@ -243,7 +243,7 @@ fn State.run_cells(mut s: State) -> bool needs { vault.Files, Ruler, Board } {
             .Some((at, p)) => Op.SetProp { at, name: p.name.clone(), text: e.text.clone() }
             .None => Op.AddProp { name: e.name.clone(), text: e.text.clone() }
         }
-        s.ops.push(Wish { right: s.right, path: e.path.clone(), op })
+        s.ops.push(s.wish(e.path, op, s.right))
         s.run_ops()
         let k = s.draft_at(e.path) ?? continue
         if s.drafts[k].doc.rev() == was { continue }

@@ -28,7 +28,7 @@ struct Fence { tables: Vec<FencedTable>, sel: ui.doc.Selection }
 struct BeforeTry {
     doc: ui.doc.Document, trail: Vec<Trail>, undone: Vec<Trail>
     sel: ui.doc.Selection, group: u64, doing: Doing, lack: Option<Lack>, wish_x: Option<f32>
-    marked: Vec<(u64, u64)>, spots: Vec<AgentSpot>, aims: Vec<u64>, aim: Option<u64>, late: Option<(u64, u64)>, composing: str
+    marked: Vec<(u64, u64)>, spots: Vec<AgentSpot>, aims: Vec<Aim>, aim: Option<Aim>, late: Option<(u64, u64)>, composing: str
     due_ns: u64, since_ns: u64, span: Option<(u64, u64)>
 }
 

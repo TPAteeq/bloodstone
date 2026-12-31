@@ -57,8 +57,8 @@ pub struct Draft {
     /// The column of a clicked table cell that its row does not have. All of those are at one place, the line's end.
     lack: Option<Lack> = .None
     /// The places of clicks that wait behind changes of the text, and the one whose turn it is.
-    aims: Vec<u64> = []
-    aim: Option<u64> = .None
+    aims: Vec<Aim> = []
+    aim: Option<Aim> = .None
     /// It is the text of a card, which is kept in the canvas and has no file.
     card: Option<CardOf> = .None
     /// The last try broke a table, so bars and signs of code are escaped now.
@@ -657,8 +657,11 @@ pub fn Draft.tick(mut d: Draft, block: u64) {
     let end = at + 1
     while !d.doc.text().is_char_boundary(end) { end += 1 }
     d.begin(.Nothing)
+    let steps = d.trail.len()
     d.put(at, end, if on { " " } else { "x" })
     d.sel = ui.doc.Selection { anchor: place_after(was.anchor, at, end, 1), caret: place_after(was.caret, at, end, 1) }
+    // Redo must not leave the cursor in the box.
+    d.end_step(steps)
 }
 
 /// Gives property `at`, which must be called `name`, a new value. Only the bytes of the value change, and the cursor
@@ -793,8 +796,6 @@ pub fn Draft.replace_all(mut d: Draft, text: str) {
     fresh.composing = d.composing.clone()
     fresh.turned = d.turned.clone()
     fresh.late = d.late
-    fresh.aims = d.aims.clone()
-    fresh.aim = d.aim
     d = move fresh
 }
 

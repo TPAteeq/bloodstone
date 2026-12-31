@@ -27,9 +27,9 @@ fn State.chosen_text(s: State) -> Option<str> {
     if s.pane.editing && s.drafts[i].has_selection() && !s.drafts[i].selected().trim_view().is_empty() { .Some(s.drafts[i].selected()) } else { .None }
 }
 
-/// What the box starts with: the open note's folder and a name.
+/// What the box starts with: the folder of the note that the text is from, and a name.
 fn State.extract_name(s: State) -> str {
-    let folder = std.path.parent(s.path()) ?? ""
+    let folder = std.path.parent(s.chosen_in()) ?? ""
     let name = name_from(s.chosen_text() ?? "")
     if folder.is_empty() { name } else { "$folder/$name" }
 }
@@ -41,9 +41,10 @@ fn State.extract(mut s: State, path: str, typed: str, embed: bool) -> bool needs
     if s.path() != path || s.pane.reader.page.path != path { return false }
     let i = s.pen_draft() ?? return false
     let end = s.drafts[i].line_break()
-    // Its links are written for the folder of the open note.
+    // Its links are written for the folder of the note it is from, which may be shown inside the open one.
+    let home = s.chosen_in()
     let from = s.drafts[i].low() + text.len() - text.trim_start().len()
-    let led = index.led_along(s.lib.index.paths, s.lib.hidden, s.drafts[i].text(), from, from + text.trim().len(), path, to)
+    let led = index.led_along(s.lib.index.paths, s.lib.hidden, s.drafts[i].text(), from, from + text.trim().len(), home, to)
     let words = index.apply(text.trim(), led)
     let _ = save.Notes.folder(std.path.parent(to) ?? "")
     let outcome = save.Notes.create(to, "$words$end")
@@ -54,7 +55,7 @@ fn State.extract(mut s: State, path: str, typed: str, embed: bool) -> bool needs
     s.refresh(vault.list_all(s.lib.root))
     s.show_in_tree(to)
     let title = file_title(to)
-    let name = if s.lib.path_for(title, path) is .Some(p) && p == to { title } else { to[0..to.len() - 3].clone() }
+    let name = if s.lib.path_for(title, home) is .Some(p) && p == to { title } else { to[0..to.len() - 3].clone() }
     if !led.is_empty() { s.notice = "Changed ${count_of(led.len(), "link")} in the moved text, so that ${if led.len() == 1 { "it leads" } else { "they lead" }} where ${if led.len() == 1 { "it" } else { "they" }} led." }
     // Empty lines and spaces around the text stay where they are.
     let lead = text[0..text.len() - text.trim_start().len()].clone()

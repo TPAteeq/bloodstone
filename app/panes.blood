@@ -14,6 +14,8 @@ pub struct Pane {
     /// The note shown inside this one that has the cursor.
     inner: Option<Inner> = .None
     shown: Shown = Shown {}
+    /// What the open note says in the rows on show.
+    text: str = ""
     press: Press = Press {}
     /// The words that a search led to, as bytes of the file.
     found: Option<(u64, u64)> = .None
@@ -82,8 +84,7 @@ fn State.close_side(mut s: State) {
     // Of what was still to be done there, only what was typed counts.
     let gone = s.right
     s.bases.close_side(gone)
-    s.ops.retain() { w => w.right != gone || w.op.is_writing() }
-    for w in mut s.ops { w.right = false }
+    s.leave_ops(gone)
     s.flip()
     s.other = .None
     s.right = false

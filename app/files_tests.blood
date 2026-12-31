@@ -352,8 +352,8 @@ priv fn chosen_late(before: str, typed: str, how: Outside, after: str) -> str ne
             s.drafts[i].agent_swap(0, end, after)
         }
         .OtherSide => {
-            s.ops.push(Wish { right: !s.right, path: "n.md", op: .All })
-            s.ops.push(Wish { right: !s.right, path: "n.md", op: .Put { text: after.clone() } })
+            s.ops.push(Wish { right: !s.right, path: "n.md", op: .All, host: "n.md" })
+            s.ops.push(Wish { right: !s.right, path: "n.md", op: .Put { text: after.clone() }, host: "n.md" })
             turn(mut s)
         }
         .Undo => s.drafts[i].undo()
