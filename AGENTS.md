@@ -128,7 +128,7 @@
   file for each letter; `app/editor/live.blood` says which blocks stay raw (`is_special`). `app/editor/live_tests.blood` fails when a click moves a row.
   `lib/note/moving.blood` moves items and paragraphs and reads the result again, `lib/note/grid.blood` cuts a table into cells and changes its rows and columns.
   `app/editor/tables.blood` has Tab, Enter and the palette for tables, and `cells.blood` guards the bars, which cannot be seen while a cell is written in.
-  `app/editor/guard.blood` runs every op that writes in a drawn table, reads the table again and takes the op back when another cell changed. A new op that writes belongs in `meant_by`.
+  `app/editor/guard.blood` tries every op that writes in a drawn table on a copy, reads the table there, and writes the result as one edit only when no other cell changed. A new op that writes belongs in `meant_by`.
   `app/editor/chosen_bar.blood` is the bar over chosen words; `--at WORD --show chosen` draws it.
   `app/editor/compose.blood` turns the Mac's input method on for notes and has the Ctrl keys.
   Letters of the keyboard are `.Commit`, and `State.keys` says whether they belong to letters that were put in a note already

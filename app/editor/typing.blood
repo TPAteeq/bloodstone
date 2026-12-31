@@ -468,7 +468,7 @@ priv fn State.column_under(mut s: State, x: f32, y: f32) -> Option<u64> needs { 
 /// A pointer that moved less than this since it went down did not mean to choose text.
 const STILL: f32 = 4.0
 
-/// Only `run_guarded` calls this.
+/// Only the guard calls this.
 fn State.run_op(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, Board } {
     let rev = s.drafts[i].doc.rev()
     let offers = op is .Type { .. } || op is .Erase { .. }
