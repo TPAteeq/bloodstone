@@ -74,6 +74,7 @@ fn draw_data(s: State, mut v: ui.View<Msg>) {
 fn State.data_commands(s: State, mut out: Vec<Command>) {
     out.push(command("Review flashcards", "", cards(.Open { only: false })))
     if s.pane.sheet() is .Note && s.may_edit { out.push(command("Review the flashcards of this note", "", cards(.Open { only: true }))) }
+    if s.may_edit && !s.path().is_empty() { out.push(command("New note with the tasks of this folder", "", setup(.Tasks))) }
     s.setup_commands(mut out)
 }
 

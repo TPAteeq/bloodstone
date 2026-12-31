@@ -21,7 +21,8 @@ in this repository. This port adds:
 - pasted pictures, opening links, and the agent socket on macOS
 - search in the text of pictures and PDFs, copying text out of a picture, and notes in Spotlight if you want them there
 - tasks from all notes, a calendar with daily and weekly notes, and boards you can drag cards on
-- Obsidian's bases as tables, cards, lists and boards, and canvases you can edit
+- Obsidian's bases as tables, cards, lists, boards and calendars, and canvases you can edit
+- flashcards that come again at the right time, and related notes, found on this Mac alone
 - Excalidraw drawings, in tabs and in notes, with simple editing
 - Dataview and Tasks queries, answered in the note without the plugins
 - a graph grouped by [Graphify](https://github.com/Graphify-Labs/graphify) when it is installed, and by the app's own links when not
@@ -68,7 +69,7 @@ On one Apple silicon laptop, with the 39 demo notes:
 - Repeating tasks know the common rules (`every 2 weeks`, `every month on the 15th`, `every weekday`, `when done`). With any other rule the task is ticked and the app says that no next one was made. `🏁 delete` works for repeating tasks; one that does not repeat stays when it is done.
 - Deleting several notes at once cannot be undone with `Cmd+Z` either: they are in `.trash`. Moving several can, all at once.
 - `Alt+click` and `Shift+click` choose rows with a pointer, and `Shift+Up` and `Shift+Down` without one; single rows cannot be added with the keyboard.
-- Bases have no map view and no `html()` or `icon()`. Their filters and formulas are changed in the file. On a board, lanes cannot be moved, cards cannot be added, and a card cannot change its folder; in a note, a board only shows. The graph sees notes only, not canvases or bases.
+- Bases have no map view, no timeline and no `html()` or `icon()`. Their formulas are changed in the file, and rows are files, never tasks. On a board, lanes cannot be moved, and a card cannot change its folder; in a note, boards and calendars only show. Values within a property (`author.name`) can be shown, sorted and filtered by, but are changed in the note. The graph sees notes only, not canvases or bases.
 - AVIF pictures, and pictures of more than 50 megapixels, are shown on a Mac only, and not when a drawing turns or cuts them. More than 250 megapixels, or files over 64 MB, are too large there as well.
 - Text in pictures is read on a Mac only. SVG drawings, scanned PDFs without text of their own, locked PDFs, and files over 64 MB are not read, and small or careless handwriting can be misread. On a canvas, **Copy text** shows only in a card that is being written in.
 - Spelling is checked on a Mac only, and not in properties or in a paragraph of more than 20,000 bytes. It does not check grammar.
@@ -129,6 +130,18 @@ On one Apple silicon laptop, with the 39 demo notes:
   nothing else; `Cmd+Z` takes it back. A card that cannot be moved says why. To keep cards in an order of your own, choose "Order the cards of this board by hand" in the command
   palette: the view is then sorted by the property `order`, and dragging writes a number there, in as few notes as possible. Obsidian has no setting for this and simply sorts by
   it. A first sorting by `position`, `kanban_order` or a name like that works the same way.
+- **Filters** of a base lists its filters in plain words. A click turns one off or on, `×` takes it away, and a click on "All of these" makes it "Any" or "None". Type a property, a tag, a folder
+  or a filter such as `days > 50` to add one: `Enter` for this view, `Cmd+Enter` for all views. One that is off stays in the file as the comment `# off: …`, which Obsidian drops when it writes the file itself.
+- **New** makes a note that belongs in the view: with the template (`newItemTemplate`) and folder (`newItemFolder`) of the base, and with the values that its filters ask for. `+` in a lane does the same for that lane.
+- A base can have a **calendar** ("Add a calendar to this base" in the palette): a month or a week with each note on its day. Drag a note to another day and its date changes, with its end if it has one; click an empty day
+  for a new note. In the file it is `type: calendar` with `startDate`, `endDate` and `weekStartDay`, as the plugin Calendar Bases has it. Without that plugin Obsidian says "Unknown view type" for this one view and shows the others.
+- The palette also changes boards: a colour for each lane, lanes cut across by a second property, a limit of cards for a lane, and a note in the group of each item of a list. These are keys of this app in the view
+  (`laneColors`, `swimlaneBy`, `laneLimit`, `splitLists`), which Obsidian does not use.
+- **Flashcards** ("Review flashcards" in the palette) are written as for the plugin Spaced Repetition: `question::answer`, `:::` for both directions, `?` or `??` on a line of its own between longer ones, and `==words==` that are
+  left out, in notes with a tag `#flashcards` or `#flashcards/deck`. `Space` shows the answer, `1` to `4` say how well you knew it, `Cmd+Z` takes that back. The next day is kept in the note, in the plugin's own comment, so both can be used in turn.
+  Cards that the plugin plans with FSRS are left alone, and other tags or signs set in the plugin are not read.
+- **Related notes** at the end of the links panel share rare words, tags or links with the open note, and say which. This happens on your Mac, without any service. Languages written without spaces are compared poorly.
+- Properties that lie within another one are shown as a tree.
 - Times of files are those the clock showed then, also across summer time, and dates with a time zone are shown in yours. An exported page shows a base as its table.
 - Queries: `dataview` blocks (`LIST`, `TABLE`, `TASK`, `CALENDAR`), `= this.field` between words, `tasks` blocks of the Tasks plugin,
   and Obsidian's `query` blocks. The answers follow every change. Ticking a task in one changes the note it came from,
@@ -331,6 +344,9 @@ These are in the command palette (`Cmd+P`).
 | `Cmd+Shift+K` | Switch between board and Markdown |
 | `Shift+Enter` | In a card of a board: another line |
 | `Enter`, `Cmd+Enter`, `Cmd+Up`, `Cmd+Down` | In the columns of a base: show or hide, sort, move |
+| `Enter`, `Cmd+Enter`, `Cmd+Backspace` | In the filters of a base: turn off or on, or add; add to all views; take away |
+| `Page Up`, `Page Down` | In the calendar of a base: the month or week before or after |
+| `Space`, `1` to `4`, `O`, `Cmd+Z` | In flashcards: show the answer, say how well you knew it, open the note, take the last answer back |
 | `Cmd+G` | Graph of all notes; `Tab` shows only nearby notes, `/` finds one, `H` shows headings |
 | `Cmd+Shift+H` | Replace in all notes, or rename a tag or property |
 | `Cmd+Shift+N` | Add a line to today's note |

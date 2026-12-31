@@ -149,7 +149,7 @@ priv fn Kin.meet(mut k: Kin, h: u64, stamp: u64, mut all: Vec<u64>) {
 /// Gives each note its points: the rarer a thing that both have, the more. Long notes share much by chance, so they get less for it.
 priv fn Kin.judge(mut k: Kin, l: Books) {
     let n = l.docs.len().to_f64()
-    let most = std.num.max(l.docs.len() / 12, 6)
+    let most = std.num.max(l.docs.len() / 12, 4)
     let worth: Vec<f64> = []
     for f in k.features {
         let rare = f.notes >= 2 && (f.notes <= most || !(f.kind is .Word) && f.notes * 3 <= l.docs.len())

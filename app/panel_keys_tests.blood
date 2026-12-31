@@ -151,7 +151,7 @@ test "the key for spelling works while writing, and never below a panel or a que
                         press_once(mut s, mut w, .Move { x: 3.0, y: 1.0 })
                         let covered = !piled(s).is_empty()
                         // A panel beside the note leaves the note its keys, and so does one that has nothing to show here.
-                        assert covered || n >= PANELS || n == 8 || (n == 11 && wide)
+                        assert covered || n >= PANELS || n == 8 || n == 16 || (n == 11 && wide)
                         let free = !covered && s.pane.editing
                         assert n != PANELS || free
                         press_once(mut s, mut w, .Key { key: .Char { ch }, mods: ui.Mods { cmd: true, shift: true } })

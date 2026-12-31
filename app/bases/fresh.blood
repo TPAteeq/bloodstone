@@ -2,7 +2,7 @@
 namespace bloodsidian
 
 /// What the note will get. `seen` is the base and view that should show it.
-pub struct FreshPlan { path: str, view: u64, props: Vec<(str, base.Value)>, tags: Vec<str>, stay: bool }
+pub struct FreshPlan { path: str, view: u64, props: Vec<(str, base.Value)>, tags: Vec<str>, stay: bool, body: str = "" }
 
 /// Asks for a name. The folder stands in the field already.
 fn State.ask_fresh(mut s: State, i: u64, lane: Option<u64>, day: Option<i64>) -> Option<ui.Id> {
@@ -51,8 +51,29 @@ fn State.ask_fresh(mut s: State, i: u64, lane: Option<u64>, day: Option<i64>) ->
     .Some(ask_field())
 }
 
+/// Asks for the name of a note that lists the open tasks of a folder: the one of the base's notes, or of the note on show. A base has files as rows
+/// and no tasks, so a query does this.
+fn State.ask_tasks_note(mut s: State) -> Option<ui.Id> {
+    if !s.may_edit || s.path().is_empty() { return .None }
+    let folder = std.path.parent(s.path()) ?? ""
+    if s.pane.sheet() is .Base && s.sheet_of(.None) is .Some(i) {
+        let q = s.bases.sheets.get_view(i) ?? return .None
+        if q.look() is .Some(v) { folder = s.bases.world.wants(q.base, v).folder ?? folder }
+    }
+    while folder.ends_with("/") { folder = folder[0..folder.len() - 1].clone() }
+    let place = if folder.is_empty() { "" } else { "path includes $folder/\n" }
+    let body = "# Tasks${if folder.is_empty() { "" } else { " in $folder" }}\n\n```tasks\nnot done\n${place}sort by due\ngroup by filename\n```\n"
+    s.ask(.FreshRow)
+    s.ask.kinds = []
+    s.ask.text = if folder.is_empty() { "Tasks" } else { "$folder/Tasks" }
+    s.ask.was = s.ask.text.clone()
+    s.data.fresh = .Some(FreshPlan { path: "", view: 0, props: [], tags: [], stay: false, body })
+    .Some(ask_field())
+}
+
 fn State.fresh_hint(s: State) -> str {
     let p = s.data.fresh.clone() ?? return ""
+    if !p.body.is_empty() { return "Enter makes a note that lists the open tasks of this folder." }
     let said = ["$name: ${s.bases.world.cell_text(v)}" for (name, v) in p.props]
     for t in p.tags { said.push("#$t") }
     if said.is_empty() { "Enter makes the note." } else { "Enter makes the note with ${std.text.join(said, ", ")}." }
@@ -63,7 +84,7 @@ fn State.make_fresh(mut s: State, typed: str, template: str) -> bool needs { sav
     let p = s.data.fresh.clone() ?? return false
     s.data.fresh = .None
     let path = s.as_on_disk(typed)
-    let src = s.text_from(template, path)
+    let src = if p.body.is_empty() || !template.is_empty() { s.text_from(template, path) } else { p.body.clone() }
     let text = match base.with_wants(src, p.props, p.tags) {
         .Ok(t) => t
         .Err(why) => {

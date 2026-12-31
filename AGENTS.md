@@ -163,7 +163,7 @@
   files that nothing uses. When it is not sure, a file counts as used. `--show unused|throw|capture|merge` draws them.
 - **Bases:** `lib/base` reads `.base` files and works out their tables without a window; what it does not know becomes one message, never a
   wrong table. `app/bases/` holds the rest: `sheet.blood` reads the notes and lays the lines out, `draw.blood` draws, `act.blood` clicks and changes
-  cells through the note's draft. Of a `.base` only `order:` and `sort:` of a view ever change: `lib/base/change.blood` rewrites
+  cells through the note's draft. `order:` and `sort:` of a view are changed by `lib/base/change.blood`: it rewrites
   their lines, reads the result again, and refuses when anything else differs. `columns.blood` asks for it, through a `Draft` of the base. `--show columns`.
   `app/losses_tests.blood` does everything to many odd boards and bases and looks for lost words, comments and bytes. Add new changes there.
   `--show cards|list|groups|sorted|cell|board|moving` with
@@ -172,6 +172,14 @@
   property holds it (`View.by_hand`: the first one in `sort:`, by its name, as Obsidian has no key for it). A drop is a `KanMove`: all notes are compared and read again first, then
   all change or none, as one `BaseStep`. Undo does the same: a step holds the way back itself (`Followed`), as drafts go away, and `State.hear_returned` says what came back when a
   save fails between two notes. `lib/note/put.blood` writes the value. `columnWidth` is only known from real vaults; the other keys are in Obsidian's help.
+- **Changing a base without YAML:** `lib/base/filters.blood` (filters, off ones as `# off:`), `setting.blood` (one key of a view, a new view) and `fresh.blood` (what a new note needs to pass) change a text and read it again, like
+  `change.blood`. In the app `sift.blood` is the list of filters, `setup.blood` the palette's part, `fresh.blood` new notes. All go through `ColumnWish.more` and so have the same undo. `lib/base/nested.blood` reads `a.b`.
+  `--show filters|filter-offers|swimlanes`, with `--edit`.
+- **Calendars of bases:** `app/bases/month.blood` lays out, drags and draws `type: calendar`; a drop is a `KanMove`, and `note.put_day` changes only the letters of the day. `--show calendar|week|day-moving`.
+- **Panels of `app/data.blood`:** filters and flashcards share one message (`.Data`), one place in `State` and one box. Add a `DataPanel` there instead of new lines in `state.blood`.
+- **Flashcards:** `lib/note/cards.blood` reads cards and days in the way of the plugin Spaced Repetition and writes one comment; `app/cards.blood` asks them. Entries it does not know stay letter by letter. `--show decks|flashcard|answer` with `--note Flashcards.md --edit`.
+- **Related notes:** `lib/index/kin.blood` reads all notes in slices and keeps nothing; `app/kin.blood` runs it while the links are on show.
+- **Order of painting:** what a part paints after a child part does not show. Paint first, then add buttons.
 - **Time zones:** a time in a base is what the clocks here showed. `World.zones` (`lib/base/zones.blood`, filled by `State.tell_time`) turns UTC into that for the time itself; never add
   today's shift to a time of another day. The table ends in 2060 and goes on by the rule of its last 28 years; it is made anew when `/etc/localtime` leads elsewhere. `vault.Files.Real` alone knows when a file was made (`lib/vault/native`).
 - **Bases in exported pages:** a strict page asks for a base like for a query (`put_base`, `State.base_answer`), so it is made of what the notes say to others.

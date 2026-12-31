@@ -19,6 +19,8 @@ pub enum SetupAct {
     Limit { lane: str }
     /// A new note that belongs in the view, or in one of its lanes, or on a day.
     Fresh { lane: Option<u64>, day: Option<i64> }
+    /// A new note with the tasks of the folder.
+    Tasks
 }
 
 fn setup(act: SetupAct) -> Msg { data(.Setup { act: act.clone() }) }
@@ -32,6 +34,7 @@ fn BaseWish.write(w: BaseWish, src: str, view: u64) -> Result<str, str> {
 }
 
 fn State.act_on_setup(mut s: State, act: SetupAct) -> Option<ui.Id> {
+    if act is .Tasks { return s.ask_tasks_note() }
     if !s.may_edit || !(s.pane.sheet() is .Base) { return .None }
     let i = s.sheet_of(.None) ?? return .None
     let q = s.bases.sheets.get_view(i) ?? return .None
@@ -58,6 +61,7 @@ fn State.act_on_setup(mut s: State, act: SetupAct) -> Option<ui.Id> {
             return .Some(ask_field())
         }
         .Fresh { lane, day } => return s.ask_fresh(i, lane, day)
+        .Tasks => {}
     }
     .None
 }
