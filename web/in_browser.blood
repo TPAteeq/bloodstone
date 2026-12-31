@@ -12,6 +12,10 @@ pub struct HeldNote { path: str, text: str }
 @derive(Eq, Show, std.Json)
 pub struct HeldVault { notes: Vec<HeldNote> = [], folders: Vec<str> = [], open: str = "", saved: Option<state.Saved> = .None, reads: bool = false }
 
+/// What another tab of the browser kept: changed and new notes, notes that are gone, and all folders.
+@derive(Eq, Show, std.Json)
+pub struct HeldNews { notes: Vec<HeldNote> = [], gone: Vec<str> = [], folders: Vec<str> = [] }
+
 /// The vault in memory, and what waits for the page.
 struct Store {
     notes: std.Map<str, str> = std.Map.new()
@@ -321,6 +325,35 @@ pub fn set_width(handle: u64, widths: [f32]) -> bool {
     true
 }
 
+/// What the page kept may have been changed by hand.
+fn may_hold(path: str) -> bool { save.is_plain(path) || save.is_plain_base(path) || path.starts_with(".trash/") }
+
+/// Takes in a `HeldNews`. For the app another program changed its files: open notes follow, and one that is being written is never
+/// replaced without asking.
+@export("take_notes")
+pub fn take_notes(handle: u64, data: [u8]) -> bool {
+    let .Some(w) = std.hot.try_box_take<Web>(handle) else { return false }
+    defer { std.hot.box_put<Web>(handle, move w) }
+    let text = try { std.text.from_utf8_slice(data)? } catch { std.Malformed => return false }
+    let news = try { std.json.decode<HeldNews>(text)? } catch { std.json.Bad { .. } => return false }
+    let .Some(st) = std.hot.try_box_take<Store>(w.store) else { return false }
+    let paths = news.gone.clone()
+    for p in news.gone { let _ = st.notes.remove(p) }
+    for n in news.notes {
+        if !may_hold(n.path) { continue }
+        st.notes.insert(n.path.clone(), n.text.clone())
+        paths.push(n.path.clone())
+    }
+    st.folders = news.folders.clone()
+    std.hot.box_put<Store>(w.store, move st)
+    provide { HeldNotes(w.store) } {
+        w.app.heard(paths)
+        w.app.refresh(vault.list_all(ROOT))
+    }
+    w.surface.win.invalidate()
+    true
+}
+
 /// Fills the vault, which must be empty, with a `HeldVault`, and opens the app on it. `wall_ns` is the time of day at the
 /// page's own zero.
 @export("open_vault")
@@ -330,8 +363,7 @@ pub fn open_vault(handle: u64, wall_ns: i64, zone: i64, data: [u8]) -> bool {
     let text = try { std.text.from_utf8_slice(data)? } catch { std.Malformed => return false }
     let held = try { std.json.decode<HeldVault>(text)? } catch { std.json.Bad { .. } => return false }
     let st = Store { wall_ns, zone, folders: held.folders.clone() }
-    // What the page kept may have been changed by hand.
-    for n in held.notes { if save.is_plain(n.path) || save.is_plain_base(n.path) || n.path.starts_with(".trash/") { st.notes.insert(n.path.clone(), n.text.clone()) } }
+    for n in held.notes { if may_hold(n.path) { st.notes.insert(n.path.clone(), n.text.clone()) } }
     let _ = std.hot.try_box_drop<Store>(w.store)
     w.store = std.hot.box_new<Store>(move st)
     provide { HeldNotes(w.store) } { w.app.refresh(vault.list_all(ROOT)) }
@@ -359,7 +391,7 @@ pub fn settle(handle: u64) -> bool {
 
 /// What the page has to do: 1 keep the vault, 2 open a link, 4 put text on the clipboard, 8 remember where reading stopped,
 /// 16 show the hand, because the pointer is over a link, 32 let a finger move things instead of scrolling, because the graph is open,
-/// 64 bring the phone's keyboard, because there is something to search for.
+/// 64 bring the phone's keyboard, because there is something to search for, 128 give Ctrl and the wheel to the app, because it can zoom here.
 @export("news")
 pub fn news(handle: u64) -> u32 {
     let .Some(w) = std.hot.try_box_take<Web>(handle) else { return 0u32 }
@@ -374,6 +406,7 @@ pub fn news(handle: u64) -> u32 {
     if w.app.over { out += 16 }
     if w.app.graph.on { out += 32 }
     if w.app.quick.on || w.app.find.on { out += 64 }
+    if w.app.graph.on || w.app.pane.sheet() is .Canvas | .Sketch { out += 128 }
     out
 }
 
