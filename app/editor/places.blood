@@ -97,6 +97,20 @@ fn Reader.point_of(mut r: Reader, at: u64, src: view str, pics: Pictures, kind: 
     let last = row
     while last + 1 < r.rows.len() && r.rows[last + 1].block == r.rows[row].block { last += 1 }
     let best: Option<Point> = .None
+    // In a table only the row of that line can have it. The second line holds only signs.
+    let b = r.page.note.blocks.get_view(r.rows[row].block) ?? return .None
+    if b.kind is .Table { .. } && r.host(r.rows[row].block) is .None && last > row {
+        let line: u64 = 0
+        let i = note.next_line(src, b.start)
+        while i <= at && i > b.start && line < last - row + 1 {
+            line += 1
+            let next = note.next_line(src, i)
+            if next <= i { break }
+            i = next
+        }
+        row = std.num.min(row + if line > 1 { line - 1 } else { 0 }, last)
+        last = row
+    }
     for i in row..=last {
         r.need_row(i, pics, kind, look)
         let fields = r.fields(i, look)

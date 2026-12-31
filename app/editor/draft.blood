@@ -7,7 +7,7 @@ pub enum Doing { Nothing, Typing, Erasing, Card }
 
 /// One entry for each entry in the document's own history. Edits with the same `group` are undone together.
 @derive(Copy)
-priv struct Trail {
+struct Trail {
     group: u64, before: ui.doc.Selection, after: ui.doc.Selection
     /// The change by an agent that this step put in or took out.
     agent: u64 = 0, puts: bool = false
@@ -59,11 +59,13 @@ pub struct Draft {
     aim: Option<u64> = .None
     /// It is the text of a card, which is kept in the canvas and has no file.
     card: Option<CardOf> = .None
+    /// The last try broke a table, so bars and signs of code are escaped now.
+    careful: bool = false
     priv defined: bool
-    priv trail: Vec<Trail> = []
-    priv undone: Vec<Trail> = []
-    priv group: u64 = 0
-    priv doing: Doing = .Nothing
+    trail: Vec<Trail> = []
+    undone: Vec<Trail> = []
+    group: u64 = 0
+    doing: Doing = .Nothing
 }
 
 /// How far back undo goes.
@@ -134,7 +136,7 @@ priv fn Draft.turn_over(mut d: Draft, t: Trail, puts: bool, delta: ui.doc.EditDe
 }
 
 /// Takes the note's text again after the document changed.
-priv fn Draft.follow(mut d: Draft, delta: ui.doc.EditDelta) {
+fn Draft.follow(mut d: Draft, delta: ui.doc.EditDelta) {
     d.carry_places(delta.at, delta.at + delta.deleted_len, delta.inserted_len)
     let still: Vec<AgentSpot> = []
     for p in d.spots {
