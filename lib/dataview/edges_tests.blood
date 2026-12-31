@@ -113,8 +113,8 @@ test "what is left when dividing" {
 }
 
 test "patterns are sized up before they run" {
-    assert pattern_cost("a") == 1 && pattern_cost("(a{900}){900}") > PARTS_IN_PATTERN && pattern_cost("(a{900}[(]){900}") > PARTS_IN_PATTERN && pattern_cost("(((a{64}){64}){64}){64}") > PARTS_IN_PATTERN
-    assert pattern_cost("\\w+\\s\\w+") < 20 && pattern_cost("[a-z]{3}-\\d{2,4}") < 40
+    assert index.pattern_cost("a") == 1 && index.pattern_cost("(a{900}){900}") > PARTS_IN_PATTERN && index.pattern_cost("(a{900}[(]){900}") > PARTS_IN_PATTERN && index.pattern_cost("(((a{64}){64}){64}){64}") > PARTS_IN_PATTERN
+    assert index.pattern_cost("\\w+\\s\\w+") < 20 && index.pattern_cost("[a-z]{3}-\\d{2,4}") < 40
     assert says("regextest(\"(a{900}){900}\", \"a\")") == "error: a pattern has too many parts to be run here"
     assert says("regexreplace(\"a\" * 50000, \"a\", \"$$&\" * 1000)") == "error: it makes a text that is too long"
     assert same(says("regexreplace(\"Ann Bo\", \"(\\w+) (\\w+)\", \"$$2, $$1 $$$$ $$9 $$\")"), "Bo, Ann $$ $$9 $$")
