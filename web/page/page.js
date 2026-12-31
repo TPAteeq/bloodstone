@@ -3,7 +3,7 @@ import { EV } from './abi.js'
 import { openWindow } from './window.js'
 import { FACES, fontOf, paint, setPen } from './paint.js'
 import { access } from './access.js'
-import { newsFrom, vaultOf } from './tabs.js'
+import { Shared, SPREAD_MS } from './tabs.js'
 
 const KEPT = 'bloodstone-notes'
 const FIRST_NOTE = 'Home.md'
@@ -27,8 +27,7 @@ const encoder = new TextEncoder(), decoder = new TextDecoder()
 
 let app = null, wasm, examples, widths, rises, frame = null
 let width = 0, height = 0, scale = 1
-// What is kept, as far as this tab knows: its text, and the notes and folders in it.
-let seen = null, known = null
+let shared = null, joining = 0, tidying = 0
 let raf = 0, timer = 0, keeping = 0, busyUntil = 0
 const tell = access($('controls'), $('reading'), (x, y) => { move(x, y); step(EV.down, 0, x * 16, y * 16); step(EV.up, 0, x * 16, y * 16); canvas.focus() })
 
@@ -98,37 +97,59 @@ function step(kind = 0, mods = 0, a = 0, b = 0) {
   }
 }
 
+const store = {
+  get(key) { try { return localStorage.getItem(key) } catch { return null } },
+  set(key, text) { localStorage.setItem(key, text) },
+  drop(key) { try { localStorage.removeItem(key) } catch {} },
+  keys() { try { return Object.keys(localStorage) } catch { return [] } },
+}
+const inApp = {
+  vault: () => JSON.parse(hear(0)),
+  take(news) {
+    const data = encoder.encode(JSON.stringify(news))
+    if (!give(data, (e, handle, at) => e.take_notes(handle, at, data.length))) throw Error('the notes of another tab could not be read')
+    step()
+  },
+}
+
+/** One tab after another, where the browser can do that. Without it, the steps in tabs.js repair what one tab overwrote. */
+const inTurn = fn => (navigator.locks ? navigator.locks.request(KEPT, fn) : Promise.resolve().then(fn)).catch(fail)
+
 function keep() {
   clearTimeout(keeping)
   keeping = 0
   if (!app) return
-  look()
-  if (!app) return
-  const text = hear(0)
-  try { localStorage.setItem(KEPT, text); seen = text; known = vaultOf(JSON.parse(text)); if ($('status').dataset.full) { delete $('status').dataset.full; $('status').textContent = '' } }
-  catch { $('status').dataset.full = '1'; $('status').textContent = 'This browser does not keep the changes. They are lost when you leave.' }
+  shared.note(true)
+  inTurn(() => write(true))
 }
 
-/** Takes in what another tab kept since. */
-function look() {
+function write(wanted) {
+  joining = 0
   if (!app) return
-  let text = null
-  try { text = localStorage.getItem(KEPT) } catch {}
-  if (text === seen) return
-  // Nothing is kept any more after a reset in another tab.
-  const theirs = text === null ? { notes: examples } : read(text)
-  if (!theirs) return
-  try {
-    const { news, mixed } = newsFrom(known, vaultOf(JSON.parse(hear(0))), vaultOf(theirs))
-    seen = text; known = vaultOf(theirs)
-    if (news) {
-      const data = encoder.encode(JSON.stringify(news))
-      if (!give(data, (e, handle, at) => e.take_notes(handle, at, data.length))) throw Error('the notes of another tab could not be read')
-    }
-    // Asking for the notes also says that they are kept, but these are not yet.
-    if (mixed) keeping ||= setTimeout(keep, 300)
-    if (news) step()
-  } catch (err) { fail(err) }
+  const status = $('status')
+  let wrote = false
+  try { wrote = shared.agree(wanted); if (wrote && status.dataset.full) { delete status.dataset.full; status.textContent = '' } }
+  catch (err) {
+    if (!(err instanceof DOMException)) throw err
+    status.dataset.full = '1'; status.textContent = 'This browser does not keep the changes. They are lost when you leave.'
+  }
+  if (wrote) tidying ||= setTimeout(tidy, SPREAD_MS)
+}
+
+function tidy() {
+  inTurn(() => {
+    tidying = 0
+    if (!app) return
+    let more = true
+    try { more = shared.tidy() } catch (err) { if (!(err instanceof DOMException)) throw err }
+    if (more) tidying ||= setTimeout(tidy, SPREAD_MS)
+  })
+}
+
+/** Another tab wrote something. What the common text lacks is put in soon, if that tab does not do it. */
+function join() {
+  if (!app) return
+  try { if (shared.look()) joining ||= setTimeout(() => inTurn(() => write(false)), 300) } catch (err) { fail(err) }
 }
 
 function resize() {
@@ -141,36 +162,25 @@ function resize() {
 
 // --- Opening.
 
-/** A kept vault, or nothing when the text is none. */
-function read(text) {
-  try {
-    const kept = JSON.parse(text)
-    if (Array.isArray(kept?.notes) && kept.notes.length) return kept
-  } catch {}
-  return null
-}
-
 async function open() {
   const box = canvas.getBoundingClientRect()
   app = await openWindow(wasm, box.width, box.height, matchMedia('(prefers-reduced-motion: reduce)').matches)
   give(widths, (e, handle, at) => e.set_width(handle, at, widths.length / 4))
   const load = vault => {
-    const data = encoder.encode(JSON.stringify({ ...vault, reads: false }))
+    const data = encoder.encode(JSON.stringify({ notes: vault.notes, folders: vault.folders ?? [], open: vault.open, saved: vault.saved ?? null, reads: false }))
     const wall = BigInt(Math.round(Date.now() - performance.now())) * 1000000n, zone = BigInt(-60 * new Date().getTimezoneOffset())
     return give(data, (e, handle, at) => e.open_vault(handle, wall, zone, at, data.length))
   }
-  try { seen = localStorage.getItem(KEPT) } catch { seen = null }
-  let vault = read(seen)
-  if (!vault || !load(vault)) {
-    vault = { notes: examples, open: FIRST_NOTE }
-    if (!load(vault)) throw Error('the notes could not be read')
-  }
-  known = vaultOf(vault)
+  shared = new Shared(store, KEPT, Math.random().toString(36).slice(2) + Date.now().toString(36), examples, inApp)
+  const vault = shared.open()
+  if ((!vault || !load({ open: FIRST_NOTE, ...vault })) && !load({ notes: examples, open: FIRST_NOTE })) throw Error('the notes could not be read')
   width = 0
   resize()
   if (!app) return
   for (const b of Object.values(buttons)) b.disabled = false
   $('status').textContent = ''
+  join()
+  if (shared.logs().length) tidying ||= setTimeout(tidy, SPREAD_MS)
 }
 
 async function get(path) {
@@ -310,25 +320,26 @@ buttons.search.onclick = () => press('f', CTRL | SHIFT)
 buttons.graph.onclick = () => press('g', CTRL, { over: NEWS.graph })
 buttons.reset.onclick = async () => {
   if (!confirm('Throw away your changes and bring back the example notes?')) return
-  clearTimeout(keeping); clearTimeout(timer); cancelAnimationFrame(raf)
-  keeping = 0
-  try { localStorage.removeItem(KEPT) } catch {}
+  for (const t of [keeping, joining, tidying]) clearTimeout(t)
+  clearTimeout(timer); cancelAnimationFrame(raf)
+  keeping = joining = tidying = 0
   try { app?.close() } catch {}
   app = null
+  await inTurn(() => shared.reset())
   try { await open(); canvas.focus({ preventScroll: true }) } catch (err) { fail(err) }
 }
 
 // Whoever leaves the page takes along what was typed last.
 addEventListener('pagehide', settle)
-document.addEventListener('visibilitychange', () => { if (document.hidden) settle(); else { look(); step() } })
+document.addEventListener('visibilitychange', () => { if (document.hidden) settle(); else { join(); step() } })
 // Another tab kept its notes, or threw all of them away.
-addEventListener('storage', e => { if (e.key === KEPT || e.key === null) look() })
-addEventListener('pageshow', e => { if (e.persisted) look() })
+addEventListener('storage', e => { if (e.key === null || e.key === KEPT || (e.key.startsWith(`${KEPT}+`) && e.newValue !== null)) join() })
+addEventListener('pageshow', e => { if (e.persisted) join() })
 function settle() {
   if (!app) return
   try {
     app.ask((e, handle) => e.settle(handle))
-    if (app.ask((e, handle) => e.news(handle)) & (NEWS.keep | NEWS.moved)) keep()
+    if (app.ask((e, handle) => e.news(handle)) & (NEWS.keep | NEWS.moved) || keeping) keep()
   } catch (err) { fail(err) }
 }
 
