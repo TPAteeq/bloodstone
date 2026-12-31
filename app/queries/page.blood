@@ -11,7 +11,7 @@ pub struct TickSpot { block: u64, tick: dataview.Tick }
 fn Asked.key(a: Asked) -> str { "${a.kind}\n${a.path}\n${a.src}" }
 
 /// Whether a block is a query.
-fn is_query(b: note.Block) -> bool { b.kind is .Code && (b.info == "dataview" || b.info == "dataviewjs" || b.info == "query" || b.info == "tasks") }
+fn is_query(b: note.Block) -> bool { b.kind is .Code && (b.info == "dataview" || b.info == "dataviewjs" || b.info == "query" || b.info == "tasks" || b.info == "tracker") }
 
 const NO_SCRIPTS: str = "This is a script for the Dataview plugin. Scripts in notes are not run here."
 

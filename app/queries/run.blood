@@ -183,6 +183,7 @@ fn State.begin_query(mut s: State, a: Asked, rev: u64) -> Option<dataview.Answer
     let this = s.bases.at.get_cloned(a.path) ?? return .Some(dataview.Answer { blocks: [dataview.say("This note is not in the vault yet.")] })
     let code = note.Block { kind: .Code, start: 0, end: 0, text: note.Text { plain: a.src.clone() }, info: a.kind.clone() }
     if a.kind == "=" { return .Some(s.queries.known.show_inline(s.bases.world, a.src, this)) }
+    if a.kind == "tracker" { return .Some(s.track(a.src, code)) }
     if a.kind == "query" {
         s.find.used = s.now
         s.sync_books()

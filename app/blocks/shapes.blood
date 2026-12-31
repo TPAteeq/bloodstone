@@ -2,7 +2,7 @@
 namespace bloodsidian
 
 /// Whether this block is shown as a picture, if it can be drawn.
-fn draws_picture(b: note.Block) -> bool { b.kind is .Code && (b.info == "mermaid" || b.info == "chart" || b.info == "math") }
+fn draws_picture(b: note.Block) -> bool { b.kind is .Code && (b.info == "mermaid" || b.info == "chart" || b.info == "math" || b.info == TRACKED) }
 
 fn is_chart(b: note.Block) -> bool { b.kind is .Code && b.info == "chart" }
 
@@ -16,6 +16,7 @@ fn picture_of(n: note.Note, at: u64, room: f32, kit: draw.Kit) -> Result<draw.Dr
     match b.info {
         "mermaid" => draw.mermaid_picture(b.text.plain, room, kit)
         "math" => draw.math_picture(b.text.plain, room, kit)
+        "tracked-days" => draw.tracked_picture(b.text.plain, room, kit)
         _ => match n.read_chart(at) {
             .Ok(c) => draw.chart(c, room, kit)
             .Err(p) => .Err(draw.Trouble { line: p.line, why: p.why })
