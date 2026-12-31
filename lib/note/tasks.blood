@@ -322,3 +322,6 @@ pub fn Signs.day(g: Signs, done: bool) -> Option<i64> {
     if g.due is .Some(_) { return g.due }
     if g.planned is .Some(_) { g.planned } else { g.begins }
 }
+
+/// Whether one of the plugin's signs, with what belongs to it, starts here.
+fn sign_starts(s: view str, at: u64) -> bool { sign_at(s, at) is .Some(_) || completion_at(s, at) is .Some(_) }

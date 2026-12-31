@@ -1,0 +1,19 @@
+namespace note
+
+test "lengths of time are read and written" {
+    for (text, n) in [("25m", 25u64), ("1h 25m", 85), ("1h25m", 85), ("1 hour, 5 minutes", 65), ("1.5h", 90), ("2 d", 2880), ("90 s", 2)] { assert read_length(text) == .Some(n) }
+    for text in ["", "soon", "25", "1:25", "-5m", "5 weeks", "1.2.3h", "999999999999m"] { assert read_length(text) is .None }
+    assert [length_text(n) for n in [0u64, 25, 60, 85]] == ["0m", "25m", "1h", "1h 25m"]
+}
+
+test "time is added to one task, before its dates, and to what is there" {
+    for (line, want) in [
+        ("- [ ] Write", "- [ ] Write [spent:: 25m]"), ("- [ ] Write #x 📅 2026-12-16 ^a\r\nnext", "- [ ] Write #x [spent:: 25m] 📅 2026-12-16 ^a\r\nnext")
+        ("\t- [/] 🌱 שלום [spent::1h 10m] ⏫", "\t- [/] 🌱 שלום [spent::1h 35m] ⏫"), ("- [ ] a [b](c) (spent:: 40 min)", "- [ ] a [b](c) (spent:: 1h 5m)")
+        ("- [ ] a [spent:: some] b ^x", "- [ ] a [spent:: some] b [spent:: 25m] ^x"), ("- [ ] ⏫ Write", "- [ ] [spent:: 25m] ⏫ Write")
+    ] {
+        let t = task_at(line, 0) ?? Task { start: 0, mark: 0, letter: "", done: false, raw: "", signs: Signs {} }
+        let p = t.add_spent(25)
+        assert "${line[0..p.from]}${p.text}${line[p.to..]}" == want
+    }
+}
