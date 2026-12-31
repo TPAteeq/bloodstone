@@ -266,7 +266,7 @@ priv fn Reader.build_rows(mut r: Reader, look: theme.Theme) {
         spans[g].left = left
         spans[g].right = right
     }
-    r.head = if r.snug is .Some(gap) { gap - look.space.note_top } else { props_height(r.props.len(), r.shown, look) }
+    r.head = if r.snug is .Some(gap) { gap - look.space.note_top } else { props_height(prop_rows(r.props), r.shown, look) }
     r.tuck()
     let before: Option<u64> = .None
     let step: u64 = 0
@@ -313,7 +313,7 @@ priv fn Reader.build_list(mut r: Reader, view: f32, look: theme.Theme) {
 /// Lays everything out again for another look. The same words stay at the top.
 fn Reader.dress(mut r: Reader, view: f32, look: theme.Theme) {
     if r.rows.is_empty() {
-        r.head = props_height(r.props.len(), r.shown, look)
+        r.head = props_height(prop_rows(r.props), r.shown, look)
         return
     }
     let spot = if r.goal is .Some(g) { g } else { r.spot() }
@@ -656,12 +656,12 @@ pub fn Reader.pictures(r: Reader) -> Vec<str> {
 
 /// Shows the properties above the text, or only that there are some.
 pub fn Reader.set_props(mut r: Reader, props: Vec<note.Prop>, shown: PropsShown, look: theme.Theme, view: f32) {
-    let same = r.head == props_height(props.len(), shown, look)
+    let same = r.head == props_height(prop_rows(props), shown, look)
     r.props = props.clone()
     r.shown = shown
     if same { return }
     if r.rows.is_empty() {
-        r.head = props_height(props.len(), shown, look)
+        r.head = props_height(prop_rows(props), shown, look)
         return
     }
     let spot = r.spot()

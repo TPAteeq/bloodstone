@@ -32,12 +32,20 @@ pub fn draw_props(s: State, r: Reader, y: f32, mut v: ui.View<Msg>) {
     let w = width_of(label, look.text.small.size, s) + 20.0
     let at = ui.Rect { x: 0.0, y: y + TOP, w, h: BUTTON }
     if r.shown.open {
+        // Rows so far, with those of the trees.
+        let rows: u64 = 0
         for i in 0..n {
             let p = r.props.get_view(i) ?? break
-            draw_prop(s, p, i, ui.Rect { x: 0.0, y: y + TOP + BUTTON + look.space.tight + i.to_f32() * look.text.found.line, w: r.width, h: look.text.found.line }, mut v)
+            let top = y + TOP + BUTTON + look.space.tight + rows.to_f32() * look.text.found.line
+            let tree = prop_tree(p)
+            draw_prop(s, p, i, ui.Rect { x: 0.0, y: top, w: r.width, h: look.text.found.line }, !tree.is_empty(), mut v)
+            rows += 1 + tree.len()
+            if tree.is_empty() { continue }
+            let at = ui.Rect { x: 0.0, y: top + look.text.found.line, w: r.width, h: tree.len().to_f32() * look.text.found.line }
+            v.stack("t$i", around(at)) { mut v => v.stack("on", within(at, ui.StyleId.none())) { mut v => draw_prop_tree(s, tree, if look.space.prop > at.w * 0.4 { at.w * 0.4 } else { look.space.prop }, ui.Rect { x: 0.0, y: 0.0, w: at.w, h: at.h }, mut v) } }
         }
         if add && n > 0 {
-            let row = ui.Rect { x: 0.0, y: y + TOP + BUTTON + look.space.tight + n.to_f32() * look.text.found.line, w: width_of("+  Add a property", look.text.found.size, s) + 20.0, h: look.text.found.line }
+            let row = ui.Rect { x: 0.0, y: y + TOP + BUTTON + look.space.tight + rows.to_f32() * look.text.found.line, w: width_of("+  Add a property", look.text.found.size, s) + 20.0, h: look.text.found.line }
             let style = v.style(ui.Style { radius: look.space.row_corner, hover_bg: .Some(rgb(c.panel)) })
             v.stack("more", around(row)) { mut v =>
                 v.stack("on", within(row, style)) { mut v =>
@@ -56,7 +64,7 @@ pub fn draw_props(s: State, r: Reader, y: f32, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn draw_prop(s: State, p: note.Prop, i: u64, at: ui.Rect, mut v: ui.View<Msg>) {
+priv fn draw_prop(s: State, p: note.Prop, i: u64, at: ui.Rect, tree: bool, mut v: ui.View<Msg>) {
     let look = s.look
     let c = look.color
     let sp = look.space
@@ -98,7 +106,7 @@ priv fn draw_prop(s: State, p: note.Prop, i: u64, at: ui.Rect, mut v: ui.View<Ms
                         left += w + 6.0
                     }
                 }
-                .Raw { .. } => { let _ = v.paint_text(p.value.shown(), mark_at(x, room, theme.TextSize { size: size.size * look.text.inline_code, line: size.line }, rgb(c.muted), .Code)) }
+                .Raw { .. } => if !tree { let _ = v.paint_text(p.value.shown(), mark_at(x, room, theme.TextSize { size: size.size * look.text.inline_code, line: size.line }, rgb(c.muted), .Code)) }
                 _ => { let _ = v.paint_text(p.value.said(), mark_at(x, room, size, rgb(c.text), .Body)) }
             }
             if may {

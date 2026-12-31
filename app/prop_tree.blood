@@ -1,0 +1,75 @@
+/// Properties within a property, shown as a tree below it.
+namespace bloodsidian
+
+pub struct PropLine { deep: u64, name: str, said: str }
+
+/// More lines than this are cut off with a sign.
+priv const TREE_MOST: u64 = 60
+
+/// The lines below a property that holds others. Nothing for every other one, and for what cannot be read.
+fn prop_tree(p: note.Prop) -> Vec<PropLine> {
+    let out: Vec<PropLine> = []
+    let .Raw { text } = p.value else { return out }
+    // Without a name nobody knows what it belongs to.
+    if p.name.is_empty() || !text.contains(":") || text.starts_with("{{") { return out }
+    let flow = text.starts_with("{") || text.starts_with("[")
+    let .Ok(whole) = base.read_yaml(if flow { "x: $text" } else { text }) else { return out }
+    let n = if flow { whole.at("x") ?? return out } else { whole }
+    if !(n.shape is .Table { .. } || n.shape is .Items { .. }) { return out }
+    grow_tree(n, 1, mut out)
+    if out.len() > TREE_MOST {
+        out.truncate(TREE_MOST)
+        out.push(PropLine { deep: 1, name: "…", said: "" })
+    }
+    out
+}
+
+priv fn grow_tree(n: base.Node, deep: u64, mut out: Vec<PropLine>) {
+    if deep > 12 || out.len() > TREE_MOST { return }
+    match n.shape {
+        .Table { keys, all } => {
+            for i in 0..keys.len() {
+                out.push(PropLine { deep, name: keys[i].clone(), said: flat_words(all[i]) ?? "" })
+                if flat_words(all[i]) is .None { grow_tree(all[i], deep + 1, mut out) }
+            }
+        }
+        .Items { all } => {
+            for one in all {
+                out.push(PropLine { deep, name: "–", said: flat_words(one) ?? "" })
+                if flat_words(one) is .None { grow_tree(one, deep + 1, mut out) }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// What fits behind a name: a word, or a list of words.
+priv fn flat_words(n: base.Node) -> Option<str> {
+    if n.word() is .Some(w) { return .Some(w) }
+    if n.shape is .Nothing { return .Some("") }
+    let .Items { all } = n.shape else { return .None }
+    let words: Vec<str> = []
+    for one in all { words.push(one.word() ?? return .None) }
+    .Some(std.text.join(words, ", "))
+}
+
+/// How many rows the properties take.
+fn prop_rows(props: Vec<note.Prop>) -> u64 {
+    let n: u64 = props.len()
+    for p in props { if p.value is .Raw { .. } { n += prop_tree(p).len() } }
+    n
+}
+
+fn draw_prop_tree(s: State, tree: Vec<PropLine>, named: f32, at: ui.Rect, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    let size = look.text.found
+    for i in 0..tree.len() {
+        let y = at.y + i.to_f32() * size.line
+        let x = tree[i].deep.to_f32() * 16.0
+        put_rect(ui.Rect { x: at.x + x - 10.0, y, w: 1.0, h: size.line }, c.rule, 0.0, mut v)
+        put_text(s.kind.kit.cut(tree[i].name, size.size, .Body, std.num.max(named - 12.0 - x, 30.0)), ui.Rect { x: at.x + x, y, w: std.num.max(named - 8.0 - x, 34.0), h: size.line }, size.size, c.muted, .Body, .Left, mut v)
+        let left = std.num.max(named, x + 40.0)
+        put_text(s.kind.kit.cut(tree[i].said, size.size, .Body, at.w - left), ui.Rect { x: at.x + left, y, w: at.w - left + 4.0, h: size.line }, size.size, c.text, .Body, .Left, mut v)
+    }
+}

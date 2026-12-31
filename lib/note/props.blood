@@ -246,7 +246,12 @@ pub fn read_props(src: str, front: u64) -> Vec<Prop> {
         }
         let items: Option<Vec<Item>> = if end == start && start == to { line_items(src[to..last]) } else { .None }
         if items is .Some(all) { out.push(Prop { name, value: .List { items: [t.text.clone() for t in all] }, start, end: last }) }
-        else { out.push(Prop { name, value: .Raw { text: src[start..last].trim() }, start, end: last }) }
+        else {
+            // The first line keeps its place, as it tells what belongs together.
+            let first = start
+            for i in start..last { if src.byte(i) == '\n' { first = i + 1 } else if src.byte(i) != ' ' && src.byte(i) != '\r' && src.byte(i) != '\t' { break } }
+            out.push(Prop { name, value: .Raw { text: src[first..last].trim_end().clone() }, start, end: last })
+        }
     }
     out
 }

@@ -1,0 +1,22 @@
+/// Properties within properties, as a tree.
+namespace bloodsidian
+
+priv fn tree_said(front: str) -> str {
+    let src = "---\n$front---\n"
+    std.text.join(["${p.name}[${std.text.join(["${l.deep} ${l.name}=${l.said}" for l in prop_tree(p)], "; ")}]" for p in note.read_props(src, note.front_end(src))], " ")
+}
+
+test "a property that holds others is a tree" {
+    for eol in ["\n", "\r\n"] {
+        assert tree_said("book:\n    author:\n      name: \"Ann: B\"\n      born: 1970\n    tags: [a, b]\n    none:\nplain: 1\n".replace("\n", eol)) == "book[1 author=; 2 name=Ann: B; 2 born=1970; 1 tags=a, b; 1 none=] plain[]"
+        assert tree_said("rows:\n  - a: 1\n    b: 2\n  - a: 3\n".replace("\n", eol)) == "rows[1 –=; 2 a=1; 2 b=2; 1 –=; 2 a=3]"
+    }
+    assert tree_said("flow: {a: 1, b: {c: 2}}\n") == "flow[1 a=1; 1 b=; 2 c=2]"
+    // What cannot be read has no tree and stays as it is written.
+    assert tree_said("bad:\n  a: [1\n   b\n") == "bad[]" && tree_said("text: |\n  a: b\n") == "text[]"
+}
+
+test "the room for the properties counts the rows of a tree" {
+    let src = "---\na:\n  b: 1\n  c:\n    d: 2\ne: 3\n---\n"
+    assert prop_rows(note.read_props(src, note.front_end(src))) == 5
+}

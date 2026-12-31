@@ -11,6 +11,9 @@ aliases:
 supplier:
   name: Greenleaf
   since: 2019
+  address:
+    town: Ghent
+    open: [Mon, Sat]
 empty:
 ---
 
