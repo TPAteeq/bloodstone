@@ -56,7 +56,32 @@ def tool(name, **args):
     return got["content"][0]["text"], got["isError"]
 
 
+def try_word():
+    """What the app starts itself has to say the word it was given, with every request."""
+    way = tmp / "way"
+    way.mkdir()
+    door = socket.socket(socket.AF_UNIX)
+    door.bind(str(way / "bloodstone.sock"))
+    door.listen(1)
+    door.settimeout(10)
+    asked = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "read_note", "arguments": {"word": "mine"}}}
+    for given, wants in [({"BLOODSTONE_WORD": "w0rd"}, "w0rd"), ({}, None)]:
+        p = subprocess.Popen([root / "bin/bloodstone-mcp"], env=dict(env, XDG_RUNTIME_DIR=str(way), **given), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        p.stdin.write(json.dumps(asked) + "\n")
+        p.stdin.flush()
+        guest, _ = door.accept()
+        line = json.loads(guest.makefile().readline())
+        guest.sendall(b'{"id":1,"result":{}}\n')
+        guest.close()
+        assert line.get("word") == wants and line["params"] == {"word": "mine"}, line
+        assert not json.loads(p.stdout.readline())["result"]["isError"]
+        p.stdin.close()
+        p.wait(5)
+    door.close()
+
+
 try:
+    try_word()
     wait_for_socket()
     assert stat.S_IMODE(sock.stat().st_mode) == 0o600, "others can open the socket"
     # Both kinds of clients find the tools.

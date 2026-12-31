@@ -96,7 +96,7 @@ priv fn call(name: str, args: str, who: str) -> (str, bool) needs { std.sys.Env,
         let rest = sent[1..sent.len()].trim()
         sent = "{\"who\":${std.json.encode(who)}${if rest.starts_with("}") { "" } else { "," }}$rest"
     }
-    match bridge.ask(place, name, sent, 12000) {
+    match bridge.ask(place, name, sent, 12000, std.sys.Env.var(bridge.WORD) ?? "") {
         .Ok(json) => (json, false)
         .Err(t) => (if t.data.is_empty() { t.message } else { "${t.message}\n${t.data}" }, true)
     }

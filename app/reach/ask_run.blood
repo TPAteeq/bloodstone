@@ -51,8 +51,8 @@ priv fn find_program(name: str, places: Vec<str>) -> Option<str> needs { std.sys
     .None
 }
 
-/// The command that asks. `mcp` is the path of bloodstone-mcp, or empty, and `way` the folder with the socket that only this question has.
-fn ask_command(who: Who, program: str, path: str, root: str, room: str, mcp: str, way: str, prompt: str) -> runner.Command {
+/// The command that asks. `mcp` is the path of bloodstone-mcp, or empty, and `way` leads into the app for this question only.
+fn ask_command(who: Who, program: str, path: str, root: str, room: str, mcp: str, way: bridge.OwnWay, prompt: str) -> runner.Command {
     let args: Vec<str> = ["PATH=$path", program.clone()]
     match who {
         .Claude => {
@@ -60,7 +60,7 @@ fn ask_command(who: Who, program: str, path: str, root: str, room: str, mcp: str
             for a in ["-p", "--restricted", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--no-session-persistence", "--disable-slash-commands", "--no-chrome", "--permission-mode", "dontAsk", "--tools", "Read,Grep,Glob", "--strict-mcp-config"] { args.push(a.clone()) }
             if !mcp.is_empty() {
                 args.push("--mcp-config")
-                args.push("{\"mcpServers\":{\"bloodstone\":{\"type\":\"stdio\",\"command\":${std.json.encode(mcp)},\"args\":[],\"env\":{\"XDG_RUNTIME_DIR\":${std.json.encode(way)}}}}}")
+                args.push("{\"mcpServers\":{\"bloodstone\":{\"type\":\"stdio\",\"command\":${std.json.encode(mcp)},\"args\":[],\"env\":{\"XDG_RUNTIME_DIR\":${std.json.encode(way.folder)},\"${bridge.WORD}\":${std.json.encode(way.word)}}}}}")
                 args.push("--allowedTools")
                 args.push(std.text.join(["mcp__bloodstone__$t" for t in ASK_TOOLS], ","))
             }
@@ -73,7 +73,7 @@ fn ask_command(who: Who, program: str, path: str, root: str, room: str, mcp: str
             if !mcp.is_empty() {
                 let all = std.text.join(["\"$t\"" for t in ASK_TOOLS], ",")
                 // The user has agreed to these five in the panel, and what they change waits for another yes.
-                for a in ["command=${std.json.encode(mcp)}", "env={XDG_RUNTIME_DIR=${std.json.encode(way)}}", "enabled_tools=[$all]", "default_tools_approval_mode=\"approve\""] {
+                for a in ["command=${std.json.encode(mcp)}", "env={XDG_RUNTIME_DIR=${std.json.encode(way.folder)},${bridge.WORD}=${std.json.encode(way.word)}}", "enabled_tools=[$all]", "default_tools_approval_mode=\"approve\""] {
                     args.push("-c")
                     args.push("mcp_servers.bloodstone.$a")
                 }
@@ -156,7 +156,7 @@ priv fn doing(tool: str) -> str {
 }
 
 /// Runs on its own thread. A message on `ends` stops the question with that number.
-fn serve_asks(jobs: std.sync.Channel<AskJob>, runs: std.sync.Channel<runner.Job>, news: std.sync.Channel<runner.News>, said: std.sync.Channel<AskSaid>, calls: std.sync.Channel<bridge.Call>, replies: std.sync.Channel<bridge.Reply>, around: AskPlaces) needs { std.tasks.Tasks, std.sys.Clock, std.sys.Fs, std.sys.Unix, std.os.Libc } {
+fn serve_asks(jobs: std.sync.Channel<AskJob>, runs: std.sync.Channel<runner.Job>, news: std.sync.Channel<runner.News>, said: std.sync.Channel<AskSaid>, calls: std.sync.Channel<bridge.Call>, replies: std.sync.Channel<bridge.Reply>, around: AskPlaces) needs { std.tasks.Tasks, std.sys.Clock, std.sys.Fs, std.sys.Unix, std.sys.Random, std.os.Libc } {
     loop {
         let job = try { jobs.recv()? } catch { std.sync.ChannelClosed { .. } => return }
         let places = around.programs
@@ -172,42 +172,41 @@ fn serve_asks(jobs: std.sync.Channel<AskJob>, runs: std.sync.Channel<runner.Job>
                     let _ = said.send(.End { id, why: "There is no place to run it in." })
                     continue
                 }
+                let path = std.text.join(places, ":")
+                if !has_helper(around) {
+                    let _ = said.send(.Begun { id, tools: false })
+                    ask_now(id, who, ask_command(who, program, path, root, quiet, "", bridge.OwnWay { folder: "", path: "", word: "" }, prompt), runs, news, said)
+                    continue
+                }
+                let own: Option<bridge.OwnWay> = if around.socket is .Some(place) { bridge.own_way(place) } else { .None }
+                let .Some(way) = own else {
+                    let _ = said.send(.End { id, why: NO_WAY })
+                    continue
+                }
                 let stop: std.sync.Channel<u64> = std.sync.Channel.unbounded<u64>()
-                let way = own_way(around)
-                let at = way.clone() ?? ""
+                let open: std.sync.Channel<bool> = std.sync.Channel.unbounded<bool>()
                 scope {
-                    let ear = fork { if way is .Some(own) { let _ = bridge.serve_own(own, calls, replies, stop) } }
-                    let open = !at.is_empty() && is_heard(at)
-                    let folder = std.path.parent(at) ?? ""
-                    let _ = said.send(.Begun { id, tools: open })
-                    ask_now(id, who, ask_command(who, program, std.text.join(places, ":"), root, quiet, if open { around.helper.clone() } else { "" }, folder, prompt), runs, news, said)
+                    let ear = fork { bridge.serve_own(way, calls, replies, stop, open) }
+                    // The one who serves says so itself: somebody else may answer at any path.
+                    if open.recv_timeout(5_000_000_000) == .Ok(true) {
+                        let _ = said.send(.Begun { id, tools: true })
+                        ask_now(id, who, ask_command(who, program, path, root, quiet, around.helper, way, prompt), runs, news, said)
+                    } else { let _ = said.send(.End { id, why: NO_WAY }) }
                     let _ = stop.send(id)
                     ear.join_ok()
                 }
                 stop.release()
+                open.release()
             }
         }
     }
 }
 
-/// A socket for one question. The program started here reaches the app only there, so the app knows whose changes come in, and they wait.
-/// Nothing when bloodstone-mcp or a place is missing.
-priv fn own_way(around: AskPlaces) -> Option<str> needs { std.sys.Fs, std.sys.Unix, std.os.Libc, std.sys.Clock } {
-    if around.helper.is_empty() || !(try { std.sys.Fs.exists(around.helper)? } catch { std.sys.IoError { .. } => false }) { return .None }
-    let place = around.socket.clone()?
-    // Another window may ask as well.
-    for n in 1..20 {
-        let at = bridge.own_place(place, n)?
-        if bridge.ask(at, "ping", "{}", 1000) is .Err(t) && t.code == bridge.CLOSED { return .Some(at) }
-    }
-    .None
-}
+const NO_WAY: str = "Bloodstone could not make a safe way for its changes, so it was not asked. Try again."
 
-/// Whether the socket is there. The other thread may still be on its way.
-priv fn is_heard(at: str) -> bool needs { std.sys.Unix, std.os.Libc, std.sys.Clock } {
-    let until = std.sys.Clock.now() + 3_000_000_000
-    while std.sys.Clock.now() < until { if bridge.ask(at, "ping", "{}", 200) is .Ok(_) { return true } }
-    false
+/// Whether bloodstone-mcp is there. Without it the program can only read.
+priv fn has_helper(around: AskPlaces) -> bool needs { std.sys.Fs } {
+    !around.helper.is_empty() && (try { std.sys.Fs.exists(around.helper)? } catch { std.sys.IoError { .. } => false })
 }
 
 /// Answers the program that the user asked in the panel. It may use only the tools it was given, and what it changes waits in the list, also

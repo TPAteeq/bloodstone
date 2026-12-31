@@ -115,29 +115,6 @@ fn mode_of(path: str) -> Option<u16> needs { std.sys.Fs } {
 
 /// Takes connections until `replies` is closed. False when there is no socket, because another window has it.
 pub fn serve(path: str, calls: std.sync.Channel<Call>, replies: std.sync.Channel<Reply>) -> bool needs { std.os.Libc, std.sys.Unix, std.sys.Fs, std.sys.Clock } {
-    let never: std.sync.Channel<u64> = std.sync.Channel.unbounded<u64>()
-    let done = serve_until(path, calls, replies, never, 0)
-    never.release()
-    done
-}
-
-/// A folder of its own beside `place`, for a program that the app starts itself. What comes in there comes from that program, whatever it
-/// says of itself. `nth` tells several apart. Nothing when the path would be too long for a socket.
-pub fn own_place(place: str, nth: u64) -> Option<str> {
-    let folder = std.path.parent(place) ?? return .None
-    let at = "$folder/ask-$nth/bloodstone.sock"
-    if at.len() < 104 { .Some(at) } else { .None }
-}
-
-/// The same for a while, in the folder from `own_place`: it ends when something comes from `stop`, and leaves nothing behind.
-pub fn serve_own(path: str, calls: std.sync.Channel<Call>, replies: std.sync.Channel<Reply>, stop: std.sync.Channel<u64>) -> bool needs { std.os.Libc, std.sys.Unix, std.sys.Fs, std.sys.Clock } {
-    // A late answer to somebody who had this place before must fit nobody now, so the numbers go on from the clock.
-    let done = serve_until(path, calls, replies, stop, std.sys.Clock.now())
-    if done { try { std.sys.Fs.remove(std.path.parent(path)?)? } catch { std.sys.IoError { .. } | std.NotFound { .. } => return true } }
-    done
-}
-
-priv fn serve_until(path: str, calls: std.sync.Channel<Call>, replies: std.sync.Channel<Reply>, stop: std.sync.Channel<u64>, first: u64) -> bool needs { std.os.Libc, std.sys.Unix, std.sys.Fs, std.sys.Clock } {
     let me = own_uid() ?? return false
     try { std.sys.Fs.make_dir_all(std.path.parent(path)?)? } catch { std.sys.IoError { .. } | std.NotFound { .. } => return false }
     if ask(path, "ping", "{}", 1000) is .Ok(_) { return false }
@@ -146,7 +123,58 @@ priv fn serve_until(path: str, calls: std.sync.Channel<Call>, replies: std.sync.
         if mode & 0xF000u16 != 0xC000u16 { return false }
         try { std.sys.Fs.remove(path)? } catch { std.sys.IoError { .. } => return false }
     }
-    let door = try { std.sys.Unix.listen_with_mode(path, 8, 384)? } catch { std.sys.IoError { .. } => return false }
+    let door = door_at(path) ?? return false
+    let never: std.sync.Channel<u64> = std.sync.Channel.unbounded<u64>()
+    serve_door(move door, me, "", calls, replies, never, 0)
+    never.release()
+    try { std.sys.Fs.remove(path)? } catch { std.sys.IoError { .. } => return true }
+    true
+}
+
+/// A way in for one program that the app starts itself, and for nobody else. `folder` has a name that nobody can guess and holds only the
+/// socket. `word` has to come with every request.
+pub struct OwnWay { folder: str, path: str, word: str }
+
+/// Makes the folder for it beside `place`. It is always a new one. Nothing when that is not possible, or the path is too long for a socket.
+pub fn own_way(place: str) -> Option<OwnWay> needs { std.sys.Fs, std.sys.Random } {
+    let beside = std.path.parent(place) ?? return .None
+    let made = try { std.sys.Random.bytes(24)? } catch { std.os.Errno { .. } => return .None }
+    let hex = ""
+    for b in made { hex.push("${DIGITS[(b >> 4u8).to_u64()]}${DIGITS[(b & 15u8).to_u64()]}") }
+    let folder = "$beside/ask-${hex[0..16]}"
+    let path = "$folder/bloodstone.sock"
+    if path.len() >= 104 { return .None }
+    try {
+        std.sys.Fs.make_dir_all(beside)?
+        std.sys.Fs.create_dir_mode(folder, 448)?
+    } catch { std.sys.IoError { .. } => return .None }
+    .Some(OwnWay { folder, path, word: hex[16..].clone() })
+}
+
+const DIGITS: [str; 16] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
+
+/// The name of the variable in which the program gets the word.
+pub const WORD: str = "BLOODSTONE_WORD"
+
+/// Serves such a way until something comes from `stop`, and leaves nothing behind. `open` hears true once it can be reached, or false when
+/// that did not work.
+pub fn serve_own(way: OwnWay, calls: std.sync.Channel<Call>, replies: std.sync.Channel<Reply>, stop: std.sync.Channel<u64>, open: std.sync.Channel<bool>) needs { std.os.Libc, std.sys.Unix, std.sys.Fs, std.sys.Clock } {
+    if own_uid() is .Some(me) && door_at(way.path) is .Some(door) {
+        let _ = open.send(true)
+        // A late answer to another question must fit nobody now, so the numbers go on from the clock.
+        serve_door(move door, me, way.word, calls, replies, stop, std.sys.Clock.now())
+        try { std.sys.Fs.remove(way.path)? } catch { std.sys.IoError { .. } => () }
+    } else { let _ = open.send(false) }
+    try { std.sys.Fs.remove(way.folder)? } catch { std.sys.IoError { .. } => () }
+}
+
+/// A new socket. It never takes the place of another.
+priv fn door_at(path: str) -> Option<std.os.Fd> needs { std.sys.Unix } {
+    try { .Some(std.sys.Unix.listen_with_mode(path, 8, 384)?) } catch { std.sys.IoError { .. } => .None }
+}
+
+/// Answers who comes to the door. With a `word` only those who know it.
+priv fn serve_door(move door: std.os.Fd, me: u32, word: str, calls: std.sync.Channel<Call>, replies: std.sync.Channel<Reply>, stop: std.sync.Channel<u64>, first: u64) needs { std.os.Libc, std.sys.Unix, std.sys.Clock } {
     let id = first
     loop {
         if replies.try_recv() is .Err(.Closed) || stop.try_recv() is .Ok(_) { break }
@@ -155,14 +183,18 @@ priv fn serve_until(path: str, calls: std.sync.Channel<Call>, replies: std.sync.
         if uid_of(guest) == .Some(me) {
             if read_line(guest, PATIENCE_MS) is .Some(line) {
                 id += 1
-                let _ = send_line(guest, "${answer(line, id, calls, replies)}\n")
+                let _ = send_line(guest, "${if knows(line, word) { answer(line, id, calls, replies) } else { write_error("null", Trouble { code: REFUSED, message: "This way into Bloodstone belongs to another program." }) }}\n")
             }
         }
         std.os.close_quiet(move guest)
     }
     std.os.close_quiet(move door)
-    try { std.sys.Fs.remove(path)? } catch { std.sys.IoError { .. } => return true }
-    true
+}
+
+/// Whether the word that is asked for came with a request.
+priv fn knows(line: str, word: str) -> bool {
+    if word.is_empty() { return true }
+    try { std.json.decode<str>(raw_field(line, "word")? ?? "\"\"")? == word } catch { std.json.Bad { .. } => false }
 }
 
 /// Passes one request on and waits for its answer.
@@ -187,10 +219,10 @@ priv fn answer(line: str, id: u64, calls: std.sync.Channel<Call>, replies: std.s
 /// What is said when the app is there and gives no answer in time.
 pub const SILENT: str = "Bloodstone did not answer."
 
-/// Asks the open app something, and waits for the answer.
-pub fn ask(path: str, method: str, params: str, wait_ms: u64) -> Result<str, Trouble> needs { std.os.Libc, std.sys.Unix, std.sys.Clock } {
+/// Asks the open app something, and waits for the answer. `word` is for a way that is only for one program.
+pub fn ask(path: str, method: str, params: str, wait_ms: u64, word: str = "") -> Result<str, Trouble> needs { std.os.Libc, std.sys.Unix, std.sys.Clock } {
     let away = Trouble { code: CLOSED, message: "Bloodstone is not open. Ask the user to open it." }
-    let line = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":${std.json.encode(method)},\"params\":$params}\n"
+    let line = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":${std.json.encode(method)},\"params\":$params${if word.is_empty() { "" } else { ",\"word\":${std.json.encode(word)}" }}}\n"
     if line.len() > LARGEST { return .Err(Trouble { code: BAD_PARAMS, message: "This is too long." }) }
     let fd = try { std.sys.Unix.connect(path)? } catch { std.sys.IoError { .. } => return .Err(away) }
     let one: Option<str> = if send_line(fd, line) { read_line(fd, wait_ms) } else { .None }
