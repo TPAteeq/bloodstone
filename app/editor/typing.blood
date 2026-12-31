@@ -420,8 +420,8 @@ priv fn State.run_side(mut s: State, move ops: Vec<Wish>, first: u64) needs { va
         }
         let on_page = s.pane.reader.page.path == w.host
         if !on_page && w.host == here && w.pen is .None && s.pane.wanted is .Some(_) { s.ops.push(move w); continue }
-        if op is .Tick { .. } {
-            s.run_tick(w, own)
+        if op.is_on_block() {
+            s.run_on_block(w, own)
             if on_page { done = true }
             continue
         }

@@ -2,7 +2,7 @@
 namespace bloodsidian
 
 /// Asks for something, and leaves it waiting.
-priv fn ask_op(mut s: State, move op: Op) needs { std.sys.Fs, vault.Files } { let _ = update(mut s, .Edit { op: move op }, ui.Cmds.new<Msg>()) }
+fn ask_op(mut s: State, move op: Op) needs { std.sys.Fs, vault.Files } { let _ = update(mut s, .Edit { op: move op }, ui.Cmds.new<Msg>()) }
 
 /// Clicks on words of the page without doing anything yet.
 priv fn queue_tap(mut s: State, nth: u64, words: str) needs { std.sys.Fs, vault.Files, std.test.Asserts } {

@@ -12,7 +12,7 @@ priv fn inner_desk(host: str, inside: str) -> State needs { std.sys.Fs, vault.Fi
 }
 
 /// The middle of the row that shows `words` in embed `nth`, or in the open note for a number that no embed has, near its left side.
-priv fn embed_spot(s: State, nth: u64, words: str) -> (f32, f32) {
+fn embed_spot(s: State, nth: u64, words: str) -> (f32, f32) {
     let r = s.pane.reader
     for i in 0..r.rows.len() {
         let b = r.page.note.blocks.get_view(r.rows[i].block) ?? continue
@@ -27,16 +27,16 @@ priv fn embed_spot(s: State, nth: u64, words: str) -> (f32, f32) {
     (-1.0, -1.0)
 }
 
-priv fn embed_tap(mut s: State, nth: u64, words: str) needs { std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+fn embed_tap(mut s: State, nth: u64, words: str) needs { std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
     let (x, y) = embed_spot(s, nth, words)
     assert y >= 0.0
     act(mut s, .Press { x, y, clicks: 1, extend: false })
     act(mut s, .Release)
 }
 
-priv fn typed_in(s: State, path: str) -> str { match s.draft_at(path) { .Some(i) => s.drafts[i].doc.to_str(), .None => "(no draft)" } }
+fn typed_in(s: State, path: str) -> str { match s.draft_at(path) { .Some(i) => s.drafts[i].doc.to_str(), .None => "(no draft)" } }
 
-priv fn saved_at(mut s: State, path: str) -> str needs { std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+fn saved_at(mut s: State, path: str) -> str needs { std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
     s.save_soon()
     tell(mut s, .Noted)
     on_disk("/e/$path") ?? "(gone)"

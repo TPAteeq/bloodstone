@@ -1,0 +1,135 @@
+/// What is clicked on something that is drawn changes the note its block is from.
+namespace bloodsidian
+
+/// The row of the first block of this kind of code that the open note (nothing) or source `home` says.
+priv fn drawn_row(s: State, info: str, home: Option<u64>) -> u64 {
+    for i in 0..s.pane.reader.rows.len() {
+        let b = s.pane.reader.page.note.blocks[s.pane.reader.rows[i].block].clone()
+        if b.info == info && s.pane.reader.page.written_in(b) == home { return i }
+    }
+    9999
+}
+
+priv fn drawn_desk(block: str) -> State needs { std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    put("/e/code.txt", "new\n")
+    put("/e/in.md", "$block\nWords\n")
+    let s = desk("$block\n![[in]]\n")
+    s.height = 4000.0
+    s.folders = coderef.folders("/e")
+    tell(mut s, .Noted)
+    s.now = 9_000_000_000
+    let _ = s.look_at_refs()
+    s.prepare()
+    for j in s.pics.script_jobs() { s.script_done(run_script(j)) }
+    tell(mut s, .Noted)
+    s
+}
+
+priv const REF: str = "```ref\nfile: code.txt\nlines: 1\n\nold\n```\n"
+priv const YEARS: str = "```psycho\n//= \"Years\": 3\nconst y = slider(\"Years\", {min: 1, max: 9, value: 5})\ntext(y * 2)\n```\n"
+priv const DUTY: str = "- [ ] task\n"
+
+test "a button, a box or a control changes the note whose block was clicked, wherever the cursor is" {
+    for (block, info, after) in [(REF, "ref", REF.replace("old", "new")), (YEARS, "psycho", YEARS.replace("3", "9")), (DUTY, "", DUTY.replace("[ ]", "[x]"))] {
+        for (writes, inner) in [(false, false), (false, true), (true, false), (true, true)] {
+            provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+                provide { save.Notes.Disk("/e", "/b") } {
+                    let s = drawn_desk(block)
+                    if writes { embed_tap(mut s, 0, "Words") }
+                    let home: Option<u64> = if inner { .Some(0) } else { .None }
+                    if info.is_empty() {
+                        tell(mut s, if inner { .More { act: .TickIn { path: "in.md", start: 0 } } } else { .Tick { start: 0 } })
+                    } else {
+                        let row = drawn_row(s, info, home)
+                        assert row != 9999
+                        if info == "psycho" {
+                            tell(mut s, .Slide { row, item: 0, share: 1.0 })
+                            tell(mut s, .KeepValues { row: drawn_row(s, info, home) })
+                        } else { tell(mut s, .Diff { row, act: .Remember }) }
+                    }
+                    assert saved_at(mut s, "n.md") == "${if inner { block } else { after }}\n![[in]]\n"
+                    assert saved_at(mut s, "in.md") == "${if inner { after } else { block }}\nWords\n"
+                }
+            }
+        }
+    }
+}
+
+test "a clicked block is found again when its note changed in that moment, or left alone" {
+    for (now, want) in [("Above\n\n$REF\nWords\n", "Above\n\n${REF.replace("old", "new")}\nWords\n"), ("$REF\n$REF\nWords\n", ""), ("${REF.replace("old", "other")}\nWords\n", "")] {
+        provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+            provide { save.Notes.Disk("/e", "/b") } {
+                let s = drawn_desk(REF)
+                put("/e/in.md", now)
+                let row = drawn_row(s, "ref", .Some(0))
+                let _ = update(mut s, .Diff { row, act: .Remember }, ui.Cmds.new<Msg>())
+                turn(mut s)
+                assert s.notice.is_empty() == !want.is_empty()
+                assert saved_at(mut s, "in.md") == (if want.is_empty() { now } else { want })
+                assert saved_at(mut s, "n.md") == "$REF\n![[in]]\n"
+            }
+        }
+    }
+}
+
+/// A canvas with one card of words, which is being written.
+priv fn open_card(text: str) -> State needs { std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    put("/e/code.txt", "new\n")
+    put("/e/in.md", "- [ ] inner\n")
+    put("/e/b.canvas", "{\"nodes\":[{\"id\":\"a\",\"type\":\"text\",\"text\":${std.json.encode(text)},\"x\":0,\"y\":0,\"width\":500,\"height\":900}],\"edges\":[]}")
+    let s = desk("Note\n")
+    s.height = 2000.0
+    s.folders = coderef.folders("/e")
+    s.open("b.canvas", "", false)
+    tell(mut s, .Noted)
+    s.pane.canvas.fit = false
+    s.pane.canvas.cam = Camera { x: 500.0, y: 450.0, scale: 0.8 }
+    tell(mut s, .Noted)
+    s.write_card(0, false)
+    tell(mut s, .Noted)
+    s
+}
+
+priv fn card_says(s: State) -> str { typed_in(s, card_place("b.canvas", "a")) }
+
+test "boxes, buttons and links work in a card that is being written" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = open_card("- [ ] task\n\nWords\n")
+            tell(mut s, .Tick { start: 0 })
+            assert card_says(s) == "- [x] task\n\nWords\n" && s.notice.is_empty()
+            // A click and a tick that wait together.
+            let (x, y) = embed_spot(s, 9, "Words")
+            ask_op(mut s, .Press { x, y, clicks: 1, extend: false })
+            ask_op(mut s, .Release)
+            ask_op(mut s, .Type { text: "a" })
+            let _ = update(mut s, .Tick { start: 0 }, ui.Cmds.new<Msg>())
+            tell(mut s, .Noted)
+            assert card_says(s) == "- [ ] task\n\naWords\n" && s.notice.is_empty()
+            tell(mut s, .Edit { op: .All })
+            tell(mut s, .Edit { op: .Link })
+            assert card_says(s).contains("[[") || card_says(s).contains("](")
+
+            let r = open_card("$REF\nWords\n")
+            r.now = 9_000_000_000
+            let _ = r.look_at_refs()
+            r.prepare()
+            tell(mut r, .Noted)
+            let row = drawn_row(r, "ref", .None)
+            assert row != 9999 && r.pane.reader.rows[row].extra.diff is .Some(_)
+            tell(mut r, .Diff { row, act: .Remember })
+            assert card_says(r) == "${REF.replace("old", "new")}\nWords\n" && r.notice.is_empty()
+        }
+    }
+}
+
+test "a box in a note that is shown inside an open card changes that note" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = open_card("![[in]]\n\nWords\n")
+            assert s.pane.reader.page.sources.len() == 1
+            tell(mut s, .More { act: .TickIn { path: "in.md", start: 0 } })
+            assert saved_at(mut s, "in.md") == "- [x] inner\n" && card_says(s) == "![[in]]\n\nWords\n"
+        }
+    }
+}
