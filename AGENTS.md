@@ -165,6 +165,8 @@
 - **Text in pictures:** `lib/eyes` alone starts the reader: this same program with `--read-pictures` (`app/native/reading_mac.m`), which shuts itself in a sandbox, loads
   Vision or PDFKit only there, and ends when nothing is left to read. `app/sight.blood` asks for it at the first search and puts what it finds below the notes. Files come only
   through `vault.read_picture`, and only `vault.for_outside` says what another program may open.
+- **AVIF and pictures that are too large:** `app/shrink.blood` asks the same reader (kind `s`, `Eyes.shrink`) for a picture no longer than the screen needs, when `decode` cannot read it or says
+  "it is too large". The thread that decodes pictures has a reader of its own, which ends after 3 seconds of rest. Parts of drawings (`load_scene`) do not go there.
 - **Spotlight:** `app/spotlight.blood` and `app/native/spotlight_mac.m`, off by default and only inside an app bundle. `spotlight-NAME.json` in the app's state says what was handed over.
   All running copies share it: take `spot_lock` and read it anew before every change, and never forget notes before `clear` worked. After turning it off every start clears again (`owed`) until it is turned on, as late uploads cannot be seen.
   Try it only with a scratch vault, a bundle identifier of its own and `--off-screen`, and turn it off afterwards. To look, a program must be signed with the same identifier.
