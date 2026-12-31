@@ -1,0 +1,109 @@
+/// Notes from strangers: whatever a note names something, it stays words in the exported page.
+namespace bloodsidian
+
+const BAD: str = "\"><script>x</script>"
+
+/// The first part of a page that is not one of the tags it is made of, or has an attribute with something else in it.
+priv fn odd_part(html: str) -> str {
+    let tags: Vec<str> = ["!doctype", "html", "head", "meta", "title", "style", "body", "main", "section", "h1", "h2", "h3", "h4", "h5", "h6", "p", "ul", "ol", "li", "div", "blockquote", "pre", "code", "table", "thead", "tbody", "tr", "th", "td", "a", "span", "sup", "input", "img", "figure", "figcaption", "svg", "path", "rect", "circle", "text", "dl", "dt", "dd", "hr", "br", "strong", "em", "del", "mark", "small"]
+    let names: Vec<str> = ["charset", "name", "content", "class", "id", "href", "src", "alt", "type", "value", "width", "height", "style", "xmlns", "viewBox", "role", "aria-label", "x", "y", "cx", "cy", "r", "rx", "d", "fill", "fill-opacity", "stroke", "stroke-opacity", "stroke-width", "stroke-dasharray", "stroke-linecap", "stroke-linejoin", "font-size", "font-weight", "font-style", "text-anchor"]
+    let parts = html.split("<")
+    for k in 1..parts.len() {
+        let part = parts[k].clone()
+        let end = part.find(">") ?? part.len()
+        let tag = part[0..end].clone()
+        if tag.starts_with("!doctype") { continue }
+        if tag.starts_with("/") { if tags.contains(tag[1..].clone()) { continue } else { return tag } }
+        let word = tag.split(" ")[0].clone()
+        if !tags.contains(word) || end == part.len() { return tag }
+        let at = word.len()
+        if tag.ends_with("/") { tag = tag[0..tag.len() - 1].clone() }
+        while at < tag.len() {
+            if tag.byte(at) != ' ' { return tag }
+            let from = at + 1
+            at = from
+            while at < tag.len() && tag.byte(at) != ' ' && tag.byte(at) != '=' { at += 1 }
+            let name = tag[from..at].clone()
+            if at == tag.len() || tag.byte(at) == ' ' {
+                if name != "disabled" && name != "checked" { return tag }
+                continue
+            }
+            if !names.contains(name) || at + 1 >= tag.len() || tag.byte(at + 1) != '"' { return tag }
+            let start = at + 2
+            at = start
+            while at < tag.len() && tag.byte(at) != '"' { at += 1 }
+            if at == tag.len() { return tag }
+            let value = tag[start..at].clone()
+            at += 1
+            if name == "href" && !(value.starts_with("#") || value.starts_with("http://") || value.starts_with("https://") || value.starts_with("mailto:")) { return tag }
+            if name == "src" && !value.starts_with("data:image/") { return tag }
+            if name == "style" && !value.starts_with("vertical-align:") && !is_dye(value) { return tag }
+            if name == "id" { for i in 0..value.len() { if value.byte(i) < 128 && !std.text.is_ascii_alnum(value.byte(i)) && value.byte(i) != '-' && value.byte(i) != '_' { return tag } } }
+        }
+    }
+    ""
+}
+
+/// Whether it is only the colour behind words, in numbers.
+priv fn is_dye(value: str) -> bool {
+    if !value.starts_with("background: rgba(") || !value.ends_with("); color: inherit") { return false }
+    for i in 17..value.len() - 17 { if !(value.byte(i) >= '0' && value.byte(i) <= '9' || value.byte(i) == '.' || value.byte(i) == ',' || value.byte(i) == ' ') { return false } }
+    true
+}
+
+test "the look for odd parts finds them" {
+    assert odd_part("<p class=\"a\">x</p><hr>") == "" && odd_part("<script>") == "script" && odd_part("<p onload=\"x\">") != "" && odd_part("<a href=\"javascript:x\">") != "" && odd_part("<p id=\"a\" b\">") != "" && odd_part("<p id=\"a b\">") != ""
+}
+
+test "nothing that a note names becomes a tag, an attribute or an address of the page" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            put("/e/pic.png", "x")
+            put("/e/board.canvas", "{\"nodes\":[{\"id\":\"a\",\"type\":\"text\",\"text\":\"<script>x</script> [a](javascript:x)\",\"color\":\"\\\"onload=x\",\"x\":0,\"y\":0,\"width\":200,\"height\":80},{\"id\":\"b\",\"type\":\"link\",\"url\":\"javascript:x\",\"x\":0,\"y\":200,\"width\":200,\"height\":80}],\"edges\":[{\"id\":\"e\",\"fromNode\":\"a\",\"toNode\":\"b\",\"label\":\"\\\"><script>x</script>\"}]}")
+            put("/e/a.pdf", "x")
+            put("/e/a.mp3", "x")
+            put("/e/Far.md", "---\nu: javascript:x\nw: '[a](javascript:x)'\n---\n# BAD\n\nIn $$$$y\\label{BAD}$$$$ $$\\ref{BAD}$$ ^b-1\n\n- [ ] task [a](javascript:x)\n".replace("BAD", BAD))
+            let all: Vec<str> = [
+                "# BAD\n\n[[#BAD]] [[#BAD|BAD]]\n\n## BAD ^id-1\n\n[[#^id-1]] [[#^BAD]]"
+                "[a](javascript:x) [b](<https://a.b/BAD>) [c](https://a.b/'onload=x) <javascript:x> <https://a.b/\"onload=x> [BAD](JaVaScRiPt:x \"BAD\")"
+                "[[BAD|BAD]] [[javascript:x]] [[Far|BAD]] [[Far#BAD]] #\"><script>"
+                "![[pic.png|BAD|center|100]] ![[pic.png|100\"onload=x]]\n\n![BAD](pic.png)\n\n![[pic.png|right|BAD]]"
+                "![BAD](javascript:x) ![a](https://a.b/BAD) ![[BAD.png]]"
+                "[![BAD](pic.png)](javascript:x)\n\n[![a|100](pic.png)](https://a.b/BAD)\n\n[![[pic.png]]](javascript:x)"
+                "> [!BAD] BAD\n> x\n\n> [!\"onload=x a=\"|BAD]- t\n> x\n\n> [!multi-column]\n> > [!BAD]\n> > x"
+                "```ad-BAD\ntitle: BAD\ncolor: BAD\nicon: BAD\n- [ ] BAD\n```\n\n```ad-\"onload=x\ntitle: [a](javascript:x)\nx\n```"
+                "```BAD\nBAD\n```\n\n~~~ BAD\nx\n~~~\n\n<div onclick=\"x\">BAD</div>\n\n<img src=x onerror=x>"
+                "```toc\ntitle: BAD\nstyle: BAD\n```\n\n# BAD"
+                "$$$$x\\label{BAD}$$$$\n\n$$$$x\\label{\" onload=x a=\"}\\tag{BAD}$$$$\n\n$$\\ref{BAD}$$ $$\\eqref{BAD}$$ $$\\ref{javascript:x}$$ $$x\\text{BAD}$$\n\n$$$$\\nothing{BAD}$$$$"
+                "a[^BAD] b[^\"onload=x]\n\n[^BAD]: BAD\n[^\"onload=x]: x"
+                "- [\"] BAD\n- [<] BAD\n- [x] BAD\n\n9999999999. x"
+                "```mermaid\ngraph TD\nA[\"BAD\"] -->|BAD| B(BAD)\nclick A \"javascript:x\"\nstyle A fill:\"onload=x\n```\n\n```mermaid\npie title BAD\n\"BAD\" : 3\n```\n\n```mermaid\nsequenceDiagram\nA->>B: BAD\n```"
+                "BAD\n: BAD [a](javascript:x)\n\n| BAD | [ ] BAD |\n|---|:-:|\n| [a](javascript:x) | BAD |"
+                "[BAD](https://a.b/?q=BAD)\n\nhttps://a.b/\"onload=x\n\n[a](javascript:x)"
+                "![[Far]]\n\n![[Far#BAD]]\n\n![[Far#^b-1]]\n\n![[Missing BAD]]"
+                "`= \"BAD\"` `= [[Far]].u` `= [[Far]].w` `= link(\"javascript:x\", \"BAD\")` `= elink(\"javascript:x\", \"BAD\")`\n\n```dataview\nTABLE u AS \"BAD\", w, elink(\"javascript:x\", \"BAD\") AS e FROM \"\"\n```\n\n```dataview\nTASK\n```\n\n```tasks\nBAD\n```"
+                "<mark style=\"background: #fb6\">BAD</mark> <mark style=\"background: #fb6; x: BAD\">a</mark> <mark style='background: url(javascript:x)\" onload=\"x'>a</mark> <mark class=\"hltr-red\" onload=\"x\">BAD</mark> ==BAD=="
+                "```mermaid\nmindmap\n  root((BAD))\n    BAD\n```\n\n```mermaid\ntimeline\ntitle BAD\nBAD : BAD\n```\n\n```mermaid\ngantt\ntitle BAD\nsection BAD\nBAD :a1, 2026-01-01, 3d\n```\n\n```mermaid\njourney\ntitle BAD\nsection BAD\nBAD: 5: BAD\n```"
+                "```mermaid\nquadrantChart\ntitle BAD\nx-axis BAD --> BAD\nBAD: [0.3, 0.6]\n```\n\n```mermaid\ngitGraph\ncommit id: \"BAD\"\nbranch BAD\n```\n\n```mermaid\nxychart-beta\ntitle \"BAD\"\nx-axis [\"BAD\", b]\nbar [1, 2]\n```"
+                "```tracker\ntitle: BAD\nshow: BAD\nproperty: BAD\n```\n\n```tracker\nproperty: BAD\nshow: line\ntitle: BAD\ngoal: 8\n```\n\n```tracker\ntask: BAD\nshow: year\ntitle: BAD\n```\n\n![[board.canvas]]\n\n![[BAD.canvas]]\n\n![[a.pdf#page=1|BAD]] ![[a.mp3|BAD]]\n\n```button\nname BAD\ntype link\naction javascript:x\n```"
+                "```base\nfilters: BAD\nviews:\n  - type: table\n    name: BAD\n    order: [file.name, note.u, note.w]\n```\n\n```query\nBAD\n```\n\n%%BAD%% %%javascript:x%%"
+            ]
+            let whole = std.text.join(all, "\n\n")
+            all.push(whole)
+            for one in all {
+                for slides in [false, true] {
+                    let s = desk("Text\n")
+                    put("/e/a\"onload=x '><script>.md", one.replace("BAD", BAD).replace("\n\n<div", if slides { "\n\n---\n\n<div" } else { "\n\n<div" }))
+                    s.refresh(vault.list_all("/e"))
+                    s.pics.cards = true
+                    s.open("a\"onload=x '><script>.md", "", false)
+                    turn(mut s)
+                    s.more.slides.exports = slides
+                    let html = s.web_page()
+                    let odd = odd_part(html)
+                    if odd != "" { std.test.fail_msg("<$odd> of $one") }
+                }
+            }
+        }
+    }
+}

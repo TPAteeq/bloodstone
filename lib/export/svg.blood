@@ -15,6 +15,35 @@ pub fn escaped(text: view str) -> str {
     out
 }
 
+/// An attribute with words in it. Whatever comes from a note gets into a tag only through this.
+pub fn attr(name: str, value: view str) -> str { " $name=\"${escaped(value)}\"" }
+
+/// An address that a link of a page may lead to: one on the web, or one for mail. Nothing else ever becomes a link.
+pub fn web_address(url: str) -> Option<str> {
+    let low = std.text.lower(url)
+    if !(low.starts_with("https://") || low.starts_with("http://") || low.starts_with("mailto:")) { return .None }
+    for i in 0..url.len() { if url.byte(i) < 33 || url.byte(i) == 127 { return .None } }
+    .Some(url.clone())
+}
+
+/// `inner` as a link to `url`, or alone when that is no address of the web.
+pub fn linked_to(url: str, inner: str) -> str { match web_address(url) { .Some(safe) => "<a${attr("href", safe)}>$inner</a>", .None => inner.clone() } }
+
+/// A name for a place, made of letters, numbers, `-` and `_`. Every other sign becomes a number.
+pub fn id_of(name: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c >= 128 || std.text.is_ascii_alnum(c) || c == '_' || c == '-' { continue }
+        out.push(name[from..i].clone())
+        out.push("-$c")
+        from = i + 1
+    }
+    out.push(name[from..].clone())
+    out
+}
+
 /// A number with at most two places, which is finer than anyone sees.
 priv fn num(x: f32) -> str {
     let n = std.f32.abs(x) * 100.0 + 0.5
@@ -89,7 +118,7 @@ priv fn shape(f: draw.Form) -> str {
 
 /// The whole picture. `style` places it, such as a formula that hangs below its line.
 pub fn svg(d: draw.Drawing, label: str, style: str) -> str {
-    let out = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 ${num(d.w)} ${num(d.h)}\" width=\"${num(d.w)}\" height=\"${num(d.h)}\" role=\"img\" aria-label=\"${escaped(label)}\"${if style.is_empty() { "" } else { " style=\"$style\"" }}>"
+    let out = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 ${num(d.w)} ${num(d.h)}\" width=\"${num(d.w)}\" height=\"${num(d.h)}\" role=\"img\"${attr("aria-label", label)}${if style.is_empty() { "" } else { attr("style", style) }}>"
     for s in d.shapes { out.push(shape(s.form)) }
     out.push("</svg>")
     out

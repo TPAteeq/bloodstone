@@ -11,7 +11,7 @@ priv fn goes_on(a: note.Block, b: note.Block) -> bool {
 /// A paragraph that starts with `: ` below a term, or below another definition, is a definition.
 fn Page.join_definitions(mut p: Page) {
     for i in 1..p.note.blocks.len() {
-        if !(p.note.blocks[i].kind is .Para) || !p.note.blocks[i].text.plain.starts_with(": ") { continue }
+        if !(p.note.blocks[i].kind is .Para) || p.note.blocks[i].colon == 0 { continue }
         let a = p.note.blocks.get_view(i - 1) ?? break
         let b = p.note.blocks.get_view(i) ?? break
         if !(a.kind is .Para) || a.group != b.group || a.depth != b.depth || !(a.is_term() || a.is_definition() || a.info.is_empty() && a.marker is .None && !a.text.plain.is_empty() && !a.text.plain.contains("\n")) { continue }

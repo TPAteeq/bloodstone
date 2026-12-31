@@ -121,11 +121,11 @@ priv fn State.art_for(s: State, shown: note.Note) -> export.Art needs { vault.Fi
                 size += bytes.len()
                 let wish = wish_of(b.info)
                 let wide = points_in(wish.size.split("x")[0])
-                ready = "<img src=\"data:$kind;base64,${export.base64(bytes.view_of())}\" alt=\"${export.escaped(file_title(b.target))}\"${if wide > 0.0 { " width=\"${wide.to_u64()}\"" } else { "" }}>"
+                ready = "<img${export.attr("src", "data:$kind;base64,${export.base64(bytes.view_of())}")}${export.attr("alt", file_title(b.target))}${if wide > 0.0 { " width=\"${wide.to_u64()}\"" } else { "" }}>"
                 if !wish.words.is_empty() { ready.push("<figcaption>${export.escaped(wish.words)}</figcaption>") }
                 match wish.side { .Left => (), .Center => { ready = "<div class=\"mid\">$ready</div>" }, .Right => { ready = "<div class=\"right\">$ready</div>" } }
             } else { ready = "<p>${export.escaped(b.target)}</p>" }
-            if b.linked && b.text.marks[0].link is .Web { url } { ready = "<a href=\"${export.escaped(url)}\">$ready</a>" }
+            if b.linked && b.text.marks[0].link is .Web { url } { ready = export.linked_to(url, ready) }
         }
         art.blocks.push(ready)
         add_formulas(b.text, look.text.body.size, kit, mut art)

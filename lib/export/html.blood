@@ -78,14 +78,14 @@ priv fn Maker.name_blocks(mut m: Maker, n: note.Note, mut used: std.Map<str, boo
             // A heading has a name already.
             let id = m.ids[i].clone()
             if id.is_empty() {
-                id = "block-${std.text.lower(name)}"
+                id = "block-${id_of(std.text.lower(name))}"
                 let k: u64 = 0
                 while used.contains(id) {
                     k += 1
-                    id = "block-${std.text.lower(name)}-$k"
+                    id = "block-${id_of(std.text.lower(name))}-$k"
                 }
                 used.insert(id.clone(), true)
-                spots.push("<span id=\"$id\"></span>")
+                spots.push("<span${attr("id", id)}></span>")
             }
             m.named.insert(key, id)
         }
@@ -119,7 +119,7 @@ priv fn Maker.lists(m: Maker) -> u64 {
 }
 
 priv fn item(marker: note.Marker, state: str, id: str) -> str {
-    let named = if id.is_empty() { "" } else { " id=\"${escaped(id)}\"" }
+    let named = if id.is_empty() { "" } else { attr("id", id) }
     match marker {
         .None => "<li class=\"bare\">"
         .Bullet => "<li$named>"
@@ -183,7 +183,7 @@ priv fn Maker.go_into(mut m: Maker, n: note.Note, b: note.Block, id: str) {
             m.open.push(.Group { id: chain[k] })
             m.put(match group.kind {
                 .Quote => "<blockquote>\n"
-                .Callout { style, .. } => "<div class=\"callout ${escaped(style)}\">\n"
+                .Callout { style, .. } => "<div${attr("class", "callout $style")}>\n"
                 .Embed => "<div class=\"embed\">\n"
                 .Feet => "<div class=\"own-feet\">\n"
                 .Found => "<div>\n"
@@ -222,7 +222,7 @@ priv fn Maker.words(mut m: Maker, t: note.Text, art: Art, lines: bool) -> str {
         let tone = match k.tone { .Plain => "", .Keyword => "k", .Quoted => "q", .Comment => "c", .Type => "t", .Added => "a", .Removed => "r" }
         if !tone.is_empty() { text = "<span class=\"$tone\">$text</span>" }
         match k.link {
-            .Web { url } => { text = "<a href=\"${escaped(url)}\">$text</a>" }
+            .Web { url } => { text = linked_to(url, text) }
             .Note { target } => {
                 if s.sup || s.back {
                     // `#^fn:name` leads down, and `#^ref:name` back up to the first place that calls it.
@@ -230,10 +230,10 @@ priv fn Maker.words(mut m: Maker, t: note.Text, art: Art, lines: bool) -> str {
                     let own = to.replace("fn-", "ref-")
                     let first = s.sup && !m.called.contains(own)
                     if first { m.called.insert(own.clone(), true) }
-                    text = if s.sup { "<sup${if first { " id=\"$own\"" } else { "" }}><a href=\"#$to\">${text.trim()}</a></sup>" } else { "<a class=\"back\" href=\"#$to\">$text</a>" }
+                    text = if s.sup { "<sup${if first { attr("id", own) } else { "" }}><a${attr("href", "#$to")}>${text.trim()}</a></sup>" } else { "<a class=\"back\"${attr("href", "#$to")}>$text</a>" }
                 } else {
                     let to = m.place_of(target)
-                    text = if to.is_empty() { "<span class=\"note\">$text</span>" } else { "<a href=\"#$to\">$text</a>" }
+                    text = if to.is_empty() { "<span class=\"note\">$text</span>" } else { "<a${attr("href", "#$to")}>$text</a>" }
                 }
             }
             _ => ()
@@ -311,7 +311,7 @@ pub fn page(n: note.Note, title: str, art: Art, look: theme.Theme, slides: bool 
             .Heading { level } => {
                 let l = std.num.clamp(level, 1, 6)
                 let words = m.words(b.text, art, true)
-                m.put("<h$l${if m.ids[i].is_empty() { "" } else { " id=\"${m.ids[i]}\"" }}>$words</h$l>\n")
+                m.put("<h$l${if m.ids[i].is_empty() { "" } else { attr("id", m.ids[i]) }}>$words</h$l>\n")
             }
             .Code => {
                 let words = m.words(b.text, art, false)
@@ -433,6 +433,13 @@ test "a link to a block with a name leads to it" {
     // No two places have the same name, also not a heading that is called like a block.
     let two = body_of("# Block x\n\n[[#^x]]\n\nPara ^x")
     assert two.contains("<h1 id=\"block-x\">") && two.contains("<a href=\"#block-x-1\">") && two.contains("<span id=\"block-x-1\"></span><p>Para")
+}
+
+test "a link leads only to the web, to mail or to a place in the page" {
+    for bad in ["javascript:x", " JavaScript:x", "java\tscript:x", "data:text/html,x", "vbscript:x", "file:///x", "//a.org", "https:x\"y", "x", ""] {
+        let n = note.Note { blocks: [note.Block { kind: .Para, start: 0, end: 0, text: note.Text { plain: "a", marks: [note.Inline { start: 0, end: 1, link: .Web { url: bad.clone() } }] } }] }
+        assert page(n, "T", Art {}, theme.Theme.plain()).contains("<p>a</p>")
+    }
 }
 
 test "definitions are a list of terms" {

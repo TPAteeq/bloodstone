@@ -23,3 +23,25 @@ test "definitions stand under their term, also behind an empty line, and are wri
         assert [s.pane.reader.top_of(i) for i in 0..8] == before
     }
 }
+
+test "a colon in code or behind a backslash begins no definition" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        for (below, plain) in [("`: literal`", ": literal"), ("\\: literal", ": literal"), ("&#58; literal", ": literal"), ("**: b**", ": b"), ("[: c](https://a.b) d", ": c d")] {
+            let src = "Term\n\n$below\n"
+            let s = desk(src)
+            turn(mut s)
+            let n = s.pane.reader.page.note
+            let what = ["${b.info}:${b.text.plain}" for b in n.blocks]
+            if what != [":Term", ":$plain"] { std.test.fail_msg("$what for $below") }
+            assert export.page(n, "T", export.Art {}, theme.Theme.plain()).contains(plain[0..3].clone())
+            tap(mut s, "Term", 1)
+            assert s.pane.reader.page.note.blocks[1].info.is_empty()
+            tap(mut s, plain[2..].clone(), 1)
+            assert !s.pane.reader.page.note.blocks[1].is_definition()
+        }
+        // The colon alone counts, whatever stands behind it.
+        let s = desk("Term\n\n: `: x`\n\n:  **b**\n")
+        turn(mut s)
+        assert ["${b.info}:${b.text.plain}" for b in s.pane.reader.page.note.blocks] == ["term:Term", "def:: x", "def:b"]
+    }
+}

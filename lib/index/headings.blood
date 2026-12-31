@@ -177,7 +177,7 @@ priv fn led_text(src: str, start: u64, was: str, to: str) -> (str, u64) {
 test "links in GitHub's form follow a heading and stay in that form, and no other link changes" {
     let src = "# What's new?\n\n[a](#whats-new) [[#whats-new|b]] [[#What's new?]] [c](#What%27s%20new%3F) [d](Other.md#whats-new) `[e](#whats-new)` [f](#beds) [g](#nothing)\n\n## Beds\n"
     let (now, lost) = led_text(src, 0, "What's new?", "What is old!")
-    assert lost == 0 && now == "# What is old!\n\n[a](#what-is-old) [[#what-is-old|b]] [[#What is old!]] [c](#What%20is%20old%21) [d](Other.md#whats-new) `[e](#whats-new)` [f](#beds) [g](#nothing)\n\n## Beds\n" || now.contains("[c](#What%20is%20old!)")
+    assert lost == 0 && now == "# What is old!\n\n[a](#what-is-old) [[#what-is-old|b]] [[#What is old!]] [c](#What%20is%20old!) [d](Other.md#whats-new) `[e](#whats-new)` [f](#beds) [g](#nothing)\n\n## Beds\n"
 }
 
 test "the numbers of headings with the same words are followed as well" {

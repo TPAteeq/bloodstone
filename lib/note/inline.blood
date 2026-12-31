@@ -46,7 +46,7 @@ fn Builder.add_as(mut b: Builder, text: [u8], given: Style, move link: Link) {
     let end = b.out.len()
     if !b.marks.is_empty() {
         let last = b.marks.len() - 1
-        if b.marks[last].end == start && !style.math && b.marks[last].style == style && b.marks[last].link == link {
+        if b.marks[last].end == start && !style.math && !style.box && b.marks[last].style == style && b.marks[last].link == link {
             b.marks[last].end = end
             return
         }

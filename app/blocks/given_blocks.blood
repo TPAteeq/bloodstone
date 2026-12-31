@@ -35,7 +35,7 @@ fn put_given(mut page: Page, host: note.Block, n: note.Note, name: str, path: st
         return true
     }
     if is_contents(host) {
-        put_contents(mut page, host, n, name)
+        put_contents(mut page, host, n, name, path, lib)
         return true
     }
     false
@@ -67,7 +67,9 @@ priv fn put_box(mut page: Page, host: note.Block, path: str, lib: Library, deep:
     let group = outer + 1
     page.note.groups.push(note.Group { kind: .Callout { style, folds, open: set.get_cloned("collapse") != .Some("closed") }, parent: .Some(outer), depth: host.depth })
     let head = note.read(title, true)
-    page.note.blocks.push(stand_in(host, note.Block { kind: .Title, start: 0, end: 0, quote: 1, text: if head.blocks.is_empty() { note.Text { plain: title } } else { head.blocks[0].text.clone() } }, group, true))
+    let words = if head.blocks.is_empty() { note.Text { plain: title } } else { head.blocks[0].text.clone() }
+    check_links(mut words, path, lib)
+    page.note.blocks.push(stand_in(host, note.Block { kind: .Title, start: 0, end: 0, quote: 1, text: move words }, group, true))
     // Read as for others, so that a remark without an end does not show what follows it.
     let n = note.read(body, true)
     // How many lines of the note come before the first one in it, counted from the outermost code.
@@ -97,7 +99,7 @@ priv fn put_box(mut page: Page, host: note.Block, path: str, lib: Library, deep:
         }
         if b.marker is .Task { .. } {
             let (from, to) = note.line_around(body, x.start)
-            page.boxed.push(BoxedTask { block: page.note.blocks.len(), click: .Line { path: path.clone(), start: host.start, line: above + body[0..from].count("\n"), raw: body[from..to].trim() } })
+            page.boxed.push(BoxedTask { block: page.note.blocks.len(), click: .Line { path: path.clone(), start: host.start, line: above + body[0..from].count("\n"), raw: body[from..to].trim(), row: SeenRow {} } })
         }
         page.note.blocks.push(move b)
     }
@@ -108,7 +110,7 @@ priv fn level_in(set: std.Map<str, str>, names: [str], other: u64) -> u64 {
     other
 }
 
-priv fn put_contents(mut page: Page, host: note.Block, n: note.Note, name: str) {
+priv fn put_contents(mut page: Page, host: note.Block, n: note.Note, name: str, path: str, lib: Library) {
     let (set, _) = settings_in(host.text.plain, ["title", "style", "min_depth", "max_depth", "minlevel", "maxlevel", "allow_inconsistent_headings", "delimiter", "varied_style", "includelinks", "hidewhenempty", "debuginconsole"])
     let least = level_in(set, ["min_depth", "minlevel"], 1)
     let most = level_in(set, ["max_depth", "maxlevel"], 6)
@@ -118,7 +120,9 @@ priv fn put_contents(mut page: Page, host: note.Block, n: note.Note, name: str) 
     page.note.groups.push(note.Group { kind: .Found, parent: host.group, depth: host.depth })
     let first = true
     if set.get_cloned("title") is .Some(t) && note.read(t, true).blocks.get_cloned(0) is .Some(head) {
-        page.note.blocks.push(stand_in(host, note.Block { kind: .Para, start: 0, end: 0, text: head.text.clone() }, group, true))
+        let words = head.text.clone()
+        check_links(mut words, path, lib)
+        page.note.blocks.push(stand_in(host, note.Block { kind: .Para, start: 0, end: 0, text: move words }, group, true))
         first = false
     }
     // The levels above, each with the number it is at.

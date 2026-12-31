@@ -86,3 +86,19 @@ test "the sign of a box is found in the file, also behind other signs" {
     }
     assert box_on_line("> - [ ] a", 0) == .Some(5) && box_on_line("1. [x] a", 0) == .Some(4) && box_on_line("[ ] a", 0) is .None && box_on_line("- a", 0) is .None
 }
+
+test "boxes that touch stay boxes of their own" {
+    let all: Vec<(str, Vec<u64>)> = [("[ ][x]", [0, 3]), ("[ ][ ][ ]", [0, 3, 6]), ("**[ ][ ]** x", [0, 3]), ("[x] [x][ ]", [0, 4, 7])]
+    for (cell, want) in all {
+        let src = "| $cell |\n|---|\n"
+        let b = read(src).blocks[0].clone()
+        let all = [k for k in 0..b.cells[0].marks.len() if b.cells[0].marks[k].style.box]
+        assert [b.cells[0].marks[k].start for k in all] == want
+        let last: u64 = 0
+        for k in all {
+            assert b.cells[0].marks[k].end == b.cells[0].marks[k].start + 3
+            assert b.cell_box(src, 0, k) is .Some(at) && at > last && (src.byte(at) != ' ') == b.cells[0].is_ticked(k)
+            last = b.cell_box(src, 0, k) ?? 0
+        }
+    }
+}

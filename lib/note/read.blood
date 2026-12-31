@@ -420,8 +420,10 @@ priv fn Reader.para(mut r: Reader, b: md.Batch, span: md.Span, mut inl: md.Inlin
         let shown = next_shown(whole, at, end, mut seen)
         let stop = match shown { .Some(s) => s.start, .None => end }
         if !says_nothing(whole[at..stop]) || (shown is .None && r.blocks.len() == first) {
-            let t = r.inline(mut inl, unveil(whole[at..stop]).trim(), false, src)
-            r.put(Block { kind: .Para, start: 0, end: 0, text: move t, tight }, piece(b, span, src, at, stop, end))
+            let words = unveil(whole[at..stop]).trim()
+            let t = r.inline(mut inl, words, false, src)
+            let colon = if r.blocks.len() == first { colon_sign(words, 0, words.len()) } else { 0 }
+            r.put(Block { kind: .Para, start: 0, end: 0, text: move t, tight, colon }, piece(b, span, src, at, stop, end))
         }
         let .Some(s) = shown else { break }
         at = s.end

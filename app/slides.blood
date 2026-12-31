@@ -38,11 +38,11 @@ const SPEECH_SHARE: f32 = 0.28
 const SLIDE_FOOT: f32 = 34.0
 
 /// The blocks from `from` up to `to`, as a page of their own.
-priv fn Page.part_of(p: Page, from: u64, to: u64) -> Page {
+fn Page.part_of(p: Page, from: u64, to: u64) -> Page {
     let n = note.Note { blocks: [p.note.blocks[i].clone() for i in from..to], groups: p.note.groups.clone(), feet: p.note.feet.clone() }
-    let ticks: Vec<TickSpot> = []
-    for t in p.ticks { if t.block >= from && t.block < to { ticks.push(TickSpot { block: t.block - from, tick: t.tick.clone() }) } }
-    Page { path: p.path.clone(), note: n, sources: p.sources.clone(), ticks }
+    let out = Page { path: p.path.clone(), note: n, sources: p.sources.clone() }
+    out.carry(p, places_kept(p.note.blocks.len(), from, to))
+    out
 }
 
 fn Page.has_slides(p: Page) -> bool { p.note.slides().len() > 1 }
