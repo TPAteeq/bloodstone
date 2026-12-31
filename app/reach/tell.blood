@@ -39,14 +39,15 @@ fn Told.first(t: Told) -> u64 { std.num.min(t.at.to_u64(), t.most()) }
 /// It never goes past a row that was not on show, so nothing is skipped: until all were, a leap ends at the first that is new.
 fn Told.roll(mut t: Told, by: f32) { t.at = std.num.clamp(t.at + by, 0.0, std.num.min(t.most(), t.shown).to_f32()) }
 
-/// A picture of it got to the display.
-fn State.tell_was_shown(mut s: State) {
+/// A picture of it got to the display. True when yes counts from now on, which the next picture has to show.
+fn State.tell_was_shown(mut s: State) -> bool {
     let key = s.tell_key()
-    if key.is_empty() || s.more.reach.told.key != key { return }
+    if key.is_empty() || s.more.reach.told.key != key || s.more.reach.told.seen { return false }
     let t = s.more.reach.told
     let shown = std.num.min(std.num.max(t.shown, t.first() + t.fit), t.rows.len())
     s.more.reach.told.shown = shown
     s.more.reach.told.seen = shown == s.more.reach.told.rows.len()
+    s.more.reach.told.seen
 }
 
 /// Breaks words into lines of `room`. A word that is longer than a line is broken too.

@@ -129,8 +129,8 @@ test "a page that was laid out and never got to the display was not on show" {
         s.want_write(LinkWrite { path: "n.md", text: "x", add: true })
         s.lay_tell()
         assert !s.tell_read()
-        s.was_shown()
-        assert s.tell_read()
+        // The button changes, so one more picture is needed, and only one.
+        assert s.was_shown() && s.tell_read() && !s.was_shown()
     }
 }
 
@@ -139,7 +139,7 @@ test "a new size of the window starts again, unless all was seen" {
         let s = desk("One\n")
         s.want_write(LinkWrite { path: "n.md", text: "many words ".repeat(300), add: true })
         s.lay_tell()
-        s.was_shown()
+        let _ = s.was_shown()
         s.more.reach.told.roll(9.0)
         s.resize(390.0, 600.0)
         s.lay_tell()

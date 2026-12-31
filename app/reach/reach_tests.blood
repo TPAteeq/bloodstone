@@ -21,7 +21,7 @@ fn reach_step(mut s: State, mut w: ui.Scene<Msg>) needs { vault.Files, Ruler, Bo
     w.invalidate()
     let shell = ui.FakeShell {}
     let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
-    s.was_shown()
+    let _ = s.was_shown()
 }
 
 fn reach_key(mut s: State, mut w: ui.Scene<Msg>, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
@@ -33,7 +33,7 @@ fn reach_key(mut s: State, mut w: ui.Scene<Msg>, key: ui.KeyIn, mods: ui.Mods = 
 fn reach_end(mut s: State) {
     for _ in 0..10000 {
         s.lay_tell()
-        s.was_shown()
+        let _ = s.was_shown()
         if s.tell_read() { return }
         s.more.reach.told.roll(100000.0)
     }
