@@ -207,7 +207,10 @@
   settings and the palette. Rules without a window are in `lib/note`: `templater`, `snippets`, `day_words`, `emoji`, `from_html`, `lines`, `carry`, `tints`, `tidy`. HTML from the clipboard is
   untrusted and only read (`HTML_MOST`, `HTML_DEEP`); it is asked for only when a paste waits. The list for words (`Offer.Word`) has nothing chosen until Down, so it never takes Enter or Tab.
   `lib/note/tidy.blood` reads the result of each rule again and leaves the rule out when a word or a block differs. `Draft.zoom` hides rows only in the reader; the text stays whole.
+  Words from outside go through `words_from_outside` once, after they are joined: half a sign looks harmless. What is held or offered over time
+  carries its path, its side and `Draft.version()` (`doc.rev()` starts again when a file is read again), and `State.let_go` ends it.
 - **Vim keys:** `app/editor/vim.blood` knows only a text, a cursor and a key, and its table in `vim_tests.blood` comes from Vim's documentation: add a row there first.
+  The large table with numbers was made by Vim 9.1 itself (`/usr/bin/vim -u NONE`, `:normal`), which is the way to settle a doubt.
   `vim_keys.blood` turns its answers into guarded ops. Keys become commands in `vim_op`, when their turn comes, never when they are heard: several can wait for one frame.
   `takes_letters` is false in normal mode, which lets the input method rest. All typed in insert mode gets one undo step at `VimDo.Typed`.
   `--show fresh-template|template-asks|days|emoji|words|zoom|levels|handle|colors|tidy|dim|goal|vim` draws all of this, with `--edit --at`.
