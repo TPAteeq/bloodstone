@@ -21,6 +21,8 @@ int64_t bloodstone_choose_folder(uint8_t *into, size_t cap) { (void)into; (void)
 int64_t bloodstone_copied_png(uint8_t *into, size_t cap) { (void)into; (void)cap; return 0; }
 // Only a Mac reads text in pictures and has Spotlight.
 int64_t bloodstone_read_pictures(void) { return 3; }
+int64_t bloodstone_make_pdf(void) { return 3; }
+int64_t bloodstone_print_pdf(const uint8_t *bytes, size_t n) { (void)bytes; (void)n; return 1; }
 // Linux has no such setting that this app reads.
 int64_t bloodstone_first_weekday(void) { return 0; }
 int64_t bloodstone_end_letters(void) { return 0; }

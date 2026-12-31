@@ -1,0 +1,49 @@
+/// Pages for paper, and the talk with the press.
+namespace export
+
+priv fn paper_of(src: str, wish: PaperWish, props: Vec<(str, str)>) -> Sheet { for_paper(page(note.read(src), "My note", Art {}, theme.Theme.plain()), "My note", wish, props) }
+
+test "headings become an outline, and the page may load nothing" {
+    let s = paper_of("# One & *two*\n\ntext <h2>no</h2>\n\n### `<deep>`\n\n#\n\n## One & two\n\n```\n<h1>code</h1>\n```", PaperWish { paper: .Letter }, [])
+    assert s.job.heads == [Head { level: 1, words: "One & two" }, Head { level: 3, words: "<deep>" }, Head { level: 2, words: "One & two" }]
+    assert (s.job.wide, s.job.high, s.job.margin) == (612.0, 792.0, 56.0) && s.job.numbers
+    for i in 0..3 { assert s.html.contains("<a id=\"bloodstone-head-$i\"></a>") && s.html.contains("<a href=\"#bloodstone-head-$i\">.</a>") }
+    assert s.html.contains("default-src 'none'; img-src data:") && s.html.contains("<a href=\"about:heads\">") && !s.html.contains("18mm") && !s.html.contains("<script")
+    // Words of the note are never taken for a heading of ours.
+    assert s.html.contains("&lt;h1&gt;code") && !s.html.contains("bloodstone-head-3")
+}
+
+test "links to headings of any script have plain names" {
+    let s = paper_of("[[#Schlu\u{df}]] `id=\"\u{fc}\"`\n\n# Schlu\u{df}", PaperWish {}, [])
+    assert s.html.contains("href=\"#schlu-x195-x159\"") && s.html.contains("<h1 id=\"schlu-x195-x159\">") && s.html.contains("Schlu\u{df}</h1>") && s.html.contains("id=&quot;\u{fc}&quot;")
+}
+
+test "a heading stays with the picture below it, and only with that" {
+    let n = note.read("# A\n\n```mermaid\nx\n```\n\nwords\n\n## B\n\nmore")
+    let s = for_paper(page(n, "T", Art { blocks: ["", "<svg aria-label=\"x\"></svg>"] }, theme.Theme.plain()), "T", PaperWish {}, [])
+    assert s.html.contains("<div class=\"keep\"><h1 id=\"a\">") && s.html.contains("</figure></div>\n<p>words") && s.html.split("class=\"keep\"").len() == 2 && s.html.contains("</p>\n<h2")
+}
+
+test "properties stand at the top only when they are wanted, and a note without headings has no list" {
+    let s = paper_of("text", PaperWish {}, [("who", "<b> & co")])
+    assert s.html.contains("<tr><td>who</td><td>&lt;b&gt; &amp; co</td></tr>") && !s.html.contains("about:heads") && s.job.heads.is_empty()
+    assert !paper_of("text", PaperWish {}, []).html.contains("<table class=\"props\"")
+}
+
+priv const FAKE: str = "import sys,json,struct\nb=sys.stdin.buffer.read()\nn=struct.unpack('<I',b[:4])[0]\nj=json.loads(b[4:4+n])\nif j['title']=='bad': sys.exit(1)\nif j['title']=='none': sys.exit(3)\nif j['title']=='half': sys.stdout.write('%PDF-');sys.stdout.flush();sys.exit(1)\nsys.stdout.write('%PDF-'+j['title']+str(len(b)-4-n)+'x'*300000)"
+
+priv fn job(title: str) -> Sheet { Sheet { job: PressJob { wide: 1.0, high: 1.0, margin: 0.0, numbers: false, title: title.clone(), heads: [] }, html: "gr\u{fc}n" } }
+
+test "the press gives the whole file or says why not" {
+    provide { std.sys.Host } {
+        let ends: std.sync.Channel<u64> = std.sync.Channel.unbounded<u64>()
+        let p = Press { program: "/usr/bin/python3", args: ["-I", "-c", FAKE] }
+        assert p.make(job("ok"), ends) is .Ok(b) && b.len() == 300008 && b[7] == '5'
+        assert p.make(job("bad"), ends) == .Err("the page could not be printed") && p.make(job("half"), ends) == .Err("the page could not be printed")
+        assert p.make(job("none"), ends) == .Err("this system has nothing to make PDFs with")
+        assert Press { program: "/no/such", args: [] }.make(job("ok"), ends) is .Err(_)
+        ends.close()
+        assert p.make(job("ok"), ends) is .Err(_)
+        ends.release()
+    }
+}

@@ -313,7 +313,10 @@ priv fn take_shot(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, st
         s.spell.may = s.capture_key.may
     }
     if show == "commands" { s.search_commands("") } else { show_box(mut s, show) }
-    provide { export.Outbox.Disk(export_folder()) } { let _ = s.run_export() }
+    provide { export.Outbox.Disk(export_folder()) } {
+        let _ = s.run_export()
+        make_pdf_now(mut s)
+    }
     if show == "spelling" || show == "suggest" {
         s.spell.may = on_mac() && s.may_edit
         // The first answer takes a moment, as macOS loads the dictionaries.
@@ -380,6 +383,7 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
     let replies: std.sync.Channel<bridge.Reply> = std.sync.Channel.unbounded<bridge.Reply>()
     let line = Workers {
         sights: std.sync.Channel.unbounded<SightAsk>(), sight_ends: std.sync.Channel.unbounded<u64>(), sighted: std.sync.Channel.unbounded<SightSaid>()
+        presses: std.sync.Channel.unbounded<PressAsk>(), pressed: std.sync.Channel.unbounded<PressSaid>()
         papers: std.sync.Channel.unbounded<PaperAsk>(), papered: std.sync.Channel.unbounded<PaperSaid>()
         spots: std.sync.Channel.unbounded<SpotAsk>(), spotted: std.sync.Channel.unbounded<SpotSaid>()
         runs: std.sync.Channel.unbounded<runner.Job>(), stops: std.sync.Channel.unbounded<u64>(), news: std.sync.Channel.unbounded<runner.News>()
@@ -407,12 +411,14 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
         let paster = fork { provide { Clip.WlPaste } { serve_clip(line.clips, line.clipped) } }
         let seer = fork { serve_sight(line.sights, line.sight_ends, line.sighted, sight) }
         let drawer = fork { serve_papers(line.papers, line.sight_ends, line.papered, PaperPlace { root: root.clone(), reader: sight.reader.clone() }) }
+        let printer = fork { serve_press(line.presses, line.sight_ends, line.pressed, sight.reader.program) }
         let teller = fork { if shelf is .Some(folder) { provide { state.Shelf.Disk(folder), SpotStore.Mac(folder) } { serve_spotlight(line.spots, line.spotted, root) } } }
         let ear = fork { hear_agents(socket, calls, replies) }
         provide { export.Outbox.Disk(export_folder()) } { run_loop(mut s, mut sh, args, name, from, jobs, done, changes, saves, saved_ones, scripts, shown, calls, replies, line) }
         line.sight_ends.close()
         line.sights.close()
         line.papers.close()
+        line.presses.close()
         line.spots.close()
         line.stops.close()
         line.runs.close()
@@ -425,6 +431,7 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
         guide.join_ok()
         seer.join_ok()
         drawer.join_ok()
+        printer.join_ok()
         teller.join_ok()
         mapper.join_ok()
         hand.join_ok()
@@ -456,6 +463,8 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
     line.sights.release()
     line.sight_ends.release()
     line.sighted.release()
+    line.presses.release()
+    line.pressed.release()
     line.papers.release()
     line.papered.release()
     line.spots.release()
@@ -484,6 +493,8 @@ priv struct Workers {
     sights: std.sync.Channel<SightAsk>
     sight_ends: std.sync.Channel<u64>
     sighted: std.sync.Channel<SightSaid>
+    presses: std.sync.Channel<PressAsk>
+    pressed: std.sync.Channel<PressSaid>
     papers: std.sync.Channel<PaperAsk>
     papered: std.sync.Channel<PaperSaid>
     spots: std.sync.Channel<SpotAsk>
@@ -580,6 +591,10 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
             s.hear_sight(move a)
             w.invalidate()
         }
+        while line.pressed.try_recv() is .Ok(a) {
+            provide { Printer.Mac } { s.hear_press(a) }
+            w.invalidate()
+        }
         while line.papered.try_recv() is .Ok(a) {
             s.hear_paper(move a, mut sh)
             w.invalidate()
@@ -641,6 +656,8 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
         for job in move webs { let _ = line.webs.send(move job) }
         for job in std.mem.take(mut s.graph.maps.jobs) { let _ = line.maps.send(job.clone()) }
         for a in std.mem.take(mut s.sight.asks) { let _ = line.sights.send(a.clone()) }
+        if s.run_press() { w.invalidate() }
+        for a in std.mem.take(mut s.press.asks) { let _ = line.presses.send(a.clone()) }
         for a in std.mem.take(mut s.pics.papers.asks) { let _ = line.papers.send(a.clone()) }
         s.pics.papers.tidy(mut sh)
         for a in std.mem.take(mut s.spot.asks) { let _ = line.spots.send(a.clone()) }
@@ -703,7 +720,7 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
         }
         // Keys and the pointer end the wait at once. Changes on disk, pictures and agents do not, so while something is
         // going on the wait is short. When nothing has been drawn for a while the app wakes up rarely.
-        let wait: u64 = if w.wants_frame() || s.is_moving() || s.pics.papers.waits() || !(owed is .Idle) { 8 } else if now < active + REST_AFTER_NS { 50 } else { 250 }
+        let wait: u64 = if w.wants_frame() || s.is_moving() || s.pics.papers.waits() || s.press.busy || !(owed is .Idle) { 8 } else if now < active + REST_AFTER_NS { 50 } else { 250 }
         for e in mut into { e.kind = 0u32 }
         open = sh.poll_inputs_with(wait, mut into, mut w, mut s, ui.OutlineText {}, draw, update)
         s.keys.more = into[into.len() - 1].kind != 0u32
@@ -815,6 +832,7 @@ pub fn main() -> u8 {
         keep_small()
         // Only the app itself starts it like this.
         if std.os.args() == [READ_PICTURES] { return Native.read_pictures().to_u8() }
+        if std.os.args() == [MAKE_PDF] { return Native.make_pdf().to_u8() }
         let args = match read_args(std.os.args()) {
             .Ok(a) => a
             .Err(why) => {

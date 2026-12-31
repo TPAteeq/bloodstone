@@ -61,6 +61,7 @@ pub enum Msg {
     Peek { act: PeekAct }
     Canvas { act: CanvasAct }
     Sketch { act: SketchAct }
+    Press { act: PressAct }
     /// Something in a PDF.
     Paper { act: PaperAct }
     /// Something in a base: in block `block` of the note, or in a tab of its own.
@@ -174,6 +175,7 @@ pub struct State {
     /// The notes whose tabs were closed, the last one at the end.
     closed: Vec<str> = []
     pics: Pictures = Pictures {}
+    press: PressDesk = PressDesk {}
     errands: Errands = Errands {}
     /// The system draws its window buttons over the top left corner.
     buttons: bool = false
@@ -868,6 +870,7 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .Around { act } => { if s.act_around(act) { cmds.focus(find_field()) } }
         .FoldTag { row } => s.fold_tag(row)
         .Peek { act } => s.act_on_peek(act)
+        .Press { act } => s.act_on_press(act)
         .Paper { act } => s.hear_paper_act(act, mut cmds)
         .Sketch { act } => {
             s.act_on_sketch(act)
@@ -1183,6 +1186,7 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
         return
     }
     if s.more.settings.on { return draw_settings_keys(mut v) }
+    if s.press.on { return draw_press_keys(mut v) }
     if s.graph.on {
         v.key(.Char { ch: 'g' }, ctrl, .Graph { act: .Close })
         v.key(.Escape, plain, .Graph { act: .Back })
@@ -1392,6 +1396,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         if s.graph.on { draw_graph(s, s.graph, mut v) }
         if s.looks.on { draw_look(s, s.looks, mut v) }
         if s.more.settings.on { draw_settings(s, mut v) }
+        if s.press.on { draw_press(s, mut v) }
         if s.drawer { draw_drawer(s, mut v) }
         if s.around.over { draw_around_over(s, mut v) }
         draw_count(s, mut v)

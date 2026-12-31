@@ -1,0 +1,171 @@
+/// A page as a PDF. A second process of this program prints it with the WebKit that the Mac has; see app/native/paper_mac.m.
+namespace export
+
+@derive(Copy, Eq, Show)
+pub enum Paper { A4, Letter, A5, Legal }
+
+@derive(Copy, Eq, Show)
+pub enum Margin { Narrow, Normal, Wide }
+
+@derive(Copy, Eq, Show)
+pub struct PaperWish { paper: Paper = .A4, margin: Margin = .Normal, numbers: bool = true, props: bool = false }
+
+/// Width and height in points.
+pub fn Paper.size(p: Paper) -> (f64, f64) { match p { .A4 => (595.0, 842.0), .Letter => (612.0, 792.0), .A5 => (420.0, 595.0), .Legal => (612.0, 1008.0) } }
+pub fn Margin.points(m: Margin) -> f64 { match m { .Narrow => 28.0, .Normal => 56.0, .Wide => 90.0 } }
+
+@derive(Eq, Show, std.Json)
+pub struct Head { level: u64, words: str }
+
+@derive(Eq, Show, std.Json)
+pub struct PressJob { wide: f64, high: f64, margin: f64, numbers: bool, title: str, heads: Vec<Head> }
+
+/// What goes to the press.
+pub struct Sheet { job: PressJob, html: str }
+
+/// The words of a piece of this page: without its signs, and without drawn formulas, which have their words in a label.
+priv fn bare(html: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    while at < html.len() {
+        if html.byte(at) != '<' {
+            let to = html[at..].find("<") ?? (html.len() - at)
+            out.push(html[at..at + to].clone())
+            at += to
+            continue
+        }
+        if html[at..].starts_with("<svg") {
+            let end = html[at..].find("</svg>") ?? break
+            let a = html[at..at + end].find("aria-label=\"") ?? end
+            if a < end {
+                let n = html[at + a + 12..].find("\"") ?? 0
+                out.push(html[at + a + 12..at + a + 12 + n].clone())
+            }
+            at += end + 6
+            continue
+        }
+        at += (html[at..].find(">") ?? break) + 1
+    }
+    for (a, b) in [("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#39;", "'"), ("&amp;", "&")] { out = out.replace(a, b) }
+    out.replace("\n", " ").trim()
+}
+
+/// WebKit prints links inside the page only when the names of places are plain letters.
+priv fn plain_places(html: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    // Quotes in the text of a note are escaped, so these signs are always ours.
+    loop {
+        let a = html[at..].find("href=\"#") ?? (html.len() - at)
+        let b = html[at..].find(" id=\"") ?? (html.len() - at)
+        if at + std.num.min(a, b) >= html.len() { break }
+        let from = at + if a < b { a + 7 } else { b + 5 }
+        let to = from + (html[from..].find("\"") ?? break)
+        out.push(html[at..from].clone())
+        for i in from..to {
+            let c = html.byte(i)
+            if c < 128 { out.push_byte(c) } else { out.push("-x$c") }
+        }
+        at = to
+    }
+    out.push(html[at..].clone())
+    out
+}
+
+/// A part of the page, with the end of what is kept together when that is in it.
+priv fn piece(page: str, from: u64, to: u64, shut: u64) -> str {
+    if shut > from && shut <= to { "${page[from..shut]}</div>${page[shut..to]}" } else { page[from..to].clone() }
+}
+
+/// Makes a page of `page` ready for paper. `props` are rows for the top.
+pub fn for_paper(page: str, title: str, wish: PaperWish, props: Vec<(str, str)>) -> Sheet {
+    let (wide, high) = wish.paper.size()
+    let margin = wish.margin.points()
+    let heads: Vec<Head> = []
+    let html = ""
+    let at: u64 = 0
+    // Where a heading with its picture ends.
+    let shut: u64 = 0
+    // The text of a note is escaped, so a heading's sign is always one of ours.
+    loop {
+        let from = at + (page[at..].find("<h") ?? break)
+        let level = if from + 3 < page.len() { page.byte(from + 2) } else { 0 }
+        let sign = level >= '1' && level <= '6' && (page.byte(from + 3) == '>' || page.byte(from + 3) == ' ')
+        let o = page[from..].find(">") ?? break
+        let e = if sign { page[from..].find("</h${(level - '0').to_u64()}>") ?? 0 } else { 0 }
+        if o < e {
+            html.push(piece(page, at, from, shut))
+            // A heading right before a picture stays on its page.
+            let next = from + e + 5
+            if page[next..].starts_with("\n<figure>") {
+                shut = next + (page[next..].find("</figure>") ?? break) + 9
+                html.push("<div class=\"keep\">")
+            }
+            html.push(page[from..from + o + 1].clone())
+            let words = bare(page[from + o + 1..from + e].clone())
+            if !words.is_empty() {
+                html.push("<a id=\"bloodstone-head-${heads.len()}\"></a>")
+                heads.push(Head { level: (level - '0').to_u64(), words })
+            }
+            at = from + o + 1
+        } else {
+            html.push(piece(page, at, from + 2, shut))
+            at = from + 2
+        }
+    }
+    html.push(piece(page, at, page.len(), shut))
+    let content = ((high - 2.0 * margin) * 0.92).to_u64()
+    // Nothing may be loaded or run. The rest is for paper: what is short stays whole, and what is long breaks between lines and rows.
+    let style = "@page{margin:${margin.to_u64()}pt}html{-webkit-print-color-adjust:exact;print-color-adjust:exact}main{max-width:none!important;padding:0!important}body{background:none!important;font-size:11pt!important}pre{white-space:pre-wrap!important;overflow:visible!important;overflow-wrap:anywhere;break-inside:auto!important;orphans:3;widows:3;-webkit-box-decoration-break:clone}pre,p,li,td a,td code{overflow-wrap:anywhere}td,th{overflow-wrap:break-word;break-inside:avoid}.table{overflow:visible!important}table{break-inside:auto!important;max-width:100%}thead{display:table-header-group;break-inside:avoid}tr,figure,li.task{break-inside:avoid}blockquote,.callout,.embed{break-inside:auto!important}.title{break-after:avoid}h1,h2,h3,h4,h5,h6{break-after:avoid;break-inside:avoid}h1::after,h2::after,h3::after,h4::after,h5::after,h6::after{content:\"\";display:block;height:130px;margin-bottom:-130px}.keep{break-inside:avoid}main>.keep:first-child>:first-child{margin-top:0}.keep h1::after,.keep h2::after,.keep h3::after,.keep h4::after,.keep h5::after,.keep h6::after{content:none}p{orphans:2;widows:2}figure img,figure svg{max-height:${content}px;object-fit:contain}.props{font-size:9pt;margin:0 0 18px}.props td:first-child{white-space:nowrap}#bloodstone-heads{break-before:page;font-size:8pt;line-height:12pt}#bloodstone-heads a{display:block;height:12pt;overflow:hidden}"
+    html = html.replace("@page{margin:18mm}\n", "")
+    // These signs of the page stand in it once, because the text of a note is escaped.
+    html = html.replace("</style>\n", "$style\n</style>\n<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'\">\n")
+    if !props.is_empty() {
+        let rows = std.text.join(["<tr><td>${escaped(k)}</td><td>${escaped(v)}</td></tr>" for (k, v) in props], "\n")
+        html = html.replace("<main>\n", "<main>\n<div class=\"table\"><table class=\"props\">$rows</table></div>\n")
+    }
+    if !heads.is_empty() {
+        let list = std.text.join(["<a href=\"#bloodstone-head-$i\">.</a>" for i in 0..heads.len()], "\n")
+        html = html.replace("</main>\n", "<div id=\"bloodstone-heads\"><a href=\"about:heads\">.</a>\n$list</div>\n</main>\n")
+    }
+    Sheet { job: PressJob { wide, high, margin, numbers: wish.numbers, title: title.clone(), heads }, html: plain_places(html) }
+}
+
+/// How the press is started.
+pub struct Press { program: str, args: Vec<str> }
+
+const PRESS_NS: u64 = 100_000_000_000
+const MOST_PDF: u64 = 512 * 1024 * 1024
+
+/// Prints. It takes a second or more, so never on the thread that draws. When `ends` closes, it stops.
+pub fn Press.make(p: Press, sheet: Sheet, ends: std.sync.Channel<u64>) -> Result<Vec<u8>, str> needs { std.sys.Process, std.sys.Clock } {
+    let c = std.sys.command(p.program)
+    for a in p.args { std.sys.arg(mut c, a) }
+    std.sys.in_dir(mut c, "/")
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
+    let child = try { std.sys.spawn_io(c, options)? } catch { std.sys.IoError { .. } => return .Err("the part that makes PDFs did not start") }
+    let wish = std.json.encode(sheet.job)
+    let head = std.bytes.Bytes.new()
+    head.push_u32_le(wish.len().to_u32())
+    head.push_str(wish)
+    let _ = try { child.write_all(head.view_of())? } catch { std.sys.IoError { .. } => () }
+    let _ = try { child.write_all(std.bytes.of_str(sheet.html).view_of())? } catch { std.sys.IoError { .. } => () }
+    child.close_stdin()
+    let until = std.sys.Clock.now() + PRESS_NS
+    let got = std.bytes.Bytes.new()
+    loop {
+        if ends.is_closed() || std.sys.Clock.now() >= until || got.len() > MOST_PDF {
+            (move child).abort()
+            return .Err("it took too long")
+        }
+        let n = try { child.read_stdout_within(mut got, 100_000_000)? } catch { std.sys.IoError { kind, .. } => if kind is .TimedOut { 1 } else { 0 } }
+        if n == 0 { break }
+    }
+    let exit = try { child.wait_within(2_000_000_000)? } catch { std.sys.IoError { .. } => .None }
+    (move child).abort()
+    match exit {
+        .Some(.Code { code }) if code == 0 && got.view_of().len > 5 && got.view_of()[0] == '%' && got.view_of()[1] == 'P' => .Ok(got.view_of().to_vec())
+        .Some(.Code { code }) if code == 3 || code == 127 => .Err("this system has nothing to make PDFs with")
+        _ => .Err("the page could not be printed")
+    }
+}

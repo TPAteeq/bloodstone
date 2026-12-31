@@ -6,6 +6,8 @@ pub extern service Native {
     fn program_path(mut into: [u8]) -> i64 = "bloodstone_program_path";
     fn choose_folder(mut into: [u8]) -> i64 = "bloodstone_choose_folder";
     fn read_pictures() -> i64 = "bloodstone_read_pictures";
+    fn make_pdf() -> i64 = "bloodstone_make_pdf";
+    fn print_pdf(file: [u8]) -> i64 = "bloodstone_print_pdf";
     fn end_letters() -> i64 = "bloodstone_end_letters";
     fn first_weekday() -> i64 = "bloodstone_first_weekday";
     fn copied_png(mut into: [u8]) -> i64 = "bloodstone_copied_png";
