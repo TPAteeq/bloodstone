@@ -330,7 +330,10 @@ fn State.throw_away(mut s: State, paths: Vec<str>) -> bool needs { save.Notes, v
             kept.push(p.clone())
             continue
         }
-        match save.Notes.trash(p) {
+        let was = s.before_throwing()
+        let outcome = save.Notes.trash(p)
+        if outcome.is_done() { s.has_thrown(was, p) }
+        match move outcome {
             .Done => gone.push(p.clone())
             .Unsure => {
                 doubt = unsure(.Unsure)

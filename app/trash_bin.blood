@@ -1,0 +1,234 @@
+/// The vault's `.trash`, to look at, to bring things back from, and to empty. Only `lib/save/trash.blood` touches the files.
+namespace bloodsidian
+
+/// Something in the trash. `from` is its old place, when this app put it there.
+@derive(Eq, Show)
+pub struct Thrown { name: str, folder: bool, changed: i64 = 0, from: str = "" }
+
+@derive(Eq, Show)
+pub enum BinAct { Open, Close, Step { down: bool }, Show { row: u64 }, Scroll { dy: f32 }, Back, Erase, Empty }
+
+pub struct Bin {
+    on: bool = false
+    rows: Vec<Thrown> = []
+    chosen: u64 = 0
+    top: u64 = 0
+    /// Its first words, or why there are none.
+    words: str = ""
+    /// Read the folder, or the chosen thing, before the next frame.
+    list: bool = false
+    look: bool = false
+}
+
+/// How many old places are kept, and how much of a note is shown.
+const THROWN_KEPT: u64 = 2000
+const BIN_WORDS: u64 = 1500
+
+fn bin(move act: BinAct) -> Msg { way(.Bin { act }) }
+
+/// The names in `.trash`, unless a link stands in its place.
+priv fn State.bin_names(s: State) -> Vec<std.sys.DirEntry> needs { vault.Files } {
+    try {
+        let home = vault.Files.resolve(s.lib.root)?
+        if vault.Files.resolve("${s.lib.root}/.trash")? != "$home/.trash" { return [] }
+        vault.Files.list("$home/.trash")?
+    } catch { std.sys.IoError { .. } => [] }
+}
+
+/// What is in the trash now. Compared with it later, it tells what a file is called there.
+fn State.before_throwing(s: State) -> Vec<str> needs { vault.Files } { [e.name.clone() for e in s.bin_names()] }
+
+/// Remembers where the thing came from that went to the trash since `was`.
+fn State.has_thrown(mut s: State, was: Vec<str>, from: str) needs { vault.Files } {
+    for e in s.bin_names() {
+        if was.contains(e.name) { continue }
+        s.way.keep.thrown.retain() { t => t.name != e.name }
+        s.way.keep.thrown.push(state.Thrown { name: e.name.clone(), from: from.clone() })
+    }
+    let n = s.way.keep.thrown.len()
+    if n > THROWN_KEPT { s.way.keep.thrown = [s.way.keep.thrown[i].clone() for i in n - THROWN_KEPT..n] }
+    s.touched = true
+}
+
+fn State.act_on_bin(mut s: State, act: BinAct) {
+    match act {
+        .Open => {
+            s.close_panels()
+            s.way.bin = Bin { on: true, list: true, look: true }
+        }
+        .Close => { s.way.bin = Bin {} }
+        .Step { down } => s.choose_thrown(if down { s.way.bin.chosen + 1 } else { std.num.max(s.way.bin.chosen, 1) - 1 })
+        .Show { row } => s.choose_thrown(row)
+        .Scroll { dy } => {
+            let last = s.way.bin.rows.len() - std.num.min(s.bin_rows(), s.way.bin.rows.len())
+            s.way.bin.top = if dy > 0.0 { std.num.min(s.way.bin.top + 1, last) } else { std.num.max(s.way.bin.top, 1) - 1 }
+        }
+        .Back => { if s.way.bin.rows.get_cloned(s.way.bin.chosen) is .Some(t) { s.jobs.push(.Way { job: .Back { name: t.name, from: t.from } }) } }
+        .Erase => { if s.way.bin.rows.get_cloned(s.way.bin.chosen) is .Some(t) { s.ask(.Way { ask: .Erase { names: [t.name] } }) } }
+        .Empty => { if !s.way.bin.rows.is_empty() { s.ask(.Way { ask: .Erase { names: [t.name.clone() for t in s.way.bin.rows] } }) } }
+    }
+}
+
+priv fn State.bin_rows(s: State) -> u64 { std.num.max(((s.height * 0.8 - 3.0 * s.look.text.hit.line) / s.look.text.found.line).to_u64(), 3) }
+
+priv fn State.choose_thrown(mut s: State, row: u64) {
+    if row >= s.way.bin.rows.len() { return }
+    s.way.bin.chosen = row
+    s.way.bin.look = true
+    let shown = s.bin_rows()
+    if row < s.way.bin.top { s.way.bin.top = row }
+    if row >= s.way.bin.top + shown { s.way.bin.top = row + 1 - shown }
+}
+
+/// Reads what the panel shows. True when it is new.
+fn State.run_bin(mut s: State) -> bool needs { vault.Files } {
+    if !s.way.bin.on || !(s.way.bin.list || s.way.bin.look) { return false }
+    if s.way.bin.list {
+        s.way.bin.list = false
+        let rows: Vec<Thrown> = []
+        for e in s.bin_names() {
+            if e.name == ".DS_Store" { continue }
+            let changed = try { vault.Files.about("${s.lib.root}/.trash/${e.name}")?.changed } catch { std.sys.IoError { .. } => 0 }
+            let from = if s.way.keep.thrown.find_index({ t => t.name == e.name }) is .Some(i) { s.way.keep.thrown[i].from.clone() } else { "" }
+            rows.push(Thrown { name: e.name.clone(), folder: e.kind is .Dir, changed, from })
+        }
+        rows.sort_by { a, b => std.Ord.cmp(index.name_key(a.name), index.name_key(b.name)) }
+        s.way.bin.rows = rows
+        s.way.bin.chosen = std.num.min(s.way.bin.chosen, std.num.max(s.way.bin.rows.len(), 1) - 1)
+        s.way.bin.top = std.num.min(s.way.bin.top, s.way.bin.chosen)
+    }
+    s.way.bin.look = false
+    let t = s.way.bin.rows.get_cloned(s.way.bin.chosen) ?? {
+        s.way.bin.words = ""
+        return true
+    }
+    s.way.bin.words = if t.folder {
+        let names = try { [e.name.clone() for e in vault.Files.list("${s.lib.root}/.trash/${t.name}")?] } catch { std.sys.IoError { .. } => [] }
+        if names.is_empty() { "An empty folder." } else { std.text.join(names, "\n") }
+    } else if save.is_attachment(t.name) { "A file that is no note. Bring it back to see it." } else {
+        match vault.read_note(s.lib.root, ".trash/${t.name}") { .Ok(text) => text, .Err(_) => "It cannot be read as text." }
+    }
+    if s.way.bin.words.len() > BIN_WORDS {
+        let cut = BIN_WORDS
+        while !s.way.bin.words.is_char_boundary(cut) { cut -= 1 }
+        s.way.bin.words = "${s.way.bin.words[0..cut]}…"
+    }
+    true
+}
+
+/// Brings something back to its old place, or to the vault's top. True when it did.
+fn State.out_of_trash(mut s: State, name: str, from: str) -> bool needs { save.Notes, vault.Files } {
+    let to = s.empty_place(if from.is_empty() { name } else { from })
+    let outcome = save.Notes.bring_back(name, to)
+    s.way.bin.list = true
+    if !outcome.is_done() {
+        s.say_failed("Cannot bring this back", outcome)
+        return false
+    }
+    s.way.keep.thrown.retain() { t => t.name != name }
+    s.touched = true
+    s.heard([to.clone()])
+    s.refresh(vault.list_all(s.lib.root))
+    s.show_in_tree(to)
+    s.notice = "${file_title(to)} is back in ${std.path.parent(to) ?? s.title}.${unsure(outcome)}"
+    true
+}
+
+/// The place itself, or one with a number when something is there by now.
+priv fn State.empty_place(s: State, want: str) -> str {
+    if !s.is_there(want) { return want.clone() }
+    let name = std.path.file_name(want) ?? want
+    let dot = name.len() - (std.path.extension(name) ?? "").len()
+    if dot < name.len() && dot > 1 { dot -= 1 } else { dot = name.len() }
+    let head = want[0..want.len() - name.len()]
+    let n: u64 = 2
+    while s.is_there("$head${name[0..dot]} $n${name[dot..]}") { n += 1 }
+    "$head${name[0..dot]} $n${name[dot..]}"
+}
+
+priv fn State.is_there(s: State, path: str) -> bool {
+    let low = std.text.lower(path)
+    s.tree.entries.any({ e => std.text.lower(e.path) == low })
+}
+
+/// Deletes for good, after the question.
+fn State.erase_thrown(mut s: State, names: Vec<str>) needs { save.Notes } {
+    let left: u64 = 0
+    for name in names {
+        let outcome = save.Notes.erase(name)
+        if outcome.is_done() { s.way.keep.thrown.retain() { t => t.name != name } } else {
+            left += 1
+            s.say_failed("Cannot delete $name", outcome)
+        }
+    }
+    s.touched = true
+    s.way.bin.list = true
+    if left == 0 { s.notice = "Deleted ${count_of(names.len(), "thing")} for good." }
+}
+
+fn draw_bin_keys(mut v: ui.View<Msg>) {
+    let plain = ui.Mods {}
+    v.key(.Escape, plain, bin(.Close))
+    v.key(.Up, plain, bin(.Step { down: false }))
+    v.key(.Down, plain, bin(.Step { down: true }))
+    v.key(.Enter, plain, bin(.Back))
+    v.key(.Delete, plain, bin(.Erase))
+    v.key(.Backspace, plain, bin(.Erase))
+}
+
+fn draw_bin(s: State, mut v: ui.View<Msg>) {
+    let b = s.way.bin
+    let look = s.look
+    let c = look.color
+    let sp = look.space
+    let wide = s.find_width()
+    let inner = wide - 2.0 * sp.quick_pad
+    let line = look.text.hit.line
+    let size = look.text.found
+    let small = theme.TextSize { size: look.text.small.size, line: size.line }
+    let beside = if inner > 620.0 && !b.rows.is_empty() { (inner * 0.45).floor() } else { 0.0 }
+    let veil = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(c.ground, 0.62)), opacity: s.risen(), transition: .Curve(gentle(look)), animate: true })
+    v.col("trash", ui.Box { h: .Fill, pad: ui.Insets { left: (s.width - wide) / 2.0, top: s.height * 0.08 }, style: veil }) { mut v =>
+        draw_keys(s, mut v)
+        let box = v.style(ui.Style { pad: ui.Insets.all(sp.quick_pad), radius: sp.quick_corner, bg: .Some(rgb(c.panel)), border_w: sp.rule, border: .Some(rgb(c.strong_rule)) })
+        v.col("box", ui.Box { w: .Fixed(wide), style: box }) { mut v =>
+            v.stack("title", ui.Box { h: .Fixed(line) }) { mut v => let _ = v.paint_text("The trash of this vault", mark_at(12.0, inner - 24.0, look.text.hit, rgb(c.text), .Bold)) }
+            let end = std.num.min(b.top + s.bin_rows(), b.rows.len())
+            let h = std.num.max(end - b.top, if beside > 0.0 { 8u64 } else { 1u64 }).to_f32() * size.line
+            v.row("middle", ui.Box { h: .Fixed(h) }) { mut v =>
+                v.col("list", ui.Box { w: .Fixed(inner - beside), h: .Fill }) { mut v =>
+                    let w = inner - beside
+                    for i in b.top..end {
+                        let t = b.rows[i]
+                        let style = v.style(ui.Style { radius: sp.row_corner, bg: if i == b.chosen { .Some(rgb(c.chosen)) } else { .None }, hover_bg: .Some(rgb(c.chosen)) })
+                        v.stack("r$i", ui.Box { h: .Fixed(size.line), style }) { mut v =>
+                            let _ = v.paint_text(if t.folder { "${t.name}/" } else { t.name }, mark_at(12.0, w * 0.6 - 16.0, size, rgb(c.text), .Body))
+                            let place = if t.from.is_empty() { "" } else { std.path.parent(t.from) ?? "" }
+                            let _ = v.paint_text(if t.from.is_empty() { "" } else if place.is_empty() { s.title } else { place }, mark_to(w * 0.6, w * 0.4 - 12.0, small, rgb(c.muted), .Body, .Right))
+                            v.on_click(bin(.Show { row: i }))
+                        }
+                    }
+                    if b.rows.is_empty() { v.stack("none", ui.Box { h: .Fixed(size.line) }) { mut v => let _ = v.paint_text("The trash is empty.", mark_at(12.0, w - 24.0, size, rgb(c.muted), .Body)) } }
+                }
+                if beside > 0.0 {
+                    let clip = v.style(ui.Style { clip_children: true })
+                    v.stack("look", ui.Box { w: .Fixed(beside), h: .Fill, style: clip }) { mut v =>
+                        let mark = mark_at(16.0, beside - 28.0, theme.TextSize { size: small.size, line: small.size * 1.5 }, rgb(c.muted), .Body)
+                        let _ = v.paint_text(b.words, ui.PaintText { at: ui.Rect { y: 4.0, h: h - 8.0, ..mark.at }, ..mark })
+                    }
+                }
+            }
+            v.stack("foot", ui.Box { h: .Fixed(line) }) { mut v =>
+                if b.rows.is_empty() { return }
+                let at = inner - 4.0
+                for (name, wide, act) in [("Empty the trash", 118.0f32, BinAct.Empty), ("Delete for good", 114.0f32, BinAct.Erase), ("Bring back", 90.0f32, BinAct.Back)] {
+                    at -= wide
+                    draw_quiet_on(name, name, ui.Rect { x: at, y: 5.0, w: wide, h: line - 10.0 }, act is .Back, look, mut v, bin(act.clone()))
+                    at -= 6.0
+                }
+            }
+        }
+        v.on_input() { move e => match e.kind { .Down { .. } => .Take, .Wheel { dy, .. } => .Send(bin(.Scroll { dy })), _ => .Pass } }
+    }
+    v.on_input() { move e => match e.kind { .Down { .. } => .Send(bin(.Close)), .Wheel { .. } => .Take, _ => .Pass } }
+}
