@@ -351,3 +351,8 @@ test "every sample note closes what it opens" {
         }
     }
 }
+
+test "a table and a heading name a sized picture" {
+    let page = body_of("| a | b |\n|---|---|\n| ![[p.png\\|40]] | x |\n\n## Head ![[p.png|Sun|30]] more")
+    assert page.contains(">p.png<") && page.contains(">Sun<")
+}

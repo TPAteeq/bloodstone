@@ -24,12 +24,28 @@ priv fn held_at(n: u32, held: Vec<Held>) -> Option<u64> {
     if n >= STAND_IN && (n - STAND_IN).to_u64() < held.len() { .Some((n - STAND_IN).to_u64()) } else { .None }
 }
 
+/// In a heading or table the picture is only a link. Leave its size out of the words.
+priv fn picture_label(target: str, label: str) -> str {
+    let words = label.replace("\\|", "|")
+    let at = words.rfind("|") ?? words.len()
+    let size = if at < words.len() { words[at + 1..].trim() } else { words.trim() }
+    let parts = size.split("x")
+    if parts.len() > 2 { return words }
+    for p in parts {
+        let n = try { std.num.parse_u64(p.trim())? } catch { std.Malformed { .. } | std.Overflow { .. } => return words }
+        if n == 0 { return words }
+    }
+    if at > 0 && at < words.len() { return words[0..at].trim() }
+    std.path.file_name(target) ?? target.clone()
+}
+
 /// Reads what stands between `[[` and `]]`. In a table the bar is written `\|`.
 priv fn note_link(inside: str, pic: bool) -> HeldKind {
     let bar = find_from(inside, "|", 0)
     let target = match bar { .Some(i) => inside[0..i].clone(), .None => inside.clone() }
     let label = match bar { .Some(i) => inside[i + 1..inside.len()].clone(), .None => inside.clone() }
     if bar is .Some(_) && target.ends_with("\\") { target = target[0..target.len() - 1].clone() }
+    if pic && bar is .Some(_) { label = picture_label(target, label) }
     .Note { target: target.trim(), label: if label.is_empty() { target.clone() } else { label }, pic }
 }
 

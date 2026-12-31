@@ -133,3 +133,11 @@ test "a line break stays unless it is to be a space" {
         assert t.plain == kept && u.plain == joined && !t.marks.any({ m => m.style.hard })
     }
 }
+
+test "the size of an inline picture is never its name" {
+    let n = read("| a | b |\n|---|---|\n| ![[p.png\\|40]] | ![[p.png\\|Sun\\|80x30]] |\n\n## Head ![[img/p.png|30]] more")
+    assert n.blocks[0].cells[2].plain == "p.png"
+    assert n.blocks[0].cells[3].plain == "Sun"
+    assert n.blocks[1].text.plain == "Head p.png more"
+    assert read("## [[N|40]]").blocks[0].text.plain == "40"
+}
