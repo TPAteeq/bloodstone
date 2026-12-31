@@ -66,3 +66,27 @@ test "a tick makes the next task above, and only a tick does" {
     let odd = tasks_of("- [ ] a 🔁 now and then 📅 2026-01-05")[0].clone()
     assert odd.has_odd_rule(d("2026-01-07")) && odd.turn(d("2026-01-07")).len() == 2 && !t.has_odd_rule(d("2026-01-07"))
 }
+
+test "with delete the next task takes the place of the one that is done" {
+    let today = d("2026-12-31")
+    // From the documentation of the Tasks plugin.
+    let src = "a\r\n- [ ] del 🔁 every day 🏁 delete 📅 2026-12-31 ^n  \r\n\t- child 🏁 delete\r\n"
+    let t = tasks_of(src)[0].clone()
+    assert t.signs.text == "del" && t.signs.vanishes && t.becomes_next(today)
+    let ps = t.turn(today, "\r\n")
+    assert with_all(src, ps) == "a\r\n- [ ] del 🔁 every day 🏁 delete 📅 2027-01-01 ^n  \r\n\t- child 🏁 delete\r\n" && ps.len() == 1
+    assert next("- [/] b 🆔 x 🔁 every week 📅 2026-12-31 🏁\u{fe0f}Delete", "2026-12-31") == "- [ ] b 🔁 every week 📅 2027-01-07 🏁\u{fe0f}Delete"
+    // In every other case the old one stays.
+    for line in ["- [ ] a 🔁 every day 🏁 keep 📅 2026-12-31", "- [ ] a 🔁 every day 🏁 deleted 📅 2026-12-31", "- [ ] a 🔁 every day 🏁 📅 2026-12-31", "- [ ] a 🏁 delete 📅 2026-12-31", "- [ ] a 🔁 now and then 🏁 delete 📅 2026-12-31", "- [x] a 🔁 every day 🏁 delete 📅 2026-12-31"] {
+        let one = tasks_of(line)[0].clone()
+        assert !one.becomes_next(today) && with_all(line, one.turn(today)).contains(if one.done { "[ ] a" } else { "[x] a" })
+    }
+    assert tasks_of("- [ ] a [repeat:: every day] [onCompletion:: delete] [due:: 2026-12-31]")[0].becomes_next(today)
+    assert tasks_of("- [ ] a 🏁 finish line")[0].signs.text == "a 🏁 finish line" && tasks_of("- [ ] a [onCompletion:: soon]")[0].signs.text == "a [onCompletion:: soon]"
+}
+
+test "a card with delete stays in its lane when it is put with what is done" {
+    let src = "---\nkanban-plugin: board\n---\n\n## Do\n\n- [ ] a 🔁 every day 🏁 delete 📅 2026-12-31\n- [ ] b\n\n## Done\n\n**Complete**\n- [x] c\n"
+    let b = read_board(src)
+    assert with_all(src, b.shift(src, 0, 0, 1, 0, d("2026-12-31"))) == src.replace("2026-12-31", "2027-01-01")
+}

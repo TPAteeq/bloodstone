@@ -118,6 +118,8 @@ pub fn Board.shift(b: Board, src: str, lane: u64, card: u64, to: u64, at: u64, t
     let left = ""
     if b.lanes[to].complete && !c.done && task_at(src, c.start) is .Some(t) && t.next_line(today) is .Some(next) {
         let t = Task { done: false, ..t.clone() }
+        // With `🏁 delete` nothing is put with what is done.
+        if t.becomes_next(today) { return t.turn(today) }
         left = next
         lines = with_all(lines, [Patch { from: p.from - c.start, to: p.to - c.start, text: p.text.clone() } for p in t.turn(today)[1..]])
     } else if b.lanes[to].complete != b.lanes[lane].complete && c.mark is .Some(m) && c.done != b.lanes[to].complete {

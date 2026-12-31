@@ -455,3 +455,25 @@ test "a repeating task makes its next one from the note, the list and a board, a
         }
     }
 }
+
+test "a repeating task with delete is replaced by its next one, and one undo brings it back" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let src = "- [ ] a 🔁 every day 🏁 delete 📅 2026-12-15 ^n\r\n\t- [ ] child\r\n"
+            let s = desk(src)
+            s.days = Days { today: TODAY, looked: 1_000_000_000_000 }
+            day_step(mut s, .Noted)
+            let first = s.pane.reader.page.note.blocks[0].start
+            day_step(mut s, .Tick { start: first })
+            assert draft_text(s) == src.replace("12-15", "12-16") && s.notice.contains("only the next one stays")
+            day_step(mut s, .Edit { op: .Undo })
+            assert draft_text(s) == src
+            day_step(mut s, .Tasks { act: .Open })
+            assert listed(s) == ["Overdue 1", "- a", "No date 1", "- child"]
+            day_step(mut s, .Tasks { act: .Turn { row: 1 } })
+            assert file("/e/n.md") == src.replace("12-15", "12-16") && listed(s) == ["Today 1", "- a", "No date 1", "- child"]
+            day_step(mut s, .Tasks { act: .Undo })
+            assert file("/e/n.md") == src && listed(s) == ["Overdue 1", "- a", "No date 1", "- child"]
+        }
+    }
+}

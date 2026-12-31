@@ -220,9 +220,10 @@ priv fn Tasks.shift_stays(mut t: Tasks, path: str, from: u64, more: bool) {
     for k in mut t.stays { if k.path == path { if more && k.nth >= from { k.nth += 1 } else if !more && k.nth > from { k.nth -= 1 } } }
 }
 
-/// A task was ticked whose next one could not be made.
+/// A task was ticked whose next one could not be made, or took its place.
 fn State.tell_odd_rule(mut s: State, t: note.Task) {
     if t.has_odd_rule(s.days.today) { s.notice = "Ticked, but the rule “${t.signs.repeats}” or a day of this task was not understood, so no next one was made." }
+    if t.becomes_next(s.days.today) { s.notice = keys("Done. This task says 🏁 delete, so only the next one stays. Ctrl+Z takes it back.") }
 }
 
 /// Ticks a task that comes again in the note itself: the next one stands above it. False for every other task. One whose letter is
@@ -269,7 +270,8 @@ fn State.turn_tasks(mut s: State) -> bool needs { vault.Files } {
         if turns { match s.meant(now) { .Ok(m) => { now = m }, .Err(why) => { s.notice = why; continue } } }
         // A task with another day goes where that belongs.
         if !turns { s.tasks.stays = [k.clone() for k in s.tasks.stays if !(k.path == t.path && k.nth == t.nth)] }
-        let known = !turns || !s.tasks.on || s.tasks.stays.any() { k => k.path == t.path && k.nth == t.nth }
+        // One that is gone at once has no place to keep.
+        let known = !turns || !s.tasks.on || now.becomes_next(s.days.today) || s.tasks.stays.any() { k => k.path == t.path && k.nth == t.nth }
         if !known { s.tasks.stays.push(Stay { path: t.path.clone(), nth: t.nth, when: t.when, day: t.day }) }
         let before = s.drafts[i].doc.to_str()
         let patches = match t.what { .Turn => now.turn(s.days.today, s.drafts[i].line_break()), .Due { day } => now.set_due(day), .Rank { rank } => now.set_rank(rank) }
