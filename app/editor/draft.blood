@@ -66,6 +66,11 @@ pub struct Draft {
     /// While a change is tried, what it wrote so far: each edit at its place in the text as it was then.
     trying: bool = false
     wrote: Vec<index.Edit> = []
+    /// The part of the text that is on show, while it is written in inside another note, and whether a change went beyond it.
+    span: Option<(u64, u64)> = .None
+    strayed: bool = false
+    /// The version that notes with this one inside were given.
+    inside_rev: Option<u64> = .None
     defined: bool
     trail: Vec<Trail> = []
     undone: Vec<Trail> = []
@@ -149,6 +154,7 @@ priv fn Draft.turn_over(mut d: Draft, t: Trail, puts: bool, delta: ui.doc.EditDe
 /// Takes the note's text again after the document changed.
 fn Draft.follow(mut d: Draft, delta: ui.doc.EditDelta) {
     d.carry_places(delta.at, delta.at + delta.deleted_len, delta.inserted_len)
+    d.carry_span(delta.at, delta.deleted_len, delta.inserted_len)
     let still: Vec<AgentSpot> = []
     for p in d.spots {
         if delta.at >= p.to { still.push(p) }

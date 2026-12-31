@@ -38,7 +38,7 @@ pub fn here_field() -> ui.Id { ui.key("root").child("here").child("box").child("
 
 /// The first byte on show, or where the cursor is.
 priv fn State.reading_from(s: State) -> u64 {
-    if s.pane.editing && s.open_draft() is .Some(i) { return s.drafts[i].low() }
+    if s.pane.editing && s.pane.inner is .None && s.open_draft() is .Some(i) { return s.drafts[i].low() }
     if s.pane.reader.rows.is_empty() { return 0 }
     let b = s.pane.reader.page.note.blocks.get_view(s.pane.reader.spot().block) ?? return 0
     if s.pane.reader.page.note.is_embedded(b) { 0 } else { b.start }
@@ -54,7 +54,7 @@ fn State.act_on_here(mut s: State, act: HereAct) -> bool {
             if !s.here.on || s.pane.editing {
                 s.here.from = s.reading_from()
                 // Chosen words are most likely what is looked for.
-                if s.pane.editing && s.open_draft() is .Some(i) && s.drafts[i].has_selection() && !s.drafts[i].selected().contains("\n") { s.here.text = s.drafts[i].selected() }
+                if s.pane.editing && s.pen_draft() is .Some(i) && s.drafts[i].has_selection() && !s.drafts[i].selected().contains("\n") { s.here.text = s.drafts[i].selected() }
             }
             s.here.writing = s.pane.editing
             s.here.on = true

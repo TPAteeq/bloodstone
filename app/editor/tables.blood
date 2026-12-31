@@ -115,7 +115,7 @@ fn Draft.drop_table(mut d: Draft) {
 
 fn State.table_commands(s: State, mut out: Vec<Command>) {
     if !s.pane.editing { return }
-    let i = s.open_draft() ?? return
+    let i = s.pen_draft() ?? return
     if s.drafts[i].grid() is .None { return }
     for (name, act) in [
         ("Table: add a row below", note.GridAct.RowBelow)

@@ -138,7 +138,7 @@ pub fn State.run_offers(mut s: State) -> bool needs { vault.Files } {
     s.find.used = s.now
     if s.read_books() { return true }
     s.more.wants_tags = 0
-    let i = s.open_draft() ?? return false
+    let i = s.pen_draft() ?? return false
     if s.pane.editing && !s.names.on { s.offer_more(i) }
     let was = s.more.wants_tags
     s.more.wants_tags = 0

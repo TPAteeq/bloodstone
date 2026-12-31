@@ -53,7 +53,9 @@ priv fn Reader.words(r: Reader, at: u64, f: Field, src: view str) -> (str, Vec<u
 /// For a block that came from another note: where the embed stands in this one.
 priv fn Reader.host(r: Reader, block: u64) -> Option<u64> {
     let b = r.page.note.blocks.get_view(block) ?? return .None
-    if !r.page.note.is_embedded(b) { return .None }
+    if r.page.owns(b) { return .None }
+    // While an embed is written in, everything around it stands for its start or its end.
+    if r.page.inner is .Some(at) { return .Some(if block <= at.first { at.from } else { at.to }) }
     if b.group is .Some(own) && r.page.note.groups[own].kind is .Feet { return .Some(b.start) }
     if r.page.note.is_found(b) { return .Some(b.start) }
     for back in 0..=block {
@@ -87,11 +89,11 @@ fn Reader.point_of(mut r: Reader, at: u64, src: view str, pics: Pictures, kind: 
     for i in 0..r.page.note.blocks.len() {
         let b = r.page.note.blocks.get_view(i) ?? break
         // Blocks from other notes count their places in those.
-        if b.start > at || b.start < start || (r.page.note.is_embedded(b) && !(b.kind is .Title && r.host(i) is .Some(h) && h == b.start)) { continue }
+        if b.start > at || b.start < start || (!r.page.owns(b) && (r.page.inner is .Some(_) || !(b.kind is .Title && r.host(i) is .Some(h) && h == b.start))) { continue }
         found = .Some(i)
         start = b.start
     }
-    let block = found ?? 0
+    let block = found ?? (if r.page.inner is .Some(w) { w.first + 1 } else { 0 })
     let row = r.row_of(block)
     if row >= r.rows.len() { return .None }
     let last = row
@@ -192,7 +194,7 @@ fn Reader.byte_beside(mut r: Reader, from: Point, x: f32, up: bool, src: view st
     let own = r.rows[from.row].block
     let last = r.page.note.blocks.len()
     let beside = if up { own - std.num.min(own, 1) } else { own + 1 }
-    if beside != own && beside < last && r.page.note.blocks[beside].is_veiled() && !r.page.note.is_embedded(r.page.note.blocks[beside]) {
+    if beside != own && beside < last && r.page.note.blocks[beside].is_veiled() && r.page.owns(r.page.note.blocks[beside]) {
         let b = r.page.note.blocks.get_view(beside) ?? return .None
         return .Some(if up { b.start + b.veils[b.veils.len() - 1].1 } else { b.start + b.veils[0].0 })
     }
@@ -225,7 +227,7 @@ fn Reader.mark_words(mut r: Reader, src: view str, words: Vec<(u64, u64)>, pics:
     let on = r.list.shown()
     for i in on.first..std.num.min(on.end, r.rows.len()) {
         let b = r.page.note.blocks.get_view(r.rows[i].block) ?? continue
-        if r.page.note.is_embedded(b) { continue }
+        if !r.page.owns(b) { continue }
         let (start, end) = (b.start, b.end)
         let mine = [w for w in words if w.0 >= start && w.0 < end]
         if mine.is_empty() { continue }
@@ -258,6 +260,7 @@ fn Reader.mark_range(mut r: Reader, src: view str, low: u64, high: u64, pics: Pi
     for i in on.first..std.num.min(on.end, r.rows.len()) {
         let block = r.rows[i].block
         let b = r.page.note.blocks.get_view(block) ?? continue
+        if r.page.inner is .Some(_) && !r.page.owns(b) { continue }
         let (start, end) = match r.host(block) { .Some(h) => (h, h + 1), .None => (b.start, b.end) }
         if end < low || start >= high { continue }
         let fields = r.fields(i, look)

@@ -39,13 +39,15 @@ pub fn Library.outside_for(lib: Library, name: str, from: str) -> Option<str> {
 fn Library.has(lib: Library, name: str, from: str) -> bool { lib.path_for(name, from) is .Some(_) || lib.outside_for(name, from) is .Some(_) }
 
 /// A group of blocks that came from the note at `path`.
-priv struct Source { group: u64, path: str }
+struct Source { group: u64, path: str, part: str = "" }
 
 pub struct Page { path: str = "", note: note.Note = note.Note {}, sources: Vec<Source> = [], asks: Vec<Asked> = [], ticks: Vec<TickSpot> = []
     /// The block with the cursor, and where each byte of its text stands in the file.
     live: Option<(u64, Vec<u64>)> = .None
     /// The table with the cursor, the cell that is shown as it is written, and where its bytes stand.
     cell: Option<(u64, u64, Vec<u64>)> = .None
+    /// The embed with the cursor.
+    inner: Option<InnerAt> = .None
 }
 
 /// The note a block was written in.
@@ -82,9 +84,9 @@ priv fn note_link(t: index.Target) -> note.Link {
 }
 
 /// What an embed turns out to be.
-priv enum Found { Picture { path: str }, Other { path: str, part: str }, Note { path: str, part: str }, Outside { path: str }, Nothing { why: str } }
+enum Found { Picture { path: str }, Other { path: str, part: str }, Note { path: str, part: str }, Outside { path: str }, Nothing { why: str } }
 
-priv fn find_embed(target: str, from: str, lib: Library) -> Found {
+fn find_embed(target: str, from: str, lib: Library) -> Found {
     match index.aim_of(target) {
         .Web { url } => .Nothing { why: "Pictures from the web are not loaded: $url" }
         .Refused { .. } => .Nothing { why: "Cannot show $target here." }
@@ -128,6 +130,13 @@ priv fn settle_lines(mut b: note.Block, lib: Library) {
     for i in 0..b.cells.len() { b.cells[i].settle(false) }
 }
 
+/// Replaces an embed in an embedded note by a line that leads there.
+priv fn name_only(mut b: note.Block, path: str) {
+    let link = note.Inline { start: 0, end: file_title(path).len(), link: .Note { target: path.clone() } }
+    b.target = ""
+    b.text = note.Text { plain: "${file_title(path)} is not shown here: notes are shown inside notes only one level deep.", marks: [link] }
+}
+
 /// Copies `b` into `page` at the place of `host`, inside `group`.
 priv fn moved(b: note.Block, host: note.Block, first_group: u64, group: u64) -> note.Block {
     let c = b.clone()
@@ -135,6 +144,45 @@ priv fn moved(b: note.Block, host: note.Block, first_group: u64, group: u64) -> 
     c.quote += host.quote + 1
     c.group = match b.group { .Some(g) => .Some(g + first_group), .None => .Some(group) }
     c
+}
+
+/// Opens the frame of an embedded note, with its name as the first line. Gives its group, and the first one of the groups inside.
+priv fn open_embed(mut page: Page, host: note.Block, path: str, part: str, inner: note.Note) -> (u64, u64) {
+    let group = page.note.groups.len()
+    page.note.groups.push(note.Group { kind: .Embed, parent: host.group, depth: host.depth })
+    page.sources.push(Source { group, path: path.clone(), part: part.clone() })
+    let first_group = page.note.groups.len()
+    for g in inner.groups {
+        let parent = match g.parent { .Some(p) => p + first_group, .None => group }
+        page.note.groups.push(note.Group { kind: g.kind.clone(), parent: .Some(parent), depth: g.depth + host.depth })
+    }
+    let label = if part.is_empty() { file_title(path) } else { "${file_title(path)} › ${part.replace("^", "")}" }
+    let link = note.Inline { start: 0, end: label.len(), link: .Note { target: if part.is_empty() { path.clone() } else { "$path#$part" } } }
+    page.note.blocks.push(note.Block {
+        kind: .Title, start: host.start, end: host.end, text: note.Text { plain: label, marks: [link] }
+        marker: host.marker, depth: host.depth, quote: host.quote + 1, group: .Some(group), id: host.id.clone()
+    })
+    (group, first_group)
+}
+
+/// Puts the note that is written in in place of `host`: the bytes on show, with the block at the cursor as it is open.
+priv fn put_written(mut page: Page, host: note.Block, v: InnerView, lib: Library, mut inside: std.Map<str, note.Note>) needs { vault.Files } {
+    let n = inside.remove(v.path) ?? return
+    let own = make_page(n, v.path, lib, v.raw, mut inside, v.live, false, v.cell, .None, true)
+    inside.insert(v.path.clone(), move n)
+    let first = page.note.blocks.len()
+    let (group, first_group) = open_embed(mut page, host, v.path, v.part, own.note)
+    page.inner = .Some(InnerAt { group, first, from: v.from, to: v.to })
+    for a in own.asks { page.want(a) }
+    for i in 0..own.note.blocks.len() {
+        let b = own.note.blocks.get_view(i) ?? break
+        if !v.shows(b) || (b.group is .Some(g) && own.note.groups[g].kind is .Feet) { continue }
+        let at = page.note.blocks.len()
+        if own.live is .Some((block, places)) && block == i { page.live = .Some((at, places.clone())) }
+        if own.cell is .Some((block, nth, places)) && block == i { page.cell = .Some((at, nth, places.clone())) }
+        if own.tick_at(i) is .Some(tick) { page.ticks.push(TickSpot { block: at, tick }) }
+        page.note.blocks.push(moved(b, host, first_group, group))
+    }
 }
 
 /// Puts the note at `path` in place of `host`.
@@ -168,20 +216,10 @@ priv fn put_note(mut page: Page, host: note.Block, path: str, part: str, lib: Li
             }
         }
     }
-    let group = page.note.groups.len()
-    page.note.groups.push(note.Group { kind: .Embed, parent: host.group, depth: host.depth })
-    page.sources.push(Source { group, path: path.clone() })
-    let first_group = page.note.groups.len()
-    for g in inner.groups {
-        let parent = match g.parent { .Some(p) => p + first_group, .None => group }
-        page.note.groups.push(note.Group { kind: g.kind.clone(), parent: .Some(parent), depth: g.depth + host.depth })
+    let (group, first_group) = open_embed(mut page, host, path, part, inner)
+    if from == end && !strict {
+        page.note.blocks.push(moved(note.Block { kind: .Para, start: inner.front, end: inner.front, text: note.Text { plain: "This note is empty." } }, host, first_group, group))
     }
-    let label = if part.is_empty() { file_title(path) } else { "${file_title(path)} › ${part.replace("^", "")}" }
-    let link = note.Inline { start: 0, end: label.len(), link: .Note { target: if part.is_empty() { path.clone() } else { "$path#$part" } } }
-    page.note.blocks.push(note.Block {
-        kind: .Title, start: host.start, end: host.end, text: note.Text { plain: label, marks: [link] }
-        marker: host.marker, depth: host.depth, quote: host.quote + 1, group: .Some(group), id: host.id.clone()
-    })
     for i in from..end {
         let b = moved(inner.blocks[i], host, first_group, group)
         settle_lines(mut b, lib)
@@ -201,11 +239,7 @@ priv fn put_note(mut page: Page, host: note.Block, path: str, part: str, lib: Li
             match find_embed(b.target, path, lib) {
                 .Picture { path: p } => { b.target = p }
                 .Other { path: p, part } => { b.target = if part.is_empty() { p } else { "$p#$part" } }
-                .Note { path: p, .. } => {
-                    let link = note.Inline { start: 0, end: file_title(p).len(), link: .Note { target: p.clone() } }
-                    b.target = ""
-                    b.text = note.Text { plain: "${file_title(p)} is not shown here: notes are shown inside notes only one level deep.", marks: [link] }
-                }
+                .Note { path: p, .. } => name_only(mut b, p)
                 .Outside { path: p } => name_instead(mut b, p)
                 .Nothing { why } => say_instead(mut b, why)
             }
@@ -245,7 +279,7 @@ priv fn raw_block(n: note.Note, raw: RawPart, first: Option<u64>, count: u64) ->
 }
 
 /// Makes the page for a note that was read before.
-pub fn make_page(n: note.Note, path: str, lib: Library, raw: Option<RawPart>, mut inside: std.Map<str, note.Note>, live: Option<note.Live> = .None, strict: bool = false, cell: Option<CellPart> = .None) -> Page needs { vault.Files } {
+pub fn make_page(n: note.Note, path: str, lib: Library, raw: Option<RawPart>, mut inside: std.Map<str, note.Note>, live: Option<note.Live> = .None, strict: bool = false, cell: Option<CellPart> = .None, inner: Option<InnerView> = .None, shallow: bool = false) -> Page needs { vault.Files } {
     let page = Page { path: path.clone(), note: note.Note { groups: n.groups.clone(), front: n.front, cut: n.cut } }
     let waiting = raw is .Some(_)
     // The blocks that the raw part stands for.
@@ -323,7 +357,11 @@ pub fn make_page(n: note.Note, path: str, lib: Library, raw: Option<RawPart>, mu
                 b.target = if part.is_empty() { p } else { "$p#$part" }
                 page.note.blocks.push(move b)
             }
-            .Note { path: p, part } => put_note(mut page, b, p, part, lib, mut inside, strict)
+            .Note { path: p, .. } if shallow => {
+                name_only(mut b, p)
+                page.note.blocks.push(move b)
+            }
+            .Note { path: p, part } => if inner is .Some(v) && v.nth == page.sources.len() && v.path == p && v.part == part { put_written(mut page, b, v, lib, mut inside) } else { put_note(mut page, b, p, part, lib, mut inside, strict) }
             .Outside { path: p } => {
                 name_instead(mut b, p)
                 page.note.blocks.push(move b)

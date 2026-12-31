@@ -3,7 +3,7 @@
 namespace bloodsidian
 
 /// The path under which the draft of the pane is known: the open file, or the card being written.
-fn State.writes_in(s: State) -> str { match s.pane.canvas.writing { .Some(p) => p.clone(), .None => s.path() } }
+fn State.writes_in(s: State) -> str { match s.pane.canvas.writing { .Some(p) => p.clone(), .None => if s.pane.inner is .Some(n) { n.path.clone() } else { s.path() } } }
 
 /// The name of a card's draft. No file can have a name with this sign, so it never hides the draft of a note.
 fn card_place(path: str, id: str) -> str { "$path\u{0}$id" }

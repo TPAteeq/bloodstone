@@ -1,0 +1,253 @@
+/// Writing in embedded notes, with the real way of saving on a vault in memory.
+namespace bloodsidian
+
+const HOST: str = "# Top\r\n\r\nBefore words\r\n\r\n![[in]]\r\n\r\nBetween\r\n\r\n![[in#Beds]]\r\n\r\nAfter words\r\n"
+const IN: str = "---\ntag: x\n---\n# Garden\n\nFirst line\n\n## Beds\n\nBeans here\n\n- [ ] water\n- soil\n\n## Tools\n\nSpade\n"
+
+priv fn inner_desk(host: str, inside: str) -> State needs { std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    put("/e/in.md", inside)
+    let s = desk(host)
+    tell(mut s, .Noted)
+    s
+}
+
+/// The middle of the row that shows `words` in embed `nth`, or in the open note for a number that no embed has, near its left side.
+priv fn embed_spot(s: State, nth: u64, words: str) -> (f32, f32) {
+    let r = s.pane.reader
+    for i in 0..r.rows.len() {
+        let b = r.page.note.blocks.get_view(r.rows[i].block) ?? continue
+        let home: Option<u64> = if nth < r.page.sources.len() { .Some(r.page.sources[nth].group) } else { .None }
+        if r.page.note.embed_of(b) != home { continue }
+        let here = b.text.plain.contains(words)
+        if b.kind is .Table { cols } { for c in 0..cols { if b.cells[r.rows[i].line * cols + c].plain.contains(words) { here = true } } }
+        if !here { continue }
+        let (left, _) = r.sides(b, s.look)
+        return (left + 1.0, ui.engine.points(r.list.rows.top(i) - r.list.offset()) + r.rows[i].above + r.rows[i].pad_top + 8.0)
+    }
+    (-1.0, -1.0)
+}
+
+priv fn embed_tap(mut s: State, nth: u64, words: str) needs { std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    let (x, y) = embed_spot(s, nth, words)
+    assert y >= 0.0
+    act(mut s, .Press { x, y, clicks: 1, extend: false })
+    act(mut s, .Release)
+}
+
+priv fn typed_in(s: State, path: str) -> str { match s.draft_at(path) { .Some(i) => s.drafts[i].doc.to_str(), .None => "(no draft)" } }
+
+priv fn saved_at(mut s: State, path: str) -> str needs { std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    s.save_soon()
+    tell(mut s, .Noted)
+    on_disk("/e/$path") ?? "(gone)"
+}
+
+fn embed_step(mut s: State, mut w: ui.Scene<Msg>, move input: ui.Input) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    w.input_with(mut s, input, draw, update)
+    tell(mut s, .Noted)
+    w.invalidate()
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+}
+
+test "a click in an embedded note writes there, and the note around it keeps its bytes" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = inner_desk(HOST, IN)
+            assert s.pane.reader.page.sources.len() == 2
+            embed_tap(mut s, 0, "First line")
+            assert s.pane.editing && s.writes_in() == "in.md" && s.pane.reader.caret is .Some(_)
+            act(mut s, .Type { text: "My " })
+            assert typed_in(s, "in.md") == IN.replace("First line", "My First line")
+            // The other place that shows the note, and the one that is written in, say the same.
+            act(mut s, .Go { way: .Down, extend: false, word: false })
+            act(mut s, .Go { way: .Down, extend: false, word: false })
+            act(mut s, .Go { way: .End, extend: false, word: false })
+            act(mut s, .Type { text: "!" })
+            assert typed_in(s, "in.md").contains("Beans here!")
+            let n = s.pane.reader.page.note
+            assert n.blocks.filter({ b => b.text.plain.contains("Beans here!") }).len() == 2
+            // Undo belongs to the note that is written in.
+            act(mut s, .Undo)
+            assert typed_in(s, "in.md") == IN.replace("First line", "My First line")
+            act(mut s, .Undo)
+            assert typed_in(s, "in.md") == IN && typed_in(s, "n.md") == HOST
+            act(mut s, .Redo)
+            act(mut s, .Leave)
+            assert s.pane.inner is .None && !s.pane.editing
+            assert saved_at(mut s, "in.md") == IN.replace("First line", "My First line") && saved_at(mut s, "n.md") == HOST
+        }
+    }
+}
+
+test "in a section only its own text can change, and it may grow" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = inner_desk(HOST, IN)
+            embed_tap(mut s, 1, "Beans here")
+            assert s.pane.inner is .Some(n) && n.part == "Beds"
+            // The heading is what the embed is found by.
+            act(mut s, .Go { way: .Top, extend: false, word: false })
+            act(mut s, .Type { text: "x" })
+            assert typed_in(s, "in.md") == IN && s.notice.contains("heading")
+            act(mut s, .Erase { back: true, word: false })
+            act(mut s, .Erase { back: true, word: true })
+            assert typed_in(s, "in.md") == IN
+            // Everything is only everything that is on show.
+            act(mut s, .All)
+            assert s.drafts[s.pen_draft() ?? 0].selected() == "## Beds\n\nBeans here\n\n- [ ] water\n- soil"
+            act(mut s, .Go { way: .Bottom, extend: false, word: false })
+            act(mut s, .Erase { back: false, word: false })
+            assert typed_in(s, "in.md") == IN
+            // Two new lines and a paragraph still belong to it, and so does a new heading until it is left.
+            act(mut s, .Enter)
+            act(mut s, .Enter)
+            act(mut s, .Type { text: "More" })
+            act(mut s, .Enter)
+            act(mut s, .Enter)
+            act(mut s, .Type { text: "## New" })
+            assert typed_in(s, "in.md").contains("- soil\n\nMore\n\n## New\n\n## Tools")
+            assert s.pane.reader.page.note.blocks.any({ b => b.text.plain.contains("New") && s.pane.reader.page.owns(b) })
+            act(mut s, .Leave)
+            let n = s.pane.reader.page
+            assert n.note.blocks.filter({ b => n.note.embed_of(b) == .Some(n.sources[1].group) && b.text.plain.contains("New") }).is_empty()
+            assert typed_in(s, "n.md") == HOST
+        }
+    }
+}
+
+test "the open note gets the keys back with a click, and boxes of embedded tasks work" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = inner_desk(HOST, IN)
+            embed_tap(mut s, 0, "Spade")
+            act(mut s, .Type { text: "a" })
+            embed_tap(mut s, 9, "After")
+            assert s.pane.inner is .None && s.pane.editing
+            act(mut s, .Type { text: "b" })
+            assert typed_in(s, "n.md") == HOST.replace("After", "bAfter") && typed_in(s, "in.md") == IN.replace("Spade", "aSpade")
+            let at = s.pane.reader.page.note.blocks.find_index({ b => b.text.plain == "water" }) ?? 0
+            tell(mut s, .More { act: .TickIn { path: "in.md", start: s.pane.reader.page.note.blocks[at].start } })
+            let _ = s.run_days()
+            tell(mut s, .Noted)
+            assert typed_in(s, "in.md").contains("- [x] water")
+        }
+    }
+}
+
+test "a note that shows itself, and one that is open on the other side" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let own = "Intro\n\n![[n#Low]]\n\n# Low\n\nDeep words\n"
+            let s = inner_desk(own, IN)
+            embed_tap(mut s, 0, "Deep words")
+            act(mut s, .Type { text: "Very " })
+            assert typed_in(s, "n.md") == own.replace("Deep", "Very Deep")
+            assert s.pane.reader.page.note.blocks.filter({ b => b.text.plain == "Very Deep words" }).len() == 2
+            act(mut s, .Leave)
+            let t = inner_desk(HOST, IN)
+            tell(mut t, .Split)
+            t.open("in.md", "", false)
+            tell(mut t, .Noted)
+            t.turn_to(false)
+            tell(mut t, .Noted)
+            embed_tap(mut t, 0, "First line")
+            act(mut t, .Type { text: "Both " })
+            assert t.other is .Some(o) && o.reader.page.note.blocks.any({ b => b.text.plain == "Both First line" })
+            t.turn_to(true)
+            tell(mut t, .Noted)
+            assert t.pane.inner is .None
+            embed_tap(mut t, 9, "Spade")
+            act(mut t, .Type { text: "Big " })
+            assert t.other is .Some(o) && o.reader.page.note.blocks.any({ b => b.text.plain == "Big Spade" })
+        }
+    }
+}
+
+test "another program changes the embedded note" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = inner_desk(HOST, IN)
+            embed_tap(mut s, 1, "Beans here")
+            put("/e/in.md", IN.replace("# Garden", "# Garden\n\nNew above"))
+            s.refresh(vault.list_all("/e"))
+            tell(mut s, .Noted)
+            assert s.pane.editing && s.writes_in() == "in.md"
+            act(mut s, .Type { text: "Green " })
+            assert typed_in(s, "in.md") == IN.replace("# Garden", "# Garden\n\nNew above").replace("Beans", "Green Beans")
+            // Both changed it: nothing is lost, and the user is told.
+            put("/e/in.md", "Other")
+            s.refresh(vault.list_all("/e"))
+            tell(mut s, .Travel { back: false })
+            assert s.pane.inner is .None && !s.pane.editing && typed_in(s, "in.md").contains("Green Beans") && on_disk("/e/in.md") == .Some("Other")
+            // The part is gone: writing stops.
+            let t = inner_desk(HOST, IN)
+            embed_tap(mut t, 1, "Beans here")
+            put("/e/in.md", "# Garden\n")
+            t.refresh(vault.list_all("/e"))
+            tell(mut t, .Noted)
+            assert t.pane.inner is .None && !t.pane.editing
+        }
+    }
+}
+
+test "tables, diagrams and empty notes are written in inside an embed" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let grid = "| a | b |\n|---|---|\n| x1 | y1 |\n\n```mermaid\npie\n\"a\" : 1\n```\n"
+            let s = inner_desk("Top\n\n- item\n  ![[in]]\n\nEnd", grid)
+            embed_tap(mut s, 0, "x1")
+            act(mut s, .Type { text: "q" })
+            assert typed_in(s, "in.md") == grid.replace("x1", "qx1") && s.pane.reader.page.cell is .Some(_)
+            act(mut s, .Indent { back: false })
+            act(mut s, .Type { text: "z" })
+            assert typed_in(s, "in.md") == grid.replace("x1 | y1", "qx1 | y1z")
+            act(mut s, .Go { way: .Bottom, extend: false, word: false })
+            assert s.pane.reader.page.note.blocks.any({ b => b.kind is .Raw { .. } && s.pane.reader.page.owns(b) })
+            act(mut s, .Leave)
+            let t = inner_desk("Top\n\n![[in]]\n\nEnd", "")
+            embed_tap(mut t, 0, "empty")
+            act(mut t, .Type { text: "Hello" })
+            assert typed_in(t, "in.md") == "Hello"
+        }
+    }
+}
+
+test "embeds fold, and stay folded" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = inner_desk(HOST, IN)
+            let rows = s.pane.reader.rows.len()
+            embed_tap(mut s, 0, "First line")
+            tell(mut s, .Fold { group: s.pane.reader.page.sources[0].group })
+            assert s.pane.reader.rows.len() < rows && s.pane.inner is .None && !s.pane.editing
+            let few = s.pane.reader.rows.len()
+            s.open("in.md", "", false)
+            tell(mut s, .Noted)
+            s.open("n.md", "", false)
+            tell(mut s, .Noted)
+            assert s.pane.reader.rows.len() == few
+            tell(mut s, .Fold { group: s.pane.reader.page.sources[0].group })
+            assert s.pane.reader.rows.len() == rows && !s.more.folds.contains("n.md")
+        }
+    }
+}
+
+test "the pointer and the keys reach an embed through the window" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = inner_desk(HOST, IN)
+            let w = ui.Scene.new<Msg>(1200.0, 800.0)
+            w.prefer(.Instant)
+            let shell = ui.FakeShell {}
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+            let (x, y) = embed_spot(s, 0, "First line")
+            let (left, top) = (s.pane_box(false).0 + s.note_side(false), s.look.space.tabs)
+            embed_step(mut s, mut w, .Move { x: left + x, y: top + y })
+            embed_step(mut s, mut w, .Down { x: left + x, y: top + y })
+            embed_step(mut s, mut w, .Up { x: left + x, y: top + y })
+            embed_step(mut s, mut w, .Commit { text: "Typed " })
+            assert typed_in(s, "in.md") == IN.replace("First", "Typed First") && typed_in(s, "n.md") == HOST
+        }
+    }
+}

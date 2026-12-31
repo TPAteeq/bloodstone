@@ -11,6 +11,8 @@ pub struct Pane {
     copied: Option<u64> = .None
     /// The cursor is in the note.
     editing: bool = false
+    /// The note shown inside this one that has the cursor.
+    inner: Option<Inner> = .None
     shown: Shown = Shown {}
     press: Press = Press {}
     /// The words that a search led to, as bytes of the file.

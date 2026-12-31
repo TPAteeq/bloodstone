@@ -53,7 +53,7 @@ fn State.offer_names(mut s: State, i: u64) {
     }
     s.names.kind = .Note
     let text = s.drafts[i].text()[from..s.drafts[i].sel.caret].clone()
-    let here = s.path()
+    let here = s.writes_in()
     let notes = [p.clone() for p in s.notes() if p != here]
     s.names.from = from
     s.aliases.wanted = true

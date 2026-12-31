@@ -58,7 +58,7 @@ fn State.act_on_bar(mut s: State, act: BarAct, mut cmds: ui.Cmds<Msg>) {
 /// The choice in the open note, if the bar has something to offer for it: words of one block that is not code.
 priv fn State.bar_place(s: State) -> Option<BarPlace> {
     if !s.pane.editing || !s.may_edit { return .None }
-    let i = s.open_draft() ?? return .None
+    let i = s.pen_draft() ?? return .None
     let d = s.drafts.get_view(i) ?? return .None
     let (from, to) = d.chosen_words()
     if from >= to || from < d.note.front || !d.in_one_cell() { return .None }
@@ -71,7 +71,7 @@ priv fn State.bar_place(s: State) -> Option<BarPlace> {
 fn State.bar_draft(s: State) -> Option<u64> {
     if s.more.bar.at is .None || s.has_panel() || s.names.on || s.pane.press.held || s.drawer || s.around.over || s.open_clash() is .Some(_) { return .None }
     if s.bar_place() != s.more.bar.at { return .None }
-    s.open_draft()
+    s.pen_draft()
 }
 
 /// After a button of the bar did its work, the bar belongs to the text as it is now.

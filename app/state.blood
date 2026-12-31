@@ -506,6 +506,7 @@ priv fn State.read_into_reader(mut s: State, path: str, view: f32) needs { vault
     // Nothing of a base or a drawing is in the reader: what draws it reads it.
     if sheet_of(path) is .Base | .Sketch {
         s.pane.editing = false
+        s.pane.inner = .None
         s.pane.reader = Reader.say("")
         return
     }
@@ -780,7 +781,15 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         }
         .Follow { row, cell, mark, tab } => s.follow_link(row, cell, mark, tab)
         .Over { on } => { s.over = on }
-        .Fold { group } => s.pane.reader.fold(group, view, s.look)
+        .Fold { group } => {
+            if s.pane.reader.page.inner is .Some(at) && at.group == group {
+                s.stop_writing()
+                s.drop_inner()
+                cmds.focus(ui.Id.none())
+            }
+            s.pane.reader.fold(group, view, s.look)
+            if s.pane.reader.is_embed(group) { s.keep_folds() }
+        }
         .Copy { block } => {
             if block < s.pane.reader.page.note.blocks.len() {
                 s.errands.clip = .Some(s.pane.reader.page.note.blocks[block].text.plain.clone())

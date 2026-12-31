@@ -203,7 +203,7 @@ fn State.look_for_flaws(mut s: State, i: u64) {
     let (low, high, top, bottom) = (u64.MAX, 0u64, u64.MAX, 0u64)
     for n in on.first..std.num.min(on.end, s.pane.reader.rows.len()) {
         let b = s.pane.reader.page.note.blocks.get_view(s.pane.reader.rows[n].block) ?? continue
-        if s.pane.reader.page.note.is_embedded(b) { continue }
+        if !s.pane.reader.page.owns(b) { continue }
         low = std.num.min(low, b.start)
         high = std.num.max(high, b.end)
         if b.kind is .Table { .. } {
@@ -326,7 +326,7 @@ fn State.tend_spelling(mut s: State) -> bool needs { Speller } {
 
 /// Asks the Mac about the word at the cursor, or the next unknown one on show.
 priv fn State.suggest(mut s: State) needs { Speller } {
-    let i = s.open_draft() ?? return
+    let i = s.pen_draft() ?? return
     if !s.pane.editing { return }
     let at = s.drafts[i].sel.caret
     // Another program may have changed the note since the last frame.

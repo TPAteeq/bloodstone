@@ -149,10 +149,12 @@ fn draw_group(r: Reader, g: u64, at: u64, row: Row, height: f32, look: theme.The
         }
         .Feet | .Found => ()
         .Embed => {
-            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: span.left, y, w: s.rule, h: bottom - y }, fill: rgb(c.strong_rule) })
-            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: span.left + w - s.rule, y, w: s.rule, h: bottom - y }, fill: rgb(c.strong_rule) })
-            if span.first == at { rule(span.left, y, w, c.strong_rule, look, mut v) }
-            if span.last == at { rule(span.left, bottom - s.rule, w, c.strong_rule, look, mut v) }
+            // The one with the cursor has a frame in the accent colour.
+            let edge = if r.page.inner is .Some(at) && at.group == g { c.blue } else { c.strong_rule }
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: span.left, y, w: s.rule, h: bottom - y }, fill: rgb(edge) })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: span.left + w - s.rule, y, w: s.rule, h: bottom - y }, fill: rgb(edge) })
+            if span.first == at { rule(span.left, y, w, edge, look, mut v) }
+            if span.last == at { rule(span.left, bottom - s.rule, w, edge, look, mut v) }
         }
     }
 }
@@ -323,14 +325,17 @@ priv fn draw_block(r: Reader, at: u64, row: Row, b: note.Block, s: State, p: Pan
         if b.kind is .Title && b.group is .Some(own) && r.page.note.groups[own].kind is .Callout { style, folds, .. } {
             draw_callout_title(r, own, style, folds, row, look, mut v)
         }
+        if b.kind is .Title && b.group is .Some(own) && r.is_embed(own) { draw_embed_arrow(r, own, row, look, mut v) }
         put_links(row.placed[0], b.text, here, at, 0, s.over, look, mut v)
     }
     // After everything painted, like links.
-    if s.may_edit && b.marker is .Task { .. } && !r.page.note.is_embedded(b) {
+    if s.may_edit && b.marker is .Task { .. } && !r.page.note.is_answer(b) {
         let start = b.start
+        let path = if r.page.note.is_embedded(b) { r.page.path_of(row.block) } else { "" }
+        let own = !r.page.note.is_embedded(b) || b.kind is .Title && r.page.note.embed_of(b) == b.group
         let spot = ui.Rect { x: (if b.kind is .Title && b.group is .Some(own) { r.spans[own].left } else { x }) - sp.list_indent, y, w: sp.list_indent, h: look.text.body.line }
         v.stack("task", around(spot)) { mut v =>
-            v.stack("on", within(spot, ui.StyleId.none())) { mut v => v.on_click(.Tick { start }) }
+            v.stack("on", within(spot, ui.StyleId.none())) { mut v => v.on_click(if own { .Tick { start } } else { .More { act: .TickIn { path: path.clone(), start } } }) }
         }
     }
     if s.may_edit && !(b.marker is .None) && r.page.tick_at(row.block) is .Some(t) { draw_found_tick(t, ui.Rect { x: x - sp.list_indent, y, w: sp.list_indent + written_box(b, look), h: look.text.body.line }, mut v) }

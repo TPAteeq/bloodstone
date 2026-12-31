@@ -149,7 +149,7 @@ priv fn State.wear_folds(mut s: State, shut: Vec<u32>) {
     s.pane.reader.set_folds(shut.clone(), view, s.look)
     s.keep_folds()
     // The cursor waits at the end of the heading, because it would open the fold again.
-    if s.pane.editing && s.open_draft() is .Some(i) {
+    if s.pane.editing && s.pane.inner is .None && s.open_draft() is .Some(i) {
         let caret = s.drafts[i].sel.caret
         let at = s.pane.reader.block_with(caret) ?? return
         if !s.pane.reader.is_tucked(at) { return }
@@ -161,13 +161,20 @@ priv fn State.wear_folds(mut s: State, shut: Vec<u32>) {
 
 fn State.keep_folds(mut s: State) {
     let path = s.pane.reader.page.path.clone()
-    if s.pane.reader.shut.is_empty() { let _ = s.more.folds.remove(path) } else { s.more.folds.insert(path, s.pane.reader.shut.clone()) }
+    let shut = s.pane.reader.shut.clone()
+    for name in s.pane.reader.shut_embeds() { shut.push(name) }
+    if shut.is_empty() { let _ = s.more.folds.remove(path) } else { s.more.folds.insert(path, shut) }
     s.touched = true
 }
 
 /// Folds a note that was just read as it was before.
 fn State.fold_again(mut s: State, path: str, view: f32) {
     let shut = s.more.folds.get_cloned(path) ?? return
+    if s.pane.reader.fold_embeds(shut) {
+        s.pane.reader.build(view, s.look)
+        let embeds = s.pane.reader.shut_embeds()
+        shut.retain() { k => !embeds.contains(k) }
+    }
     s.pane.reader.set_folds(shut, view, s.look)
     s.pane.reader.goal = .None
 }
@@ -177,7 +184,7 @@ fn Reader.block_with(r: Reader, byte: u64) -> Option<u64> { note_block_at(r.page
 
 /// Opens the fold that the cursor is in.
 fn State.open_at_caret(mut s: State, i: u64) {
-    if !s.pane.editing || s.pane.reader.shut.is_empty() { return }
+    if !s.pane.editing || s.pane.reader.shut.is_empty() || s.pane.inner is .Some(_) { return }
     let at = s.pane.reader.block_with(s.drafts[i].sel.caret) ?? return
     s.open_fold(at)
 }
@@ -194,7 +201,7 @@ fn State.open_fold(mut s: State, at: u64) {
 /// Folds or opens the section with the cursor, or the one being read.
 fn State.fold_here(mut s: State) {
     let from: Option<u64> = .None
-    if s.pane.editing && s.open_draft() is .Some(i) { from = s.pane.reader.block_with(s.drafts[i].sel.caret) } else {
+    if s.pane.editing && s.pane.inner is .None && s.open_draft() is .Some(i) { from = s.pane.reader.block_with(s.drafts[i].sel.caret) } else {
         let all = s.pane.reader.sections()
         if s.pane.reader.section_now(all, s.look) is .Some(n) { from = .Some(all[n].0) }
     }
