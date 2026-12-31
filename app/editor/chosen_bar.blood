@@ -132,11 +132,12 @@ fn Draft.next_heading(mut d: Draft) {
     let words = i + level
     if level > 0 { while words < from && (src.byte(words) == ' ' || src.byte(words) == '\t') { words += 1 } }
     let new = if level >= 3 { "" } else { "${std.text.repeat("#", level + 1)} " }
+    let steps = d.trail.len()
     d.swap(i, words, new)
     let back = words - std.num.min(i + new.len(), words)
     let on = std.num.max(i + new.len(), words) - words
     d.sel = ui.doc.Selection { anchor: std.num.max(from, words) + on - back, caret: std.num.max(to, words) + on - back }
-    d.trail[d.trail.len() - 1].after = d.sel
+    d.end_step(steps)
 }
 
 /// Where the bar is drawn in the window: above the first chosen line, or below the last. Nothing when it would cover them.
