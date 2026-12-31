@@ -24,7 +24,7 @@ pub enum GripAct {
 const GRIP: f32 = 14.0
 
 /// The block that has the handle for block `at`: a frame has one at its top.
-priv fn Reader.grip_block(r: Reader, at: u64) -> Option<u64> {
+fn Reader.grip_block(r: Reader, at: u64) -> Option<u64> {
     let n = r.page.note
     let b = n.blocks.get_view(at) ?? return .None
     if n.is_embedded(b) || b.is_foot() { return .None }

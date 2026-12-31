@@ -226,10 +226,14 @@ fn State.show_assist(mut s: State, name: str) -> bool {
         "template-asks" => s.ask(.TemplateWords { ask: note.TemplateAsk { words: "Which boat is it about?", first: "Swallow" } })
         "days" => s.add_op(.Type { text: " @tomorrow" })
         "emoji" => s.add_op(.Type { text: " :hea" })
-        "tidy" => { let _ = update(mut s, tidy_msg(.Open), ui.Cmds.new<Msg>()) }
+        "tidy" => {
+            let _ = update(mut s, tidy_msg(.Open), ui.Cmds.new<Msg>())
+            s.now += 1_000_000_000
+        }
         "words" => {
             s.more.assist.words.on = true
-            s.add_op(.Type { text: " bea" })
+            s.add_op(.Go { way: .LineEnd, extend: false, word: false })
+            s.add_op(.Type { text: " Wat" })
         }
         "zoom" => s.turn_zoom()
         "levels" => s.fold_to(1)
