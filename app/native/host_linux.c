@@ -33,3 +33,8 @@ int64_t bloodstone_spotlight_clicked(uint8_t *into, size_t cap) { (void)into; (v
 int64_t bloodstone_capture_listen(const uint8_t *vault, size_t n) { (void)vault; (void)n; return -1; }
 int64_t bloodstone_capture_take(uint8_t *into, size_t cap) { (void)into; (void)cap; return 0; }
 void bloodstone_capture_failed(void) {}
+// Only a Mac brings dictionaries.
+int64_t bloodstone_spell_ask(uint64_t id, const uint8_t *text, size_t n) { (void)id; (void)text; (void)n; return -1; }
+int64_t bloodstone_spell_take(uint8_t *into, size_t cap) { (void)into; (void)cap; return 0; }
+int64_t bloodstone_spell_guess(const uint8_t *text, size_t n, uint64_t from, uint64_t to, uint8_t *into, size_t cap) { (void)text; (void)n; (void)from; (void)to; (void)into; (void)cap; return -1; }
+int64_t bloodstone_spell_word(const uint8_t *word, size_t n, int64_t what) { (void)word; (void)n; (void)what; return -1; }

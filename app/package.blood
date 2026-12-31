@@ -4,7 +4,7 @@ Package {
     entry: "bloodsidian.main"
     ffi: .Some { value: Ffi {
         symbols: ["bloodstone_*"]
-        macos: Link { c_sources: ["native/host_mac.m", "native/reading_mac.m", "native/spotlight_mac.m", "native/capture_mac.m"], c_flags: ["-fobjc-arc"], frameworks: ["AppKit", "Carbon"] }
+        macos: Link { c_sources: ["native/host_mac.m", "native/reading_mac.m", "native/spotlight_mac.m", "native/capture_mac.m", "native/spell_mac.m"], c_flags: ["-fobjc-arc"], frameworks: ["AppKit", "Carbon"] }
         linux: Link { c_sources: ["native/host_linux.c"] }
     } }
     deps: [
