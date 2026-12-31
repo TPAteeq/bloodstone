@@ -47,6 +47,29 @@ test "signs of a page that come in pieces mean nothing either" {
 /// All that a reading of the note shows, without spaces.
 priv fn shown_of(src: str) -> str { std.text.join([b.text.plain.clone() for b in read(src).blocks], "").replace(" ", "").replace("\n", "") }
 
+test "an address of a page hides nothing, where it leads or as its own words" {
+    for (to, want) in [
+        ("https://a.test/%%secret%%", "[https://a.test/\\%\\%secret\\%\\%](https://a.test/%25%25secret%25%25)"), ("https://a.test/?a==b==", "[https://a.test/?a\\=\\=b\\=\\=](https://a.test/?a=%3Db=%3D)")
+        ("https://a.test/¤x¤", "[https://a.test/\\¤x\\¤](https://a.test/%24x%24)"), ("https://a.test/#^id", "[https://a.test/#^id](https://a.test/#%5Eid)"), ("https://a.test/~~x~~", "[https://a.test/\\~\\~x\\~\\~](https://a.test/~%7Ex~%7E)")
+        ("https://a.test/x%20y?q=1&r=2#top", "https://a.test/x%20y?q=1&r=2#top"), ("https://a.test/100%", "[https://a.test/100%](https://a.test/100%25)")
+    ] { assert pasted("<a href=\"$to\">$to</a> <b>x</b>") == "$want **x**" }
+    let bits = ["%", "%", "=", "=", "[", "[", "]", "]", "`", "¤", "#", "^", "&lt;", "&gt;", "!--", "--", "~", "~", "a", "b", "1", "/", "?", "|", "*", "_", ":", "(", ")"]
+    let seed: u64 = 8
+    for _ in 0..3000 {
+        let to = "https://a.test/"
+        for _ in 0..12 {
+            seed = (seed * 1103515245 + 12345) % 2147483648
+            to.push(bits[(seed / 65536) % bits.len()].replace("¤", "$$"))
+        }
+        let words = to.replace("&lt;", "<").replace("&gt;", ">")
+        for (html, want) in [("<a href=\"$to\">$to</a> end", "${words}end"), ("<a href=\"$to\">here</a> end", "hereend"), ("<b>x</b><img src=\"$to\" alt=y> end", "")] {
+            let text = from_html(html) ?? ""
+            let shown = shown_of(text)
+            if if want.is_empty() { !shown.ends_with("end") } else { shown != want } { assert "[$html] [$text] shows $shown" == want }
+        }
+    }
+}
+
 test "however a page cuts its words, all of them are shown and none is a sign" {
     // Without `^`, as the reader takes `^[` for a footnote even when it is escaped.
     let bits = ["%", "%", "=", "=", "~", "~", "[", "]", "(", ")", "#", "<", ">", "!", "-", "¤", "a", "b", "_", ":", "\\", "&", "|", " ", "1", "."]
