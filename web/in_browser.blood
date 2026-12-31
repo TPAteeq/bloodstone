@@ -164,27 +164,9 @@ layer HeldSaves(store: u64): save.Notes {
         defer { std.hot.box_put<Store>(store, move st) }
         st.shift(from, to)
     }
-    fn trash_folder(path: str) -> save.Outcome {
-        let .Some(st) = std.hot.try_box_take<Store>(store) else { return .Failed { why: "the page is closing" } }
-        defer { std.hot.box_put<Store>(store, move st) }
-        let name = std.path.file_name(path) ?? path
-        let n: u64 = 1
-        while st.has(if n == 1 { ".trash/$name" } else { ".trash/$name $n" }) { n += 1 }
-        st.shift(path, if n == 1 { ".trash/$name" } else { ".trash/$name $n" })
-    }
-    /// Notes thrown away stay in the hidden folder `.trash`, as on the disk.
-    fn trash(path: str) -> save.Outcome {
-        let .Some(st) = std.hot.try_box_take<Store>(store) else { return .Failed { why: "the page is closing" } }
-        defer { std.hot.box_put<Store>(store, move st) }
-        let .Some(text) = st.notes.get_cloned(path) else { return .Failed { why: "it no longer exists" } }
-        let _ = st.notes.remove(path)
-        let (name, end) = (file_title(path), ending_of(path))
-        let n: u64 = 1
-        while st.notes.contains(if n == 1 { ".trash/$name$end" } else { ".trash/$name $n$end" }) { n += 1 }
-        st.notes.insert(if n == 1 { ".trash/$name$end" } else { ".trash/$name $n$end" }, text)
-        st.changed = true
-        .Done
-    }
+    fn trash_folder(path: str) -> save.Outcome { throw_in_page(store, path, true).outcome }
+    fn trash(path: str) -> save.Outcome { throw_in_page(store, path, false).outcome }
+    fn throw(path: str, folder: bool) -> save.Threw { throw_in_page(store, path, folder) }
     /// There is no backup folder. The text goes to `.trash`, which the page keeps as well.
     fn keep(path: str, text: str) -> save.Outcome {
         let .Some(st) = std.hot.try_box_take<Store>(store) else { return .Failed { why: "the page is closing" } }
@@ -193,6 +175,25 @@ layer HeldSaves(store: u64): save.Notes {
         st.changed = true
         .Done
     }
+}
+
+/// Notes thrown away stay in the hidden folder `.trash`, as on the disk.
+fn throw_in_page(store: u64, path: str, folder: bool) -> save.Threw {
+    let .Some(st) = std.hot.try_box_take<Store>(store) else { return save.Threw { outcome: .Failed { why: "the page is closing" } } }
+    defer { std.hot.box_put<Store>(store, move st) }
+    let (stem, end) = if folder { (std.path.file_name(path) ?? path, "") } else { (file_title(path), ending_of(path)) }
+    let n: u64 = 1
+    let name = "$stem$end"
+    while st.has(".trash/$name") || st.notes.contains(".trash/$name") {
+        n += 1
+        name = "$stem $n$end"
+    }
+    if folder { return save.Threw { outcome: st.shift(path, ".trash/$name"), name } }
+    let .Some(text) = st.notes.get_cloned(path) else { return save.Threw { outcome: .Failed { why: "it no longer exists" } } }
+    let _ = st.notes.remove(path)
+    st.notes.insert(".trash/$name", text)
+    st.changed = true
+    save.Threw { outcome: .Done, name }
 }
 
 /// Widths come from the same tables as the line breaks: the browser fills them in before the app opens.

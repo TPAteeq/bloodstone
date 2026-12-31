@@ -185,10 +185,12 @@ test "links to files that the tree does not show follow a folder" {
     }
 }
 
+fn unsure_of(t: save.Threw) -> save.Threw { save.Threw { outcome: if t.outcome.is_done() { .Unsure } else { t.outcome.clone() }, ..t.clone() } }
+
 /// Does everything, and is never sure that it lasts.
 priv layer Doubt: save.Notes needs { save.Notes } {
     fn move_folder(from: str, to: str) -> save.Outcome { if save.Notes.move_folder(from, to) is .Failed { why } { .Failed { why } } else { .Unsure } }
-    fn trash_folder(path: str) -> save.Outcome { if save.Notes.trash_folder(path) is .Failed { why } { .Failed { why } } else { .Unsure } }
+    fn throw(path: str, folder: bool) -> save.Threw { unsure_of(save.Notes.throw(path, folder)) }
     ..
 }
 
@@ -281,7 +283,7 @@ test "a link behind a folder whose accent is written in another way is found" {
 
 /// Moves to the trash, and is never sure that it lasts.
 priv layer Doubtful: save.Notes needs { save.Notes } {
-    fn trash(path: str) -> save.Outcome { if save.Notes.trash(path) is .Failed { why } { .Failed { why } } else { .Unsure } }
+    fn throw(path: str, folder: bool) -> save.Threw { unsure_of(save.Notes.throw(path, folder)) }
     ..
 }
 

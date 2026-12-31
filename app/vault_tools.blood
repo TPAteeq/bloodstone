@@ -313,7 +313,9 @@ priv fn State.merge_notes(mut s: State, from: str, to: str) -> bool needs { save
         }
     }
     let lost = ["[^$f]" for f in note.lost_feet(src, there)]
-    let outcome = save.Notes.trash(from)
+    let threw = save.Notes.throw(from, false)
+    let outcome = threw.outcome.clone()
+    if outcome.is_done() { s.has_thrown(threw, from) }
     let gone = outcome.is_done()
     let touched = [f.path.clone() for f in done]
     touched.push(from.clone())

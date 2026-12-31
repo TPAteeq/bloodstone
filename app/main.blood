@@ -63,7 +63,6 @@ fn ready(mut s: State, sh: ui.Window) -> bool needs { ui.WindowHost, vault.Files
         if s.run_peek() { loaded = true }
         if s.run_glances() { loaded = true }
         if s.run_views() { loaded = true }
-        if s.run_bin() { loaded = true }
         loaded
     }
 }
@@ -313,6 +312,7 @@ priv fn take_shot(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, st
         s.spell.may = s.capture_key.may
     }
     if show == "commands" { s.search_commands("") } else { show_box(mut s, show) }
+    provide { save.Notes.ReadOnly } { while s.run_bin() {} }
     provide { export.Outbox.Disk(export_folder()) } { let _ = s.run_export() }
     if show == "spelling" || show == "suggest" {
         s.spell.may = on_mac() && s.may_edit
@@ -603,6 +603,7 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
         if s.tell_capture_failed() { CaptureKey.failed() }
         if s.tend_look(now) { w.invalidate() }
         if s.run_export() { w.invalidate() }
+        if s.run_bin() { w.invalidate() }
         if ready(mut s, sh) {
             w.invalidate()
             let keep = s.pictures()

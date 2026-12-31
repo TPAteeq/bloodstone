@@ -3,6 +3,8 @@ namespace save
 
 priv fn here(path: str) -> Option<str> needs { std.sys.Fs } { try { .Some(std.sys.Fs.read_text(path)?) } catch { std.sys.IoError { .. } | std.Malformed { .. } => .None } }
 
+priv fn seen(name: str) -> str needs { Notes } { Notes.mark(name) ?? "" }
+
 test "the sidebar's file is only replaced when it says what was read" {
     provide { std.sys.MemFs, std.sys.Clock.Test } {
         std.sys.Fs.make_dir_all("/v")?
@@ -13,7 +15,7 @@ test "the sidebar's file is only replaced when it says what was read" {
             // Nothing is left beside it.
             assert std.sys.Fs.list("/v")?.len() == 1
         }
-        provide { Notes.ReadOnly } { assert Notes.sidebar("two", "x") is .Failed { .. } && Notes.erase("a") is .Failed { .. } }
+        provide { Notes.ReadOnly } { assert Notes.sidebar("two", "x") is .Failed { .. } && Notes.erase("a", "") is .Failed { .. } }
     }
 }
 
@@ -25,16 +27,16 @@ test "things come back from the trash, and never in the place of others" {
         std.sys.write_text("/v/a.md", "new")?
         std.sys.write_text("/v/keep.md", "k")?
         provide { Notes.Disk("/v", "/b") } {
-            assert Notes.bring_back("a.md", "a.md") is .Failed { .. } && here("/v/a.md") == .Some("new")
-            assert Notes.bring_back("a.md", "Far/off/a.md").is_done() && here("/v/Far/off/a.md") == .Some("old")
-            assert Notes.bring_back("Den", "Den").is_done() && here("/v/Den/in/x.md") == .Some("x")
-            for bad in ["../keep.md", "..", "", ".", "x/../../keep.md"] { assert Notes.erase(bad) is .Failed { .. } && Notes.bring_back(bad, "b.md") is .Failed { .. } }
-            assert Notes.bring_back("a.md", ".obsidian/a.md") is .Failed { .. }
+            assert Notes.bring_back("a.md", "a.md", seen("a.md")) is .Failed { .. } && here("/v/a.md") == .Some("new")
+            assert Notes.bring_back("a.md", "Far/off/a.md", seen("a.md")).is_done() && here("/v/Far/off/a.md") == .Some("old")
+            assert Notes.bring_back("Den", "Den", seen("Den")).is_done() && here("/v/Den/in/x.md") == .Some("x")
+            for bad in ["../keep.md", "..", "", ".", "x/../../keep.md"] { assert Notes.erase(bad, seen(bad)) is .Failed { .. } && Notes.bring_back(bad, "b.md", seen(bad)) is .Failed { .. } }
+            assert Notes.bring_back("a.md", ".obsidian/a.md", seen("a.md")) is .Failed { .. }
             assert here("/v/keep.md") == .Some("k")
             assert Notes.trash("keep.md").is_done() && Notes.trash_folder("Den").is_done()
-            assert Notes.erase("keep.md").is_done() && Notes.erase("Den").is_done()
+            assert Notes.erase("keep.md", seen("keep.md")).is_done() && Notes.erase("Den", seen("Den")).is_done()
             assert std.sys.Fs.list("/v/.trash")?.is_empty() && here("/v/a.md") == .Some("new")
-            assert Notes.erase("keep.md") is .Failed { .. }
+            assert Notes.erase("keep.md", seen("keep.md")) is .Failed { .. }
         }
     }
 }
@@ -52,9 +54,80 @@ test "erasing a folder does not follow a link in it" {
         std.sys.Fs.symlink("$root/out", "$root/v/.trash/top")?
         std.sys.Fs.symlink("$root/out/mine.md", "$root/v/.bloodstone-sidebar")?
         provide { Notes.Disk("$root/v", "$root/b") } {
-            assert Notes.erase("Den").is_done() && Notes.bring_back("top", "top") is .Failed { .. } && Notes.erase("top").is_done()
+            assert Notes.erase("Den", seen("Den")).is_done() && Notes.bring_back("top", "top", seen("top")) is .Failed { .. } && Notes.erase("top", seen("top")).is_done()
             assert Notes.sidebar("mine", "x") is .Failed { .. }
         }
         assert here("$root/out/mine.md") == .Some("mine")
+    }
+}
+
+/// Another program puts a file of its own under the name `at` just before step number `n`.
+priv layer Swapper(log: str, at: str, n: u64): std.sys.Fs needs { std.sys.Fs } {
+    fn stat(path: str) -> std.sys.Stat fails { std.sys.IoError } {
+        come_between(log, at, n)?
+        std.sys.Fs.stat(path)?
+    }
+    fn rename(from: str, to: str) fails { std.sys.IoError } {
+        come_between(log, at, n)?
+        std.sys.Fs.rename(from, to)?
+        come_between(log, at, n)?
+    }
+    fn remove(path: str) fails { std.sys.IoError } {
+        come_between(log, at, n)?
+        std.sys.Fs.remove(path)?
+    }
+    ..
+}
+
+priv fn come_between(log: str, at: str, n: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let k = (here(log) ?? "").len() + 1
+    std.sys.write_text(log, "x".repeat(k))?
+    if k != n { return }
+    std.sys.write_text("$log.new", "theirs")?
+    std.sys.Fs.rename("$log.new", at)?
+}
+
+test "whatever another program puts in the trash at any step stays" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        for back in [false, true] {
+            let steps: u64 = 0
+            for n in 1u64..60 {
+                let v = "/$back$n/v"
+                std.sys.Fs.make_dir_all("$v/.trash")?
+                std.sys.write_text("$v/.trash/a.md", "old")?
+                let mark = ""
+                provide { Notes.Disk(v, "/b") } { mark = seen("a.md") }
+                provide { Swapper("/$back$n/log", "$v/.trash/a.md", n) } {
+                    provide { Notes.Disk(v, "/b") } { let _ = if back { Notes.bring_back("a.md", "a.md", mark) } else { Notes.erase("a.md", mark) } }
+                }
+                if (here("/$back$n/log") ?? "").len() < n { break }
+                steps += 1
+                let all = [here("$v/.trash/${e.name}") ?? "" for e in std.sys.Fs.list("$v/.trash")?]
+                assert all.contains("theirs")
+                assert std.sys.Fs.list("$v/.trash")?.all({ e => !e.name.starts_with(".") })
+            }
+            assert steps > 3
+        }
+    }
+}
+
+test "a mark tells of every change, and what is thrown away tells its name" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all("/v/.trash/Den/in")?
+        std.sys.write_text("/v/.trash/Den/in/x.md", "one")?
+        std.sys.write_text("/v/.trash/a.md", "a")?
+        std.sys.write_text("/v/a.md", "b")?
+        std.sys.Fs.make_dir_all("/v/Den")?
+        provide { Notes.Disk("/v", "/b") } {
+            let was = seen("Den")
+            assert seen("Den") == was && !was.is_empty()
+            std.sys.write_text("/v/.trash/Den/in/x.md", "two")?
+            assert seen("Den") != was && Notes.erase("Den", was) is .Failed { .. } && here("/v/.trash/Den/in/x.md") == .Some("two")
+            assert Notes.erase("a.md", "") is .Failed { .. } && here("/v/.trash/a.md") == .Some("a")
+            let t = Notes.throw("a.md", false)
+            assert t.outcome == .Done && t.name == "a 2.md" && seen("a 2.md").starts_with(t.file) && !seen("a.md").starts_with(t.file)
+            let d = Notes.throw("Den", true)
+            assert d.outcome == .Done && d.name == "Den 2" && seen("Den 2").starts_with(d.file) && Notes.throw("no.md", false).outcome is .Failed { .. }
+        }
     }
 }
