@@ -1,0 +1,135 @@
+/// What a plugin says of itself, in `manifest.json`. All of it is untrusted, and what is not known is refused by name.
+namespace plugin
+
+/// What a plugin may ask for. Each one is granted by the user, and nothing comes along with another.
+@derive(Copy, Eq, Show)
+pub enum May { ReadNote, ReadNotes, ChangeNote, ChangeNotes, Commands, Panel, Events }
+
+pub const ALL: [(str, May, str); 7] = [
+    ("read-note", .ReadNote, "Read the open note")
+    ("read-notes", .ReadNotes, "Read all notes of the vault, and open them")
+    ("change-note", .ChangeNote, "Change the open note; one Undo takes it back")
+    ("change-notes", .ChangeNotes, "Suggest changes of other notes, which wait until you accept them")
+    ("commands", .Commands, "Add commands to the palette")
+    ("panel", .Panel, "Show a panel of its own")
+    ("events", .Events, "Run by itself when a note is opened or saved")
+]
+
+/// The version of what a plugin can call, see docs/plugins.md.
+pub const API: u64 = 1
+const MANIFEST_LARGEST: u64 = 16384
+
+@derive(Eq, Show)
+pub struct Manifest { id: str, name: str, version: str, about: str = "", author: str = "", may: Vec<May> = [] }
+
+pub fn May.word(m: May) -> str {
+    for (word, one, _) in ALL { if one == m { return word.clone() } }
+    ""
+}
+
+/// In plain words, for the question.
+pub fn May.said(m: May) -> str {
+    for (_, one, text) in ALL { if one == m { return text.clone() } }
+    ""
+}
+
+pub fn may_called(word: str) -> Option<May> {
+    for (name, one, _) in ALL { if name == word { return .Some(one) } }
+    .None
+}
+
+/// Small letters, digits and single dashes. It names a folder, so nothing else is allowed.
+pub fn is_id(id: str) -> bool {
+    if id.len() < 2 || id.len() > 40 || id.byte(0) == '-' || id.byte(id.len() - 1) == '-' || id.contains("--") { return false }
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') { return false }
+    }
+    true
+}
+
+/// Names that belong to the app.
+const OURS: [str; 8] = ["Bloodstone", "Bloodsidian", "Settings", "Obsidian", "Git", "Macro", "Plugin", "Plugins"]
+
+/// Reads a manifest, or says why it cannot be used.
+pub fn read_manifest(text: str) -> Result<Manifest, str> {
+    if text.len() > MANIFEST_LARGEST { return .Err("manifest.json is too large.") }
+    let m = Manifest { id: "", name: "", version: "" }
+    let (api, asked, seen): (u64, bool, Vec<str>) = (0, false, [])
+    let bytes = std.bytes.of_str(text)
+    try {
+        let c = std.json.Cursor.new(bytes.view_of())
+        if !(c.kind()? is .Object) { return .Err("manifest.json must be a JSON object.") }
+        while c.next_field()? is .Some(f) {
+            let key = f.key_str()?
+            // The same key twice could show one thing and mean another.
+            if seen.contains(key) { return .Err("manifest.json says ${clean(key, 30)} twice.") }
+            seen.push(key.clone())
+            match key {
+                "id" => { m.id = f.value.as_str()? }
+                "name" => { m.name = f.value.as_str()? }
+                "version" => { m.version = f.value.as_str()? }
+                "about" => { m.about = clean(f.value.as_str()?, 200) }
+                "author" => { m.author = clean(f.value.as_str()?, 60) }
+                "api" => { api = f.value.as_u64()? }
+                "permissions" => {
+                    asked = true
+                    let all = f.value
+                    while all.next_elem()? is .Some(e) {
+                        let word = e.as_str()?
+                        let one = may_called(word) ?? return .Err("There is no permission “${clean(word, 30)}”. These exist: ${std.text.join([a.0.clone() for a in ALL], ", ")}.")
+                        if !m.may.contains(one) { m.may.push(one) }
+                    }
+                }
+                _ => ()
+            }
+        }
+    } catch { std.json.Bad { .. } => return .Err("manifest.json is not valid JSON, or a value in it is of the wrong kind.") }
+    if !asked && (seen.contains("minAppVersion") || seen.contains("isDesktopOnly")) { return .Err("This is a plugin for Obsidian. Those expect Obsidian's own inside and the whole computer, so they do not run here. docs/plugins.md says how to write one for Bloodstone.") }
+    if !is_id(m.id) { return .Err("The id must have 2 to 40 small letters, digits and single dashes, such as word-goal.") }
+    if name_trouble(m.name, 40) is .Some(why) { return .Err("The name of ${m.id} $why.") }
+    for own in OURS { if same_name(m.name, own) { return .Err("The name $own belongs to the app, so ${m.id} needs another one.") } }
+    if m.version.is_empty() || m.version.len() > 20 { return .Err("${m.id} needs a version, such as 1.0.0.") }
+    for i in 0..m.version.len() { let b = m.version.byte(i); if !(std.text.is_ascii_alnum(b) || b == '.' || b == '-' || b == '+') { return .Err("The version of ${m.id} may have only letters, digits, dots and dashes.") } }
+    if api != API { return .Err(if api == 0 { "${m.id} needs \"api\": $API in manifest.json." } else { "${m.id} needs version $api of the plugin API, and this app has version $API." }) }
+    if !asked { return .Err("${m.id} needs \"permissions\" in manifest.json, which may be empty.") }
+    // Always in the same order, however the plugin wrote them.
+    m.may = [a.1 for a in ALL if m.may.contains(a.1)]
+    .Ok(m)
+}
+
+/// The name of exactly this code with exactly this manifest. What the user allows is tied to it.
+pub fn print_of(manifest: str, code: str) -> str {
+    // The length in front keeps text from moving between the two.
+    let bytes = std.bytes.of_str("${manifest.len()}\n$manifest$code")
+    let hash = std.crypto.sha256(bytes.view_of())
+    let out: str = ""
+    for i in 0..32 { for shift in [4u8, 0] { let n = ((hash[i] >> shift) & 15).to_u64(); out.push("0123456789abcdef"[n..n + 1].clone()) } }
+    out
+}
+
+const GOOD: str = "{\"id\":\"word-goal\",\"name\":\"Word goal\",\"version\":\"1.0.0\",\"about\":\"a\\nb\",\"author\":\"Ann\",\"api\":1,\"permissions\":[\"panel\",\"read-note\",\"panel\"],\"later\":[1]}"
+
+test "a manifest is read, in the order of the permissions" {
+    assert read_manifest(GOOD) == .Ok(Manifest { id: "word-goal", name: "Word goal", version: "1.0.0", about: "a b", author: "Ann", may: [.ReadNote, .Panel] })
+}
+
+test "a manifest that tricks is refused" {
+    for (part, other, word) in [
+        ("word-goal", "../../x", "id"), ("word-goal", "a/b", "id"), ("word-goal", "Word", "id"), ("word-goal", "..", "id"), ("word-goal", ".trash", "id"), ("word-goal", "a--b", "id"), ("word-goal", "a\\u0000b", "id"), ("word-goal", "con\\u202e", "id")
+        ("Word goal", "B1oodstone", "belongs"), ("Word goal", "Settings", "belongs"), ("Word goal", "Git: commit", "colon"), ("Word goal", "S\\u0435ttings", "alphabets"), ("Word goal", "x\\u202ey", "seen"), ("Word goal", "", "empty")
+        ("\"panel\",", "\"files\",", "no permission"), ("\"api\":1", "\"api\":2", "version 2"), ("\"api\":1,", "", "api"), ("\"author\"", "\"permissions\"", "wrong kind"), ("\"about\":\"a\\nb\"", "\"permissions\":[]", "twice"), ("1.0.0", "1.0\\n0", "version")
+        ("\"permissions\"", "\"asks\"", "permissions"), ("{\"id\"", "[\"id\"", "JSON")
+    ] {
+        let text = GOOD.replace(part, other)
+        assert text != GOOD
+        let .Err(why) = read_manifest(text) else { assert part == other; return }
+        assert why.contains(word)
+    }
+    assert read_manifest("{\"id\":\"dataview\",\"name\":\"Dataview\",\"version\":\"0.5.0\",\"minAppVersion\":\"0.13\",\"isDesktopOnly\":false}") is .Err(why) && why.contains("for Obsidian")
+}
+
+test "the hash changes with any byte, and with where the manifest ends" {
+    assert print_of("a", "bc") != print_of("ab", "c") && print_of("a", "b") != print_of("a", "b ")
+    assert print_of("", "") == "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
+}

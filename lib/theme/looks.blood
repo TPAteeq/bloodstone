@@ -2,7 +2,33 @@
 namespace theme
 
 @derive(Copy, Eq, Show)
-pub enum Ready { Blood, Dark, Light }
+pub enum Ready { Blood, Dark, Light, Sepia, Meadow, Frost, Forest, Fjord, Contrast }
+
+/// Each look with its name in look.json, what people read, and whether its ground is dark.
+pub const LOOKS: [(Ready, str, str, bool); 9] = [
+    (.Blood, "blood", "Blood", true), (.Dark, "dark", "Dark", true), (.Light, "light", "Light", false), (.Sepia, "sepia", "Sepia", false), (.Meadow, "meadow", "Meadow", false)
+    (.Frost, "frost", "Frost", false), (.Forest, "forest", "Forest", true), (.Fjord, "fjord", "Fjord", true), (.Contrast, "contrast", "High contrast", true)
+]
+
+pub fn Ready.word(r: Ready) -> str {
+    for (one, word, _, _) in LOOKS { if one == r { return word.clone() } }
+    ""
+}
+
+pub fn Ready.name(r: Ready) -> str {
+    for (one, _, name, _) in LOOKS { if one == r { return name.clone() } }
+    ""
+}
+
+pub fn Ready.is_dark(r: Ready) -> bool {
+    for (one, _, _, dark) in LOOKS { if one == r { return dark } }
+    true
+}
+
+pub fn look_called(word: str) -> Option<Ready> {
+    for (one, name, _, _) in LOOKS { if name == word { return .Some(one) } }
+    .None
+}
 
 const DARK: [(str, str); 23] = [
     ("color.ground", "#0f0f11"), ("color.panel", "#1a1a1e"), ("color.code_ground", "#17171a"), ("color.rule", "#2a2a2f")
@@ -22,12 +48,74 @@ const LIGHT: [(str, str); 23] = [
     ("color.removed_ground", "#fbe7e7"), ("color.added_word", "#b9e4c4"), ("color.removed_word", "#f5c2c2")
 ]
 
+const SEPIA: [(str, str); 23] = [
+    ("color.ground", "#faf4e6"), ("color.panel", "#f1e8d4"), ("color.code_ground", "#f1e9d6"), ("color.rule", "#e2d6bc")
+    ("color.strong_rule", "#b5a27d"), ("color.text", "#3a2f22"), ("color.heading", "#2a2016"), ("color.muted", "#695a45")
+    ("color.blue", "#9a4f12"), ("color.on_blue", "#ffffff"), ("color.link", "#8a4310"), ("color.chosen", "#ecdcb8")
+    ("color.selection", "#e3cb98"), ("color.code_type", "#5a4a36"), ("color.code_keyword", "#94420f"), ("color.code_quoted", "#6a5500")
+    ("color.code_comment", "#6e5f4a"), ("color.added", "#2f6b2c"), ("color.added_ground", "#e3ecd0"), ("color.removed", "#a52e22")
+    ("color.removed_ground", "#f6dccd"), ("color.added_word", "#c3dcae"), ("color.removed_word", "#efbda8")
+]
+
+const MEADOW: [(str, str); 23] = [
+    ("color.ground", "#f6faf3"), ("color.panel", "#e8f0e3"), ("color.code_ground", "#ecf3e8"), ("color.rule", "#d5e2ce")
+    ("color.strong_rule", "#9db394"), ("color.text", "#22301f"), ("color.heading", "#162313"), ("color.muted", "#50634b")
+    ("color.blue", "#2f7a3c"), ("color.on_blue", "#ffffff"), ("color.link", "#236a30"), ("color.chosen", "#d3e8cd")
+    ("color.selection", "#b5dbaf"), ("color.code_type", "#40543c"), ("color.code_keyword", "#1f6a45"), ("color.code_quoted", "#6d5a00")
+    ("color.code_comment", "#57694f"), ("color.added", "#1d6f34"), ("color.added_ground", "#dcf0d8"), ("color.removed", "#b0302a")
+    ("color.removed_ground", "#f9e4df"), ("color.added_word", "#aedcab"), ("color.removed_word", "#f3c0b8")
+]
+
+const FROST: [(str, str); 23] = [
+    ("color.ground", "#f5f9fc"), ("color.panel", "#e6eef4"), ("color.code_ground", "#eaf1f6"), ("color.rule", "#d2dfe8")
+    ("color.strong_rule", "#97adbc"), ("color.text", "#1c2a35"), ("color.heading", "#10202c"), ("color.muted", "#4d6070")
+    ("color.blue", "#0b6e94"), ("color.on_blue", "#ffffff"), ("color.link", "#0a6286"), ("color.chosen", "#d0e6f1")
+    ("color.selection", "#addaec"), ("color.code_type", "#3c5060"), ("color.code_keyword", "#0c6388"), ("color.code_quoted", "#6c5800")
+    ("color.code_comment", "#546776"), ("color.added", "#17704a"), ("color.added_ground", "#dbf0e6"), ("color.removed", "#b22f3a")
+    ("color.removed_ground", "#fae4e6"), ("color.added_word", "#aedec7"), ("color.removed_word", "#f4bfc5")
+]
+
+const FOREST: [(str, str); 23] = [
+    ("color.ground", "#0d1510"), ("color.panel", "#17221b"), ("color.code_ground", "#131d17"), ("color.rule", "#263529")
+    ("color.strong_rule", "#4d6654"), ("color.text", "#e0eae0"), ("color.heading", "#eaf3ea"), ("color.muted", "#93a896")
+    ("color.blue", "#5fbf7f"), ("color.on_blue", "#07120b"), ("color.link", "#8ad6a0"), ("color.chosen", "#1b3a26")
+    ("color.selection", "#275a39"), ("color.code_type", "#bccdbf"), ("color.code_keyword", "#7fd39a"), ("color.code_quoted", "#d6cc93")
+    ("color.code_comment", "#859a88"), ("color.added", "#8bd17f"), ("color.added_ground", "#1a3019"), ("color.removed", "#f0896b")
+    ("color.removed_ground", "#361f17"), ("color.added_word", "#2c5a29"), ("color.removed_word", "#6b3524")
+]
+
+const FJORD: [(str, str); 23] = [
+    ("color.ground", "#0c141c"), ("color.panel", "#16212c"), ("color.code_ground", "#121c26"), ("color.rule", "#253442")
+    ("color.strong_rule", "#4b6377"), ("color.text", "#dfe8ef"), ("color.heading", "#eaf1f7"), ("color.muted", "#90a4b4")
+    ("color.blue", "#56b3dc"), ("color.on_blue", "#05121a"), ("color.link", "#86cbea"), ("color.chosen", "#17364a")
+    ("color.selection", "#235370"), ("color.code_type", "#bacad6"), ("color.code_keyword", "#7ac5e8"), ("color.code_quoted", "#d8cd98")
+    ("color.code_comment", "#8397a6"), ("color.added", "#7dcb9a"), ("color.added_ground", "#142c22"), ("color.removed", "#f28b82")
+    ("color.removed_ground", "#351d20"), ("color.added_word", "#21543a"), ("color.removed_word", "#68302f")
+]
+
+const CONTRAST: [(str, str); 23] = [
+    ("color.ground", "#000000"), ("color.panel", "#101010"), ("color.code_ground", "#0a0a0a"), ("color.rule", "#3a3a3a")
+    ("color.strong_rule", "#9a9a9a"), ("color.text", "#ffffff"), ("color.heading", "#ffffff"), ("color.muted", "#d0d0d0")
+    ("color.blue", "#ffd400"), ("color.on_blue", "#000000"), ("color.link", "#ffe04a"), ("color.chosen", "#3a3200")
+    ("color.selection", "#5c4f00"), ("color.code_type", "#f0f0f0"), ("color.code_keyword", "#7fd4ff"), ("color.code_quoted", "#ffe28a")
+    ("color.code_comment", "#c4c4c4"), ("color.added", "#7df09a"), ("color.added_ground", "#002a0c"), ("color.removed", "#ff9a8f")
+    ("color.removed_ground", "#3a0a06"), ("color.added_word", "#005a20"), ("color.removed_word", "#7a1a12")
+]
+
+priv fn put_on(all: [(str, str)]) -> Vec<Change> { [Change { name: name.clone(), value: value.clone() } for (name, value) in all] }
+
 /// The changes that put on the colours of a look. For Blood they take all others away.
 pub fn ready_changes(look: Ready) -> Vec<Change> {
     match look {
         .Blood => [Change { name: name.clone(), value: "" } for (name, _) in LIGHT]
-        .Dark => [Change { name: name.clone(), value: value.clone() } for (name, value) in DARK]
-        .Light => [Change { name: name.clone(), value: value.clone() } for (name, value) in LIGHT]
+        .Dark => put_on(DARK[..])
+        .Light => put_on(LIGHT[..])
+        .Sepia => put_on(SEPIA[..])
+        .Meadow => put_on(MEADOW[..])
+        .Frost => put_on(FROST[..])
+        .Forest => put_on(FOREST[..])
+        .Fjord => put_on(FJORD[..])
+        .Contrast => put_on(CONTRAST[..])
     }
 }
 
@@ -37,5 +125,48 @@ test "every look can be read, and Blood takes the others away" {
         let on = ready_changes(look)
         assert with_changes(on) is .Ok(t) && t.color.ground == ground
         assert merge(on, ready_changes(.Blood)).is_empty()
+    }
+}
+
+/// How strongly a colour shines, worked out here on its own, so that a mistake in `contrast` is not made twice.
+priv fn glow(rgb: u32) -> f64 {
+    let sum: f64 = 0.0
+    let parts: [(u32, f64); 3] = [(16, 0.2126), (8, 0.7152), (0, 0.0722)]
+    for (shift, share) in parts {
+        let c = ((rgb >> shift) & 255).to_f64() / 255.0
+        sum += share * if c <= 0.04045 { c / 12.92 } else { std.f64.pow((c + 0.055) / 1.055, 2.4) }
+    }
+    sum
+}
+
+priv fn ratio(a: u32, b: u32) -> f64 {
+    let (x, y) = (glow(a) + 0.05, glow(b) + 0.05)
+    if x > y { x / y } else { y / x }
+}
+
+test "text can be read on every ground of every look" {
+    assert ratio(0, 0xffffff) > 20.99 && ratio(0, 0xffffff) < 21.01 && ratio(0x777777, 0xffffff) > 4.47 && ratio(0x777777, 0xffffff) < 4.49
+    for (look, _, name, dark) in LOOKS {
+        let .Ok(t) = with_changes(merge([], ready_changes(look))) else { assert name == "could be read"; return }
+        let c = t.color
+        assert (glow(c.ground) < 0.18) == dark
+        for ground in [c.ground, c.panel, c.code_ground, c.chosen] {
+            assert ratio(c.text, ground) >= if look is .Contrast { 7.0 } else { 4.5 }
+            assert ratio(c.muted, ground) >= 4.5
+        }
+        for ground in [c.selection, c.added_ground, c.removed_ground, c.added_word, c.removed_word] { assert ratio(c.text, ground) >= 4.5 }
+        for ink in [c.link, c.heading, c.added, c.removed] { assert ratio(ink, c.ground) >= 4.5 && ratio(ink, c.panel) >= 4.4 }
+        for ink in [c.code_type, c.code_keyword, c.code_quoted, c.code_comment] { assert ratio(ink, c.code_ground) >= 4.5 }
+        assert ratio(c.on_blue, c.blue) >= 4.5 && ratio(c.blue, c.ground) >= 3.0
+    }
+}
+
+test "each look sets every colour, so that none stays from the one before" {
+    for (look, word, _, _) in LOOKS {
+        assert look_called(word) == .Some(look)
+        let all = [c.name.clone() for c in ready_changes(look)]
+        assert all.len() == 23
+        for (name, _) in LIGHT { assert all.contains(name) }
+        for (other, _, _, _) in LOOKS { assert with_changes(merge(merge([], ready_changes(other)), ready_changes(look))) is .Ok(a) && with_changes(merge([], ready_changes(look))) is .Ok(b) && a.color == b.color }
     }
 }

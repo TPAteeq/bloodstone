@@ -37,6 +37,13 @@
   chart's numbers; `just open-all` counts what is drawn per kind.
 - **Script blocks:** `lib/script` alone runs scripts, with Psychoscript, under limits, on a thread of its own. The prelude is
   one line, so that line numbers hold. Moving a control never changes the file; "Save as default" writes `//=` lines.
+- **Plugins:** `docs/plugins.md` says what they can do and lists the ways to cheat. `lib/plugin/run.blood` runs one with Psychoscript and checks every wish against what the user allowed: never trust
+  the prelude for that. `lib/plugin/home.blood` alone reads and writes `~/.config/bloodstone/plugins/`, `plugins.json` and `commands.json`; the code that runs is the text whose hash was compared.
+  `app/plug_run.blood` works on a thread of its own, `app/plug.blood` does what a plugin wants (all or nothing, one undo step, other notes through the inbox), and `app/plug_panel.blood` draws. A new
+  function for plugins needs a permission in `run.blood`, a line in the docs and a test that it fails without. A change of what exists raises `API`. Never read a plugin from a vault. The samples in `examples/plugins/` are run by `samples_tests.blood`.
+  `--show plugins|plugin|plugin-ask|plugin-panel|ownkeys|ownkey|macros|macro|press` draws made-up ones.
+- **Own keys, macros, buttons:** `app/own_keys.blood` keeps them by `Command.lasting`, the name that stays the same whatever is open; when a command's name changes, add the old one there. A button in a note (`app/note_buttons.blood`)
+  does only what `HARMLESS` lists without a question: no command that changes, deletes or runs something may stand there.
 - **Agents:** a request goes from `mcp/` over the socket in `lib/bridge` to `app/agent.blood`, which answers between frames.
   A change names the version it was made for, is one undo step, and gets a mark. Agents can never run code blocks.
 - **Changes by agents:** `app/inbox.blood` lists them. In a note on screen a change is made at once and listed as `applied`; in any other note it
@@ -97,7 +104,8 @@
   rename keeps them.
 - **Links and tags:** `lib/index/around.blood` finds what links to a note, what only names it, and all tags; `app/around.blood` draws them in
   the panel beside the note, `app/peek.blood` the card at a link, `app/grow.blood` makes missing notes. `--show links|tags|peek` draws them.
-- **Looks:** Blood is the default (`Colors` in `lib/theme/theme.blood`); `lib/theme/looks.blood` has Dark and Light as changes of it. `--show light|dark`,
+- **Looks:** Blood is the default (`Colors` in `lib/theme/theme.blood`); `lib/theme/looks.blood` has the others as changes of it, all listed in `LOOKS`; a test there works out their contrast. `app/daylight.blood` follows
+  the Mac, asks `Daylight` once a second, and changes colours only when its answer changed. `--show light|dark|sepia|contrast`,
   or `--show light-graph` and the like, draws one. `color.blue` is the accent, whatever its colour is.
 - **Commands:** `app/commands.blood` lists what the palette offers (`--show commands`). Add a new key there as well.
 - **Memory and rest:** `app/memory.blood` makes the C library give large pieces back, and forgets the text of all notes a minute

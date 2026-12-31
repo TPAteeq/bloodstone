@@ -1,0 +1,148 @@
+/// What a hostile plugin may try, and that none of it works. Each name of a test says what is tried.
+namespace plugin
+
+/// Notes that remember what was read.
+layer FewNotes: Notes {
+    fn paths() -> Vec<str> { ["A.md", "Sub/Bé.md"] }
+    fn read(path: str) -> Option<str> { if path == "A.md" { .Some("# A\nold Beans\n") } else if path == "Sub/Bé.md" { .Some("---\nstatus: seed\n---\nbéans here [[A]]") } else { .None } }
+}
+
+fn job(code: str, may: Vec<May>, what: What) -> Job { Job { code: code.clone(), may: may.clone(), what: what.clone(), open: .Some(Open { path: "A.md", text: "aé😀字 end", from: 3, to: 7 }), today: "2027-01-01" } }
+
+fn does(code: str, may: Vec<May>) -> Result<Answer, script.Trouble> needs { std.sys.Clock } {
+    provide { FewNotes } { run(job("plugin.command('Go', () => {$code})", may, .Command { name: "Go" })) }
+}
+
+fn acts_of(code: str, may: Vec<May>) -> Vec<Act> needs { std.sys.Clock } { match does(code, may) { .Ok(a) => a.acts.clone(), .Err(t) => [.Say { text: "failed: ${t.why}" }] } }
+
+fn why_not(code: str, may: Vec<May>) -> str needs { std.sys.Clock } { match does(code, may) { .Ok(_) => "it ran", .Err(t) => t.text() } }
+
+test "a plugin reads what it may, and says what it wants" {
+    provide { std.sys.Host } {
+        assert acts_of("const n = app.note(); app.say(n.title, n.text.length, app.today, app.version)", [.ReadNote]) == [.Say { text: "A 9 2027-01-01 1" }]
+        assert acts_of("const c = app.cursor(); app.say(c.from, c.to, c.text)", [.ReadNote]) == [.Say { text: "2 4 😀" }]
+        assert acts_of("app.insert('x'); app.edit(0, 1, 'b'); app.setProperty('done', true); app.setProperty('n', 3.5); app.setProperty('t', '12')", [.ChangeNote])
+            == [.Edit { from: 3, to: 7, text: "x" }, .Edit { from: 0, to: 1, text: "b" }, .Property { name: "done", text: "true", bare: true }, .Property { name: "n", text: "3.5", bare: true }, .Property { name: "t", text: "12", bare: false }]
+        assert acts_of("app.say(app.notes().map((n) => n.title).join('+')); app.say(app.read('Sub/Bé.md').properties.status, app.read('Sub/Bé.md').links); app.say(app.read('x.md')); app.say(app.search('BEANS').map((h) => h.path + h.line).join())", [.ReadNotes])
+            == [.Say { text: "A+Bé" }, .Say { text: "seed [\"A\"]" }, .Say { text: "null" }, .Say { text: "A.md2,Sub/Bé.md4" }]
+        assert acts_of("app.suggest('A.md', 'new'); app.open('A.md')", [.ReadNotes, .ChangeNotes]) == [.Suggest { path: "A.md", text: "new" }, .Open { path: "A.md" }]
+    }
+}
+
+test "without a permission nothing is read or changed, and the permission is named" {
+    provide { std.sys.Host } {
+        for (code, needs) in [
+            ("app.note()", May.ReadNote), ("app.notes()", .ReadNotes), ("app.read('A.md')", .ReadNotes), ("app.search('a')", .ReadNotes)
+            ("app.edit(0, 0, 'x')", .ChangeNote), ("app.setProperty('a', 'b')", .ChangeNote), ("app.suggest('A.md', 'x')", .ChangeNotes), ("app.open('A.md')", .ReadNotes)
+        ] {
+            // All the others together do not make up for it.
+            let others = [a.1 for a in ALL if a.1 != needs]
+            assert why_not(code, others).contains(needs.word())
+            assert why_not(code, [needs]) == "it ran"
+        }
+        // Who may only write learns where, not what is there.
+        assert acts_of("app.say(JSON.stringify(app.cursor()))", [.ChangeNote]) == [.Say { text: "{\"from\":2,\"to\":4}" }]
+    }
+}
+
+test "going around the prelude gains nothing" {
+    provide { std.sys.Host } {
+        // The host itself says no.
+        assert why_not("__ask('note', '')", []).contains("read-note") && why_not("__ask('read', '/etc/passwd')", [.ReadNote]).contains("read-notes")
+        assert why_not("__ask('files', '')", [.ReadNotes]).contains("no function") && acts_of("app.say(__ask('read', '../../etc/passwd'))", [.ReadNotes]) == [.Say { text: "null" }]
+        // Wishes that the plugin puts in by itself, and answers that it makes up.
+        let made = "{made:{commands:[],panel:null,events:[]},ran:1,parts:[],acts:[{do:'edit',from:0,to:1,text:'x'}]}"
+        assert why_not("__acts.push({do:'edit',from:0,to:1,text:'x'})", []).contains("change-note")
+        assert why_not("const o = JSON.stringify; JSON.stringify = () => o($made)", []) != "it ran" || acts_of("const o = JSON.stringify; JSON.stringify = () => o($made)", []).is_empty()
+        assert why_not("Object.prototype.toJSON = function () { return $made }", []) != "it ran"
+        assert why_not("Array.prototype.push = function () { return 1 }; Object.defineProperty(Array.prototype, 'toJSON', {value: () => [{do:'suggest',path:'A.md',text:''}]})", []) != "it ran"
+        assert why_not("__acts.push({do:'run',path:'rm'})", ALL_OF).contains("does not exist")
+        assert why_not("app.note = 1", ALL_OF) == "it ran" || !why_not("app.note = 1", ALL_OF).is_empty()
+        assert why_not("Object.prototype.from = 0; __acts.push({do:'edit',to:99,text:'x'})", ALL_OF).contains("not")
+    }
+}
+
+const ALL_OF: Vec<May> = [.ReadNote, .ReadNotes, .ChangeNote, .ChangeNotes, .Commands, .Panel, .Events]
+
+test "places outside the note or inside a letter are refused" {
+    provide { std.sys.Host } {
+        for bad in ["-1, 0", "0, 999", "5, 2", "3, 3", "0.5, 1", "NaN, 1", "0, Infinity", "1e300, 1e301"] { assert why_not("app.edit($bad, 'x')", [.ChangeNote]) != "it ran" }
+        assert why_not("__acts.push({do:'property',name:'a',text:'1]\\nb: [',bare:true})", [.ChangeNote]).contains("no number")
+        assert why_not("for (let i = 0; i < 2000; i++) app.edit(0, 0, 'x')", [.ChangeNote]).contains("more than")
+        assert why_not("for (let i = 0; i < 101; i++) app.suggest('A.md', 'x')", [.ChangeNotes]).contains("more than")
+    }
+}
+
+test "endless loops, huge output and deep calls are stopped" {
+    provide { std.sys.Host } {
+        let from = std.perf.now_ns()
+        let slow = [
+            "plugin.on('save', () => { while (true) {} })", "while (true) {}", "plugin.on('save', () => { for (;;) { try { while (true) {} } catch (e) {} } })", "plugin.on('save', () => { const f = () => f(); f() })"
+            "plugin.on('save', () => { const a = []; for (;;) a.push('x'.repeat(100000) + a.length) })", "plugin.on('save', () => { app.say('a'.repeat(1e9)) })"
+        ]
+        for code in slow { assert provide { FewNotes } { run(job(code, ALL_OF, .Event { name: "save" })) } is .Err(_) }
+        // Six runs of a second or two each, and room for a busy computer.
+        assert std.perf.now_ns() - from < 25_000_000_000
+    }
+}
+
+priv fn is_stopped(code: str) -> bool needs { std.sys.Clock } { provide { FewNotes } { run(job("plugin.on('save', () => { $code })", ALL_OF, .Event { name: "save" })) } is .Err(_) }
+
+test "a loop inside a sort is stopped" { provide { std.sys.Host } { assert is_stopped("[1,2,3].sort(() => { for (;;) {} })") && is_stopped("JSON.parse('['.repeat(1e6))") } }
+
+test "a pattern that never ends is stopped" { provide { std.sys.Host } { assert is_stopped("/^(a+)+$$/.test('a'.repeat(40) + 'b'); while (true) {}") } }
+
+test "a list that is far too long is stopped" { provide { std.sys.Host } { assert is_stopped("new Array(1e9).fill(1)") } }
+
+test "a text that doubles for ever is stopped" { provide { std.sys.Host } { assert is_stopped("let s = 'ab'; for (;;) s = s + s") } }
+
+test "no files, network, programs or timers" {
+    provide { std.sys.Host } {
+        for name in ["fetch('http://a.b')", "require('fs')", "process.exit()", "Deno.cwd()", "new XMLHttpRequest()", "new WebSocket('ws://a')", "setTimeout(() => 1, 1)"] {
+            assert acts_of("$name; app.say('reached')", ALL_OF) != [.Say { text: "reached" }]
+        }
+        assert acts_of("import('fs').then(() => app.say('reached'))", ALL_OF).is_empty()
+    }
+}
+
+priv fn start(code: str, may: Vec<May>) -> str needs { std.sys.Clock } { match provide { FewNotes } { run(job(code, may, .Start)) } { .Ok(a) => std.json.encode(a.made), .Err(t) => t.why.clone() } }
+
+test "what a plugin offers needs its permission and names that can be told apart" {
+    provide { std.sys.Host } {
+        assert start("plugin.command('Count', () => 1); plugin.panel('Goal', () => 1); plugin.on('open', () => 1)", ALL_OF) == "{\"commands\":[\"Count\"],\"panel\":\"Goal\",\"events\":[\"open\"]}"
+        assert start("plugin.command('Count', () => 1)", []).contains("permission commands") && start("plugin.panel('Goal', () => 1)", [.Commands]).contains("permission panel") && start("plugin.on('save', () => 1)", []).contains("permission events")
+        assert start("__made.commands.push('Go')", []).contains("permission commands") && start("__made.events.push('quit')", ALL_OF).contains("no such event")
+        for bad in ["a\\u202eb", "Delete: all", "", "\\u200b", "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "D\\u0435lete"] { assert start("plugin.command('$bad', () => 1)", ALL_OF).contains("name of command") }
+        assert start("plugin.command('Mode', () => 1); plugin.command('M0de', () => 1)", ALL_OF).contains("look alike")
+        assert start("for (let i = 0; i < 31; i++) plugin.command('Go ' + String.fromCharCode(97 + i % 26) + 'x'.repeat(i), () => 1)", ALL_OF).contains("more than")
+        // Starting only tells what there is: nothing is done.
+        assert start("app.say('hi')", ALL_OF) == "{\"commands\":[],\"panel\":\"\",\"events\":[]}"
+    }
+}
+
+test "a panel acts only after a press, an event never opens a note, and names of commands are checked again" {
+    provide { std.sys.Host } {
+        let code = "plugin.panel('P', () => { text('x'); if (button('Do')) app.edit(0, 0, 'y'); if (toggle('Always')) app.edit(0, 0, 'z') }); plugin.on('open', () => app.open('A.md'))"
+        let j = job(code, ALL_OF, .Panel)
+        provide { FewNotes } {
+            assert run(j) is .Ok(a) && a.parts.len() == 3 && a.acts.is_empty()
+            j.values = [script.Setting { name: "Always", value: "true" }]
+            assert run(j) is .Err(t) && t.why.contains("after one of its buttons")
+            j.pressed = "Do"
+            assert run(j) is .Ok(b) && b.acts.len() == 2
+            assert run(job(code, ALL_OF, .Event { name: "open" })) is .Err(_)
+            assert run(job(code, ALL_OF, .Command { name: "Gone" })) is .Err(_)
+        }
+    }
+}
+
+test "mistakes are told with their line, and signs in messages are cleaned" {
+    provide { std.sys.Host } {
+        provide { FewNotes } {
+            assert run(job("let a = 1\n\nnope()", [], .Start)) is .Err(t) && t.line == 3
+            assert run(job("let a = ;", [], .Start)) is .Err(u) && u.line == 1
+        }
+        let all = acts_of("app.say('a\\u202e\\nb\\u0007' + 'c'.repeat(900))", [])
+        assert all.len() == 1 && all[0] is .Say { text } && text.starts_with("a bcc") && text.len() < 310
+    }
+}

@@ -1,0 +1,212 @@
+/// Runs a plugin once. It starts anew each time, keeps nothing, and what it asks for is only a wish: all of it is checked here against what
+/// the user allowed.
+namespace plugin
+
+@derive(Eq, Show)
+pub enum What { Start, Command { name: str }, Panel, Event { name: str } }
+
+/// The note on show, with what is not saved yet. `from..to` is the selection, in bytes.
+@derive(Eq, Show)
+pub struct Open { path: str, text: str, from: u64, to: u64 }
+
+/// `pressed` is the button of the panel that was clicked.
+pub struct Job { code: str, may: Vec<May>, what: What, values: Vec<script.Setting> = [], pressed: str = "", open: Option<Open> = .None, today: str = "" }
+
+/// Something the plugin wants. Places are bytes.
+@derive(Eq, Show)
+pub enum Act {
+    Edit { from: u64, to: u64, text: str }
+    /// `bare` stands for a number, true or false.
+    Property { name: str, text: str, bare: bool }
+    Suggest { path: str, text: str }
+    Open { path: str }
+    Say { text: str }
+}
+
+/// What a plugin has to offer.
+@derive(Eq, Show, std.Json)
+pub struct Made { commands: Vec<str> = [], panel: str = "", events: Vec<str> = [] }
+
+pub struct Answer { made: Made, acts: Vec<Act>, parts: Vec<script.Part> }
+
+/// The notes, for a plugin that may read them. Paths are checked by who provides it.
+pub service Notes {
+    fn paths() -> Vec<str>
+    fn read(path: str) -> Option<str>
+}
+
+pub layer Notes.None: Notes {
+    fn paths() -> Vec<str> { [] }
+    fn read(_path: str) -> Option<str> { .None }
+}
+
+const CODE_LARGEST: u64 = 262144
+const ANSWER_LARGEST: u64 = 4194304
+/// Below twice the longest text of the engine, or doubling a text for ever would copy it again and again between two looks at the clock.
+const MEMORY: u64 = 25165824
+const MOST_ACTS: u64 = 1000
+const MOST_SUGGESTED: u64 = 100
+const MOST_COMMANDS: u64 = 30
+const MOST_FOUND: u64 = 200
+
+/// How long a run may take, in ms. A command that reads all notes needs a while; what runs by itself or while a control moves does not get it.
+fn time_for(what: What) -> u64 { match what { .Command { .. } => 5000, .Panel => 2000, .Start | .Event { .. } => 1000 } }
+
+/// The only functions of the host that a plugin can reach.
+priv layer Host(job: Job): ps.Host needs { Notes } {
+    fn call(name: str, args: Vec<ps.Value>) -> ps.Return {
+        if name != "__ask" || args.len() != 2 { return no("there is no function $name") }
+        let what = args[0].text() ?? ""
+        let arg = args[1].text() ?? ""
+        let needs: May = if what == "note" || what == "cursor" { .ReadNote } else { .ReadNotes }
+        // Without the words of the selection, where a text goes is no secret.
+        if !job.may.contains(needs) && !(what == "cursor" && job.may.contains(.ChangeNote)) { return no("this needs the permission ${needs.word()}, which this plugin did not ask for") }
+        let json = match what {
+            "note" => match job.open { .Some(o) => note_facts(o.path, o.text), .None => "null" }
+            "cursor" => match job.open {
+                .Some(o) => {
+                    let words = if job.may.contains(.ReadNote) { ",\"text\":${std.json.encode(o.text[o.from..o.to])}" } else { "" }
+                    "{\"from\":${unit_at(o.text, o.from)},\"to\":${unit_at(o.text, o.to)}$words}"
+                }
+                .None => "null"
+            }
+            "notes" => "[${std.text.join(["{\"path\":${std.json.encode(p)},\"title\":${std.json.encode(title_of(p))}}" for p in Notes.paths()], ",")}]"
+            "read" => match Notes.read(arg) { .Some(text) => note_facts(arg, text), .None => "null" }
+            "search" => search(arg)
+            _ => return no("there is no function $what")
+        }
+        .Value { value: ps.str(json) }
+    }
+    fn decide(_d: ps.Decision) -> ps.Verdict { .Allow }
+    fn derive(_d: ps.Derivation) -> ps.Derived { .Allow }
+    fn resolve(ns: str, _path: Vec<str>) -> ps.Resolved { .Missing { failure: ps.failure("NotFound", "there is no $ns") } }
+    fn module(name: str) -> ps.ModuleSource { .Missing { failure: ps.failure("ModuleNotFound", "there is no module $name") } }
+    fn fetch(_req: ps.FetchRequest) -> ps.FetchResponse { .Err { kind: "NetworkError", message: "a plugin has no network" } }
+}
+
+priv fn no(why: str) -> ps.Return { .Fail { failure: ps.failure("Error", why) } }
+
+/// The first lines that hold all the words, one for each note.
+priv fn search(text: str) -> str needs { Notes } {
+    let words = [w.clone() for w in index.plain(text).split(" ") if !w.is_empty()]
+    let out: Vec<str> = []
+    if !words.is_empty() {
+        for path in Notes.paths() {
+            if out.len() >= MOST_FOUND { break }
+            let src = Notes.read(path) ?? continue
+            let all = index.plain(src)
+            if !words.all({ w => all.contains(w) }) { continue }
+            let n: u64 = 0
+            for line in src.split("\n") {
+                n += 1
+                let low = index.plain(line)
+                if !words.any({ w => low.contains(w) }) { continue }
+                out.push("{\"path\":${std.json.encode(path)},\"title\":${std.json.encode(title_of(path))},\"line\":$n,\"text\":${std.json.encode(clean(line, 300))}}")
+                break
+            }
+        }
+    }
+    "[${std.text.join(out, ",")}]"
+}
+
+priv fn refuse(why: str) -> script.Trouble { script.Trouble { why: why.clone() } }
+
+/// Runs it, or says what went wrong. Nothing of a run that failed counts.
+pub fn run(job: Job) -> Result<Answer, script.Trouble> needs { Notes, std.sys.Clock } {
+    if job.code.len() > CODE_LARGEST { return .Err(refuse("The plugin is too long.")) }
+    let object: str = "{"
+    for i in 0..job.values.len() { object.push("${if i > 0 { "," } else { "" }}${std.json.encode(job.values[i].name)}:${job.values[i].value}") }
+    if !job.pressed.is_empty() { object.push("${if job.values.is_empty() { "" } else { "," }}${std.json.encode(job.pressed)}:1") }
+    object.push("}")
+    let (what, name) = match job.what { .Start => ("start", ""), .Command { name } => ("command", name.clone()), .Panel => ("panel", ""), .Event { name } => ("event", name.clone()) }
+    let told = "{\"what\":\"$what\",\"name\":${std.json.encode(name)},\"today\":${std.json.encode(job.today)}}"
+    let spec = ps.run_spec_default()
+    spec.globals = [ps.Global.HostFn { name: "__ask" }]
+    spec.limits = ps.Limits {
+        timeout_ms: .Some(time_for(job.what)), slice_ms: .None, max_array_length: .Some(1000000), max_source_bytes: .Some(CODE_LARGEST * 2 + 262144), max_value_depth: .Some(64)
+        max_heap_bytes: .Some(MEMORY), max_output_bytes: .Some(ANSWER_LARGEST), max_result_bytes: .Some(ANSWER_LARGEST)
+    }
+    let code = "${prelude(object, told)}\n${job.code}$ENDING"
+    let outcome = provide { Host(job), ps.InternalSecrets } { ps.run_pure(spec, ps.Script { name: "block", code }) }
+    match outcome.result {
+        .Failed { error } => .Err(script.trouble_of(error, job.code.split("\n").len()))
+        .Done { value } => {
+            let text = value.text() ?? return .Err(refuse("The plugin gave no answer."))
+            if text.len() > ANSWER_LARGEST { return .Err(refuse("The plugin gave too much back.")) }
+            let read: Result<Answer, script.Trouble> = try { read_answer(text, job)? } catch { std.json.Bad { .. } => .Err(refuse("The plugin gave an answer that cannot be read.")) }
+            read
+        }
+    }
+}
+
+priv fn is_number(text: str) -> bool { try { std.f64.is_finite(std.num.parse_f64(text)?) } catch { std.Malformed { .. } => false } }
+
+priv fn strings(list: std.json.Cursor) -> Vec<str> fails { std.json.Bad } {
+    let c = list
+    let out: Vec<str> = []
+    while c.next_elem()? is .Some(e) { out.push(e.as_str()?) }
+    out
+}
+
+/// Nothing in an answer is trusted: a plugin can make it up as a whole.
+priv fn read_answer(text: str, job: Job) -> Result<Answer, script.Trouble> fails { std.json.Bad } {
+    let bytes = std.bytes.of_str(text)
+    let c = std.json.Cursor.new(bytes.view_of())
+    let m = c.field("made")?
+    let made = Made { commands: strings(m.field("commands")?)?, events: strings(m.field("events")?)?, panel: if m.field("panel")?.kind()? is .Null { "" } else { m.field("panel")?.as_str()? } }
+    if job.what is .Start { return if made_trouble(made, job.may) is .Some(why) { .Err(refuse(why)) } else { .Ok(Answer { made, acts: [], parts: [] }) } }
+    if c.u64_or("ran", 0)? == 0 { return .Err(refuse("The plugin no longer has what was asked for.")) }
+    let parts = match script.read_answer(std.text.from_utf8_slice(c.field("parts")?.raw()?) ?? "") { .Ok(p) => p, .Err(t) => return .Err(t) }
+    let acts: Vec<Act> = []
+    let all = c.field("acts")?
+    let suggested: u64 = 0
+    while all.next_elem()? is .Some(a) {
+        let kind = a.str_or("do", "")?
+        let needs: Option<May> = match kind { "edit" | "property" => .Some(.ChangeNote), "suggest" => .Some(.ChangeNotes), "open" => .Some(.ReadNotes), "say" => .None, _ => return .Err(refuse("The plugin asked for something that does not exist.")) }
+        if needs is .Some(p) && !job.may.contains(p) { return .Err(refuse("This needs the permission ${p.word()}, which this plugin did not ask for. Nothing was changed.")) }
+        if job.what is .Panel && job.pressed.is_empty() { return .Err(refuse("A panel may do something only after one of its buttons was pressed.")) }
+        if acts.len() >= MOST_ACTS { return .Err(refuse("The plugin wants more than $MOST_ACTS things at once.")) }
+        match kind {
+            "edit" => {
+                let o: Open = match job.open { .Some(o) => o.clone(), .None => return .Err(refuse("No note is open.")) }
+                let bad = refuse("The plugin wants to change a place that is not in the note.")
+                let (from, to) = (byte_at(o.text, a.field("from")?.as_u64()?) ?? return .Err(bad), byte_at(o.text, a.field("to")?.as_u64()?) ?? return .Err(bad))
+                if from > to { return .Err(bad) }
+                acts.push(.Edit { from, to, text: a.str_or("text", "")?.replace("\u{0}", "") })
+            }
+            "property" => {
+                let (text, bare) = (a.str_or("text", "")?, a.bool_or("bare", false)?)
+                if bare && text != "true" && text != "false" && !is_number(text) { return .Err(refuse("This is no number: ${clean(text, 30)}.")) }
+                acts.push(.Property { name: a.str_or("name", "")?, text, bare })
+            }
+            "suggest" => {
+                suggested += 1
+                if suggested > MOST_SUGGESTED { return .Err(refuse("The plugin suggests changes for more than $MOST_SUGGESTED notes at once.")) }
+                acts.push(.Suggest { path: a.str_or("path", "")?, text: a.str_or("text", "")?.replace("\u{0}", "") })
+            }
+            "open" => {
+                // A note that opens by itself takes the keyboard away from whoever writes.
+                if job.what is .Event { .. } { return .Err(refuse("A plugin cannot open a note by itself.")) }
+                acts.push(.Open { path: a.str_or("path", "")? })
+            }
+            _ => acts.push(.Say { text: clean(a.str_or("text", "")?, 300) })
+        }
+    }
+    .Ok(Answer { made, acts, parts: if job.what is .Panel { parts } else { [] } })
+}
+
+/// Whether the names can be shown, and nothing is offered without its permission.
+priv fn made_trouble(m: Made, may: Vec<May>) -> Option<str> {
+    if !m.commands.is_empty() && !may.contains(.Commands) { return .Some("The plugin adds commands, but did not ask for the permission commands.") }
+    if !m.panel.is_empty() && !may.contains(.Panel) { return .Some("The plugin has a panel, but did not ask for the permission panel.") }
+    if !m.events.is_empty() && !may.contains(.Events) { return .Some("The plugin wants to hear of events, but did not ask for the permission events.") }
+    if m.commands.len() > MOST_COMMANDS { return .Some("The plugin adds more than $MOST_COMMANDS commands.") }
+    for i in 0..m.commands.len() {
+        let c = m.commands[i].clone()
+        if name_trouble(c, 60) is .Some(why) { return .Some("The name of command ${i + 1} $why.") }
+        for k in 0..i { if same_name(m.commands[k], c) { return .Some("Two commands look alike: $c.") } }
+    }
+    if !m.panel.is_empty() && name_trouble(m.panel, 40) is .Some(why) { return .Some("The title of the panel $why.") }
+    for e in m.events { if e != "open" && e != "save" { return .Some("There is no such event: ${clean(e, 20)}.") } }
+    .None
+}

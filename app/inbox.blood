@@ -16,7 +16,7 @@ pub struct Halfway {
     unsure: bool = false
 }
 
-priv fn look_of(text: str) -> NoteLook {
+fn look_of(text: str) -> NoteLook {
     let (len, print) = print_all(text)
     NoteLook { len, print }
 }

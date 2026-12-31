@@ -1,0 +1,9 @@
+{
+  "id": "contents",
+  "name": "Contents",
+  "version": "1.0.0",
+  "api": 1,
+  "author": "Bloodstone",
+  "about": "Puts a list of the headings into the note, and renews it.",
+  "permissions": ["read-note", "change-note", "commands"]
+}

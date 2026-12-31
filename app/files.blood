@@ -39,10 +39,14 @@ pub enum Question {
     Spotlight
     /// A name for a lane of a board or for a new one, or with `cards` whether to delete it.
     Lane { path: str, lane: Option<u64>, was: str, cards: Option<u64> }
+    /// A name for a macro.
+    MacroName { at: Option<u64>, was: str }
+    /// Whether a button in a note may do this command.
+    Press { command: str }
 }
 
 /// Whether the question has no field, only yes and no.
-fn Question.is_still(q: Question) -> bool { q is .Delete { .. } || q is .Folder { ask: .Delete { .. } | .DeleteAll { .. } } || q is .Run { .. } || q is .MergeInto { .. } || q is .Throw { .. } || q is .Spotlight || q is .Lane { cards: .Some(_), .. } }
+fn Question.is_still(q: Question) -> bool { q is .Delete { .. } || q is .Folder { ask: .Delete { .. } | .DeleteAll { .. } } || q is .Run { .. } || q is .MergeInto { .. } || q is .Throw { .. } || q is .Spotlight || q is .Press { .. } || q is .Lane { cards: .Some(_), .. } }
 
 /// The box that asks. `trouble` says why the last answer did not work.
 pub struct Ask {
@@ -120,8 +124,9 @@ fn State.ask(mut s: State, q: Question) {
             .Heading { was, .. } => was.clone()
             .Folder { ask } => ask.first_text()
             .Extract { .. } => s.extract_name()
-            .Delete { .. } | .NewProperty | .Spotlight | .FreshRow | .LaneLimit { .. } => ""
+            .Delete { .. } | .NewProperty | .Spotlight | .FreshRow | .LaneLimit { .. } | .Press { .. } => ""
             .Number { .. } | .Run { .. } | .Cell { .. } | .Capture | .MergeInto { .. } | .Throw { .. } | .DrawWords { .. } => ""
+            .MacroName { was, .. } => was.clone()
             .Lane { was, cards, .. } => if cards is .None { was.clone() } else { "" }
             .Property { at, .. } => match s.pane.reader.props.get_view(at) { .Some(p) => p.value.shown(), .None => "" }
         }
@@ -197,6 +202,11 @@ fn State.answer(mut s: State) -> bool {
         s.agree_to_spotlight()
         return true
     }
+    if q is .Press { command } {
+        s.more.press = command.clone()
+        return true
+    }
+    if q is .MacroName { at, .. } { return s.name_macro(at, s.ask.text.clone()) }
     if q is .MergeInto { from, to } {
         s.jobs.push(.Vault { job: .Merge { from: from.clone(), to: to.clone() } })
         return true
@@ -666,6 +676,8 @@ pub fn draw_ask(s: State, q: Question, mut v: ui.View<Msg>) {
         .MergeInto { from, to } => ("Merge ${file_title(from)} into ${file_title(to)}?", if s.ask.counted.is_empty() { MERGE_HINT } else { s.ask.counted.clone() })
         .Throw { paths } => ("Move ${count_of(paths.len(), "file")} to the trash?", "Enter does it. The folder .trash in the vault keeps what goes there.")
         .Spotlight => ("Show the notes of this vault in Spotlight?", "Enter copies their names and text into this Mac's own search. They stay on this Mac.")
+        .Press { command } => ("Do “$command”?", "A button in this note asks for it. Enter does it.")
+        .MacroName { was, .. } => (if was.is_empty() { "New macro" } else { "Another name for the macro" }, "Enter takes the name.")
         .Lane { lane, was, cards, .. } => lane_words(lane, was, cards)
         .Cell { path, name } => ("Change $name", s.cell_hint(path, name))
         .Run { .. } => ("Run this code?", "Enter runs it, Escape does not. This note asks again only for new or changed code.")

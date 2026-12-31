@@ -1,0 +1,212 @@
+/// The user's own keys for commands: which key means what, what cannot be taken, and who has a key already.
+namespace bloodsidian
+
+/// `name` is the lasting name of a command, see `lasting`. An empty key takes the command's own key away.
+@derive(Eq, Show, std.Json)
+pub struct OwnKey { name: str, key: str }
+
+@derive(Eq, Show, std.Json)
+pub struct Macro { name: str, steps: Vec<str> = [] }
+
+/// What is kept in `commands.json`, beside the look.
+@derive(Eq, Show, std.Json)
+pub struct OwnCommands { version: u64 = 1, keys: Vec<OwnKey> = [], macros: Vec<Macro> = [] }
+
+const MOST_OWN: u64 = 300
+
+/// Reads the file. One that is damaged, or from a newer app, is told, and then never written over.
+fn read_own(text: str) -> Result<OwnCommands, str> {
+    if text.trim_view().is_empty() { return .Ok(OwnCommands {}) }
+    let o = std.json.decode<OwnCommands>(text) ?? return .Err("commands.json with your keys and macros has a mistake, so it is not used and not changed.")
+    if o.version != 1 { return .Err("commands.json with your keys and macros is from a newer Bloodstone, so it is not used and not changed.") }
+    let out = OwnCommands { macros: [m.clone() for m in o.macros if plugin.name_trouble(m.name, 40) is .None && m.steps.len() <= MOST_STEPS] }
+    for k in o.keys {
+        let clean = k.key.is_empty() || (parse_key(k.key) is .Some((key, mods)) && key_text(key, mods) == .Some(k.key.clone()) && refused_key(k.key) is .None)
+        if clean && out.keys.len() < MOST_OWN && !out.keys.any({ o => o.name == k.name || (!k.key.is_empty() && o.key == k.key) }) { out.keys.push(k.clone()) }
+    }
+    .Ok(out)
+}
+
+/// Commands whose name says what a press does now, each with the one name that stays.
+const TURNING: [(str, str); 5] = [
+    ("Do not follow the Mac's light or dark", "Follow the Mac's light or dark")
+    ("Show everything again", "Show only the note"), ("Show the word count", "Hide the word count"), ("Show the bar over chosen words", "Hide the bar over chosen words")
+    ("Take the star from this note", "Give this note a star")
+]
+
+/// The name of a command that stays the same whatever is open.
+fn Command.lasting(c: Command) -> str {
+    if c.msg is .More { act: .Plug { act: .Run { id, name } } } { return "plugin $id: $name" }
+    if c.msg is .More { act: .Plug { act: .Panel { id } } } { return "plugin $id panel" }
+    if c.name.starts_with("Rename the heading “") { return "Rename this heading and all links to it" }
+    for (now, stays) in TURNING { if c.name == now { return stays.clone() } }
+    c.name.clone()
+}
+
+/// A key the way it is written in lists: `Ctrl+Alt+Shift+K`. Nothing for a key that no command may have, as it writes or moves.
+fn key_text(key: ui.KeyIn, m: ui.Mods) -> Option<str> {
+    if m.ctrl && on_mac() { return .None }
+    let lead = "${if m.cmd { "Ctrl+" } else { "" }}${if m.opt { "Alt+" } else { "" }}${if m.shift { "Shift+" } else { "" }}"
+    match key {
+        .F { n } => if n >= 1 && n <= 12 { .Some("${lead}F$n") } else { .None }
+        .Char { ch } => {
+            // Without Command it is a letter.
+            if !m.cmd || ch <= ' ' || ch == 0x7f || ch > 0x24f { return .None }
+            .Some("$lead${std.text.upper(std.text.from_scalar(ch))}")
+        }
+        _ => .None
+    }
+}
+
+fn parse_key(text: str) -> Option<(ui.KeyIn, ui.Mods)> {
+    let m = ui.Mods {}
+    let rest = text.clone()
+    if rest.starts_with("Ctrl+") {
+        m.cmd = true
+        rest = rest[5..].clone()
+    }
+    if rest.starts_with("Alt+") {
+        m.opt = true
+        rest = rest[4..].clone()
+    }
+    if rest.starts_with("Shift+") {
+        m.shift = true
+        rest = rest[6..].clone()
+    }
+    if rest.len() > 1 && rest.byte(0) == 'F' {
+        let n = try { std.num.parse_u64(rest[1..])? } catch { _ => return .None }
+        return if n >= 1 && n <= 12 { .Some((.F { n: n.to_u8() }, m)) } else { .None }
+    }
+    let all = [ch for ch in std.text.lower(rest).chars()]
+    if all.len() == 1 && m.cmd { .Some((.Char { ch: all[0] }, m)) } else { .None }
+}
+
+/// Keys that keep their meaning, and what that is.
+const KEPT_KEYS: [(str, str); 17] = [
+    ("Ctrl+C", "Copy"), ("Ctrl+X", "Cut"), ("Ctrl+V", "Paste"), ("Ctrl+A", "Choose all"), ("Ctrl+Z", "Undo"), ("Ctrl+Shift+Z", "Redo"), ("Ctrl+Y", "Redo"), ("Ctrl+S", "Save"), ("Ctrl+P", "Command palette")
+    ("Ctrl+Q", "Quit"), ("Ctrl+M", "Make the window small"), ("Ctrl+Alt+M", "Make all windows small"), ("Ctrl+Alt+Z", "Undo a change of the look"), ("Ctrl+Alt+0", "Default look"), ("Ctrl+Shift+Q", "Log out"), ("Ctrl+Alt+Shift+Q", "Log out"), ("Ctrl+`", "Next window")
+]
+
+/// Why a key cannot be taken, or nothing.
+fn refused_key(key: str) -> Option<str> {
+    for (one, what) in KEPT_KEYS { if one == key { return .Some("${keys(key)} stays with “$what”.") } }
+    // These two hide windows on a Mac.
+    if on_mac() && (key == "Ctrl+H" || key == "Ctrl+Alt+H") { return .Some("${keys(key)} hides windows on a Mac.") }
+    .None
+}
+
+/// Keys that work and stand in no row of the palette.
+const OTHER_KEYS: [(str, str); 14] = [
+    ("Ctrl+B", "Bold"), ("Ctrl+I", "Italic"), ("Ctrl+K", "Link"), ("Ctrl+/", "Comment"), ("Ctrl+E", "Start or stop writing"), ("Ctrl+D", "Today's note, or delete the line"), ("Ctrl+Shift+N", "Add a line to today's note")
+    ("Ctrl+9", "Last tab"), ("Ctrl+Shift+[", "Previous tab"), ("Ctrl+Shift+]", "Next tab"), ("Ctrl+Shift+{", "Previous tab"), ("Ctrl+Shift+}", "Next tab"), ("Ctrl+Shift+;", "Words for an unknown one"), ("Ctrl+Shift+:", "Words for an unknown one")
+]
+
+/// The key that the user gave to a command, if they did.
+fn Plug.own_key(p: Plug, lasting: str) -> Option<str> {
+    for k in p.own.keys { if k.name == lasting { return .Some(k.key.clone()) } }
+    .None
+}
+
+/// Who answers to `key` now, but for the command `lasting`.
+fn State.key_owner(s: State, key: str, lasting: str) -> Option<str> {
+    for k in s.more.plug.own.keys { if k.key == key && k.name != lasting { return .Some(k.name.clone()) } }
+    for c in s.plain_commands() {
+        let name = c.lasting()
+        if name != lasting && c.key == keys(key) && s.more.plug.own_key(name) is .None { return .Some(c.name.clone()) }
+    }
+    for (one, what) in OTHER_KEYS { if one == key { return .Some(what.clone()) } }
+    if key.len() == 6 && key.starts_with("Ctrl+") && key.byte(5) >= '1' && key.byte(5) <= '8' { return .Some("Tab ${key[5..]}") }
+    .None
+}
+
+/// Puts the user's keys in the place of the usual ones, for the palette.
+fn State.with_own_keys(s: State, mut all: Vec<Command>) {
+    let own = s.more.plug.own.keys
+    if own.is_empty() { return }
+    for c in mut all {
+        let name = c.lasting()
+        for k in own {
+            if k.name == name { c.key = keys(k.key) } else if !k.key.is_empty() && c.key == keys(k.key) { c.key = "" }
+        }
+    }
+}
+
+/// What an own key does now. A usual key that was given up does nothing. Nothing for all other keys.
+fn State.own_key_does(s: State, key: ui.KeyIn, m: ui.Mods) -> Option<Msg> {
+    let own = s.more.plug.own.keys
+    if own.is_empty() { return .None }
+    let text = key_text(key, m) ?? return .None
+    if refused_key(text) is .Some(_) { return .None }
+    let nothing: Msg = .More { act: .Plug { act: .Nothing } }
+    for k in own {
+        if k.key != text { continue }
+        for c in s.plain_commands() { if c.lasting() == k.name { return .Some(c.msg.clone()) } }
+        // A command that cannot be used now leaves the key alone, so that it never does something else by surprise.
+        return .Some(nothing)
+    }
+    let shown = keys(text)
+    for c in s.plain_commands() { if c.key == shown && s.more.plug.own_key(c.lasting()) is .Some(_) { return .Some(nothing) } }
+    .None
+}
+
+/// Declares the user's keys before all others, as the first one counts. Panels keep their own.
+fn draw_own_keys(s: State, mut v: ui.View<Msg>) {
+    let own = s.more.plug.own.keys
+    if own.is_empty() || s.has_panel() { return }
+    let all = s.plain_commands()
+    for k in own {
+        if parse_key(k.key) is .Some((key, m)) {
+            let msg: Msg = .More { act: .Plug { act: .Nothing } }
+            for c in all { if c.lasting() == k.name { msg = c.msg.clone() } }
+            bind(key, m, msg, mut v)
+        }
+        for c in all {
+            if c.lasting() != k.name || c.key.is_empty() || own.any({ o => keys(o.key) == c.key }) { continue }
+            // The usual key of a command that has another one now.
+            if usual_key(c.key) is .Some((key, m)) { bind(key, m, .More { act: .Plug { act: .Nothing } }, mut v) }
+        }
+    }
+}
+
+/// With Shift, a letter arrives large or small.
+priv fn bind(key: ui.KeyIn, m: ui.Mods, msg: Msg, mut v: ui.View<Msg>) {
+    v.key(key, m, msg.clone())
+    if key is .Char { ch } && m.shift {
+        let large = [c for c in std.text.upper(std.text.from_scalar(ch)).chars()]
+        if large.len() == 1 && large[0] != ch { v.key(.Char { ch: large[0] }, m, msg.clone()) }
+    }
+}
+
+/// A key as the palette shows it, read back.
+priv fn usual_key(shown: str) -> Option<(ui.KeyIn, ui.Mods)> {
+    let (text, m) = (shown.clone(), ui.Mods {})
+    for (lead, mods) in [("Ctrl+Shift+", ui.Mods { cmd: true, shift: true }), ("Ctrl+Alt+", ui.Mods { cmd: true, opt: true }), ("Ctrl+", ui.Mods { cmd: true }), ("Alt+", ui.Mods { opt: true })] {
+        if !text.starts_with(keys(lead)) { continue }
+        text = text[keys(lead).len()..].clone()
+        m = mods
+        break
+    }
+    match text { "Enter" => return .Some((.Enter, m)), "←" => return .Some((.Left, m)), "→" => return .Some((.Right, m)), _ => () }
+    if m.cmd { parse_key("Ctrl+${if m.opt { "Alt+" } else { "" }}${if m.shift { "Shift+" } else { "" }}$text") } else { parse_key(text) }
+}
+
+test "keys are written one way, and read back" {
+    for (key, m, text) in [
+        (ui.KeyIn.Char { ch: 'k' }, ui.Mods { cmd: true }, "Ctrl+K"), (.Char { ch: 'K' }, ui.Mods { cmd: true, shift: true }, "Ctrl+Shift+K"), (.Char { ch: '7' }, ui.Mods { cmd: true, opt: true }, "Ctrl+Alt+7"), (.F { n: 8 }, ui.Mods {}, "F8"), (.F { n: 12 }, ui.Mods { shift: true }, "Shift+F12")
+    ] {
+        assert key_text(key, m) == .Some(text.clone())
+        let .Some((back, mods)) = parse_key(text) else { assert false; return }
+        assert key_text(back, mods) == .Some(text.clone())
+    }
+    // Letters, arrows and the like belong to writing.
+    assert key_text(.Char { ch: 'k' }, ui.Mods {}) is .None && key_text(.Char { ch: 'k' }, ui.Mods { opt: true }) is .None && key_text(.Left, ui.Mods { cmd: true }) is .None && key_text(.Enter, ui.Mods { cmd: true }) is .None && key_text(.F { n: 13 }, ui.Mods {}) is .None
+    for bad in ["", "K", "Alt+K", "Ctrl+", "Ctrl+KK", "F99", "Shift+Ctrl+K"] { assert parse_key(bad) is .None }
+    for text in ["Ctrl+C", "Ctrl+Q", "Ctrl+P", "Ctrl+Alt+Z"] { assert refused_key(text) is .Some(_) }
+}
+
+test "a damaged or strange file of keys gives no key it should not" {
+    assert read_own("{\"keys\":") is .Err(_) && read_own("{\"version\":2}") is .Err(_) && read_own(" ") == .Ok(OwnCommands {})
+    let text = "{\"keys\":[{\"name\":\"A\",\"key\":\"Ctrl+C\"},{\"name\":\"B\",\"key\":\"K\"},{\"name\":\"C\",\"key\":\"Ctrl+J\"},{\"name\":\"D\",\"key\":\"Ctrl+J\"},{\"name\":\"E\",\"key\":\"\"},{\"name\":\"C\",\"key\":\"Ctrl+U\"}]}"
+    let .Ok(o) = read_own(text) else { assert false; return }
+    assert o.keys == [OwnKey { name: "C", key: "Ctrl+J" }, OwnKey { name: "E", key: "" }]
+}

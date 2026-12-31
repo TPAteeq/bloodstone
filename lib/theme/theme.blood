@@ -172,7 +172,9 @@ pub struct Spaces {
 
 /// Where things are, and which buttons are not shown. The keys always work.
 @derive(Eq, Show)
-pub struct Layout { sidebar_right: bool = false, hidden: Vec<str> = [], week: WeekStart = .System }
+pub struct Layout { sidebar_right: bool = false, hidden: Vec<str> = [], week: WeekStart = .System
+    /// The look goes with the Mac: `day` while it is light, `night` while it is dark.
+    follows: bool = false, day: Ready = .Light, night: Ready = .Blood }
 
 /// The day on which weeks start in calendars.
 @derive(Copy, Eq, Show)

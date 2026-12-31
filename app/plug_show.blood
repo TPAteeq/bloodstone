@@ -1,0 +1,44 @@
+/// Pictures of plugins, own keys and macros, with made-up ones: nothing is read and nothing runs.
+namespace bloodsidian
+
+/// `--show plugins|plugin|plugin-ask|plugin-panel|ownkeys|ownkey|macros|macro|press`.
+fn State.show_plug(mut s: State, name: str) -> bool {
+    let page: PlugPage = match name {
+        "plugins" => .List
+        "plugin" => .One { id: "contents" }
+        "plugin-ask" => .One { id: "unsorted" }
+        "plugin-panel" => .Panel { id: "word-goal" }
+        "ownkeys" => .Keys
+        "ownkey" => .Key { name: "Graph of all notes" }
+        "macros" => .Macros
+        "macro" => .Macro { at: 0 }
+        "press" => {
+            s.ask(.Press { command: "Delete this note" })
+            return true
+        }
+        _ => return false
+    }
+    s.more.plug.may = true
+    s.more.plug.known = true
+    s.more.plug.rows = [
+        plugin.Row { id: "contents", name: "Contents", version: "1.0.0", author: "Ann", about: "Puts a list of the headings into the note, and renews it.", may: [.ReadNote, .ChangeNote, .Commands], allowed: true, on: true, made: plugin.Made { commands: ["Put in or renew the list of headings"] }, error: "Line 12: x is not defined", fails: 1 }
+        plugin.Row { id: "unsorted", name: "Unsorted notes", version: "1.1.0", author: "Ben", about: "Finds notes without tags and suggests the tag #unsorted for them.", may: [.ReadNotes, .ChangeNotes, .Commands], before: .Some([.ReadNotes, .Commands]) }
+        plugin.Row { id: "word-goal", name: "Word goal", version: "1.0.0", may: [.ReadNote, .Panel], allowed: true, on: true, made: plugin.Made { panel: "Word goal" } }
+        plugin.Row { id: "old-one", name: "old-one", broken: "This is a plugin for Obsidian. Those expect Obsidian's own inside and the whole computer, so they do not run here." }
+    ]
+    s.more.plug.own = OwnCommands { keys: [OwnKey { name: "Graph of all notes", key: "Ctrl+J" }, OwnKey { name: "Macro: Start the day", key: "Ctrl+Alt+D" }], macros: [Macro { name: "Start the day", steps: ["Today's note", "Insert a template", "Show only the note"] }] }
+    s.open_plug(page)
+    if name == "ownkey" { s.more.plug.clash = .Some(("Ctrl+K", "Link")) }
+    if name == "plugin-panel" && s.pics.live_at(plug_live("word-goal"), 0) is .Some(at) {
+        s.pics.lives[at].ran = true
+        s.pics.lives[at].stale = false
+        s.pics.lives[at].parts = [
+            .Slider { name: "Goal", low: 100.0, high: 5000.0, step: 100.0, value: 1000.0, unit: " words" }
+            .Text { text: "640 words, 360 to go." }
+            .Table { cols: 2, cells: ["Heading", "Words", "Beds", "410", "Seeds", "230"], right: [false, true] }
+            .Button { name: "Write the number down", count: 0.0 }
+        ]
+    }
+    s.now += 1_000_000_000
+    true
+}

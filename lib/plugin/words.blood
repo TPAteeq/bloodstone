@@ -1,0 +1,113 @@
+/// Words that come from a plugin and that people read: nothing in them may hide, turn around or look like something else.
+namespace plugin
+
+/// Signs that nobody sees, or that change the order of what is around them.
+priv fn is_unseen(ch: u32) -> bool {
+    ch < 0x20 || (ch >= 0x7f && ch < 0xa0) || ch == 0xad || ch == 0x34f || ch == 0x61c || (ch >= 0x115f && ch <= 0x1160) || (ch >= 0x17b4 && ch <= 0x17b5) || (ch >= 0x180b && ch <= 0x180f)
+        || (ch >= 0x200b && ch <= 0x200f) || (ch >= 0x2028 && ch <= 0x202e) || (ch >= 0x2060 && ch <= 0x206f) || ch == 0x3164 || (ch >= 0xfe00 && ch <= 0xfe0f) || ch == 0xfeff || ch == 0xffa0
+        || (ch >= 0xfff0 && ch <= 0xfffb) || (ch >= 0xe000 && ch <= 0xf8ff) || ch >= 0xe0000
+}
+
+/// `text` on one line, without such signs and with at most `most` letters.
+pub fn clean(text: str, most: u64) -> str {
+    let out: str = ""
+    let (n, gap) = (0u64, false)
+    for ch in text.chars() {
+        if n >= most {
+            out.push("…")
+            break
+        }
+        if ch == '\n' || ch == '\t' || ch == '\r' || ch == ' ' || ch == 0xa0 || (ch >= 0x2000 && ch <= 0x200a) || ch == 0x3000 {
+            gap = !out.is_empty()
+            continue
+        }
+        if is_unseen(ch) { continue }
+        if gap {
+            out.push(" ")
+            n += 1
+            gap = false
+        }
+        out.push_char(ch)
+        n += 1
+    }
+    out
+}
+
+/// The same for text of several lines, which keeps its lines.
+pub fn clean_lines(text: str) -> str { std.text.join([clean_line(l) for l in text.replace("\r\n", "\n").split("\n")], "\n") }
+
+/// One line with its spaces.
+priv fn clean_line(text: str) -> str {
+    let out: str = ""
+    for ch in text.chars() { if ch == '\t' { out.push("    ") } else if !is_unseen(ch) { out.push_char(ch) } }
+    out
+}
+
+/// Which letters these are: 1 Latin, 2 Greek, 3 Cyrillic, 4 Armenian, 5 Cherokee and other scripts with letters that look Latin, 0 all else.
+priv fn script_of(ch: u32) -> u64 {
+    if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= 0xc0 && ch <= 0x24f) || (ch >= 0x1e00 && ch <= 0x1eff) { return 1 }
+    if (ch >= 0x370 && ch <= 0x3ff) || (ch >= 0x1f00 && ch <= 0x1fff) { return 2 }
+    if (ch >= 0x400 && ch <= 0x52f) || (ch >= 0x1c80 && ch <= 0x1c8f) || (ch >= 0x2de0 && ch <= 0x2dff) || (ch >= 0xa640 && ch <= 0xa69f) { return 3 }
+    if ch >= 0x530 && ch <= 0x58f { return 4 }
+    // Phonetic letters, small capitals, letters in circles, wide letters and those for formulas are only ever used here to look like others.
+    if (ch >= 0x250 && ch <= 0x2af) || (ch >= 0x13a0 && ch <= 0x13ff) || (ch >= 0x1d00 && ch <= 0x1dbf) || (ch >= 0x2100 && ch <= 0x218f) || (ch >= 0x2460 && ch <= 0x24ff) || (ch >= 0xab30 && ch <= 0xabbf) || (ch >= 0xff00 && ch <= 0xffef) || (ch >= 0x1d400 && ch <= 0x1d7ff) || (ch >= 0x1f100 && ch <= 0x1f1ff) { return 5 }
+    0
+}
+
+/// Why `text` is no name, or nothing. It must read as it is written, and letters of two alphabets in one name are how names are imitated.
+pub fn name_trouble(text: str, most: u64) -> Option<str> {
+    if text.is_empty() { return .Some("is empty") }
+    if clean(text, most) != text { return .Some("is longer than $most letters, or has signs in it that cannot be seen") }
+    let seen: u64 = 0
+    let letters = false
+    for ch in text.chars() {
+        let s = script_of(ch)
+        if s == 5 { return .Some("has letters that only look like others") }
+        if s > 0 && seen > 0 && s != seen { return .Some("mixes letters of two alphabets, which look alike") }
+        if s > 0 { seen = s }
+        if s > 0 || (ch >= '0' && ch <= '9') || ch > 0x5ff { letters = true }
+        if ch == ':' || ch == '“' || ch == '”' { return .Some("has a colon or a quotation mark in it") }
+        // Accents that are piled up cover the lines around them.
+        if ch >= 0x300 && ch <= 0x36f { return .Some("has loose accents in it") }
+    }
+    if letters { .None } else { .Some("has no letters") }
+}
+
+/// Names that are the same for the eye.
+pub fn same_name(a: str, b: str) -> bool { bare(a) == bare(b) }
+
+priv fn bare(text: str) -> str {
+    let out: str = ""
+    for ch in std.text.lower(index.plain(text)).chars() {
+        if ch == ' ' || ch == '-' || ch == '_' || ch == '.' || ch == '\'' { continue }
+        // Letters that are hard to tell apart, also those of other alphabets.
+        let to: u32 = match ch {
+            '0' | 0x3bf | 0x43e => 'o'
+            '1' | 'i' | '|' | '!' | 0x3b9 | 0x456 | 0x4cf => 'l'
+            '5' | 0x455 => 's'
+            0x430 | 0x3b1 => 'a'
+            0x435 => 'e'
+            0x440 | 0x3c1 => 'p'
+            0x441 => 'c'
+            0x443 | 0x3b3 => 'y'
+            0x445 | 0x3c7 => 'x'
+            0x458 => 'j'
+            _ => ch
+        }
+        out.push(std.text.from_scalar(to))
+    }
+    out.replace("rn", "m").replace("vv", "w")
+}
+
+test "signs that hide or turn text around are taken out" {
+    assert clean("a\u{202e}b\u{200b}c\u{7}\n d\t\te\u{feff}", 40) == "abc d e"
+    assert clean("abcdef", 3) == "abc…"
+    assert clean_lines("a\r\n  b\u{1b}[31m\u{2066}") == "a\n  b[31m"
+}
+
+test "names that imitate are refused" {
+    for good in ["Word goal", "Tägliche Übersicht", "Счётчик слов", "字数", "To-do 2"] { assert name_trouble(good, 40) is .None }
+    for bad in ["", "  ", "a\nb", "Blood\u{200b}stone", "Bl\u{43e}\u{43e}dstone", "Git: commit", "\u{202e}tiG", "Ｇｉｔ", "𝐆𝐢𝐭", "Ⓖit", "...", "Z\u{300}\u{301}\u{302}algo", "Settings\u{a0}", "Word “x”"] { assert name_trouble(bad, 40) is .Some(_) }
+    assert same_name("Word Goal", "word-goal") && same_name("Bloodstone", "B1oodst0ne") && same_name("Modern", "Modem") && !same_name("Word goal", "Word gold")
+    assert same_name("CaX", "\u{421}\u{430}\u{425}")
+}

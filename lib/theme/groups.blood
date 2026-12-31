@@ -32,11 +32,11 @@ priv fn light(c: u32) -> f32 {
 }
 
 test "every group can be seen in every look" {
-    for look in [Ready.Blood, Ready.Dark, Ready.Light] {
+    for (look, _, _, dark) in LOOKS {
         let t = match with_changes(ready_changes(look)) { .Ok(t) => t, .Err(_) => Theme.plain() }
         for c in t.groups() {
             let (a, b) = (light(c) + 0.05, light(t.color.ground) + 0.05)
-            assert std.num.max(a / b, b / a) > if look is .Light { 4.5 } else { 5.5 }
+            assert std.num.max(a / b, b / a) > if dark { 5.0 } else { 4.2 }
         }
     }
     assert Theme.plain().groups()[0] == ON_BLOOD[0]

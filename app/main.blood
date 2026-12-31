@@ -62,6 +62,7 @@ fn ready(mut s: State, sh: ui.Window) -> bool needs { ui.WindowHost, vault.Files
         if s.run_around() { loaded = true }
         if s.run_peek() { loaded = true }
         if s.tend_ask() { loaded = true }
+        if s.tend_plugs() { loaded = true }
         loaded
     }
 }
@@ -299,7 +300,7 @@ priv fn take_shot(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, st
     }
     // `light` or `dark`, also with `-` and a box behind it, draws it with that look.
     let show = args.show.clone()
-    for (name, look) in [("light", theme.Ready.Light), ("dark", theme.Ready.Dark)] {
+    for (look, name, _, _) in theme.LOOKS {
         if show != name && !show.starts_with("$name-") { continue }
         let _ = update(mut s, .Wear { look }, ui.Cmds.new<Msg>())
         s.notice = ""
@@ -350,7 +351,7 @@ const SAVE_AFTER_NS: u64 = 1_000_000_000
 const REST_AFTER_NS: u64 = 2_000_000_000
 const TRIM_AFTER_NS: u64 = 10_000_000_000
 
-priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, std.sys.Unix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, std.tasks.Tasks, vault.Files, state.Shelf, Turns, state.LookFile, save.Notes, Browser, Heap, Native, CaptureKey, Speller, SpotClicks, SpotIndex, LinkCalls } {
+priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, std.sys.Unix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, std.tasks.Tasks, vault.Files, state.Shelf, Turns, state.LookFile, save.Notes, Browser, Heap, Native, CaptureKey, Speller, SpotClicks, SpotIndex, LinkCalls, Daylight } {
     let name = state.name_for(args.root)
     let saved = sized(args, state.load(name))
     let from = std.perf.now_ns()
@@ -398,11 +399,14 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
         maps: std.sync.Channel.unbounded<graphify.Job>(), map_ends: std.sync.Channel.unbounded<u64>(), mapped: std.sync.Channel.unbounded<graphify.News>()
         clips: std.sync.Channel.unbounded<ClipAsk>(), clipped: std.sync.Channel.unbounded<ClipSaid>()
         gits: std.sync.Channel.unbounded<GitJob>(), said: std.sync.Channel.unbounded<GitSaid>()
+        plugs: std.sync.Channel.unbounded<PlugJob>(), plugged: std.sync.Channel.unbounded<PlugSaid>()
         pasts: std.sync.Channel.unbounded<PastJob>(), found: std.sync.Channel.unbounded<PastSaid>()
     }
     // Checks run without a window, and must not take the socket of an app that is open.
     let socket = if args.off_screen > 0 { std.sys.Env.var_non_empty("BLOODSTONE_SOCKET") } else { bridge.place() }
     let root = args.root.clone()
+    let plugs = plug_folder(args)
+    s.more.plug.may = plugs is .Some(_)
     scope {
         let worker = fork { decode_pictures(jobs, done, root, sight.reader, line.sight_ends) }
         // Without it the app still works; changes on disk then show when a note is opened again.
@@ -422,6 +426,7 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
         let paster = fork { provide { Clip.WlPaste } { serve_clip(line.clips, line.clipped) } }
         let seer = fork { serve_sight(line.sights, line.sight_ends, line.sighted, sight) }
         let teller = fork { if shelf is .Some(folder) { provide { state.Shelf.Disk(folder), SpotStore.Mac(folder) } { serve_spotlight(line.spots, line.spotted, root) } } }
+        let maker = fork { if plugs is .Some(folder) { provide { plugin.Home.Disk(folder) } { serve_plugs(line.plugs, line.plugged, root) } } }
         let ear = fork { hear_agents(socket, calls, replies) }
         provide { export.Outbox.Disk(export_folder()) } { run_loop(mut s, mut sh, args, name, from, jobs, done, changes, saves, saved_ones, scripts, shown, calls, replies, line) }
         line.sight_ends.close()
@@ -436,6 +441,7 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
         line.runs.close()
         line.gits.close()
         line.pasts.close()
+        line.plugs.close()
         line.clips.close()
         line.webs.close()
         line.map_ends.close()
@@ -452,6 +458,7 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
         bringer.join_ok()
         clerk.join_ok()
         keeper.join_ok()
+        maker.join_ok()
         paster.join_ok()
         replies.close()
         calls.close()
@@ -493,6 +500,8 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
     line.stops.release()
     line.news.release()
     line.gits.release()
+    line.plugs.release()
+    line.plugged.release()
     line.pasts.release()
     line.found.release()
     line.clips.release()
@@ -535,6 +544,8 @@ priv struct Workers {
     clips: std.sync.Channel<ClipAsk>
     clipped: std.sync.Channel<ClipSaid>
     gits: std.sync.Channel<GitJob>
+    plugs: std.sync.Channel<PlugJob>
+    plugged: std.sync.Channel<PlugSaid>
     pasts: std.sync.Channel<PastJob>
     found: std.sync.Channel<PastSaid>
     said: std.sync.Channel<GitSaid>
@@ -543,7 +554,7 @@ priv struct Workers {
 /// A scene with room for all shortcuts. The library makes room for what is on show, and would leave out the last keys of a nearly empty window.
 fn new_scene(w: f32, h: f32) -> ui.Scene<Msg> { ui.Scene.open<Msg>(256, w, h) }
 
-priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u64, jobs: std.sync.Channel<str>, done: std.sync.Channel<Decoded>, changes: std.sync.Channel<str>, saves: std.sync.Channel<SaveJob>, saved_ones: std.sync.Channel<SaveAnswer>, scripts: std.sync.Channel<ScriptJob>, script_ends: std.sync.Channel<ScriptDone>, calls: std.sync.Channel<bridge.Call>, replies: std.sync.Channel<bridge.Reply>, line: Workers) needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio, std.sys.Clock, vault.Files, state.Shelf, Turns, state.LookFile, save.Notes, export.Outbox, Browser, Heap, Native, CaptureKey, Speller, SpotClicks, SpotIndex, LinkCalls } {
+priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u64, jobs: std.sync.Channel<str>, done: std.sync.Channel<Decoded>, changes: std.sync.Channel<str>, saves: std.sync.Channel<SaveJob>, saved_ones: std.sync.Channel<SaveAnswer>, scripts: std.sync.Channel<ScriptJob>, script_ends: std.sync.Channel<ScriptDone>, calls: std.sync.Channel<bridge.Call>, replies: std.sync.Channel<bridge.Reply>, line: Workers) needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio, std.sys.Clock, vault.Files, state.Shelf, Turns, state.LookFile, save.Notes, export.Outbox, Browser, Heap, Native, CaptureKey, Speller, SpotClicks, SpotIndex, LinkCalls, Daylight } {
     let _ = s.tend_look(std.sys.Clock.now())
     s.notice = if s.looks.trouble.is_empty() { "" } else { s.notice.clone() }
     let w = new_scene(s.width, s.height)
@@ -644,6 +655,10 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
         if std.mem.replace(mut s.more.reach.links.away, .None) is .Some((folder, url)) {
             if program_path() is .Some(exe) && bundle_of(exe) is .Some(app) { Browser.open_link(app, folder, url) } else { s.notice = "The link is for another vault, and this program cannot open a second window." }
         }
+        while line.plugged.try_recv() is .Ok(a) {
+            s.more.plug.heard.push(move a)
+            w.invalidate()
+        }
         while line.said.try_recv() is .Ok(a) {
             s.hear_git(move a)
             w.invalidate()
@@ -676,6 +691,8 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
         }
         if s.tell_capture_failed() { CaptureKey.failed() }
         if s.tend_look(now) { w.invalidate() }
+        if s.tend_daylight(now) { w.invalidate() }
+        if s.tend_press() { w.invalidate() }
         if s.run_export() { w.invalidate() }
         if ready(mut s, sh) {
             w.invalidate()
@@ -710,6 +727,15 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
         let looks: Vec<PastJob> = []
         std.mem.swap(mut looks, mut s.more.past.jobs)
         for job in move looks { let _ = line.pasts.send(move job) }
+        for job in move std.mem.take(mut s.more.plug.jobs) { let _ = line.plugs.send(move job) }
+        if s.more.plug.adds {
+            s.more.plug.adds = false
+            if args.off_screen == 0 && choose_plugin() is .Some(folder) { s.more.plug.jobs.push(.Add { from: folder }) }
+        }
+        if !s.more.plug.shows.is_empty() {
+            let folder = std.mem.take(mut s.more.plug.shows)
+            Browser.open_folder(folder)
+        }
         if s.errands.picture is .Some(ask) {
             // A Mac hands over the picture at once, but only on this thread.
             if on_mac() && args.off_screen == 0 {
@@ -858,6 +884,24 @@ priv fn look_folder(args: Args) -> Option<str> needs { std.sys.Env } {
     if folder == args.root || folder.starts_with("${args.root}/") || args.root == "/" { .None } else { .Some(folder) }
 }
 
+/// The folder with the plugins, own keys and macros: never one inside the open vault, nor the vault one inside it, by whatever way they are reached.
+priv fn plug_folder(args: Args) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let folder = look_folder(args) ?? return .None
+    // It need not be there yet. Then the folder around it says where it will be.
+    let (there, tail) = (folder.clone(), "")
+    for _ in 0..64 {
+        let real = try { std.sys.Fs.resolve(there)? } catch { std.sys.IoError { .. } => {
+            tail = "/${std.path.file_name(there) ?? return .None}$tail"
+            there = std.path.parent(there) ?? return .None
+            continue
+        } }
+        let own = "${if real == "/" { "" } else { real }}$tail"
+        let root = try { std.sys.Fs.resolve(args.root)? } catch { std.sys.IoError { .. } => return .None }
+        return if own == root || own.starts_with("$root/") || root.starts_with("$own/") || root == "/" { .None } else { .Some(own) }
+    }
+    .None
+}
+
 /// Which vault to open when the app was started from the Finder or the Dock: the last one, or the one the user now chooses.
 /// Nothing when they choose none.
 priv fn vault_from_dock() -> Option<str> needs { std.sys.Env, std.sys.Fs, Native } {
@@ -870,7 +914,7 @@ fn own_folder() -> Option<str> needs { std.sys.Env } { state_folder("") }
 
 /// Exit codes: 0 done, 1 could not draw, 2 bad options.
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, Heap, Native, CaptureKey, SpellCalls, Speller.Mac, TurnLock, SpotClicks, SpotIndex, LinkCalls, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, Heap, Native, CaptureKey, SpellCalls, Speller.Mac, Daylight.Mac, TurnLock, SpotClicks, SpotIndex, LinkCalls, std.tasks.Tasks = std.tasks.PoolTasks } {
         keep_small()
         // Only the app itself starts it like this.
         if std.os.args() == [READ_PICTURES] { return Native.read_pictures().to_u8() }

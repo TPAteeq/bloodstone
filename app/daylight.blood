@@ -1,0 +1,89 @@
+/// Looks to choose from, and going along with the Mac when it becomes light or dark.
+namespace bloodsidian
+
+/// What the Mac shows now. Tests have one of their own.
+pub service Daylight {
+    /// True while the Mac is dark. Nothing where nobody knows.
+    fn is_dark() -> Option<bool>
+}
+
+pub layer Daylight.Mac: Daylight needs { Native } {
+    fn is_dark() -> Option<bool> {
+        let n = Native.is_dark()
+        if n < 0 { .None } else { .Some(n == 1) }
+    }
+}
+
+/// What was seen last, and when to look again.
+pub struct DaylightSeen { dark: Option<bool> = .None, next: u64 = 0 }
+
+const DAYLIGHT_EVERY_NS: u64 = 1_000_000_000
+
+fn look_names() -> Vec<str> { [name.clone() for (_, _, name, _) in theme.LOOKS] }
+
+fn State.look_commands(s: State, mut out: Vec<Command>) {
+    for (look, _, name, _) in theme.LOOKS { out.push(command("Use the ${if look is .Blood { name.clone() } else { std.text.lower(name) }} look", "", .Wear { look })) }
+    out.push(command(if s.look.layout.follows { "Do not follow the Mac's light or dark" } else { "Follow the Mac's light or dark" }, "", .More { act: .Follow }))
+}
+
+/// The rows in the settings, behind those of the look.
+fn State.daylight_rows(s: State, mut out: Vec<SetRow>) {
+    if !on_mac() { return }
+    let at = out.find_index({ r => r.key == .Some(.Colors) }) ?? return
+    let l = s.look.layout
+    let rows: Vec<SetRow> = [turned(.Follow, "Follow the Mac", l.follows, "Other colours when the Mac becomes light or dark. Kept in look.json.")]
+    if l.follows {
+        for (key, name, now) in [(SetKey.Day, "While it is light", l.day), (.Night, "While it is dark", l.night)] { rows.push(one_of(key, name, look_names(), theme.LOOKS.find_index({ k => k.0 == now }), "Kept in look.json.")) }
+    }
+    let after = [r.clone() for r in out[at + 1..]]
+    out.truncate(at + 1)
+    for r in rows { out.push(r.clone()) }
+    for r in after { out.push(r.clone()) }
+}
+
+/// Whether the look by night counts now.
+priv fn State.is_night(s: State) -> bool { s.more.daylight.dark ?? true }
+
+fn State.put_daylight(mut s: State, key: SetKey, to: u64) {
+    match key {
+        .Follow => {
+            s.put_look("look.follows_mac", if to == 1 { "yes" } else { "no" })
+            // The next look at the Mac puts on what belongs to it.
+            s.more.daylight = DaylightSeen {}
+        }
+        _ => {
+            s.put_look(if key is .Day { "look.by_day" } else { "look.by_night" }, theme.LOOKS[to].1)
+            if (key is .Night) == s.is_night() { s.put_looks(theme.merge(s.looks.changes, theme.ready_changes(theme.LOOKS[to].0))) }
+        }
+    }
+}
+
+/// The user chose a look. While it follows the Mac, it is the one for this time of day from now on.
+fn State.wear_ready(mut s: State, look: theme.Ready) {
+    let all = theme.merge(s.looks.changes, theme.ready_changes(look))
+    if s.look.layout.follows {
+        let (name, usual) = if s.is_night() { ("look.by_night", "blood") } else { ("look.by_day", "light") }
+        all = theme.merge(all, [theme.Change { name, value: if look.word() == usual { "" } else { look.word() } }])
+    }
+    match s.change_look("You", all) {
+        .Ok(what) => { if !what.is_empty() { s.notice = keys("Ctrl+Alt+Z brings back the colours from before.") } }
+        .Err(why) => { s.notice = why }
+    }
+}
+
+/// Puts on the other look when the Mac changed, and only then: colours of one's own stay until that. True when something is new.
+fn State.tend_daylight(mut s: State, now: u64) -> bool needs { Daylight } {
+    if !s.look.layout.follows || now < s.more.daylight.next || !s.looks.trouble.is_empty() { return false }
+    s.more.daylight.next = now + DAYLIGHT_EVERY_NS
+    let dark = Daylight.is_dark() ?? return false
+    if s.more.daylight.dark == .Some(dark) { return false }
+    let first = s.more.daylight.dark is .None
+    s.more.daylight.dark = .Some(dark)
+    let want = if dark { s.look.layout.night } else { s.look.layout.day }
+    // At the start the colours may be right already, with changes of one's own.
+    let blood = theme.Colors {}
+    if first && s.look.color != blood && want.is_dark() == is_dark_ground(s.look.color.ground) { return false }
+    match s.change_look("This Mac", theme.merge(s.looks.changes, theme.ready_changes(want))) { .Ok(what) => !what.is_empty(), .Err(_) => false }
+}
+
+priv fn is_dark_ground(rgb: u32) -> bool { theme.contrast(rgb, 0xffffff) > theme.contrast(rgb, 0) }

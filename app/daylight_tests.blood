@@ -1,0 +1,43 @@
+/// The look follows a pretended Mac.
+namespace bloodsidian
+
+/// A Mac that is as the test says: the last one put in counts.
+layer FakeDaylight(now: std.sync.Channel<bool>): Daylight {
+    fn is_dark() -> Option<bool> {
+        match now.try_recv() {
+            .Ok(v) => {
+                let _ = now.send(v)
+                .Some(v)
+            }
+            .Err(_) => .None
+        }
+    }
+}
+
+test "the look goes with the Mac, and a look that is chosen stays for that time of day" {
+    let mac: std.sync.Channel<bool> = std.sync.Channel.unbounded<bool>()
+    defer mac.release()
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, FakeDaylight(mac) } {
+        let s = vault_of_three()
+        let _ = mac.send(false)
+        assert !s.tend_daylight(1) && s.look == theme.Theme.plain()
+        let _ = s.act_on_settings(.Open)
+        let rows = s.setting_rows()
+        if !on_mac() { return }
+        s.put_daylight(.Follow, 1)
+        assert s.look.layout.follows && s.tend_daylight(2_000_000_000) && s.look.color.ground == 0xfcfcfb
+        assert s.setting_rows().len() == rows.len() + 2
+        // Chosen by day, so it is there by day again.
+        let _ = update(mut s, .Wear { look: .Sepia }, ui.Cmds.new<Msg>())
+        let _ = mac.try_recv()
+        let _ = mac.send(true)
+        assert !s.tend_daylight(2_500_000_000) && s.tend_daylight(4_000_000_000) && s.look.color.ground == 0x120b0d
+        assert !s.tend_daylight(6_000_000_000)
+        let _ = mac.try_recv()
+        let _ = mac.send(false)
+        assert s.tend_daylight(8_000_000_000) && s.look.color.ground == 0xfaf4e6
+        // One undo takes back what the Mac did.
+        s.act_on_look(.Undo)
+        assert s.look.color.ground == 0x120b0d && !s.tend_daylight(10_000_000_000)
+    }
+}

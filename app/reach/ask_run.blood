@@ -118,7 +118,7 @@ fn heard_from(who: Who, line: str) -> Heard {
                 }
                 if json_words(event, "type") == "content_block_start" {
                     let b = json_part(event, "content_block")
-                    if json_words(b, "type") == "tool_use" { return .Doing { what: doing(json_words(b, "name")) } }
+                    if json_words(b, "type") == "tool_use" { return .Doing { what: agent_doing(json_words(b, "name")) } }
                     // Text after a look at notes begins a paragraph of its own.
                     if json_words(b, "type") == "text" { return .Text { text: "\n\n" } }
                 }
@@ -139,7 +139,7 @@ fn heard_from(who: Who, line: str) -> Heard {
         "item.completed" => { if json_words(item, "type") == "agent_message" { return .Text { text: "\n\n${json_words(item, "text")}" } } }
         "item.started" => {
             match json_words(item, "type") {
-                "mcp_tool_call" => return .Doing { what: doing(json_words(item, "tool")) }
+                "mcp_tool_call" => return .Doing { what: agent_doing(json_words(item, "tool")) }
                 "command_execution" => return .Doing { what: "Looking in the vault…" }
                 _ => ()
             }
@@ -151,7 +151,7 @@ fn heard_from(who: Who, line: str) -> Heard {
     .Nothing
 }
 
-priv fn doing(tool: str) -> str {
+priv fn agent_doing(tool: str) -> str {
     if tool.ends_with("replace_selection") || tool.ends_with("insert_block") { "Changing a note…" } else if tool == "Grep" || tool == "Glob" { "Searching…" } else { "Reading…" }
 }
 

@@ -1,0 +1,117 @@
+/// Buttons in notes with real clicks, and that a button from a stranger does nothing bad by itself.
+namespace bloodsidian
+
+priv fn button_of(kind: str, action: str, name: str = "Go") -> str { "```button\nname $name\ntype $kind\naction $action\n```" }
+
+/// What a click may change.
+priv fn seen_of(s: State) -> str { "${s.notice}|${s.ask.on is .Some(_)}|${s.path()}|${s.jobs.len()}|${s.errands.url}|${s.graph.on}|${s.pane.wanted is .Some(_)}" }
+
+/// Clicks the first button of the note.
+priv fn press_it(mut s: State) needs { Ruler, vault.Files, Board } {
+    let w = ui.Scene.new<Msg>(s.width, s.height)
+    w.prefer(.Instant)
+    turn(mut s)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+    let row = s.pane.reader.rows.find_index() { r => r.extra.button is .Some(.Ok(_)) } ?? 0
+    assert s.pane.reader.rows[row].extra.button is .Some(.Ok(_))
+    let block = s.pane.reader.rows[row].block
+    // Where it is on the screen, found with the pointer: the first place that presses this button.
+    for y in 0..80u64 {
+        let was = seen_of(s)
+        for down in [ui.Input.Down { x: s.width - s.width * 0.5 - 200.0, y: y.to_f32() * 10.0 }, .Up { x: s.width - s.width * 0.5 - 200.0, y: y.to_f32() * 10.0 }] { w.input_with(mut s, down.clone(), draw, update) }
+        if was != seen_of(s) { return }
+    }
+    assert block == u64.MAX
+}
+
+priv fn agreed(mut s: State) needs { Ruler, vault.Files, Board } {
+    let _ = update(mut s, .AskEnter, ui.Cmds.new<Msg>())
+    let _ = s.tend_press()
+}
+
+test "a button does harmless commands at once and asks before all others" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = desk(button_of("command", "graph of all notes"))
+        s.may_edit = false
+        press_it(mut s)
+        assert s.graph.on && s.ask.on is .None
+        s = desk(button_of("command", "Delete this note", "Open my garden"))
+        press_it(mut s)
+        // The question has the real name.
+        assert s.ask.on == .Some(.Press { command: "Delete this note" }) && s.jobs.is_empty()
+        let _ = update(mut s, .AskClose, ui.Cmds.new<Msg>())
+        assert !s.tend_press() && s.ask.on is .None && s.jobs.is_empty()
+        s = desk(button_of("command", "Delete this note"))
+        press_it(mut s)
+        agreed(mut s)
+        // The command has its own question on top.
+        assert s.ask.on == .Some(.Delete { path: "n.md" }) && s.jobs.is_empty()
+        s = desk(button_of("command", "No such thing"))
+        press_it(mut s)
+        assert s.notice.contains("no command") && s.ask.on is .None
+    }
+}
+
+test "every command that needs no question exists, and none of them deletes, renames or replaces" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = desk("# One\n\ntext")
+        turn(mut s)
+        let all = [c.lasting() for c in s.commands()]
+        for name in HARMLESS {
+            // Some are only there when there is something to go back to or to look at.
+            if !["Go back", "Go forward", "Unfold all", "Versions of this note"].any({ n => n == name }) { assert all.contains(name) || name == "is a command" }
+            for bad in ["Delete", "Rename", "Replace", "Merge", "Git", "Macro", "Plugin", "Move"] { assert !name.contains(bad) }
+        }
+    }
+}
+
+test "a button opens notes and web pages, and nothing else" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = desk(button_of("link", "[[other|Look]]"))
+        press_it(mut s)
+        assert s.pane.wanted is .Some(g) && g.path == "other.md"
+        s = desk(button_of("link", "https://example.org/a"))
+        press_it(mut s)
+        assert s.errands.url == "https://example.org/a"
+        s = desk(button_of("link", "[[../../etc/passwd]]"))
+        press_it(mut s)
+        assert s.notice.contains("no note") && s.errands.url.is_empty()
+        s = desk(button_of("link", "file:///etc/passwd"))
+        turn(mut s)
+        assert s.pane.reader.rows.any({ r => r.extra.button is .Some(.Err(_)) })
+    }
+}
+
+test "a template goes above or below its button, in one step" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard, std.sys.Clock.Test } {
+        put("/e/Templates/Day.md", "## Plan\n- a\n")
+        for (kind, whole) in [("append template", "One\r\n\r\nBTN\r\n\r\n## Plan\r\n- a\r\n\r\nEnd"), ("prepend template", "One\r\n\r\n## Plan\r\n- a\r\n\r\nBTN\r\n\r\nEnd")] {
+            let button = button_of(kind, "Day").replace("\n", "\r\n")
+            let was = "One\r\n\r\n$button\r\n\r\nEnd"
+            let s = desk(was)
+            s.vault.templates = "Templates"
+            press_it(mut s)
+            assert s.jobs.len() == 1 && s.jobs[0] is .Fill { path, right, what }
+            for job in s.jobs.clone() { if job is .Fill { path, right, what } { s.fill_in(path, right, what) } }
+            s.jobs = []
+            turn(mut s)
+            assert draft_text(s) == whole.replace("BTN", button)
+            act(mut s, .Undo)
+            turn(mut s)
+            assert draft_text(s) == was
+        }
+    }
+}
+
+test "with the cursor in it, a button is text like any code" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let t = "One\n\n${button_of("command", "Open a note")}\n\nEnd"
+        let s = desk(t)
+        turn(mut s)
+        act(mut s, .Begin)
+        let at = t.find("type") ?? 0
+        act(mut s, .Select { from: at, to: at })
+        assert !s.pane.reader.rows.any({ r => r.extra.button is .Some(_) }) && draft_text(s) == t
+    }
+}

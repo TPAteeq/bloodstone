@@ -1,0 +1,34 @@
+/// The functions a plugin can call. They only make its life easy: whatever it returns is checked again in `run.blood`, so a plugin gains
+/// nothing by going around them.
+namespace plugin
+
+/// It must stay on one line: the lines of the plugin are counted after it. `job` is JSON.
+fn prelude(values: str, job: str) -> str {
+    let js: Vec<str> = [
+        "const __job=JSON.parse(${std.json.encode(job)});const __acts=[];const __made={commands:[],panel:null,events:[]};const __todo=[];"
+        "const __get=(what,arg)=>JSON.parse(__ask(what,arg===undefined?'':String(arg)));"
+        "const __words=(v,what)=>{if(typeof v!=='string')__bad(what+' must be text');return v};"
+        "const __note=(n)=>{if(n===null)return null;const p={};for(const [k,v] of n.props)Object.defineProperty(p,k,{value:v,enumerable:true,configurable:true,writable:true});delete n.props;n.properties=p;return n};"
+        "const __fn=(f,what)=>{if(typeof f!=='function')__bad(what+' needs a function')};"
+        "const plugin=Object.freeze({"
+        "command:(name,f)=>{__words(name,'the name of a command');__fn(f,'command');if(__made.commands.includes(name))__bad('two commands are called \"'+name+'\"');__made.commands.push(name);if(__job.what==='command'&&__job.name===name)__todo.push(f)},"
+        "panel:(title,f)=>{__words(title,'the title of a panel');__fn(f,'panel');if(__made.panel!==null)__bad('a plugin has one panel');__made.panel=title;if(__job.what==='panel')__todo.push(f)},"
+        "on:(event,f)=>{if(event!=='open'&&event!=='save')__bad('on knows the events open and save');__fn(f,'on');if(!__made.events.includes(event))__made.events.push(event);if(__job.what==='event'&&__job.name===event)__todo.push(f)}});"
+        "const app=Object.freeze({version:$API,today:__job.today,"
+        "note:()=>__note(__get('note')),cursor:()=>__get('cursor'),notes:()=>__get('notes'),"
+        "read:(path)=>__note(__get('read',__words(path,'the path of a note'))),search:(words)=>__get('search',__words(words,'what to search for')),"
+        "edit:(from,to,text)=>{__acts.push({do:'edit',from:__num(from,'from'),to:__num(to,'to'),text:__words(text,'the new text')})},"
+        "insert:(text)=>{const c=__get('cursor');if(c===null)__bad('no note is open');__acts.push({do:'edit',from:c.from,to:c.to,text:__words(text,'the new text')})},"
+        "setProperty:(name,value)=>{const t=typeof value;if(t!=='string'&&t!=='boolean'&&!(t==='number'&&Number.isFinite(value)))__bad('a property must be text, a number, true or false');__acts.push({do:'property',name:__words(name,'the name of a property'),text:String(value),bare:t!=='string'})},"
+        "suggest:(path,text)=>{__acts.push({do:'suggest',path:__words(path,'the path of a note'),text:__words(text,'the new text')})},"
+        "open:(path)=>{__acts.push({do:'open',path:__words(path,'the path of a note')})},"
+        "say:(...all)=>{__acts.push({do:'say',text:all.map((x)=>typeof x==='object'&&x!==null?JSON.stringify(x):String(x)).join(' ').slice(0,2000)})}});"
+        "(function(){"
+    ]
+    let out = script.parts_prelude(values)
+    for part in js { out.push(part) }
+    out
+}
+
+/// What follows the plugin's own lines.
+const ENDING: str = "\n})();for(const f of __todo)f();return JSON.stringify({made:__made,acts:__acts,parts:__parts,ran:__todo.length});"

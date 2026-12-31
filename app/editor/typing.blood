@@ -70,6 +70,8 @@ pub enum Op {
     /// Shows the templates at the cursor, or puts a filled one there.
     Templates
     Fill { text: str }
+    /// Puts a filled template above or below the button that starts at `start`.
+    FillBy { start: u64, above: bool, text: str }
     Begin
     Leave
     /// The unfinished letters are put in the note as they are.
@@ -134,7 +136,11 @@ fn note_input(s: State, p: Pane, e: ui.InputEvent, gap: f32) -> ui.Reply<Msg> {
         .Blur => if s.may_edit { .Send(.Edit { op: .Save }) } else { .Pass }
         .Text { text } => if p.editing { .Send(.Edit { op: .Commit { text: text.clone() } }) } else { .Pass }
         .Composing { text, .. } => if p.editing { .Send(.Edit { op: .Compose { text: text.clone() } }) } else { .Pass }
-        .Key { key, .. } => if p.editing { match key_op(s, key, e.mods) { .Some(op) => .Send(.Edit { op }), .None => .Pass } } else { .Pass }
+        .Key { key, .. } => {
+            if !p.editing { return .Pass }
+            if s.own_key_does(key, e.mods) is .Some(own) { return .Send(own.clone()) }
+            match key_op(s, key, e.mods) { .Some(op) => .Send(.Edit { op }), .None => .Pass }
+        }
         _ => .Pass
     }
 }
@@ -479,6 +485,7 @@ fn State.run_op(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, Board 
         .StepName { down } => s.names.list.step(down)
         .NoNames => { s.names.quiet = .Some(s.names.from) }
         .Templates => s.offer_templates(i)
+        .FillBy { start, above, text } => { if s.drafts[i].fill_by_button(start, above, text) is .Some(why) { s.notice = why } }
         .Fill { .. } if s.drafts[i].grid() is .Some(_) => { s.notice = "A template does not fit into a table. Choose a place outside of it." }
         .Suggest { from, to, word, picks } => s.offer_words(i, from, to, word, picks)
         .Fill { text } => { if !s.drafts[i].fill(text) { s.notice = "This note has properties of its own, so those of the template were left out." } }
@@ -721,6 +728,7 @@ pub fn State.is_saving(s: State) -> bool {
 pub fn State.save_done(mut s: State, job: SaveJob, outcome: save.Outcome) {
     let now = s.now
     if s.draft_at(job.path) is .Some(i) { s.drafts[i].saved(job, outcome, now) }
+    if outcome is .Done { s.plug_saved(job) }
     s.hear_returned(job.path)
 }
 

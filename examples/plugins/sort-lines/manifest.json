@@ -1,0 +1,9 @@
+{
+  "id": "sort-lines",
+  "name": "Sort lines",
+  "version": "1.0.0",
+  "api": 1,
+  "author": "Bloodstone",
+  "about": "Sorts the chosen lines, or takes out those that are there twice.",
+  "permissions": ["read-note", "change-note", "commands"]
+}

@@ -1,0 +1,114 @@
+/// The folder of the plugins, with files that try to trick it.
+namespace plugin
+
+priv fn put(path: str, text: str) needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+        std.sys.Fs.write_atomic(path, text)?
+    } catch { std.sys.IoError { .. } => assert false }
+}
+
+priv fn manifest(id: str, name: str, may: str) -> str { "{\"id\":\"$id\",\"name\":\"$name\",\"version\":\"1.0\",\"api\":1,\"permissions\":[$may]}" }
+
+priv fn row(id: str) -> Row needs { Home } { Home.list().find({ r => r.id == id }) ?? Row { id: "none" } }
+
+test "a plugin is copied in, allowed, and asks again after any change" {
+    provide { std.sys.MemFs } {
+        provide { Home.Disk("/c") } {
+            assert Home.list().is_empty()
+            put("/d/x/manifest.json", manifest("goal", "Goal", "\"commands\""))
+            put("/d/x/main.js", "one")
+            put("/d/x/evil.sh", "rm")
+            assert Home.add("/d/x") == .Ok("goal") && !is_there("/c/plugins/goal/evil.sh")
+            let r = row("goal")
+            assert r.name == "Goal" && r.may == [.Commands] && !r.allowed && !r.runs() && r.before is .None
+            assert Home.allow("goal", "wrong", Made {}) is .Err(_) && !row("goal").allowed
+            assert Home.allow("goal", r.print, Made { commands: ["Count"] }) == .Ok(())
+            assert row("goal").runs() && row("goal").made.commands == ["Count"] && Home.code("goal", r.print) == .Ok("one")
+            // Other code, or more permissions with the same code: neither runs before it is allowed.
+            put("/c/plugins/goal/main.js", "two")
+            assert !row("goal").runs() && row("goal").before == .Some([.Commands]) && row("goal").made.commands.is_empty() && Home.code("goal", r.print) is .Err(_)
+            put("/c/plugins/goal/main.js", "one")
+            assert row("goal").runs()
+            put("/c/plugins/goal/manifest.json", manifest("goal", "Goal", "\"commands\",\"read-notes\""))
+            assert !row("goal").runs() && Home.code("goal", r.print) is .Err(_)
+        }
+    }
+}
+
+test "three failures in a row turn a plugin off, and one that worked starts the count anew" {
+    provide { std.sys.MemFs } {
+        provide { Home.Disk("/c") } {
+            put("/d/x/manifest.json", manifest("goal", "Goal", ""))
+            put("/d/x/main.js", "one")
+            let _ = Home.add("/d/x")
+            assert Home.went("goal", .Some("no")) == 0
+            let _ = Home.allow("goal", row("goal").print, Made {})
+            assert Home.went("goal", .Some("a")) == 1 && Home.went("goal", .Some("b")) == 2 && row("goal").runs()
+            assert Home.went("goal", .None) == 0 && Home.went("goal", .Some("a")) == 1 && Home.went("goal", .Some("b")) == 2
+            assert Home.went("goal", .Some("c\u{202e}")) == 3 && !row("goal").on && row("goal").allowed && row("goal").error == "c"
+            assert Home.turn("goal", true) == .Ok(()) && row("goal").runs() && row("goal").error.is_empty()
+        }
+    }
+}
+
+test "a new version takes the place of the old one, which is kept" {
+    provide { std.sys.MemFs } {
+        provide { Home.Disk("/c") } {
+            put("/d/x/manifest.json", manifest("goal", "Goal", ""))
+            put("/d/x/main.js", "one")
+            let _ = Home.add("/d/x")
+            let _ = Home.allow("goal", row("goal").print, Made {})
+            assert Home.add("/d/x") == .Ok("goal") && row("goal").runs() && !is_there("/c/removed-plugins")
+            put("/d/x/main.js", "two")
+            assert Home.add("/d/x") == .Ok("goal") && !row("goal").runs() && text_in("/c/removed-plugins/goal-1", "main.js", 9) == .Ok("one")
+            assert Home.remove("goal") == .Ok("/c/removed-plugins/goal-2") && Home.list().is_empty() && !read_kept("/c/plugins.json").plugins.any({ k => k.id == "goal" })
+        }
+    }
+}
+
+test "ids are no paths, links are not followed, and names are not imitated" {
+    provide { std.sys.MemFs } {
+        provide { Home.Disk("/c") } {
+            put("/v/secret/main.js", "one")
+            for id in ["..", "../../v/secret", "/v/secret", "", "a/../b", "goal/"] { assert Home.remove(id) is .Err(_) && Home.code(id, "") is .Err(_) && Home.allow(id, "", Made {}) is .Err(_) }
+            assert is_there("/v/secret/main.js")
+            put("/d/x/manifest.json", manifest("../../v/secret", "Goal", ""))
+            put("/d/x/main.js", "one")
+            assert Home.add("/d/x") is .Err(_)
+            // A folder whose name is not the id.
+            put("/c/plugins/other/manifest.json", manifest("goal", "Goal", ""))
+            put("/c/plugins/other/main.js", "one")
+            assert row("other").broken.contains("must have the name goal")
+            // Code behind a link.
+            put("/c/plugins/linked/manifest.json", manifest("linked", "Linked", ""))
+            try { std.sys.Fs.symlink("/v/secret/main.js", "/c/plugins/linked/main.js")? } catch { std.sys.IoError { .. } => assert false }
+            assert row("linked").broken.contains("not a plain file")
+            // One that looks like another: put there by hand, and through the app.
+            put("/c/plugins/real/manifest.json", manifest("real", "Modern", ""))
+            put("/c/plugins/real/main.js", "one")
+            assert Home.allow("real", row("real").print, Made {}) == .Ok(())
+            put("/c/plugins/fake/manifest.json", manifest("fake", "M0dem", ""))
+            put("/c/plugins/fake/main.js", "one")
+            assert row("fake").broken.contains("looks like") && row("real").runs()
+            put("/d/y/manifest.json", manifest("fake2", "Mo-dern", ""))
+            put("/d/y/main.js", "one")
+            assert Home.add("/d/y") is .Err(why) && why.contains("looks like")
+        }
+    }
+}
+
+test "damaged files and too large ones are told, and allow nothing" {
+    provide { std.sys.MemFs } {
+        provide { Home.Disk("/c") } {
+            put("/c/plugins/goal/manifest.json", manifest("goal", "Goal", ""))
+            assert row("goal").broken.contains("main.js")
+            put("/c/plugins/goal/main.js", "x".repeat(CODE_LARGEST + 1))
+            assert row("goal").broken.contains("main.js")
+            put("/c/plugins/goal/main.js", "x")
+            put("/c/plugins.json", "{\"plugins\":[{\"id\":\"goal\"")
+            assert !row("goal").allowed && row("goal").broken.is_empty()
+            assert Home.write_commands("{}") == .Ok(()) && Home.read_commands() == "{}"
+        }
+    }
+}

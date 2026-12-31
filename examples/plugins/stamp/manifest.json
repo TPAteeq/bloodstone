@@ -1,0 +1,9 @@
+{
+  "id": "stamp",
+  "name": "Date of change",
+  "version": "1.0.0",
+  "api": 1,
+  "author": "Bloodstone",
+  "about": "Writes the day of the last change into the property updated, in notes that have it.",
+  "permissions": ["read-note", "change-note", "events"]
+}

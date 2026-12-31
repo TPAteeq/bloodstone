@@ -17,6 +17,7 @@ Workspace {
         "lib/motion_steps", "lib/note",
         "lib/imports",
         "lib/reach",
+        "lib/plugin",
         "lib/repo",
         "lib/rich",
         "lib/runner",

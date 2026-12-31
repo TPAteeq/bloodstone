@@ -124,12 +124,13 @@ pub fn run(src: str, values: Vec<Setting>, limits: Limits) -> Result<Vec<Part>, 
         .Failed { error } => .Err(trouble_of(error, lines))
         .Done { value } => {
             let text = value.text() ?? return .Err(Trouble { why: "The script gave no answer." })
-            try { .Ok(read_parts(text)?) } catch { std.json.Bad { .. } => .Err(Trouble { why: "The script gave an answer that cannot be read." }) }
+            read_answer(text)
         }
     }
 }
 
-priv fn trouble_of(e: ps.RunError, lines: u64) -> Trouble {
+/// What went wrong, in words. The code has `lines` lines, after one line of our own.
+pub fn trouble_of(e: ps.RunError, lines: u64) -> Trouble {
     if e.kind == "TimeoutExceeded" { return Trouble { why: "The script took too long and was stopped. Is there a loop without an end?" } }
     let why = e.message.split("\n")[0].clone()
     for lead in ["Error: ", "SyntaxError: "] { why = (why.strip_prefix(lead) ?? why).clone() }
@@ -165,6 +166,13 @@ priv fn strings(list: std.json.Cursor) -> Vec<str> fails { std.json.Bad } {
     let out: Vec<str> = []
     while c.next_elem()? is .Some(e) { out.push(e.as_str()?) }
     out
+}
+
+/// The parts in an answer. A script can put its own JSON in the place of ours, so nothing in it is trusted.
+pub fn read_answer(text: str) -> Result<Vec<Part>, Trouble> {
+    let parts = try { read_parts(text)? } catch { std.json.Bad { .. } => return .Err(Trouble { why: "The script gave an answer that cannot be read." }) }
+    if parts.len() > MOST_PARTS || !parts.all({ p => p.is_sound() }) { return .Err(Trouble { why: "The script gave an answer that cannot be shown." }) }
+    .Ok(parts)
 }
 
 priv fn read_parts(text: str) -> Vec<Part> fails { std.json.Bad } {

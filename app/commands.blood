@@ -5,8 +5,15 @@ pub struct Command { name: str, key: str, msg: Msg }
 
 fn command(name: str, key: str, move msg: Msg) -> Command { Command { name: name.clone(), key: keys(key), msg: move msg } }
 
-/// What can be done now. Keys that differ on a Mac are written as they are there.
+/// What can be done now, with the user's own keys.
 pub fn State.commands(s: State) -> Vec<Command> {
+    let out = s.plain_commands()
+    s.with_own_keys(mut out)
+    out
+}
+
+/// The same with the usual keys. Keys that differ on a Mac are written as they are there.
+fn State.plain_commands(s: State) -> Vec<Command> {
     let mac = on_mac()
     let out: Vec<Command> = [
         command("Open a note", "Ctrl+O", .QuickOpen)
@@ -28,9 +35,6 @@ pub fn State.commands(s: State) -> Vec<Command> {
         command("Go forward", if mac { "Ctrl+Alt+→" } else { "Alt+→" }, .Travel { back: false })
         command("Close this tab", "Ctrl+W", .CloseTab)
         command("Open the closed tab again", "Ctrl+Shift+T", .Reopen)
-        command("Use the Blood look", "", .Wear { look: .Blood })
-        command("Use the dark look", "", .Wear { look: .Dark })
-        command("Use the light look", "", .Wear { look: .Light })
         command("Settings", "Ctrl+,", settings(.Open))
         command("Changes of the look", "Ctrl+Shift+L", .Look { act: .Open })
         command("Turn movement off or on", "Ctrl+Shift+M", .Motion)

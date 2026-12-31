@@ -3,7 +3,7 @@
 namespace bloodsidian
 
 @derive(Copy, Eq, Show)
-pub enum SetKey { Colors, TextSize, NoteWidth, Side, Week, Motion, Sidebar, Calendar, Props, Counts, Bar, Order, Spelling, Capture, Spotlight, Obsidian, LinkWrites, CommitEvery }
+pub enum SetKey { Colors, Follow, Day, Night, TextSize, NoteWidth, Side, Week, Motion, Sidebar, Calendar, Props, Counts, Bar, Order, Spelling, Capture, Spotlight, Obsidian, LinkWrites, CommitEvery }
 
 @derive(Copy, Eq, Show)
 pub enum SettingsAct {
@@ -38,7 +38,6 @@ const OPTION_PAD: f32 = 22.0
 /// Sizes that go along with the size of the text, unless they were set on their own.
 const ALONG: [str; 5] = ["size.title", "size.heading2", "size.heading3", "size.table", "size.code"]
 const ORDERS: [(vault.Order, str); 4] = [(.Name, "Name, A to Z"), (.NameBack, "Name, Z to A"), (.Newest, "Newest first"), (.Oldest, "Oldest first")]
-const READY: [theme.Ready; 3] = [.Blood, .Dark, .Light]
 
 fn heading(name: str) -> SetRow { SetRow { key: .None, name: name.clone() } }
 
@@ -57,11 +56,11 @@ priv fn diary_words(d: vault.Diary) -> str { if d.folder.is_empty() { d.format.c
 fn State.setting_rows(s: State) -> Vec<SetRow> {
     let here = "Kept in look.json."
     let worn: Option<u64> = .None
-    for i in 0..READY.len() { if theme.with_changes(theme.merge([], theme.ready_changes(READY[i]))) is .Ok(t) && t.color == s.look.color { worn = .Some(i) } }
+    for i in 0..theme.LOOKS.len() { if theme.with_changes(theme.merge([], theme.ready_changes(theme.LOOKS[i].0))) is .Ok(t) && t.color == s.look.color { worn = .Some(i) } }
     let l = s.look.layout
     let out: Vec<SetRow> = [
         heading("Look")
-        one_of(.Colors, "Colours", ["Blood", "Dark", "Light"], worn, if worn is .None { "You have colours of your own now. $here" } else { here })
+        one_of(.Colors, "Colours", look_names(), worn, if worn is .None { "You have colours of your own now. $here" } else { here })
         SetRow { key: .Some(.TextSize), name: "Text size", value: s.look.value("size.body"), about: "Headings, tables and code go along. $here" }
         SetRow { key: .Some(.NoteWidth), name: "Line width", value: s.look.value("layout.note_width"), about: "The widest a note gets. $here" }
         one_of(.Side, "Sidebar side", ["Left", "Right"], .Some(if l.sidebar_right { 1 } else { 0 }), here)
@@ -69,6 +68,7 @@ fn State.setting_rows(s: State) -> Vec<SetRow> {
         turned(.Motion, "Movement", !s.pics.still, "Whether anything on the screen moves by itself.")
         heading("What is shown")
     ]
+    s.daylight_rows(mut out)
     if !s.is_slim() { out.push(turned(.Sidebar, "Sidebar", s.sidebar && !s.more.focus, "The notes of the vault.")) }
     out.push(turned(.Calendar, "Calendar", s.wants_calendar(), "The month in the sidebar."))
     out.push(turned(.Props, "Properties", s.props, "The properties at the top of a note."))
@@ -188,12 +188,12 @@ fn State.act_on_settings(mut s: State, act: SettingsAct) -> Option<Msg> {
 }
 
 /// The same way as every other change of the look, with its checks and its undo.
-priv fn State.put_look(mut s: State, name: str, value: str) {
+fn State.put_look(mut s: State, name: str, value: str) {
     let usual = theme.Theme.plain().value(name) == value
     s.put_looks(theme.merge(s.looks.changes, [theme.Change { name: name.clone(), value: if usual { "" } else { value.clone() } }]))
 }
 
-priv fn State.put_looks(mut s: State, changes: Vec<theme.Change>) {
+fn State.put_looks(mut s: State, changes: Vec<theme.Change>) {
     if s.look_is_stuck() { return }
     match s.change_look("You", changes) { .Ok(_) => { s.notice = "" }, .Err(why) => { s.notice = why } }
 }
@@ -207,7 +207,8 @@ fn State.look_is_stuck(mut s: State) -> bool {
 
 priv fn State.put_setting(mut s: State, key: SetKey, to: u64) -> Option<Msg> {
     match key {
-        .Colors => return .Some(.Wear { look: READY[to] })
+        .Colors => return .Some(.Wear { look: theme.LOOKS[to].0 })
+        .Follow | .Day | .Night => s.put_daylight(key, to)
         .TextSize => {
             let now = s.look.text.body.size
             let next = std.num.clamp(if to == 1 { (now + TEXT_STEP).floor() } else { (now - TEXT_STEP).ceil() }, 12.0, 32.0)

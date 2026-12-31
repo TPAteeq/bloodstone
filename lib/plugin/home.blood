@@ -1,0 +1,268 @@
+/// The app's folder for plugins, and what the user allowed. This file alone writes there: `plugins/ID/manifest.json` and `main.js`,
+/// `plugins.json`, `commands.json`, and `removed-plugins/`, where a plugin goes that was taken out. Nothing is ever fetched.
+namespace plugin
+
+/// What was allowed for a plugin, and how it did.
+@derive(Eq, Show, std.Json)
+struct Kept { id: str, print: str, may: Vec<str> = [], on: bool = true, made: Made = Made {}, fails: u64 = 0, error: str = "" }
+
+@derive(Eq, Show, std.Json)
+struct Keeping { plugins: Vec<Kept> = [] }
+
+/// A plugin as the list shows it.
+@derive(Eq, Show)
+pub struct Row {
+    id: str
+    name: str = ""
+    version: str = ""
+    about: str = ""
+    author: str = ""
+    may: Vec<May> = []
+    print: str = ""
+    /// Why it cannot be used, or empty.
+    broken: str = ""
+    /// The user allowed exactly this code.
+    allowed: bool = false
+    /// What was allowed for an earlier version, when there was one.
+    before: Option<Vec<May>> = .None
+    on: bool = false
+    made: Made = Made {}
+    fails: u64 = 0
+    error: str = ""
+}
+
+pub fn Row.runs(r: Row) -> bool { r.allowed && r.on && r.broken.is_empty() }
+
+/// So many runs in a row that fail turn a plugin off.
+pub const MOST_FAILS: u64 = 3
+const MOST_PLUGINS: u64 = 100
+const KEPT_LARGEST: u64 = 1048576
+
+pub service Home {
+    /// Where the folders of the plugins are, or that of one. It is made when it is not there.
+    fn folder(id: str) -> str
+    fn list() -> Vec<Row>
+    /// The code of a plugin, if it is still what was allowed. `print` says which one that is.
+    fn code(id: str, print: str) -> Result<str, str>
+    /// The user said yes to exactly `print`.
+    fn allow(id: str, print: str, made: Made) -> Result<(), str>
+    fn turn(id: str, on: bool) -> Result<(), str>
+    /// A run failed, or one worked. Says how many failed in a row.
+    fn went(id: str, why: Option<str>) -> u64
+    fn remove(id: str) -> Result<str, str>
+    /// Copies a plugin in and says its id. Nothing of it runs.
+    fn add(from: str) -> Result<str, str>
+    /// Own keys and macros.
+    fn read_commands() -> str
+    fn write_commands(text: str) -> Result<(), str>
+}
+
+/// Where there is no folder for settings: in a web page, and in runs without a window.
+pub layer Home.None: Home {
+    fn folder(_id: str) -> str { "" }
+    fn list() -> Vec<Row> { [] }
+    fn code(_id: str, _print: str) -> Result<str, str> { .Err("There are no plugins here.") }
+    fn allow(_id: str, _print: str, _made: Made) -> Result<(), str> { .Err("There are no plugins here.") }
+    fn turn(_id: str, _on: bool) -> Result<(), str> { .Err("There are no plugins here.") }
+    fn went(_id: str, _why: Option<str>) -> u64 { 0 }
+    fn remove(_id: str) -> Result<str, str> { .Err("There are no plugins here.") }
+    fn add(_from: str) -> Result<str, str> { .Err("There are no plugins here.") }
+    fn read_commands() -> str { "" }
+    fn write_commands(_text: str) -> Result<(), str> { .Err("This has no place to be kept.") }
+}
+
+priv fn is_folder(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.lstat(path)?.kind is .Dir } catch { std.sys.IoError { .. } => false } }
+
+priv fn is_there(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        let _ = std.sys.Fs.lstat(path)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// A file of a plugin. Links are not followed: one could lead to anything on the computer.
+priv fn text_in(folder: str, name: str, most: u64) -> Result<str, str> needs { std.sys.Fs } {
+    try {
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow("$folder/$name", most)?
+        .Ok(bytes.to_str()?)
+    } catch {
+        std.sys.IoError { .. } => .Err("$name is missing, too large, or not a plain file.")
+        std.Malformed { .. } => .Err("$name is not UTF-8 text.")
+    }
+}
+
+struct Read { m: Manifest, manifest: str, code: str, print: str }
+
+priv fn read_folder(folder: str) -> Result<Read, str> needs { std.sys.Fs } {
+    if !is_folder(folder) { return .Err("This is not a folder.") }
+    let manifest = match text_in(folder, "manifest.json", MANIFEST_LARGEST) { .Ok(t) => t, .Err(why) => return .Err(why) }
+    let m = match read_manifest(manifest) { .Ok(m) => m, .Err(why) => return .Err(why) }
+    let code = match text_in(folder, "main.js", CODE_LARGEST) { .Ok(t) => t, .Err(why) => return .Err(why) }
+    let print = print_of(manifest, code)
+    .Ok(Read { m, manifest, code, print })
+}
+
+priv fn read_kept(path: str) -> Keeping needs { std.sys.Fs } {
+    let text = try { std.sys.Fs.read_regular_bounded_nofollow(path, KEPT_LARGEST)?.to_str()? } catch { _ => return Keeping {} }
+    std.json.decode<Keeping>(text) ?? Keeping {}
+}
+
+/// Changes one plugin's line and says how it is now. The file is read anew each time, as another window may have changed it.
+priv fn change_kept(root: str, id: str, change: |Kept| -> Option<Kept>) -> Result<Kept, str> needs { std.sys.Fs } {
+    try {
+        .Ok(std.sys.Fs.with_lock("$root/plugins.lock", .Exclusive) {
+            let all = read_kept("$root/plugins.json")
+            let old = Kept { id: id.clone(), print: "" }
+            let at = all.plugins.find_index() { k => k.id == id }
+            if at is .Some(i) {
+                old = all.plugins[i].clone()
+                all.plugins.retain() { k => k.id != id }
+            }
+            let now = change(old)
+            if now is .Some(k) { all.plugins.push(k.clone()) }
+            all.plugins.sort_by_key() { k => k.id.clone() }
+            let text = std.json.encode(all)
+            std.sys.Fs.write_atomic("$root/plugins.json", text)?
+            now ?? old
+        }?)
+    } catch { std.sys.IoError { .. } => .Err("What you allowed could not be written to $root/plugins.json.") }
+}
+
+priv fn done(r: Result<Kept, str>) -> Result<(), str> { match r { .Ok(_) => .Ok(()), .Err(why) => .Err(why.clone()) } }
+
+priv fn after_run(old: Kept, why: Option<str>) -> Option<Kept> {
+    if old.print.is_empty() { return .None }
+    let k = old.clone()
+    match why {
+        .Some(text) => {
+            k.fails += 1
+            k.error = clean(text, 300)
+            if k.fails >= MOST_FAILS { k.on = false }
+        }
+        .None => { k.fails = 0 }
+    }
+    .Some(k)
+}
+
+priv fn rows_in(root: str) -> Vec<Row> needs { std.sys.Fs } {
+    let names = try { [e.name.clone() for e in std.sys.Fs.list("$root/plugins")? if e.kind is .Dir && !e.name.starts_with(".")] } catch { std.sys.IoError { .. } => return [] }
+    names.sort()
+    let kept = read_kept("$root/plugins.json")
+    let out: Vec<Row> = []
+    for id in names {
+        if out.len() >= MOST_PLUGINS { break }
+        let row = Row { id: clean(id, 40) }
+        match read_folder("$root/plugins/$id") {
+            .Ok(r) => {
+                row = Row { id: id.clone(), name: r.m.name.clone(), version: r.m.version.clone(), about: r.m.about.clone(), author: r.m.author.clone(), may: r.m.may.clone(), print: r.print.clone() }
+                if r.m.id != id { row.broken = "Its folder must have the name ${r.m.id}." }
+                for k in kept.plugins {
+                    if k.id != id { continue }
+                    row.allowed = k.print == r.print
+                    row.on = k.on && row.allowed
+                    row.error = clean(k.error, 300)
+                    row.fails = k.fails
+                    if row.allowed { row.made = k.made.clone() } else { row.before = .Some([a.1 for a in ALL if k.may.contains(a.0)]) }
+                }
+            }
+            .Err(why) => { row.broken = why }
+        }
+        if row.name.is_empty() { row.name = row.id.clone() }
+        out.push(row)
+    }
+    // Of two that look alike, the one that the user allowed keeps the name.
+    for i in 0..out.len() {
+        if out[i].allowed || !out[i].broken.is_empty() { continue }
+        for k in 0..out.len() {
+            if k != i && same_name(out[k].name, out[i].name) { out[i].broken = "Its name looks like that of the plugin ${out[k].id}." }
+        }
+    }
+    out
+}
+
+/// `root` is the app's folder for settings, and never inside a vault.
+pub layer Home.Disk(root: str): Home needs { std.sys.Fs } {
+    fn folder(id: str) -> str {
+        if is_id(id) && is_folder("$root/plugins/$id") { return "$root/plugins/$id" }
+        try {
+            std.sys.Fs.make_dir_all("$root/plugins")?
+            "$root/plugins"
+        } catch { std.sys.IoError { .. } => "" }
+    }
+
+    fn list() -> Vec<Row> { rows_in(root) }
+
+    fn code(id: str, print: str) -> Result<str, str> {
+        if !is_id(id) { return .Err("There is no such plugin.") }
+        // What is compared is what runs: the file is not read a second time.
+        let r = match read_folder("$root/plugins/$id") { .Ok(r) => r, .Err(why) => return .Err(why) }
+        if r.print != print { return .Err("Its files have changed since you allowed it.") }
+        .Ok(r.code.clone())
+    }
+
+    fn allow(id: str, print: str, made: Made) -> Result<(), str> {
+        if !is_id(id) { return .Err("There is no such plugin.") }
+        let r = match read_folder("$root/plugins/$id") { .Ok(r) => r, .Err(why) => return .Err(why) }
+        if r.print != print || r.m.id != id { return .Err("Its files have changed while you read this. Look again.") }
+        let now = Kept { id: id.clone(), print: print.clone(), may: [m.word() for m in r.m.may], on: true, made: made.clone() }
+        done(change_kept(root, id) { _old => .Some(now.clone()) })
+    }
+
+    fn turn(id: str, on: bool) -> Result<(), str> {
+        done(change_kept(root, id) { old => if old.print.is_empty() { .None } else { .Some(Kept { on, fails: 0, error: if on { "" } else { old.error.clone() }, ..old.clone() }) } })
+    }
+
+    fn went(id: str, why: Option<str>) -> u64 {
+        match change_kept(root, id, { old => after_run(old, why) }) { .Ok(k) => k.fails, .Err(_) => 0 }
+    }
+
+    fn remove(id: str) -> Result<str, str> {
+        if !is_id(id) || !is_there("$root/plugins/$id") { return .Err("There is no such plugin.") }
+        let to = match put_away(root, id) { .Ok(to) => to, .Err(why) => return .Err(why) }
+        match change_kept(root, id, { _old => .None }) { .Ok(_) => .Ok(to), .Err(why) => .Err(why) }
+    }
+
+    fn add(from: str) -> Result<str, str> {
+        let r = match read_folder(from) { .Ok(r) => r, .Err(why) => return .Err(why) }
+        let id = r.m.id.clone()
+        let to = "$root/plugins/$id"
+        for other in rows_in(root) { if other.id != id && same_name(other.name, r.m.name) { return .Err("The name ${r.m.name} looks like that of the plugin ${other.id}, which is there already.") } }
+        try {
+            std.sys.Fs.make_dir_all("$root/plugins")?
+            if is_there(to) {
+                // The same again, or the folder it is in.
+                if read_folder(to) is .Ok(old) && old.print == r.print { return .Ok(id) }
+                match put_away(root, id) { .Ok(_) => (), .Err(why) => return .Err(why) }
+            }
+            std.sys.Fs.make_dir_all(to)?
+            // Only these two, written anew: no links and nothing else comes along.
+            std.sys.Fs.write_atomic("$to/main.js", r.code)?
+            std.sys.Fs.write_atomic("$to/manifest.json", r.manifest)?
+            .Ok(id)
+        } catch { std.sys.IoError { .. } => .Err("The plugin could not be copied to $to.") }
+    }
+
+    fn read_commands() -> str { try { std.sys.Fs.read_regular_bounded_nofollow("$root/commands.json", KEPT_LARGEST)?.to_str()? } catch { _ => "" } }
+
+    fn write_commands(text: str) -> Result<(), str> {
+        try {
+            std.sys.Fs.make_dir_all(root)?
+            std.sys.Fs.write_atomic("$root/commands.json", text)?
+            .Ok(())
+        } catch { std.sys.IoError { .. } => .Err("Your keys and macros could not be written to $root/commands.json.") }
+    }
+}
+
+/// Moves a plugin out of the way, where it can be found again.
+priv fn put_away(root: str, id: str) -> Result<str, str> needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.make_dir_all("$root/removed-plugins")?
+        for n in 1u64..10000 {
+            let to = "$root/removed-plugins/$id-$n"
+            if is_there(to) { continue }
+            std.sys.Fs.rename("$root/plugins/$id", to)?
+            return .Ok(to)
+        }
+    } catch { std.sys.IoError { .. } => () }
+    .Err("The plugin could not be moved to $root/removed-plugins.")
+}

@@ -1,0 +1,312 @@
+/// Plugins in the window: what they change, what they cannot, and that real keys and clicks reach their panel.
+namespace bloodsidian
+
+/// Puts a plugin into the app's folder.
+priv fn plant(id: str, may: str, code: str) needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.make_dir_all("/c/plugins/$id")?
+        std.sys.Fs.write_atomic("/c/plugins/$id/manifest.json", "{\"id\":\"$id\",\"name\":\"Test $id\",\"version\":\"1.0\",\"api\":1,\"permissions\":[$may]}")?
+        std.sys.Fs.write_atomic("/c/plugins/$id/main.js", code)?
+    } catch { std.sys.IoError { .. } => assert false }
+}
+
+/// What the thread of the plugins does, and the frame after it.
+priv fn answer_plugs(mut s: State) needs { plugin.Home, std.sys.Clock, vault.Files, Ruler, Board } {
+    for _ in 0..4 {
+        for job in move std.mem.take(mut s.more.plug.jobs) { s.more.plug.heard.push(do_plug(move job, s.lib.root)) }
+        let _ = s.tend_plugs()
+    }
+}
+
+/// A window with a note and these plugins, which the user allowed.
+priv fn plug_desk(text: str, ids: Vec<str>) -> State needs { std.sys.Fs, plugin.Home, std.sys.Clock, vault.Files, Ruler, Board, save.Notes } {
+    let s = desk(text)
+    s.more.plug.may = true
+    turn(mut s)
+    s.act_on_plug(.Open { page: .List })
+    answer_plugs(mut s)
+    for id in ids {
+        let r = s.more.plug.row(id) ?? plugin.Row { id: "" }
+        s.act_on_plug(.Allow { id: id.clone(), print: r.print.clone() })
+        answer_plugs(mut s)
+        assert s.more.plug.row(id) is .Some(now) && now.runs()
+    }
+    s.close_plug()
+    s.notice = ""
+    s
+}
+
+priv fn all_of(s: State) -> str { match s.draft_at(s.path()) { .Some(i) => s.drafts[i].doc.to_str(), .None => "" } }
+
+priv fn go(mut s: State, id: str) needs { plugin.Home, std.sys.Clock, vault.Files, Ruler, Board } {
+    s.act_on_plug(.Run { id: id.clone(), name: "Go" })
+    answer_plugs(mut s)
+}
+
+test "a command of a plugin changes the open note in one step, which one undo takes back" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, plugin.Home.Disk("/c") } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            plant("aa", "\"commands\",\"read-note\",\"change-note\"", "plugin.command('Go', () => { const t = app.note().text; app.edit(0, 3, 'Two 😀'); app.edit(t.length, t.length, '!'); app.setProperty('done', true); app.say('Did it') })")
+            let was = "One é\r\nmore\r\n"
+            let s = plug_desk(was, ["aa"])
+            assert s.commands().any({ c => c.name == "Plugin Test aa: Go" })
+            go(mut s, "aa")
+            let now = all_of(s)
+            assert now.ends_with("Two 😀 é\r\nmore\r\n!") && now.starts_with("---\r\ndone: true\r\n---\r\n") && s.notice == "Plugin Test aa: Did it"
+            tell(mut s, .Edit { op: .Undo })
+            assert all_of(s) == was
+        }
+    }
+}
+
+test "nothing is done when the note changed meanwhile, when edits overlap, or when only half of it is allowed" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, plugin.Home.Disk("/c") } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            plant("aa", "\"commands\",\"change-note\"", "plugin.command('Go', () => app.edit(0, 3, 'Two'))")
+            plant("bb", "\"commands\",\"change-note\"", "plugin.command('Go', () => { app.edit(0, 3, 'x'); app.edit(1, 2, 'y') })")
+            plant("cc", "\"commands\",\"change-note\"", "plugin.command('Go', () => { app.edit(0, 3, 'x'); app.suggest('n.md', 'y') })")
+            let s = plug_desk("One", ["aa", "bb", "cc"])
+            s.act_on_plug(.Run { id: "aa", name: "Go" })
+            type_in(mut s, "typed ")
+            let typed = all_of(s)
+            answer_plugs(mut s)
+            assert all_of(s) == typed && s.notice.contains("changed while it ran")
+            go(mut s, "bb")
+            assert all_of(s) == typed && s.notice.contains("the same words twice")
+            go(mut s, "cc")
+            assert all_of(s) == typed && s.notice.contains("change-notes") && s.inbox.all.is_empty()
+            // The first was no fault of the plugin, the last one was.
+            assert s.more.plug.row("aa") is .Some(a) && a.fails == 0 && s.more.plug.row("cc") is .Some(c) && c.fails == 1
+        }
+    }
+}
+
+test "changes of other notes wait in the list, and paths outside the vault do not exist" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, plugin.Home.Disk("/c") } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            plant("aa", "\"commands\",\"read-notes\",\"change-notes\"", "plugin.command('Go', () => { const n = app.notes()[0]; app.suggest(n.path, app.read(n.path).text + ' more') })")
+            plant("bb", "\"commands\",\"read-notes\",\"change-notes\"", "plugin.command('Go', () => { app.say(String(app.read('../c/plugins.json')) + app.read('/e/n.md') + app.read('./n.md')); app.suggest('../c/plugins.json', 'x') })")
+            let s = plug_desk("One", ["aa", "bb"])
+            go(mut s, "aa")
+            assert s.inbox.all.len() == 1 && s.inbox.all[0].waits() && s.inbox.all[0].who == "Plugin Test aa" && s.inbox.all[0].after().ends_with(" more") && all_of(s) == "One"
+            go(mut s, "bb")
+            assert s.inbox.all.len() == 1 && s.notice.contains("no note of this vault")
+        }
+    }
+}
+
+test "three failures turn a plugin off and name it, and it asks again when its code changed" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, plugin.Home.Disk("/c") } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            plant("aa", "\"commands\"", "plugin.command('Go', () => nope())")
+            plant("bb", "\"commands\"", "plugin.command('Go', () => app.say('hi'))")
+            let s = plug_desk("One", ["aa", "bb"])
+            for _ in 0..2 { go(mut s, "aa") }
+            assert s.notice.starts_with("Plugin Test aa: ") && !s.notice.contains("off now") && s.commands().any({ c => c.name == "Plugin Test aa: Go" })
+            go(mut s, "aa")
+            assert s.notice.contains("so it is off now") && !s.commands().any({ c => c.name == "Plugin Test aa: Go" })
+            s.notice = ""
+            go(mut s, "aa")
+            assert s.notice.is_empty()
+            plant("bb", "\"commands\"", "plugin.command('Go', () => app.say('other'))")
+            go(mut s, "bb")
+            assert s.notice.contains("have changed since you allowed it") && s.more.plug.row("bb") is .Some(b) && !b.allowed && b.fails == 0
+        }
+    }
+}
+
+test "saving starts an event, but never one for what a plugin wrote" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, plugin.Home.Disk("/c") } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            plant("aa", "\"events\",\"read-note\",\"change-note\"", "plugin.on('save', () => app.edit(0, 0, 'x'))")
+            let s = plug_desk("One", ["aa"])
+            for _ in 0..5 {
+                s.save_soon()
+                tell(mut s, .Noted)
+                answer_plugs(mut s)
+            }
+            assert all_of(s) == "One"
+            type_in(mut s, "b")
+            for _ in 0..5 {
+                s.save_soon()
+                tell(mut s, .Noted)
+                answer_plugs(mut s)
+            }
+            assert all_of(s).count("x") == 1 && on_disk("/e/${s.path()}") == .Some(all_of(s))
+        }
+    }
+}
+
+test "a plugin sees no note without a permission, and a changed permission is shown as new" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, plugin.Home.Disk("/c") } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            plant("aa", "\"commands\"", "plugin.command('Go', () => app.say('hi'))")
+            let s = plug_desk("One", ["aa"])
+            let .Some(run) = s.plug_run("aa", .Command { name: "Go" }) else { assert false; return }
+            assert run.open is .None && run.paths.is_empty() && run.typed.is_empty()
+            plant("aa", "\"commands\",\"read-notes\"", "plugin.command('Go', () => app.say('hi'))")
+            s.act_on_plug(.Open { page: .One { id: "aa" } })
+            s.act_on_plug(.Reload)
+            answer_plugs(mut s)
+            let said = std.text.join([r.text.clone() for r in s.plug_rows()], "\n")
+            assert said.contains("New: Read all notes") && !said.contains("New: Add commands") && said.contains("not those that you allowed")
+            // Enter never allows; the button does, and only for what was on show.
+            for i in 0..s.plug_rows().len() {
+                s.more.plug.chosen = i
+                if s.plug_rows()[i].act is .Some(.Allow { .. }) { s.act_on_plug(.Enter) }
+            }
+            s.act_on_plug(.Allow { id: "aa", print: "other" })
+            answer_plugs(mut s)
+            assert s.more.plug.row("aa") is .Some(a) && !a.allowed
+        }
+    }
+}
+
+priv fn see(mut s: State, mut w: ui.Scene<Msg>) needs { Ruler, vault.Files, Board, plugin.Home, std.sys.Clock } {
+    s.now += 1_000_000_000
+    answer_plugs(mut s)
+    s.prepare()
+    w.invalidate()
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+}
+
+priv fn plug_click(mut s: State, mut w: ui.Scene<Msg>, x: f32, y: f32) needs { Ruler, vault.Files, Board, plugin.Home, std.sys.Clock } {
+    w.input_with(mut s, .Move { x, y }, draw, update)
+    w.input_with(mut s, .Down { x, y }, draw, update)
+    w.input_with(mut s, .Up { x, y }, draw, update)
+    see(mut s, mut w)
+}
+
+test "real clicks reach the panel of a plugin, and a button counts for one run" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, plugin.Home.Disk("/c") } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            plant("aa", "\"panel\",\"read-note\",\"change-note\"", "plugin.panel('Box', () => { const n = toggle('Loud'); if (button('Put')) app.insert(n ? 'BIG ' : 'small '); text(app.note().text) })")
+            for wide in [1200.0f32, 390.0] {
+                let s = plug_desk("One", ["aa"])
+                s.width = wide
+                let w = ui.Scene.new<Msg>(wide, 800.0)
+                w.prefer(.Instant)
+                s.act_on_plug(.Panel { id: "aa" })
+                see(mut s, mut w)
+                let .Some((p, _)) = s.more.plug.laid.clone() else { assert false; return }
+                assert p.items.len() == 3
+                let left = (wide - s.plug_wide()) / 2.0 + s.look.space.quick_pad + s.look.space.code_pad
+                let top = 800.0 * 0.05 + s.look.space.quick_pad + s.look.text.hit.line
+                let control = std.num.min(s.look.space.control_name, (s.plug_inner() - 2.0 * s.look.space.code_pad) * 0.35)
+                plug_click(mut s, mut w, left + control + 10.0, top + p.items[0].y + 12.0)
+                assert s.pics.live_at(plug_live("aa"), 0) is .Some(at) && s.pics.lives[at].values.len() == 1
+                plug_click(mut s, mut w, left + 10.0, top + p.items[1].y + 12.0)
+                assert all_of(s).contains("BIG ") && all_of(s).count("BIG") == 1
+                // Another change does not press it again.
+                plug_click(mut s, mut w, left + control + 10.0, top + p.items[0].y + 12.0)
+                assert all_of(s).count("BIG") == 1 && !all_of(s).contains("small")
+                w.input_with(mut s, .Key { key: .Escape }, draw, update)
+                assert s.more.plug.page is .None && !s.pics.lives.any({ l => l.path == plug_live("aa") })
+                tell(mut s, .Edit { op: .Undo })
+                assert all_of(s) == "One"
+            }
+        }
+    }
+}
+
+priv fn plug_press(mut s: State, mut w: ui.Scene<Msg>, key: ui.KeyIn, mods: ui.Mods) needs { Ruler, vault.Files, Board, plugin.Home, std.sys.Clock } {
+    w.input_with(mut s, .Key { key, mods }, draw, update)
+    see(mut s, mut w)
+}
+
+test "a command gets another key with real keys, a clash is named, and the usual key comes back" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, plugin.Home.Disk("/c") } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = plug_desk("One", [])
+            let w = ui.Scene.new<Msg>(s.width, 800.0)
+            w.prefer(.Instant)
+            let _ = update(mut s, plug(.Open { page: .Keys }), ui.Cmds.new<Msg>())
+            see(mut s, mut w)
+            s.act_on_plug(.Filter { text: "graph of all" })
+            assert s.plug_rows().len() == 1
+            see(mut s, mut w)
+            let cmd = ui.Mods { cmd: true }
+            plug_click(mut s, mut w, s.width / 2.0, 40.0 + s.look.space.quick_pad + 1.5 * s.look.text.hit.line + s.look.text.field.line)
+            assert s.more.plug.page == .Some(.Key { name: "Graph of all notes" })
+            plug_press(mut s, mut w, .Char { ch: 'c' }, cmd)
+            assert s.more.plug.said.contains("stays with “Copy”")
+            plug_press(mut s, mut w, .Char { ch: 'j' }, ui.Mods {})
+            assert s.more.plug.said.contains("needs") && s.more.plug.own.keys.is_empty()
+            plug_press(mut s, mut w, .Char { ch: 'k' }, cmd)
+            assert s.more.plug.clash is .Some((_, whose)) && whose == "Link" && s.more.plug.own.keys.is_empty()
+            s.act_on_plug(.Take { name: "Graph of all notes", key: "Ctrl+K" })
+            see(mut s, mut w)
+            s.close_plug()
+            see(mut s, mut w)
+            plug_press(mut s, mut w, .Char { ch: 'g' }, cmd)
+            assert !s.graph.on
+            plug_press(mut s, mut w, .Char { ch: 'k' }, cmd)
+            assert s.graph.on
+            s.graph.on = false
+            // Also while writing, where the key made a link before.
+            tell(mut s, .Begin)
+            see(mut s, mut w)
+            assert s.own_key_does(.Char { ch: 'k' }, cmd) is .Some(.Graph { .. }) && s.own_key_does(.Char { ch: 'g' }, cmd) is .Some(.More { .. }) && s.own_key_does(.Char { ch: 'b' }, cmd) is .None
+            assert s.commands().find({ c => c.name == "Graph of all notes" }) is .Some(c) && c.key == keys("Ctrl+K")
+            // It is kept in the app's folder, and there at the next start.
+            let again = plug_desk("One", [])
+            assert again.more.plug.own.keys == [OwnKey { name: "Graph of all notes", key: "Ctrl+K" }]
+            s.act_on_plug(.Usual { name: "Graph of all notes" })
+            answer_plugs(mut s)
+            assert s.own_key_does(.Char { ch: 'k' }, cmd) is .None && plug_desk("One", []).more.plug.own.keys.is_empty()
+        }
+    }
+}
+
+test "a damaged file of keys is told and stays as it is" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, plugin.Home.Disk("/c") } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            try {
+                std.sys.Fs.make_dir_all("/c")?
+                std.sys.Fs.write("/c/commands.json", std.bytes.of_str("{\"keys\": oh"))?
+            } catch { std.sys.IoError { .. } => assert false }
+            let s = plug_desk("One", [])
+            s.act_on_plug(.Open { page: .Key { name: "Graph of all notes" } })
+            s.act_on_plug(.Take { name: "Graph of all notes", key: "Ctrl+J" })
+            answer_plugs(mut s)
+            assert s.notice.contains("mistake") && on_disk("/c/commands.json") == .Some("{\"keys\": oh")
+        }
+    }
+}
+
+test "a macro does its steps in order, waits for a question, and stops when it is not answered" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, plugin.Home.Disk("/c") } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            plant("aa", "\"commands\",\"change-note\"", "plugin.command('Go', () => app.edit(0, 0, 'x'))")
+            let s = plug_desk("One", ["aa"])
+            s.ask(.MacroName { at: .None, was: "" })
+            s.ask.text = "Do: it"
+            assert !s.answer() && s.ask.trouble.contains("colon")
+            s.ask.text = "Do it"
+            assert s.answer()
+            s.ask.on = .None
+            for name in ["plugin aa: Go", "Hide the word count", "Add a property", "plugin aa: Go"] { s.act_on_plug(.AddStep { at: 0, name: name.clone() }) }
+            answer_plugs(mut s)
+            s.close_plug()
+            assert s.commands().any({ c => c.name == "Macro: Do it" })
+            s.act_on_plug(.RunMacro { name: "Do it" })
+            for _ in 0..6 {
+                answer_plugs(mut s)
+                turn(mut s)
+            }
+            assert all_of(s) == "xOne" && s.more.uncounted && s.ask.on is .Some(.NewProperty) && s.more.plug.going is .Some(_)
+            tell(mut s, .AskClose)
+            for _ in 0..4 {
+                answer_plugs(mut s)
+                turn(mut s)
+            }
+            assert all_of(s) == "xOne" && s.more.plug.going is .None && s.notice.contains("stopped before step 4 of 4")
+            // A step that is not there names itself, and a macro is never a step.
+            s.more.plug.own.macros[0].steps = ["Hide the word count", "Macro: Do it", "plugin aa: Go"]
+            s.act_on_plug(.RunMacro { name: "Do it" })
+            for _ in 0..4 { answer_plugs(mut s) }
+            assert s.notice.contains("“Macro: Do it” is not possible here") && all_of(s) == "xOne"
+        }
+    }
+}

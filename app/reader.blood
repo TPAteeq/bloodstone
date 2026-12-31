@@ -46,6 +46,8 @@ pub struct Extra {
     /// How a block that ran goes, and its output.
     how: Option<(note.Text, rich.Placed)> = .None
     output: Option<(note.Text, rich.Placed)> = .None
+    /// A button that does something, or why it cannot.
+    button: Option<Result<NoteButton, str>> = .None
 }
 
 /// Where a group is: its sides, and its first and last row on show.
@@ -558,7 +560,8 @@ fn Reader.lay_row(mut r: Reader, at: u64, pics: Pictures, kind: Type, look: them
     let laid = if changed is .Some(d) { Laid { height: d.h, extra: Extra { diff: .Some(d.clone()) } } } else if b.kind is .Raw { .. } { lay_raw(b, room, mut r.lines, kind, look) } else if is_base(b) { Laid { height: pics.base_tall(r.page.path, b, room), extra: Extra { base: true } } } else if is_drawing(b) { Laid { height: pics.sketch_size(b, std.num.max(room, 80.0), look).1, extra: Extra { sketch: true } } } else if is_script(b) {
         let p = lay_panel(r.page, r.rows[at].block, std.num.max(room, 80.0), pics, kind, look)
         Laid { height: p.h, extra: Extra { panel: .Some(p) } }
-    } else if draws_picture(b) { lay_picture(r.page, r.rows[at].block, room, pics, kind, look) }
+    } else if is_button(b) { Laid { height: look.text.control.line, extra: Extra { button: .Some(read_button(b.text.plain)) } } }
+         else if draws_picture(b) { lay_picture(r.page, r.rows[at].block, room, pics, kind, look) }
         else { lay(b, line, r.rows[first].cols, room, pics, kind, look) }
     if can_run(b) && run_output(r.page, r.rows[at].block, pics) is .Some((how, said)) {
         let wide = std.num.max(room - 2.0 * look.space.code_pad, 80.0)

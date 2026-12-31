@@ -356,7 +356,7 @@ test "letters can be read on any colour an author gives a box, in every look" {
     assert over(Ink { rgb: 0xff0000, alpha: 0.0 }, 0x123456) == 0x123456 && over(ink(0xff8001), 0x123456) == 0xff8001
     let light = match theme.with_changes(theme.ready_changes(.Light)) { .Ok(l) => l, .Err(_) => theme.Theme.plain() }
     assert letters_on(Ink { rgb: 0x707070, alpha: 0.5 }, light.color).rgb == light.color.text
-    for look in [theme.Ready.Blood, theme.Ready.Dark, theme.Ready.Light] {
+    for (look, _, _, _) in theme.LOOKS {
         let t = match theme.with_changes(theme.ready_changes(look)) { .Ok(l) => l, .Err(_) => theme.Theme.plain() }
         for fill in [0xffffffu32, 0x000000u32, 0xffcc00u32, 0x1f3a8au32, 0x808080u32] { assert theme.contrast(letters_on(ink(fill), t.color).rgb, fill) >= 3.5 }
     }

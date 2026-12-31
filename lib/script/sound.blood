@@ -1,0 +1,44 @@
+/// Whether a part can be drawn. The prelude checks all of this too, but a script can go around the prelude.
+namespace script
+
+const MOST_PARTS: u64 = 200
+
+priv fn is_real(v: f64) -> bool { std.f64.is_finite(v) && std.f64.abs(v) <= 1.0e15 }
+
+priv fn is_near(v: f32) -> bool { std.f32.is_finite(v) && v > -1.0e5 && v < 1.0e5 }
+
+fn Part.is_sound(p: Part) -> bool {
+    match p {
+        .Slider { name, low, high, step, value, .. } | .Number { name, low, high, step, value, .. } => !name.is_empty() && is_real(low) && is_real(high) && is_real(step) && is_real(value) && low < high && step > 0.0
+        .Choice { name, options, .. } => !name.is_empty() && !options.is_empty() && options.len() <= 40
+        .Toggle { name, .. } => !name.is_empty()
+        .Button { name, count } => !name.is_empty() && is_real(count)
+        .Text { text } => text.len() <= 80000
+        .Table { cols, cells, right } => cols >= 1 && cols <= 20 && !cells.is_empty() && cells.len() <= 500 * cols && cells.len() % cols == 0 && right.len() == cols
+        .Chart { chart } => {
+            let n = chart.names.len()
+            n <= 2000 && !chart.series.is_empty() && chart.series.len() <= 6 && chart.series.all({ s => s.values.len() == n && s.values.all({ v => match v { .Some(x) => std.f64.is_finite(x), .None => true } }) })
+        }
+        .Shapes { w, h, steps } => {
+            let count: u64 = 0
+            for s in steps {
+                count += s.len()
+                for f in s { if !(is_near(f.at[0]) && is_near(f.at[1]) && is_near(f.at[2]) && is_near(f.at[3]) && is_near(f.width) && is_near(f.corner)) { return false } }
+            }
+            w >= 1.0 && h >= 1.0 && w <= 4000.0 && h <= 4000.0 && !steps.is_empty() && steps.len() <= 60 && count <= 2000
+        }
+    }
+}
+
+test "an answer that a script made up itself is refused when it cannot be drawn" {
+    provide { std.sys.Host } {
+        for bad in [
+            "{kind:'shapes',w:1,h:1,steps:[]}", "{kind:'shapes',w:0,h:1,steps:[[]]}", "{kind:'table',cols:0,cells:[],right:[]}", "{kind:'table',cols:3,cells:['a'],right:[true]}"
+            "{kind:'slider',name:'a',min:1,max:1,step:1,value:1}", "{kind:'slider',name:'a',min:0,max:1,step:0,value:1}", "{kind:'choice',name:'a',options:[],value:''}"
+            "{kind:'chart',type:'bar',names:['a'],series:[{name:'',values:[]}]}", "{kind:'chart',type:'pie',names:[],series:[]}", "{kind:'toggle',value:true}"
+        ] { assert run("__parts.push($bad)", [], Limits {}) is .Err(_) }
+        assert run("__parts.length = 0; for (let i = 0; i < 300; i++) __parts.push({kind:'text',text:'a'})", [], Limits {}) is .Err(_)
+        assert run("Array.prototype.toJSON = () => [{kind:'shapes',w:1,h:1,steps:[]}]", [], Limits {}) is .Err(_)
+        assert run("text('fine')", [], Limits {}) is .Ok(_)
+    }
+}

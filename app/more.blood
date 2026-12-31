@@ -33,6 +33,13 @@ pub enum MoreAct {
     Settings { act: SettingsAct }
     /// Links, an agent, imports and sources.
     Reach { act: ReachAct }
+    /// Plugins, own keys and macros.
+    Plug { act: PlugAct }
+    /// Colours that go with the Mac, or not.
+    Follow
+    /// The button in block `block` of the note was pressed.
+    Press { block: u64 }
+    NewButton
 }
 
 /// What these helpers remember.
@@ -56,6 +63,10 @@ pub struct More {
     git_mine: bool = false
     settings: SettingsPanel = SettingsPanel {}
     reach: Ties = Ties {}
+    plug: Plug = Plug {}
+    daylight: DaylightSeen = DaylightSeen {}
+    /// The command that a button was allowed to do, for the next frame.
+    press: str = ""
 }
 
 fn State.act_on_more(mut s: State, act: MoreAct, mut cmds: ui.Cmds<Msg>) {
@@ -99,6 +110,26 @@ fn State.act_on_more(mut s: State, act: MoreAct, mut cmds: ui.Cmds<Msg>) {
             if was && !s.more.settings.on && s.pane.editing { cmds.focus(s.note_field()) }
         }
         .Reach { act } => s.act_on_reach(act, mut cmds)
+        .Plug { act } => {
+            let was = s.more.plug.page.clone()
+            s.act_on_plug(act)
+            if s.more.plug.page is .Some(_) && s.ask.on is .None { cmds.focus(s.plug_focus()) }
+            if s.ask.on is .Some(_) { cmds.focus(ask_field()) }
+            if was is .Some(_) && s.more.plug.page is .None && s.pane.editing { cmds.focus(s.note_field()) }
+        }
+        .Press { block } => if s.press_button(block) is .Some(msg) {
+            let own = ui.Cmds.new<Msg>()
+            std.mem.swap(mut own, mut cmds)
+            cmds = update(mut s, msg.clone(), move own)
+        }
+        .NewButton => {
+            if s.may_edit && s.pane.sheet() is .Note {
+                s.add_op(.Begin)
+                s.add_op(.AddBlock { text: BUTTON_TEXT.replace("^", "") })
+                cmds.focus(s.note_field())
+            }
+        }
+        .Follow => s.put_daylight(.Follow, if s.look.layout.follows { 0 } else { 1 })
         .Templates => {
             if s.may_edit && !s.path().is_empty() {
                 s.add_op(.Begin)
@@ -144,6 +175,8 @@ fn State.more_commands(s: State, mut out: Vec<Command>) {
         if !s.path().is_empty() && !(s.pane.sheet() is .Base) { out.push(command("Versions of this note", "Ctrl+Shift+Y", .More { act: .Past { act: .Open } })) }
         out.push(command("Bring back a deleted note", "", .More { act: .Past { act: .Deleted } }))
     }
+    s.plug_commands(mut out)
+    s.look_commands(mut out)
     s.mac_commands(mut out)
     s.capture_commands(mut out)
     s.spell_commands(mut out)
@@ -162,6 +195,7 @@ fn State.more_commands(s: State, mut out: Vec<Command>) {
         out.push(command("Move the selection to a new note", "", .Ask { question: .Extract { embed: false } }))
         out.push(command("Move the selection to a new note and show it here", "", .Ask { question: .Extract { embed: true } }))
     }
+    out.push(command("Insert a button", "", .More { act: .NewButton }))
     out.push(command("Insert a template", "", .More { act: .Templates }))
 }
 
@@ -239,7 +273,7 @@ fn State.show_more(mut s: State, name: str) -> bool {
             if name == "settings-end" { for _ in 0..40 { let _ = s.act_on_settings(.Step { down: true }) } }
             s.now += 1_000_000_000
         }
-        _ => return s.show_reach(name)
+        _ => return s.show_reach(name) || s.show_plug(name)
     }
     true
 }

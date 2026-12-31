@@ -85,6 +85,9 @@ pub fn settings() -> Vec<Setting> {
         number("motion.time", 0.0, 0.5, "how long movements take, in seconds")
         Setting { name: "layout.sidebar_side", kind: .Words { all: ["left", "right"], many: false }, about: "on which side the sidebar is" }
         Setting { name: "layout.hide", kind: .Words { all: [h.clone() for h in HIDEABLE], many: true }, about: "buttons that are not shown; their keys still work" }
+        Setting { name: "look.follows_mac", kind: .Words { all: ["no", "yes"], many: false }, about: "whether the colours change when the Mac becomes light or dark" }
+        Setting { name: "look.by_day", kind: .Words { all: [w.clone() for (_, w, _, _) in LOOKS], many: false }, about: "the colours while the Mac is light" }
+        Setting { name: "look.by_night", kind: .Words { all: [w.clone() for (_, w, _, _) in LOOKS], many: false }, about: "the colours while the Mac is dark" }
         Setting { name: "calendar.week_start", kind: .Words { all: ["system", "monday", "sunday"], many: false }, about: "the first day of the week in calendars; the names of weekly notes keep following their format" }
     ]
 }
@@ -178,6 +181,9 @@ pub fn Theme.value(t: Theme, name: str) -> str {
         "layout.sidebar_side" => if t.layout.sidebar_right { "right" } else { "left" }
         "layout.hide" => std.text.join(t.layout.hidden, ", ")
         "calendar.week_start" => (match t.layout.week { .System => "system", .Monday => "monday", .Sunday => "sunday" })
+        "look.follows_mac" => if t.layout.follows { "yes" } else { "no" }
+        "look.by_day" => t.layout.day.word()
+        "look.by_night" => t.layout.night.word()
         _ => ""
     }
 }
@@ -278,6 +284,9 @@ priv fn Theme.put(mut t: Theme, c: Change) -> Option<str> {
                 if !picked.contains(w) { picked.push(w) }
             }
             if many { t.layout.hidden = move picked } else if picked.len() != 1 { return .Some("${c.name} needs one of these words: ${std.text.join(words, ", ")}.") }
+            else if c.name == "look.follows_mac" { t.layout.follows = picked[0] == "yes" }
+            else if c.name == "look.by_day" { t.layout.day = look_called(picked[0]) ?? .Light }
+            else if c.name == "look.by_night" { t.layout.night = look_called(picked[0]) ?? .Blood }
             else if c.name == "calendar.week_start" { t.layout.week = if picked[0] == "monday" { .Monday } else if picked[0] == "sunday" { .Sunday } else { .System } } else { t.layout.sidebar_right = picked[0] == "right" }
         }
     }
