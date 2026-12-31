@@ -27,3 +27,42 @@ test "a file changed in summer has the time of summer" {
         }
     }
 }
+
+/// New York or Lima, whichever `/etc/localtime` leads to, on 31 December 2026. Both are five hours behind UTC that day.
+priv layer TravelClock: std.sys.Clock needs { std.sys.Fs } {
+    fn now() -> u64 { 0 }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 1_798_711_200_000_000_000 } }
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } {
+        let summer = (try { std.sys.Fs.read_text("/etc/localtime")? } catch { _ => "" }) == "summer"
+        let days = t.ns / 86_400_000_000_000
+        let (year, month, _) = note.day_parts(days)
+        if summer && year > 1970 && month > 3 && month < 11 { -14400 } else { -18000 }
+    }
+    fn sleep(_d: std.time.Duration) {}
+}
+
+test "another zone with the same time today has its own summer" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { TravelClock, save.Notes.Disk("/v", "/b") } {
+            put("/zones/New_York", "summer")
+            put("/zones/Lima", "none")
+            put("/etc/hosts", "")
+            try { std.sys.Fs.symlink("/zones/New_York", "/etc/localtime")? } catch { std.sys.IoError { .. } => assert false }
+            let s = base_shelf()
+            put("/v/T.base", "views:\n  - type: table\n    name: T\n    order: [due]\n    filters: file.name == \"A.md\"\n")
+            put("/v/A.md", "---\ndue: 2026-07-01T12:00:00Z\n---\n")
+            s.refresh(vault.list_all("/v"))
+            s.open("T.base", "", false)
+            settle_base(mut s)
+            assert s.bases.world.cell_text(s.bases.sheets[0].table.rows[0].cells[0]) == "2026-07-01 08:00:00"
+            // The rule goes on after what was looked up.
+            assert s.bases.world.zones.at(2_571_825_600_000) == -14_400_000 && s.bases.world.zones.at(3_518_510_400_000) == -14_400_000
+            try {
+                std.sys.Fs.remove("/etc/localtime")?
+                std.sys.Fs.symlink("/zones/Lima", "/etc/localtime")?
+            } catch { std.sys.IoError { .. } => assert false }
+            settle_base(mut s)
+            assert s.bases.world.cell_text(s.bases.sheets[0].table.rows[0].cells[0]) == "2026-07-01 07:00:00"
+        }
+    }
+}

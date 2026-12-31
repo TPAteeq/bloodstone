@@ -79,6 +79,8 @@ pub struct Bases {
     clock: i64 = 0
     zone: i64 = 0
     edits: Vec<CellEdit> = []
+    /// The file that says which zone that is.
+    place: str = ""
     /// The property whose value the open question still needs.
     asked: Option<(str, str)> = .None
     /// The value that question started with.
@@ -129,14 +131,17 @@ fn Bases.close_side(mut all: Bases, gone: bool) {
 }
 
 /// Takes the time from the clock, for `today()`.
-fn State.tell_time(mut s: State) needs { std.sys.Clock } {
+fn State.tell_time(mut s: State) needs { std.sys.Clock, vault.Files } {
     let t = std.sys.Clock.wall()
     let utc = t.ns / 1_000_000
     let was = s.bases.clock
     s.bases.zone = shift_at(utc)
     s.bases.clock = utc + s.bases.zone
-    // Once a day, and when the Mac came to another zone.
-    if !s.bases.world.zones.from.is_empty() && s.bases.world.zones.at(utc) == s.bases.zone && was / DAY_MS == s.bases.clock / DAY_MS { return }
+    // Once a day, and when the Mac came to another zone, even to one with the same time today.
+    let place = try { vault.Files.resolve("/etc/localtime")? } catch { std.sys.IoError { .. } => "" }
+    let same = place == s.bases.place
+    s.bases.place = move place
+    if same && !s.bases.world.zones.from.is_empty() && s.bases.world.zones.at(utc) == s.bases.zone && was / DAY_MS == s.bases.clock / DAY_MS { return }
     let zones = zones_here()
     if zones == s.bases.world.zones { return }
     s.bases.world.zones = move zones
@@ -146,13 +151,13 @@ fn State.tell_time(mut s: State) needs { std.sys.Clock } {
 /// How much more than UTC the clocks here show at that time. Both are in milliseconds.
 priv fn shift_at(utc: i64) -> i64 needs { std.sys.Clock } { 1000 * (try { std.sys.Clock.zone_offset(std.time.Timestamp { ns: utc * 1_000_000 })? } catch { std.sys.IoError { .. } => 0 }) }
 
-/// All changes of the clocks here from 1970 to 2050. No two of them are closer to each other than this looks.
+/// All changes of the clocks here from 1970 on, as far as `base.Zones` wants them. No two of them are closer to each other than this looks.
 fn zones_here() -> base.Zones needs { std.sys.Clock } {
     let step = 20 * DAY_MS
     let at: i64 = 0
     let shift = shift_at(at)
     let out = base.Zones { from: [at], shift: [shift] }
-    while at < 29_220 * DAY_MS {
+    while at < base.ZONES_END {
         let next = at + step
         let now = shift_at(next)
         if now != shift {

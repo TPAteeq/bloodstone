@@ -154,7 +154,7 @@
   property holds it (`View.by_hand`: the first one in `sort:`, by its name, as Obsidian has no key for it). A drop is a `KanMove`: all notes are compared and read again first, then
   all change or none, as one `BaseStep` for undo. `lib/note/put.blood` writes the value. `columnWidth` is only known from real vaults; the other keys are in Obsidian's help.
 - **Time zones:** a time in a base is what the clocks here showed. `World.zones` (`lib/base/zones.blood`, filled by `State.tell_time`) turns UTC into that for the time itself; never add
-  today's shift to a time of another day. `vault.Files.Real` alone knows when a file was made (`lib/vault/native`).
+  today's shift to a time of another day. The table ends in 2060 and goes on by the rule of its last 28 years; it is made anew when `/etc/localtime` leads elsewhere. `vault.Files.Real` alone knows when a file was made (`lib/vault/native`).
 - **Bases in exported pages:** a strict page asks for a base like for a query (`put_base`, `State.base_answer`), so it is made of what the notes say to others.
 - **Queries:** `lib/dataview` reads `dataview` and `tasks` blocks and answers them in slices, with the values and dates of `lib/base`; what it does
   not know is named, never guessed. Its answers are ordinary note blocks. `app/queries/run.blood` reads the notes together with bases and works

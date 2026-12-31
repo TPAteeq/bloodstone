@@ -5,9 +5,27 @@ namespace base
 @derive(Eq, Show)
 pub struct Zones { from: Vec<i64> = [], shift: Vec<i64> = [] }
 
+/// Where a table of `Zones` ends: the year 2060. By then every clock keeps to a rule that comes back every year.
+pub const ZONES_END: i64 = 32_872 * DAY
+
+/// The same time of the year in one of the last 28 years of the table, which have all kinds of years: the 14 that differ in their first weekday and
+/// their leap day. A rule such as "the last Sunday in March" gives the same day in both.
+priv fn within_table(utc: i64) -> i64 {
+    if utc < ZONES_END { return utc }
+    let (year, _, _) = note.date_of(days_in(utc))
+    let first = day_number(year, 1, 1)
+    let long = day_number(year + 1, 1, 1) - first
+    for y in 2032i64..2060 {
+        let other = day_number(y, 1, 1)
+        if (first - other) % 7 == 0 && day_number(y + 1, 1, 1) - other == long { return utc - (first - other) * DAY }
+    }
+    utc
+}
+
 /// How much later than UTC the clocks here are at a time of UTC.
-pub fn Zones.at(z: Zones, utc: i64) -> i64 {
+pub fn Zones.at(z: Zones, time: i64) -> i64 {
     if z.from.is_empty() { return 0 }
+    let utc = within_table(time)
     let (low, high) = (0u64, z.from.len())
     // The first one also stands for all time before it.
     while high - low > 1 {
