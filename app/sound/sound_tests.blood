@@ -23,7 +23,8 @@ priv fn on_row(s: State, words: str, x: f32, y: f32) -> (f32, f32) {
     (0.0, 0.0)
 }
 
-priv fn heard(mut s: State, path: str, move news: eyes.SoundNews) { let _ = s.pics.sound.hear(SoundSaid { path: path.clone(), news: move news }, s.now) }
+/// `back` is how many sounds ago the one was opened that this is about.
+priv fn heard(mut s: State, back: u64, move news: eyes.SoundNews) { let _ = s.pics.sound.hear(SoundSaid { of: s.pics.sound.of - back, news: move news }, s.now) }
 
 priv fn told_band(mut s: State) -> str {
     let out = ""
@@ -54,8 +55,8 @@ test "a sound in a note plays, stops, goes on where the line is pressed, and giv
         step_once(mut s, mut w, .Down { x: play.0, y: play.1 })
         step_once(mut s, mut w, .Up { x: play.0, y: play.1 })
         assert told_band(mut s) == "open in/Rain.wav;play;"
-        heard(mut s, "in/Rain.wav", .Long { seconds: 90.0 })
-        heard(mut s, "in/Rain.wav", .At { seconds: 5.0, playing: true })
+        heard(mut s, 0, .Long { seconds: 90.0 })
+        heard(mut s, 0, .At { seconds: 5.0, playing: true })
         assert s.pics.sound.waits() && s.sound_commands().len() == 5
         // Between two messages the clock goes on, but not for ever.
         assert s.pics.sound.now(s.now + 500_000_000) == 5.5 && s.pics.sound.now(s.now + 60_000_000_000) == 6.0
@@ -82,16 +83,16 @@ test "a sound in a note plays, stops, goes on where the line is pressed, and giv
         assert draft_text(s) == before
         tell(mut s, .Sound { act: .Rate })
         assert told_band(mut s) == "rate 1.25;"
-        heard(mut s, "in/Rain.wav", .End)
+        heard(mut s, 0, .End)
         assert !s.pics.sound.waits() && s.pics.sound.now(s.now) == 90.0
         // At its end it starts again, and another sound takes its place with the same speed.
         tell(mut s, .Sound { act: .Turn { path: "in/Rain.wav", from: 0.0 } })
         assert told_band(mut s) == "go 0:00;play;"
         assert s.play_link("Talk.m4a", "t=1:05", "n.md") && told_band(mut s) == "open in/Talk.m4a;rate 1.25;go 1:05;play;"
         // What was said about the one before is late.
-        heard(mut s, "in/Rain.wav", .Long { seconds: 90.0 })
+        heard(mut s, 1, .Long { seconds: 90.0 })
         assert s.pics.sound.long == 0.0
-        heard(mut s, "in/Talk.m4a", .Bad)
+        heard(mut s, 0, .Bad)
         assert s.pics.sound.why.contains("cannot be played") && !s.pics.sound.playing
         assert !s.play_link("Film.mov", "", "n.md") && !s.play_link("none.wav", "", "n.md")
     } }
@@ -111,9 +112,71 @@ test "a video is a picture that opens in another app, and a file that is no soun
         assert s.pics.sound.block_size(s.pane.reader.page.note.blocks[1], 600.0, s.look).1 > low
         tell(mut s, .Sound { act: .Outside { path: "in/Film.mov" } })
         assert s.sight.opens == "in/Film.mov"
-        assert line_for("/e", SoundAsk { path: "in/Rain.wav", what: .Open }) is .Err(_)
+        assert line_for("/e", SoundAsk { of: 4, path: "in/Rain.wav", what: .Open }) is .Err(_)
         put("/e/in/Rain.wav", "RIFF\u{1}\u{1}\u{1}\u{1}WAVEfmt ")
-        assert line_for("/e", SoundAsk { path: "in/Rain.wav", what: .Open }) == .Ok("o /e/in/Rain.wav")
-        assert line_for("/e", SoundAsk { path: "../out.wav", what: .Open }) is .Err(_)
+        assert line_for("/e", SoundAsk { of: 4, path: "in/Rain.wav", what: .Open }) == .Ok("o 4 /e/in/Rain.wav")
+        assert line_for("/e", SoundAsk { of: 4, path: "../out.wav", what: .Open }) is .Err(_)
+    } }
+}
+
+/// A player that knows only one sound at a time, as the real one does.
+priv fn band_says(mut has: u64, line: str) -> str {
+    let p = line.split(" ")
+    let n = try { std.num.parse_u64(p[1])? } catch { std.Malformed { .. } | std.Overflow { .. } => 0 }
+    if p[0] == "o" { has = n } else if n != has { return "" }
+    match p[0] { "o" => "open", "p" => "play", "s" => "stop", _ => p[0].clone() }
+}
+
+test "a file that is refused does not start the sound before it, and late words are about nobody else" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } { provide { save.Notes.Disk("/e", "/b") } {
+        let s = sound_desk("![[Rain.wav]]\n\n![[Talk.m4a]]")
+        put("/e/in/Rain.wav", "RIFF\u{1}\u{1}\u{1}\u{1}WAVEfmt ")
+        let (m, has): (Score, u64) = (Score {}, 0)
+        let done: Vec<str> = []
+        for step in ["in/Rain.wav", "in/Rain.wav", "in/Talk.m4a"] {
+            tell(mut s, .Sound { act: .Turn { path: step.clone(), from: 0.0 } })
+            for a in std.mem.take(mut s.pics.sound.asks) {
+                let (line, answer) = m.take(a, "/e")
+                if line is .Some(l) { done.push(band_says(mut has, l)) }
+                if move answer is .Some(w) { let _ = s.pics.sound.hear(move w, s.now) }
+            }
+            if step == "in/Rain.wav" { heard(mut s, 0, .At { seconds: 1.0, playing: done.len() == 2 }) }
+        }
+        // Talk.m4a holds only an x. Rain.wav stops and stays silent.
+        assert std.text.join(done, " ") == "open play stop stop"
+        assert s.pics.sound.path == "in/Talk.m4a" && !s.pics.sound.playing && !s.pics.sound.why.is_empty() && !m.playing
+        assert m.pass(eyes.SoundWord { of: 1, news: .At { seconds: 5.0, playing: true } }).is_empty() && !m.playing
+        // The same words, had they been on their way already.
+        heard(mut s, 1, .At { seconds: 5.0, playing: true })
+        assert s.pics.sound.at == 0.0 && !s.pics.sound.playing
+        // One that is tried again has another number, so an old refusal does not stop it.
+        put("/e/in/Talk.m4a", "\u{1}\u{1}\u{1}\u{1}ftypM4A 1234")
+        tell(mut s, .Sound { act: .Turn { path: "in/Talk.m4a", from: 0.0 } })
+        heard(mut s, 1, .Bad)
+        assert s.pics.sound.why.is_empty()
+        for a in std.mem.take(mut s.pics.sound.asks) { let _ = m.take(a, "/e") }
+        assert m.playing && m.of == s.pics.sound.of
+        // The process ends: whoever waits hears it once.
+        let _ = m.take(SoundAsk { of: 77, path: "in/Film.mov", what: .Clip }, "/e")
+        assert m.pass(eyes.SoundWord { news: .Gone }).len() == 1 && m.of == 0
+    } }
+}
+
+test "a video on show gets its picture however many were seen before" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } { provide { save.Notes.Disk("/e", "/b") } {
+        let s = sound_desk("One\n\n![[Film.mov]]\n")
+        for i in 0..CLIPS_KEPT { s.pics.sound.clips.push(FilmPicture { path: "in/old$i.mov" }) }
+        s.want_clips()
+        s.want_clips()
+        assert told_band(mut s) == "clip in/Film.mov;" && s.pics.sound.clips.len() == CLIPS_KEPT
+        // The picture goes to the video that was asked for, whatever comes first.
+        assert s.pics.sound.hear(SoundSaid { of: 9999, news: .Picture { small: eyes.Small { w: 1, h: 1, full_w: 1, full_h: 1, pixels: [] }, seconds: 1.0 } }, 0) is .None
+        let of = s.pics.sound.clips[CLIPS_KEPT - 1].of
+        assert s.pics.sound.hear(SoundSaid { of, news: .Picture { small: eyes.Small { w: 1, h: 1, full_w: 1, full_h: 1, pixels: [] }, seconds: 1.0 } }, 0) is .Some((path, _, _)) && path == "in/Film.mov"
+        put("/e/in/100%%.wav", "x")
+        s.pics.sound.path = "in/100%%.wav"
+        s.pane.editing = true
+        tell(mut s, .Sound { act: .Time })
+        assert s.notice.contains("cannot name this file")
     } }
 }

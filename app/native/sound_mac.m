@@ -1,9 +1,11 @@
 // Plays one sound at a time, and makes a picture of a video, in a second process of this program (`--play-sound`). A damaged file can stop only
 // that process, which may neither write, nor reach a network, nor start anything. AVFoundation is loaded only there.
 //
-// In, one line each: `o PATH` opens a sound, `p` plays, `s` stops, `t SECONDS` goes there, `r RATE` is the speed, `v PATH` asks for a picture.
-// Out, one line each: `L SECONDS` it is open and this long, `T SECONDS 1` where it is and whether it plays, `F` it came to its end,
-// `E` it cannot be played, `V WIDTH HEIGHT SECONDS` and then the points of the picture (red, green, blue, alpha), `N` no picture.
+// Every line in and out has the number of the sound or video that it is about behind its first letter. A command for another sound than the open one
+// does nothing.
+// In: `o N PATH` opens a sound, `p N` plays, `s N` stops, `t N SECONDS` goes there, `r N RATE` is the speed, `v N PATH` asks for a picture.
+// Out: `L N SECONDS` it is open and this long, `T N SECONDS 1` where it is and whether it plays, `F N` it came to its end,
+// `E N` it cannot be played, `V N WIDTH HEIGHT SECONDS` and then the points of the picture (red, green, blue, alpha), `N N` no picture.
 #import <AVFoundation/AVFoundation.h>
 #include <dlfcn.h>
 #include <sandbox.h>
@@ -11,6 +13,7 @@
 #include <unistd.h>
 
 static AVAudioPlayer *player;
+static long long opened;
 static bool played;
 
 static void say(NSString *line) {
@@ -20,9 +23,9 @@ static void say(NSString *line) {
     fflush(stdout);
 }
 
-static void tell(void) { if (player != nil) say([NSString stringWithFormat:@"T %.2f %d", player.currentTime, player.playing]); }
+static void tell(void) { if (player != nil) say([NSString stringWithFormat:@"T %lld %.2f %d", opened, player.currentTime, player.playing]); }
 
-static void picture(NSString *path) {
+static void picture(long long name, NSString *path) {
     AVURLAsset *film = [NSClassFromString(@"AVURLAsset") URLAssetWithURL:[NSURL fileURLWithPath:path] options:@{ @"AVURLAssetReferenceRestrictionsKey": @(AVAssetReferenceRestrictionForbidAll) }];
     AVAssetImageGenerator *maker = [[NSClassFromString(@"AVAssetImageGenerator") alloc] initWithAsset:film];
     maker.appliesPreferredTrackTransform = YES;
@@ -36,7 +39,7 @@ static void picture(NSString *path) {
     CGImageRef image = [maker copyCGImageAtTime:at actualTime:NULL error:NULL];
 #pragma clang diagnostic pop
     size_t w = image == NULL ? 0 : CGImageGetWidth(image), h = image == NULL ? 0 : CGImageGetHeight(image);
-    if (w == 0 || h == 0 || w > 1280 || h > 1280) { CGImageRelease(image); say(@"N"); return; }
+    if (w == 0 || h == 0 || w > 1280 || h > 1280) { CGImageRelease(image); say([NSString stringWithFormat:@"N %lld", name]); return; }
     NSMutableData *points = [NSMutableData dataWithLength:w * h * 4];
     CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     CGContextRef c = CGBitmapContextCreate(points.mutableBytes, w, h, 8, w * 4, space, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
@@ -44,25 +47,31 @@ static void picture(NSString *path) {
     if (c != NULL) CGContextDrawImage(c, CGRectMake(0, 0, w, h), image);
     CGContextRelease(c);
     CGImageRelease(image);
-    say([NSString stringWithFormat:@"V %zu %zu %.2f", w, h, seconds]);
+    say([NSString stringWithFormat:@"V %lld %zu %zu %.2f", name, w, h, seconds]);
     fwrite(points.bytes, 1, points.length, stdout);
     fflush(stdout);
 }
 
+static void refuse(long long name) { say([NSString stringWithFormat:@"E %lld", name]); }
+
 static void hear(NSString *line) {
     unichar what = line.length > 0 ? [line characterAtIndex:0] : 0;
     NSString *rest = line.length > 2 ? [line substringFromIndex:2] : @"";
-    if (what == 'v') return picture(rest);
+    long long name = rest.longLongValue;
+    NSRange gap = [rest rangeOfString:@" "];
+    rest = gap.location == NSNotFound ? @"" : [rest substringFromIndex:gap.location + 1];
+    if (what == 'v') return picture(name, rest);
     if (what == 'o') {
         [player stop];
+        opened = name;
+        played = false;
         player = [[NSClassFromString(@"AVAudioPlayer") alloc] initWithContentsOfURL:[NSURL fileURLWithPath:rest] error:NULL];
         player.enableRate = YES;
-        if (player == nil || ![player prepareToPlay]) { player = nil; return say(@"E"); }
-        played = false;
-        return say([NSString stringWithFormat:@"L %.2f", player.duration]);
+        if (player == nil || ![player prepareToPlay]) { player = nil; return refuse(name); }
+        return say([NSString stringWithFormat:@"L %lld %.2f", name, player.duration]);
     }
-    if (player == nil) return;
-    if (what == 'p') { if (![player play]) say(@"E"); else played = true; }
+    if (player == nil || name != opened) return;
+    if (what == 'p') { if (![player play]) refuse(name); else played = true; }
     if (what == 's') { [player pause]; played = false; }
     if (what == 't') player.currentTime = MIN(MAX(rest.doubleValue, 0), MAX(player.duration - 0.05, 0));
     if (what == 'r') player.rate = (float)MIN(MAX(rest.doubleValue, 0.5), 2);
@@ -91,7 +100,11 @@ int64_t bloodstone_play_sound(void) {
             NSUInteger size = (NSUInteger)(end - b);
             NSString *line = [[NSString alloc] initWithBytes:b length:size encoding:NSUTF8StringEncoding];
             [in replaceBytesInRange:NSMakeRange(0, size + 1) withBytes:NULL length:0];
-            @try { hear(line); } @catch (NSException *e) { (void)e; say(@"E"); }
+            @try { hear(line); } @catch (NSException *e) {
+                (void)e;
+                long long name = line.length > 2 ? [line substringFromIndex:2].longLongValue : 0;
+                if ([line hasPrefix:@"v"]) say([NSString stringWithFormat:@"N %lld", name]); else refuse(name);
+            }
         }
     });
     dispatch_resume(ear);
@@ -102,7 +115,7 @@ int64_t bloodstone_play_sound(void) {
         if (player == nil || !played) return;
         if (player.playing) return tell();
         played = false;
-        say(@"F");
+        say([NSString stringWithFormat:@"F %lld", opened]);
     });
     dispatch_resume(beat);
     for (;;) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 3600, false);
