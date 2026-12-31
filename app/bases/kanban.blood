@@ -412,14 +412,14 @@ fn State.run_moves(mut s: State) -> bool needs { vault.Files } {
             }
         }
         if !whole { continue }
-        let done: Vec<(str, str)> = []
+        let done: Vec<Followed> = []
         for (path, text) in ready {
             let i = s.draft_at(path) ?? continue
             let src = s.drafts[i].doc.to_str()
             if src == text { continue }
             s.drafts[i].change([only_change(src, text)])
             s.changed_draft(i)
-            done.push((path.clone(), s.drafts[i].doc.to_str()))
+            done.push(way_back(path, src, s.drafts[i].doc.to_str()))
         }
         if done.is_empty() { continue }
         if done.len() > 1 { s.notice = "To make room, ${count_of(done.len() - 1, "other card")} got a new number too." }

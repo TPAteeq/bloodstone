@@ -59,8 +59,9 @@ pub enum Line {
 /// A new value for a property, from a cell that showed `was`.
 pub struct CellEdit { path: str, name: str, was: Option<str>, text: str }
 
-/// One thing that can be taken back. A card that was moved may have changed several notes.
-pub struct BaseStep { all: Vec<(str, str)> }
+/// One thing that can be taken back, with all that this needs: the drafts of these notes may be gone by then. A card that was moved may have
+/// changed several notes.
+pub struct BaseStep { all: Vec<Followed> }
 
 pub struct Bases {
     world: base.World = base.World {}
@@ -78,15 +79,19 @@ pub struct Bases {
     /// The time in the room, in milliseconds.
     clock: i64 = 0
     zone: i64 = 0
-    edits: Vec<CellEdit> = []
     /// The file that says which zone that is.
     place: str = ""
+    edits: Vec<CellEdit> = []
     /// The property whose value the open question still needs.
     asked: Option<(str, str)> = .None
     /// The value that question started with.
     was: Option<str> = .None
-    /// What was done to notes and bases, and the text of each after it.
+    /// What was done to notes and bases.
     undo: Vec<BaseStep> = []
+    /// How many of these wait to be taken back.
+    undoing: u64 = 0
+    /// The notes of the last step that was taken back, until all of them are saved.
+    returning: Vec<str> = []
     moves: Vec<KanMove> = []
     covers: Vec<str> = []
     /// The open list of columns, and what it asked for.

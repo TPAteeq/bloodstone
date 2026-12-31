@@ -670,6 +670,7 @@ pub fn State.is_saving(s: State) -> bool {
 pub fn State.save_done(mut s: State, job: SaveJob, outcome: save.Outcome) {
     let now = s.now
     if s.draft_at(job.path) is .Some(i) { s.drafts[i].saved(job, outcome, now) }
+    s.hear_returned(job.path)
 }
 
 /// How a save went, or where late changes of other programs are now, on its way back from the thread that did it.

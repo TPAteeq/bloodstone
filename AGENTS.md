@@ -152,7 +152,8 @@
   `--note "Seeds/Seeds.base"` draws one; `just open-all` times every view.
 - **Boards of bases:** `app/bases/kanban.blood` lays out, drags and draws a `type: kanban` view; `lib/base/board.blood` finds the numbers for an order by hand and says which
   property holds it (`View.by_hand`: the first one in `sort:`, by its name, as Obsidian has no key for it). A drop is a `KanMove`: all notes are compared and read again first, then
-  all change or none, as one `BaseStep` for undo. `lib/note/put.blood` writes the value. `columnWidth` is only known from real vaults; the other keys are in Obsidian's help.
+  all change or none, as one `BaseStep`. Undo does the same: a step holds the way back itself (`Followed`), as drafts go away, and `State.hear_returned` says what came back when a
+  save fails between two notes. `lib/note/put.blood` writes the value. `columnWidth` is only known from real vaults; the other keys are in Obsidian's help.
 - **Time zones:** a time in a base is what the clocks here showed. `World.zones` (`lib/base/zones.blood`, filled by `State.tell_time`) turns UTC into that for the time itself; never add
   today's shift to a time of another day. The table ends in 2060 and goes on by the rule of its last 28 years; it is made anew when `/etc/localtime` leads elsewhere. `vault.Files.Real` alone knows when a file was made (`lib/vault/native`).
 - **Bases in exported pages:** a strict page asks for a base like for a query (`put_base`, `State.base_answer`), so it is made of what the notes say to others.
