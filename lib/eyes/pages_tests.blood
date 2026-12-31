@@ -46,10 +46,10 @@ priv fn papers() -> Reader { Reader { program: "/usr/bin/env", args: ["python3",
 
 priv fn said<T>(s: Said<T>) -> str { match s { .Fine { .. } => "fine", .Locked => "locked", .Unreadable => "unreadable", .Lost => "lost", .NoReader => "no reader", .Stopped => "stopped" } }
 
-priv fn opened(mut e: Eyes, name: u64, what: str, ends: std.sync.Channel<u64>) -> str needs { std.sys.Process, std.sys.Clock } { said(e.open_paper(name, std.bytes.of_str(what).view_of(), ends)) }
+priv fn opened(mut e: Eyes, name: u64, what: str, ends: std.sync.Channel<u64>) -> str needs { std.sys.Process, std.sys.Clock, std.tasks.Tasks } { said(e.open_paper(name, std.bytes.of_str(what).view_of(), ends)) }
 
 test "a PDF stays open, and its pages are drawn and read one by one" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
         let ends: std.sync.Channel<u64> = std.sync.Channel.unbounded<u64>()
         let e = open(papers())
         assert e.open_paper(7, std.bytes.of_str("book 3").view_of(), ends) is .Fine { it: p } && p.leaves.len() == 3 && p.leaves[2] == Leaf { w: 600.0, h: 800.0, x: 5.0, y: 6.0, turns: 1 }
@@ -68,7 +68,7 @@ test "a PDF stays open, and its pages are drawn and read one by one" {
 }
 
 test "what a damaged PDF brings back is not believed" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
         let ends: std.sync.Channel<u64> = std.sync.Channel.unbounded<u64>()
         let e = open(papers())
         assert opened(mut e, 1, "locked", ends) == "locked"
@@ -86,7 +86,7 @@ test "what a damaged PDF brings back is not believed" {
 }
 
 test "a reader that ended says that its files are lost" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
         let ends: std.sync.Channel<u64> = std.sync.Channel.unbounded<u64>()
         let e = open(papers())
         assert opened(mut e, 1, "dies", ends) == "fine"
@@ -94,6 +94,28 @@ test "a reader that ended says that its files are lost" {
         assert opened(mut e, 1, "book", ends) == "fine" && said(e.read_paper(1, 0, ends)) == "fine"
         ends.close()
         assert said(e.read_paper(1, 0, ends)) == "stopped"
+        (move e).close()
+        ends.release()
+    }
+}
+
+test "a reader that never reads, never answers or stops in the middle holds nothing up" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let ends: std.sync.Channel<u64> = std.sync.Channel.unbounded<u64>()
+        // More than a pipe takes, so that writing it would wait as well.
+        let large = std.Vec.zeroed_u8(3_000_000)
+        for what in ["import time; time.sleep(60)", "import sys,time; sys.stdin.buffer.read(3000013); time.sleep(60)", "import sys,time; sys.stdin.buffer.read(3000013); sys.stdout.buffer.write(b'o\\x09\\x00\\x00\\x00{'); sys.stdout.flush(); time.sleep(60)"] {
+            let e = open(Reader { program: "/usr/bin/env", args: ["python3", "-c", what.clone()] })
+            let from = std.sys.Clock.now()
+            assert said(e.open_paper(1, large.view_of(), ends, 1500)) == "lost" || what.starts_with("import time")
+            assert std.sys.Clock.now() < from + 15_000_000_000
+            (move e).close()
+        }
+        ends.close()
+        let e = open(Reader { program: "/usr/bin/env", args: ["python3", "-c", "import time; time.sleep(60)"] })
+        let from = std.sys.Clock.now()
+        let _ = e.open_paper(1, large.view_of(), ends)
+        assert std.sys.Clock.now() < from + 10_000_000_000
         (move e).close()
         ends.release()
     }

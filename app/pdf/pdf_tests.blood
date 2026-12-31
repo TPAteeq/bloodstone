@@ -311,3 +311,60 @@ test "pointer and keys work through the window" {
         assert s.pane.paper.top == 0.0
     } }
 }
+
+test "the page at a place is found in every place, also between two pages" {
+    for n in 1u64..6 {
+        let f = PaperFile { path: "a.pdf", name: 1 }
+        f.take(eyes.Paper { leaves: [LEAF for _ in 0..n] })
+        for scale in [0.05f32, 1.0, 7.3] {
+            let was: u64 = 0
+            for k in 0u64..200 {
+                let at = f.page_at(f.high(scale) * (k.to_f64() / 190.0) - 20.0, scale)
+                assert at < n && at >= was
+                was = at
+            }
+            assert was == n - 1
+        }
+    }
+}
+
+test "without its reader a PDF says so, and nothing is asked for again and again" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let ends: std.sync.Channel<u64> = std.sync.Channel.unbounded<u64>()
+        // One that ends at once, and one that is not there.
+        for program in ["/usr/bin/false", "/none/there"] {
+            let d = PaperDesk { eyes: eyes.open(eyes.Reader { program: program.clone(), args: [] }) }
+            provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } { provide { save.Notes.Disk("/e", "/b") } {
+                put("/e/in/Book.pdf", "%PDF-1.4 made up")
+                let s = desk("Words")
+                s.pics.papers.on = true
+                s.open("in/Book.pdf", "", false)
+                let asked: u64 = 0
+                for _ in 0..30 {
+                    s.now += 1_000_000_000
+                    let _ = s.run_papers()
+                    for a in std.mem.take(mut s.pics.papers.asks) {
+                        asked += 1
+                        let _ = s.pics.papers.hear(d.answer(a, "/e", ends))
+                    }
+                }
+                assert asked == 1 && !s.pics.papers.waits() && !s.pics.papers.files[0].why.is_empty()
+                // The reader goes away after the file was opened: each page is asked for once.
+                s.pics.papers.files[0].why = ""
+                s.pics.papers.files[0].take(eyes.Paper { leaves: [LEAF, LEAF] })
+                for _ in 0..30 {
+                    s.now += 1_000_000_000
+                    let _ = s.run_papers()
+                    for a in std.mem.take(mut s.pics.papers.asks) {
+                        asked += 1
+                        let _ = s.pics.papers.hear(d.answer(a, "/e", ends))
+                    }
+                }
+                assert asked > 1 && asked < 8 && !s.pics.papers.waits()
+            } }
+            let PaperDesk { eyes: e, .. } = move d
+            (move e).close()
+        }
+        ends.release()
+    }
+}

@@ -132,7 +132,7 @@ pub layer Printer.Mac: Printer needs { Native } {
 }
 
 /// The thread that waits for the press.
-fn serve_press(asks: std.sync.Channel<PressAsk>, ends: std.sync.Channel<u64>, said: std.sync.Channel<PressSaid>, program: str) needs { std.sys.Process, std.sys.Clock } {
+fn serve_press(asks: std.sync.Channel<PressAsk>, ends: std.sync.Channel<u64>, said: std.sync.Channel<PressSaid>, program: str) needs { std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     loop {
         let ask = asks.recv() ?? return
         let made = export.Press { program: program.clone(), args: [MAKE_PDF] }.make(ask.sheet, ends)
@@ -203,7 +203,7 @@ fn draw_press(s: State, mut v: ui.View<Msg>) {
 }
 
 /// Makes the PDF at once, for pictures and checks of the app, which have no window loop.
-fn make_pdf_now(mut s: State) needs { export.Outbox, vault.Files, Native, std.sys.Process, std.sys.Clock } {
+fn make_pdf_now(mut s: State) needs { export.Outbox, vault.Files, Native, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     if !s.run_press() { return }
     let ends: std.sync.Channel<u64> = std.sync.Channel.unbounded<u64>()
     for ask in std.mem.take(mut s.press.asks) {

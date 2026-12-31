@@ -29,7 +29,7 @@ priv fn sight_desk() -> State needs { std.sys.Fs, vault.Files } {
     s
 }
 
-priv fn seek(mut s: State, words: str, place: SightPlace) needs { vault.Files, Ruler, std.sys.Process, std.sys.Fs, std.sys.Clock } {
+priv fn seek(mut s: State, words: str, place: SightPlace) needs { vault.Files, Ruler, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     s.find.on = true
     s.find.text = words.clone()
     s.find.stale = true
@@ -43,7 +43,7 @@ priv fn seek(mut s: State, words: str, place: SightPlace) needs { vault.Files, R
 priv fn found_paths(s: State) -> Vec<str> { [h.path.clone() for h in s.find.hits] }
 
 test "a search finds pictures and PDFs by the words in them, below the notes" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
         provide { std.sys.MemFs, vault.Files.Disk, HalfWide } {
             let s = sight_desk()
             seek(mut s, "glaze", sight_fake())
@@ -60,7 +60,7 @@ test "a search finds pictures and PDFs by the words in them, below the notes" {
 }
 
 test "a found picture opens the note that shows it, and other files open outside" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
         provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
             let s = sight_desk()
             seek(mut s, "hilltop", sight_fake())
@@ -84,7 +84,7 @@ test "a found picture opens the note that shows it, and other files open outside
 }
 
 test "a file that no tab shows is named, opens in its own app, and is no note" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
         provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
             put("/p/Sub/Links.md", "![[clip.mov]]\n\n[m](../files/clip.mov#page=2) and [[gone.pdf]] and [[plan]]")
             put("/p/files/clip.mov", "a film")
@@ -108,7 +108,7 @@ test "a file that no tab shows is named, opens in its own app, and is no note" {
 }
 
 test "what was read is kept outside the vault, and read again only after a change" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
         provide { std.sys.MemFs, vault.Files.Disk, HalfWide } {
             let s = sight_desk()
             seek(mut s, "glaze", sight_fake())
@@ -138,7 +138,7 @@ test "what was read is kept outside the vault, and read again only after a chang
 }
 
 test "a picture that took too long on a busy day is read at the next start" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
         provide { std.sys.MemFs, vault.Files.Disk, HalfWide } {
             let first = sight_desk()
             seek(mut first, "hilltop", sight_fake())
@@ -165,7 +165,7 @@ test "a picture that took too long on a busy day is read at the next start" {
 }
 
 test "the chosen row stays while more is read" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
         provide { std.sys.MemFs, vault.Files.Disk, HalfWide } {
             let s = sight_desk()
             s.find.on = true
@@ -188,7 +188,7 @@ test "the chosen row stays while more is read" {
 }
 
 test "the words of a picture are copied, and nothing else is" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
         provide { std.sys.MemFs, vault.Files.Disk, HalfWide } {
             let s = sight_desk()
             for want in [("receipt.png", "Copied 2 lines"), ("files/empty.png", "No text was found"), ("files/bad.png", "cannot be read"), ("files/die.png", "cannot be read"), ("../out.png", "cannot be read"), ("files/none.png", "cannot be read")] {
@@ -249,7 +249,7 @@ test "the thread answers while it reads, and quitting does not wait for it" {
 }
 
 test "names of pictures do not hide the one with the word in it" {
-    provide { std.sys.MemFs, vault.Files.Disk, HalfWide } {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, std.tasks.Tasks = std.tasks.PoolTasks } {
         let s = sight_desk()
         let texts = [SightText { path: "files/needle$i.png", text: "other words" } for i in 0..70]
         texts.push(SightText { path: "files/scan.png", text: "a needle here" })
@@ -263,7 +263,7 @@ test "names of pictures do not hide the one with the word in it" {
 }
 
 test "pointing at a picture beside the note leaves the keyboard where it is" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, std.tasks.Tasks = std.tasks.PoolTasks } {
         let s = sight_desk()
         s.may_edit = true
         s.open("Plain.md", "", false)
@@ -286,7 +286,7 @@ test "pointing at a picture beside the note leaves the keyboard where it is" {
 priv fn show_picture(mut s: State) { s.pics.items.insert("receipt.png", .Ready { id: ui.ImageId.none(), w: 400.0, h: 200.0 }) }
 
 test "the button copies with a click, Enter and Space, and the wheel and other clicks go to the note" {
-    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard, std.tasks.Tasks = std.tasks.PoolTasks } {
         let s = sight_desk()
         put("/p/Kiln.md", "# Kiln\n\n![[receipt.png]]\n\n${std.text.repeat("Words.\n\n", 200)}")
         show_picture(mut s)
@@ -321,7 +321,7 @@ test "the button copies with a click, Enter and Space, and the wheel and other c
 priv fn hover(x: f32, y: f32) -> ui.InputEvent { ui.InputEvent { kind: .Move, x, y, rect: ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, mods: ui.Mods {}, time_ns: 0 } }
 
 test "a picture in a card that is written in has the button too" {
-    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard, std.tasks.Tasks = std.tasks.PoolTasks } {
         let s = sight_desk()
         put("/p/Desk.canvas", "{\"nodes\":[{\"id\":\"a\",\"type\":\"text\",\"text\":\"![[receipt.png]]\\n\\nLast words\",\"x\":0,\"y\":0,\"width\":420,\"height\":380}],\"edges\":[]}")
         s.refresh(vault.list_all("/p"))

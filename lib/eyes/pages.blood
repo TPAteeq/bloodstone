@@ -57,7 +57,7 @@ priv fn asked(numbers: Vec<u64>) -> std.bytes.Bytes {
     b
 }
 
-priv fn Eyes.about(mut e: Eyes, kind: u8, what: std.bytes.Bytes, ends: std.sync.Channel<u64>, most_ms: u64, file: [u8]) -> Said<Vec<u8>> needs { std.sys.Process, std.sys.Clock } {
+priv fn Eyes.about(mut e: Eyes, kind: u8, what: std.bytes.Bytes, ends: std.sync.Channel<u64>, most_ms: u64, file: [u8]) -> Said<Vec<u8>> needs { std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     let used = e.child is .Some(_)
     match e.tell_once(file, kind, ends, most_ms, what.view_of().to_vec()) {
         .Data { bytes } => .Fine { it: bytes }
@@ -70,7 +70,7 @@ priv fn Eyes.about(mut e: Eyes, kind: u8, what: std.bytes.Bytes, ends: std.sync.
 }
 
 /// Opens a PDF under the number `name`.
-pub fn Eyes.open_paper(mut e: Eyes, name: u64, file: [u8], ends: std.sync.Channel<u64>, most_ms: u64 = MOST_MS) -> Said<Paper> needs { std.sys.Process, std.sys.Clock } {
+pub fn Eyes.open_paper(mut e: Eyes, name: u64, file: [u8], ends: std.sync.Channel<u64>, most_ms: u64 = MOST_MS) -> Said<Paper> needs { std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     let bytes: Vec<u8> = match e.about('o', asked([name]), ends, most_ms, file) { .Fine { it } => it, .Lost => return .Lost, .NoReader => return .NoReader, .Stopped => return .Stopped, _ => return .Unreadable }
     let raw = try { std.json.decode<RawPaper>(std.text.from_utf8_lossy(bytes.view_of()))? } catch { std.json.Bad { .. } => return .Unreadable }
     if raw.locked { return .Locked }
@@ -85,12 +85,12 @@ pub fn Eyes.open_paper(mut e: Eyes, name: u64, file: [u8], ends: std.sync.Channe
     .Fine { it: out }
 }
 
-pub fn Eyes.close_paper(mut e: Eyes, name: u64, ends: std.sync.Channel<u64>) needs { std.sys.Process, std.sys.Clock } {
+pub fn Eyes.close_paper(mut e: Eyes, name: u64, ends: std.sync.Channel<u64>) needs { std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     if e.child is .Some(_) { let _ = e.about('c', asked([name]), ends, MOST_MS, std.bytes.of_str("").view_of()) }
 }
 
 /// A picture of a part of a page. Pages count from 0 here.
-pub fn Eyes.draw_paper(mut e: Eyes, name: u64, page: u64, part: Part, ends: std.sync.Channel<u64>, most_ms: u64 = MOST_MS) -> Said<Small> needs { std.sys.Process, std.sys.Clock } {
+pub fn Eyes.draw_paper(mut e: Eyes, name: u64, page: u64, part: Part, ends: std.sync.Channel<u64>, most_ms: u64 = MOST_MS) -> Said<Small> needs { std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     match e.about('r', asked([name, page, part.milli, part.x, part.y, part.w, part.h]), ends, most_ms, std.bytes.of_str("").view_of()) {
         .Fine { it } => match small_of(it, PAPER_SIDE) { .Some(small) if small.w == part.w && small.h == part.h => .Fine { it: small }, _ => .Unreadable }
         .Lost => .Lost
@@ -101,7 +101,7 @@ pub fn Eyes.draw_paper(mut e: Eyes, name: u64, page: u64, part: Part, ends: std.
 }
 
 /// The words of a page, with the place of each letter.
-pub fn Eyes.read_paper(mut e: Eyes, name: u64, page: u64, ends: std.sync.Channel<u64>, most_ms: u64 = MOST_MS) -> Said<Words> needs { std.sys.Process, std.sys.Clock } {
+pub fn Eyes.read_paper(mut e: Eyes, name: u64, page: u64, ends: std.sync.Channel<u64>, most_ms: u64 = MOST_MS) -> Said<Words> needs { std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     match e.about('w', asked([name, page]), ends, most_ms, std.bytes.of_str("").view_of()) {
         .Fine { it } => match words_from(it) { .Some(w) => .Fine { it: w }, .None => .Unreadable }
         .Lost => .Lost
@@ -112,7 +112,7 @@ pub fn Eyes.read_paper(mut e: Eyes, name: u64, page: u64, ends: std.sync.Channel
 }
 
 /// The text of `many` pages from `page` on, fewer at the end. It is the same text as `read_paper` has.
-pub fn Eyes.tell_paper(mut e: Eyes, name: u64, page: u64, many: u64, ends: std.sync.Channel<u64>, most_ms: u64 = MOST_MS) -> Said<Vec<str>> needs { std.sys.Process, std.sys.Clock } {
+pub fn Eyes.tell_paper(mut e: Eyes, name: u64, page: u64, many: u64, ends: std.sync.Channel<u64>, most_ms: u64 = MOST_MS) -> Said<Vec<str>> needs { std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     match e.about('t', asked([name, page, many]), ends, most_ms, std.bytes.of_str("").view_of()) {
         .Fine { it } => try { .Fine { it: std.json.decode<Vec<str>>(std.text.from_utf8_lossy(it.view_of()))? } } catch { std.json.Bad { .. } => .Unreadable }
         .Lost => .Lost

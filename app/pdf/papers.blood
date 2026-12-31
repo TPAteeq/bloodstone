@@ -88,7 +88,7 @@ fn Papers.trouble(p: Papers, path: str) -> str {
     if p.files[i].ready { "" } else { "Loading ${file_title(path)}…" }
 }
 
-priv fn PaperFile.take(mut f: PaperFile, paper: eyes.Paper) {
+fn PaperFile.take(mut f: PaperFile, paper: eyes.Paper) {
     f.tops = [0.0]
     f.wide = 1.0
     let at: f64 = 0.0
@@ -243,7 +243,7 @@ pub struct PaperPlace { root: str, reader: eyes.Reader }
 /// The files that the reader has open.
 struct PaperDesk { eyes: eyes.Eyes, open: Vec<(u64, str)> = [] }
 
-priv fn PaperDesk.open_file(mut d: PaperDesk, name: u64, path: str, root: str, ends: std.sync.Channel<u64>) -> Result<eyes.Paper, str> needs { vault.Files, std.sys.Process, std.sys.Clock } {
+priv fn PaperDesk.open_file(mut d: PaperDesk, name: u64, path: str, root: str, ends: std.sync.Channel<u64>) -> Result<eyes.Paper, str> needs { vault.Files, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     let file = match vault.read_paper(root, path, eyes.MOST_PAPER) { .Ok(b) => move b, .Err(why) => return .Err(why) }
     match d.eyes.open_paper(name, file.view_of(), ends) {
         .Fine { it } => {
@@ -259,7 +259,7 @@ priv fn PaperDesk.open_file(mut d: PaperDesk, name: u64, path: str, root: str, e
 }
 
 /// Does one thing. When the reader ended, it lost all its files, and the one that is needed is opened once more.
-fn PaperDesk.answer(mut d: PaperDesk, ask: PaperAsk, root: str, ends: std.sync.Channel<u64>) -> PaperSaid needs { vault.Files, std.sys.Process, std.sys.Clock } {
+fn PaperDesk.answer(mut d: PaperDesk, ask: PaperAsk, root: str, ends: std.sync.Channel<u64>) -> PaperSaid needs { vault.Files, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     let bad: PaperNews = .Bad { why: "this page cannot be read" }
     for _ in 0..2 {
         if ask.what is .Open {
@@ -286,7 +286,7 @@ fn PaperDesk.answer(mut d: PaperDesk, ask: PaperAsk, root: str, ends: std.sync.C
 }
 
 /// Runs on its own thread until the channel closes, and stops at once when `ends` closes.
-pub fn serve_papers(asks: std.sync.Channel<PaperAsk>, ends: std.sync.Channel<u64>, said: std.sync.Channel<PaperSaid>, place: PaperPlace) needs { vault.Files, std.sys.Process, std.sys.Clock } {
+pub fn serve_papers(asks: std.sync.Channel<PaperAsk>, ends: std.sync.Channel<u64>, said: std.sync.Channel<PaperSaid>, place: PaperPlace) needs { vault.Files, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     let d = PaperDesk { eyes: eyes.open(place.reader) }
     while !ends.is_closed() {
         let ask = try { asks.recv()? } catch { std.sync.ChannelClosed { .. } => break }
@@ -315,14 +315,15 @@ fn Papers.tidy(mut p: Papers, mut sh: ui.Window) needs { ui.WindowHost } {
 }
 
 /// Draws all pages on show at once. For pictures of the app, which have no window loop.
-fn load_papers_now(mut s: State, mut sh: ui.Window) needs { ui.WindowHost, vault.Files, std.sys.Clock, std.sys.Process, Native } {
+fn load_papers_now(mut s: State, mut sh: ui.Window) needs { ui.WindowHost, vault.Files, std.sys.Clock, std.sys.Process, Native, std.tasks.Tasks } {
     if s.pics.papers.asks.is_empty() { return }
     let d = PaperDesk { eyes: eyes.open(eyes.Reader { program: program_path() ?? "", args: [READ_PICTURES] }) }
     let ends: std.sync.Channel<u64> = std.sync.Channel.unbounded<u64>()
     for _ in 0..400 {
         // Time stands still in a picture, and nothing has to settle.
         for a in std.mem.take(mut s.pics.papers.asks) { s.hear_paper(d.answer(a, s.lib.root, ends), mut sh) }
-        while ready(mut s, sh) {}
+        // Bounded, so that a mistake makes a picture that is not finished, and not one that never comes.
+        for _ in 0..400 { if !ready(mut s, sh) { break } }
         if s.pics.papers.asks.is_empty() { break }
     }
     let PaperDesk { eyes: e, .. } = move d

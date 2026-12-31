@@ -1,0 +1,34 @@
+/// Writing to a process that may have stopped listening.
+namespace eyes
+
+/// What a pipe takes even when nobody reads.
+const PIPE_TAKES: u64 = 16 * 1024
+
+/// Writes it all, and never waits longer than `until`: a process that does not read by then is ended, which also ends the writing. The same
+/// when `ends` closes. What went wrong shows when its answer is read.
+pub fn hand_over(mut c: std.sys.IoChild, bytes: [u8], ends: std.sync.Channel<u64>, until: u64) needs { std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    if bytes.len <= PIPE_TAKES {
+        let _ = try { c.write_all(bytes)? } catch { std.sys.IoError { .. } => () }
+        return
+    }
+    let done: std.sync.Channel<u64> = std.sync.Channel.unbounded<u64>()
+    // It is not collected before this returns, so the number cannot have gone to another process.
+    let pid = c.pid().to_u64()
+    scope {
+        let guard = fork { end_when_late(pid, done, ends, until) }
+        let _ = try { c.write_all(bytes)? } catch { std.sys.IoError { .. } => () }
+        done.close()
+        guard.join_ok()
+    }
+    done.release()
+}
+
+priv fn end_when_late(pid: u64, done: std.sync.Channel<u64>, ends: std.sync.Channel<u64>, until: u64) needs { std.sys.Process, std.sys.Clock } {
+    while !done.is_closed() {
+        let _ = done.recv_timeout(50_000_000)
+        if done.is_closed() { return }
+        if !ends.is_closed() && std.sys.Clock.now() < until { continue }
+        let _ = try { std.sys.Process.kill(pid, 9)? } catch { std.os.Errno { .. } => () }
+        return
+    }
+}

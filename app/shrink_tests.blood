@@ -27,7 +27,7 @@ priv fn vast(side: u32) -> Vec<u8> {
 priv fn why(d: Decoded) -> str { match d.result { .Ok(r) => "${r.w}x${r.h} of ${r.full_w}x${r.full_h}", .Err(w) => w.clone() } }
 
 test "AVIF and pictures that are too large are made smaller elsewhere, and all others here" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
         let ends: std.sync.Channel<u64> = std.sync.Channel.unbounded<u64>()
         let e = eyes.open(eyes.Reader { program: "/usr/bin/env", args: ["python3", "-c", TINY] })
         let none = eyes.open(eyes.Reader { program: "/nowhere", args: [] })
@@ -54,7 +54,7 @@ test "AVIF and pictures that are too large are made smaller elsewhere, and all o
 }
 
 test "an AVIF picture is a picture everywhere, not a file for another app" {
-    provide { std.sys.MemFs, vault.Files.Disk } {
+    provide { std.sys.MemFs, vault.Files.Disk, std.tasks.Tasks = std.tasks.PoolTasks } {
         put("/e/N.md", "![[a.avif]]")
         put("/e/a.avif", "any")
         let all = vault.list_all("/e")

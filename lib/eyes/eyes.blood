@@ -69,7 +69,7 @@ enum Heard { Data { bytes: Vec<u8> }, Unreadable, Late, NoReader, Stopped }
 priv struct Turn { heard: Heard, whole: bool = false, broke: bool = false }
 
 /// Reads one file. With `urgent`, somebody waits for it. When `ends` closes, it stops at once.
-pub fn Eyes.read(mut e: Eyes, file: [u8], pdf: bool, urgent: bool, ends: std.sync.Channel<u64>, most_ms: u64 = MOST_MS) -> Answer needs { std.sys.Process, std.sys.Clock } {
+pub fn Eyes.read(mut e: Eyes, file: [u8], pdf: bool, urgent: bool, ends: std.sync.Channel<u64>, most_ms: u64 = MOST_MS) -> Answer needs { std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     let kind: u8 = if pdf { if urgent { 'p' } else { 'P' } } else if urgent { 'i' } else { 'I' }
     match e.tell(file, kind, ends, most_ms) {
         .Data { bytes } => .Text { text: std.text.from_utf8_lossy(bytes.view_of()) }
@@ -81,7 +81,7 @@ pub fn Eyes.read(mut e: Eyes, file: [u8], pdf: bool, urgent: bool, ends: std.syn
 }
 
 /// Makes a picture as small as a screen needs it, also of kinds that the app cannot read by itself.
-pub fn Eyes.shrink(mut e: Eyes, file: [u8], ends: std.sync.Channel<u64>, most_ms: u64 = MOST_MS) -> Shrunk needs { std.sys.Process, std.sys.Clock } {
+pub fn Eyes.shrink(mut e: Eyes, file: [u8], ends: std.sync.Channel<u64>, most_ms: u64 = MOST_MS) -> Shrunk needs { std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     match e.tell(file, 's', ends, most_ms) {
         .Data { bytes } => match small_of(bytes) { .Some(small) => .Picture { small }, .None => .Unreadable }
         .Unreadable => .Unreadable
@@ -100,7 +100,7 @@ fn small_of(b: Vec<u8>, most: u64 = MOST_SIDE) -> Option<Small> {
     .Some(Small { w, h, full_w, full_h, pixels: v[16..v.len].to_vec() })
 }
 
-priv fn Eyes.tell(mut e: Eyes, file: [u8], kind: u8, ends: std.sync.Channel<u64>, most_ms: u64) -> Heard needs { std.sys.Process, std.sys.Clock } {
+priv fn Eyes.tell(mut e: Eyes, file: [u8], kind: u8, ends: std.sync.Channel<u64>, most_ms: u64) -> Heard needs { std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     let used = e.child is .Some(_)
     let said = e.ask(file, kind, ends, most_ms)
     // The system may have ended a reader that rested, so the file gets a new one before it is called unreadable.
@@ -110,12 +110,12 @@ priv fn Eyes.tell(mut e: Eyes, file: [u8], kind: u8, ends: std.sync.Channel<u64>
 }
 
 /// The same, with `lead` in front of the file. A reader that ended is not started again for it: it had open files.
-fn Eyes.tell_once(mut e: Eyes, file: [u8], kind: u8, ends: std.sync.Channel<u64>, most_ms: u64, lead: Vec<u8>) -> Heard needs { std.sys.Process, std.sys.Clock } {
+fn Eyes.tell_once(mut e: Eyes, file: [u8], kind: u8, ends: std.sync.Channel<u64>, most_ms: u64, lead: Vec<u8>) -> Heard needs { std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     let Turn { heard, .. } = e.ask(file, kind, ends, most_ms, lead)
     heard
 }
 
-priv fn Eyes.ask(mut e: Eyes, file: [u8], kind: u8, ends: std.sync.Channel<u64>, most_ms: u64, lead: Vec<u8> = []) -> Turn needs { std.sys.Process, std.sys.Clock } {
+priv fn Eyes.ask(mut e: Eyes, file: [u8], kind: u8, ends: std.sync.Channel<u64>, most_ms: u64, lead: Vec<u8> = []) -> Turn needs { std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     let was: Option<std.sys.IoChild> = .None
     std.mem.swap(mut was, mut e.child)
     let c = match move was {
@@ -139,15 +139,15 @@ fn number(b: [u8], from: u64, n: u64) -> u64 {
 }
 
 /// Hands over the file, with `lead` in front of it, and waits for the answer.
-priv fn talk(mut c: std.sys.IoChild, lead: Vec<u8>, file: [u8], kind: u8, ends: std.sync.Channel<u64>, most_ms: u64) -> Turn needs { std.sys.Process, std.sys.Clock } {
+priv fn talk(mut c: std.sys.IoChild, lead: Vec<u8>, file: [u8], kind: u8, ends: std.sync.Channel<u64>, most_ms: u64) -> Turn needs { std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     let until = std.sys.Clock.now() + most_ms * 1_000_000
     let head = std.bytes.Bytes.new()
     head.push_byte(kind)
     head.push_u64_le(lead.len() + file.len)
     head.push_bytes(lead.view_of())
     // A reader that ended says why below.
-    let _ = try { c.write_all(head.view_of())? } catch { std.sys.IoError { .. } => () }
-    let _ = try { c.write_all(file)? } catch { std.sys.IoError { .. } => () }
+    hand_over(mut c, head.view_of(), ends, until)
+    hand_over(mut c, file, ends, until)
     let got = std.bytes.Bytes.new()
     let (sign, most): (u8, u64) = if kind == 's' { ('s', 16 + MOST_SIDE * MOST_SIDE * 4) } else { paper_sign(kind) ?? ('t', MOST_TEXT) }
     loop {

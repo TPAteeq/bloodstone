@@ -35,7 +35,7 @@ priv const FAKE: str = "import sys,json,struct\nb=sys.stdin.buffer.read()\nn=str
 priv fn job(title: str) -> Sheet { Sheet { job: PressJob { wide: 1.0, high: 1.0, margin: 0.0, numbers: false, title: title.clone(), heads: [] }, html: "gr\u{fc}n" } }
 
 test "the press gives the whole file or says why not" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
         let ends: std.sync.Channel<u64> = std.sync.Channel.unbounded<u64>()
         let p = Press { program: "/usr/bin/python3", args: ["-I", "-c", FAKE] }
         assert p.make(job("ok"), ends) is .Ok(b) && b.len() == 300008 && b[7] == '5'

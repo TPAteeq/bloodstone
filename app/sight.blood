@@ -342,7 +342,7 @@ priv fn SightWork.save(mut w: SightWork, place: SightPlace) needs { std.sys.Fs, 
     if place.folder is .Some(folder) { provide { state.Shelf.Disk(folder) } { let _ = try { state.Shelf.save(sight_name(place.root), std.json.encode(all))? } catch { std.sys.IoError { .. } => () } } }
 }
 
-priv fn read_words(mut e: eyes.Eyes, place: SightPlace, path: str, urgent: bool, ends: std.sync.Channel<u64>) -> eyes.Answer needs { vault.Files, std.sys.Process, std.sys.Clock } {
+priv fn read_words(mut e: eyes.Eyes, place: SightPlace, path: str, urgent: bool, ends: std.sync.Channel<u64>) -> eyes.Answer needs { vault.Files, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     match vault.read_picture(place.root, path) { .Ok(b) => e.read(b.view_of(), vault.is_pdf(path), urgent, ends, if urgent { eyes.MOST_MS } else { eyes.CALM_MS }), .Err(_) => .Unreadable }
 }
 
@@ -354,7 +354,7 @@ priv fn SightNext.waits(n: SightNext) -> bool { n.all || !n.one.is_empty() }
 priv fn SightNext.add(mut n: SightNext, ask: SightAsk) { match ask { .All => { n.all = true }, .One { path } => { n.one = path.clone() } } }
 
 /// Reads until the channel closes, and stops at once when `ends` closes.
-pub fn serve_sight(asks: std.sync.Channel<SightAsk>, ends: std.sync.Channel<u64>, said: std.sync.Channel<SightSaid>, place: SightPlace) needs { vault.Files, std.sys.Process, std.sys.Fs, std.sys.Clock } {
+pub fn serve_sight(asks: std.sync.Channel<SightAsk>, ends: std.sync.Channel<u64>, said: std.sync.Channel<SightSaid>, place: SightPlace) needs { vault.Files, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     let e = eyes.open(place.reader)
     let work: Option<SightWork> = .None
     let next = SightNext {}
@@ -431,7 +431,7 @@ pub fn serve_sight(asks: std.sync.Channel<SightAsk>, ends: std.sync.Channel<u64>
 }
 
 /// Does all of it at once. For pictures of the app, which have no threads.
-fn see_now(mut s: State, place: SightPlace) needs { vault.Files, std.sys.Process, std.sys.Fs, std.sys.Clock } {
+fn see_now(mut s: State, place: SightPlace) needs { vault.Files, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     if s.sight.asks.is_empty() { return }
     let asks: std.sync.Channel<SightAsk> = std.sync.Channel.unbounded<SightAsk>()
     let ends: std.sync.Channel<u64> = std.sync.Channel.unbounded<u64>()
