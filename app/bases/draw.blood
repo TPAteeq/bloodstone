@@ -461,10 +461,16 @@ fn draw_base_tab(s: State, p: Pane, right: bool, mut v: ui.View<Msg>) {
         if view.look is .Table && !q.cols.is_empty() && q.lines.len() > 1 && q.trouble.is_empty() && view.trouble is .None { draw_heads(s, q, view, .None, ui.Rect { x: gap, y: q.top - small, w: q.room, h: small }, mut v) }
         if q.kan.on {
             draw_kan(s, q, view, .None, ui.Rect { x: gap, y: q.top, w: q.room, h: q.kan.high }, mut v)
-            let y = q.high - q.foot
-            for l in q.lines {
-                if l is .Say { text } && !text.is_empty() { put_text(text, ui.Rect { x: gap + 4.0, y, w: q.room - 8.0, h: look.text.found.line }, look.text.found.size, c.muted, .Body, .Left, mut v) }
-                y += look.text.found.line
+            // Words painted after another part would not show, so they are a part of their own.
+            let said = ui.Rect { x: gap, y: q.high - q.foot, w: q.room, h: std.num.max(q.foot, 1.0) }
+            v.stack("said", around(said)) { mut v =>
+                v.stack("on", within(said, ui.StyleId.none())) { mut v =>
+                    let y: f32 = 0.0
+                    for l in q.lines {
+                        if l is .Say { text } && !text.is_empty() { put_text(text, ui.Rect { x: 4.0, y, w: q.room - 8.0, h: look.text.found.line }, look.text.found.size, c.muted, .Body, .Left, mut v) }
+                        y += look.text.found.line
+                    }
+                }
             }
             draw_base_find(s, q, ui.Rect { x: gap + q.room - find, y: 27.0, w: find, h: 32.0 }, mut v)
             return
