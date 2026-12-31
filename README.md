@@ -74,7 +74,7 @@ On one Apple silicon laptop, with the 39 demo notes:
 - AVIF pictures, and pictures of more than 50 megapixels, are shown on a Mac only, and not when a drawing turns or cuts them. More than 250 megapixels, or files over 64 MB, are too large there as well.
 - Text in pictures is read on a Mac only. SVG drawings, scanned PDFs without text of their own, locked PDFs, and files over 64 MB are not read, and small or careless handwriting can be misread. On a canvas, **Copy text** shows only in a card that is being written in.
 - Spelling is checked on a Mac only, and not in properties or in a paragraph of more than 20,000 bytes. It does not check grammar.
-- PDFs are shown on a Mac only, up to the size and number of pages that fit in memory. Words are chosen on one page at a time, and forms and notes inside a PDF are not changed. In a saved PDF a table row can go on on the next page, and the head of a table is not repeated.
+- PDFs are shown on a Mac only, up to the size and number of pages that fit in memory, and no more than eight at once: others in the same view have a line, and a click opens them. Words are chosen on one page at a time, and forms and notes inside a PDF are not changed. In a saved PDF a table row can go on on the next page, and the head of a table is not repeated.
 - Video plays in the player of the Mac, not in the note. Sound in Ogg may not play.
 - Reminders ring only while Bloodstone runs, up to a minute late, and not for a time that passed while it was closed.
 - Bloodstone has no signature from Apple, so macOS can forget what you allowed (calendar, Reminders, notifications) after an update. Then turn it off and on again in the settings.
@@ -201,7 +201,7 @@ text("In", years, "years")
 - **Sound**: `![[talk.m4a]]` is a small player with a line of time and a speed. `[[talk.m4a#t=65]]` plays from there, and **Insert the time** writes such a link at the cursor. A video shows a picture, and a click opens it in the player of the Mac.
 - **Events of this Mac's calendar** (settings, off until you turn it on) stand under the month, for today or the day you clicked. **Put today's events into the note** writes them as a list that Day Planner reads. The calendar itself is never changed.
 - **Reminders at a time** (settings, off): a task with `⏰ 2027-01-05 09:00` or `(@2027-01-05 09:00)` gives a notification, and a click on it opens the task. **Tasks to Reminders** (off) adds the command **Send this task to Reminders**.
-- **Add to Bloodstone** in the Services menu of other apps puts the chosen text into today's note. **Open With** in the Finder opens a folder or an .md file. A folder that is no vault yet is asked about first.
+- **Add to Bloodstone** in the Services menu of other apps puts the chosen text into today's note as plain words. **Open With** in the Finder opens a folder or an .md file. A folder that is no vault yet is asked about first.
 - **Look up this word in the dictionary** and **Read this note aloud** are in the command palette.
 - **Show my notes in Spotlight** (command palette, off until you turn it on) puts one vault's notes into this Mac's own search. A click there
   opens the note. **Take my notes out of Spotlight** removes them.
