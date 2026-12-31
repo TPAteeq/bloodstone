@@ -39,12 +39,13 @@ fn Draft.make_cell(mut d: Draft) {
 priv fn Draft.put_grid(mut d: Draft, g: note.Grid, line: u64, col: u64, into: Option<u64> = .None) -> bool {
     let e = index.between(d.doc.text()[g.from..g.to].clone(), g.text())
     let changed = e.from < e.to || !e.text.is_empty()
+    let steps = d.trail.len()
     if changed && !g.survives(d.doc.to_str()) { return false }
     if changed { d.swap(g.from + e.from, g.from + e.to, e.text) }
     let now = d.note.grid_at(d.doc.text(), g.from) ?? return true
     let (from, to) = now.cell(line, col)
     d.go(match into { .Some(n) => std.num.min(from + n, to), .None => to }, false)
-    if changed { d.trail[d.trail.len() - 1].after = d.sel }
+    d.end_step(steps)
     d.enter_cell(col)
     true
 }
@@ -78,9 +79,10 @@ fn Draft.enter_in_table(mut d: Draft) -> bool {
         let end = d.line_break()
         // What is typed next would be a row without an empty line above it.
         let e = index.between(d.doc.text()[g.from..g.to].clone(), "${g.text()}$end$end")
+        let steps = d.trail.len()
         d.swap(g.from + e.from, g.from + e.to, e.text)
         d.go(g.from + g.text().len() + 2 * end.len(), false)
-        d.trail[d.trail.len() - 1].after = d.sel
+        d.end_step(steps)
         return true
     }
     g.look(.Some((line, col)))

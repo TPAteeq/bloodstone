@@ -101,10 +101,11 @@ priv fn Draft.clear_cells(mut d: Draft) -> bool {
             if d.careful && rest.contains("`") { edits.push(index.Edit { from, to, text: rest.replace("`", "\\`") }) } else { edits.push(index.Edit { from: a, to: z, text: "" }) }
         }
     }
+    let steps = d.trail.len()
     d.change(edits)
     let at = d.over_bars(low, false) ?? low
     d.go(at, false)
-    if !edits.is_empty() { d.trail[d.trail.len() - 1].after = d.sel }
+    d.end_step(steps)
     true
 }
 
@@ -138,9 +139,10 @@ priv fn Draft.erase_part(mut d: Draft, from: u64, to: u64, doing: Doing) -> bool
         if !d.keeps_bars(first, last, rest) { continue }
         let at = if i < low { first + rest.len() } else { first }
         d.begin(.Nothing)
+        let steps = d.trail.len()
         d.put(first, last, rest)
         d.go(at, false)
-        d.trail[d.trail.len() - 1].after = d.sel
+        d.end_step(steps)
         return true
     }
     // The guard takes this back, and says so.
@@ -229,7 +231,7 @@ fn Draft.type_in_cell(mut d: Draft, text: str, pasted: bool) -> bool {
             d.begin(.Nothing)
             d.put(low, high, "``")
             d.go(low + 1, false)
-            d.trail[d.trail.len() - 1].after = d.sel
+            d.end_step(steps)
             return true
         }
     }

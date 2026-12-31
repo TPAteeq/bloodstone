@@ -61,7 +61,7 @@ pub struct Draft {
     card: Option<CardOf> = .None
     /// The last try broke a table, so bars and signs of code are escaped now.
     careful: bool = false
-    priv defined: bool
+    defined: bool
     trail: Vec<Trail> = []
     undone: Vec<Trail> = []
     group: u64 = 0
@@ -110,9 +110,10 @@ pub fn Draft.go(mut d: Draft, at: u64, extend: bool) {
     d.lack = .None
 }
 
-/// The last step was the change `id` of an agent, which put `len` bytes in at `from`, or took them out.
-fn Draft.tag(mut d: Draft, id: u64, puts: bool, from: u64, len: u64) {
-    if !d.trail.is_empty() {
+/// The last step, if there are more than `steps` now, was the change `id` of an agent, which put `len` bytes in at `from`, or
+/// took them out.
+fn Draft.tag(mut d: Draft, steps: u64, id: u64, puts: bool, from: u64, len: u64) {
+    if d.trail.len() > steps {
         d.trail[d.trail.len() - 1].agent = id
         d.trail[d.trail.len() - 1].puts = puts
     }
@@ -161,19 +162,29 @@ fn Draft.follow(mut d: Draft, delta: ui.doc.EditDelta) {
 /// Every change goes through here: `from..to` becomes `text`, and the cursor goes behind it.
 fn Draft.put(mut d: Draft, from: u64, to: u64, text: str) {
     let before = d.sel
-    let src = d.doc.text()
-    // The document replaces only whole letters with all signs that join them, so what is not meant is written again.
-    let (a, b) = (ui.doc.boundary(src, from, .Before), ui.doc.boundary(src, to, .After))
-    let lead = src.get_view(a, from) ?? return
-    let rest = src.get_view(to, b) ?? return
-    let whole = "$lead$text$rest"
     let at = from + text.len()
-    let delta = d.doc.apply(d.doc.rev(), .Replace { selection: ui.doc.Selection { anchor: a, caret: b }, text: whole }) ?? return
+    let delta = d.splice(from, to, text) ?? return
     // Places in the note go along with what really changed.
     d.follow(ui.doc.EditDelta { at: from, deleted_len: to - from, inserted_len: text.len(), rev: delta.rev })
     d.sel = ui.doc.Selection { anchor: at, caret: at }
     d.trail.push(Trail { group: d.group, before, after: d.sel })
     d.undone = []
+}
+
+/// Writes in the document alone. Nothing when that changes nothing.
+fn Draft.splice(mut d: Draft, from: u64, to: u64, text: str) -> Option<ui.doc.EditDelta> {
+    let src = d.doc.text()
+    // The document replaces only whole letters with all signs that join them, so what is not meant is written again.
+    let (a, b) = (ui.doc.boundary(src, from, .Before), ui.doc.boundary(src, to, .After))
+    let lead = src.get_view(a, from) ?? return .None
+    let rest = src.get_view(to, b) ?? return .None
+    let whole = "$lead$text$rest"
+    d.doc.apply(d.doc.rev(), .Replace { selection: ui.doc.Selection { anchor: a, caret: b }, text: whole })
+}
+
+/// Redo brings the cursor to where it is now, if anything was written since there were `steps` steps.
+fn Draft.end_step(mut d: Draft, steps: u64) {
+    if d.trail.len() > steps { d.trail[d.trail.len() - 1].after = d.sel }
 }
 
 /// Starts a new step for undo, unless the same kind of edit goes on.
@@ -463,10 +474,11 @@ pub fn Draft.check(mut d: Draft) {
     let tabbed = end == sign.quote && end + 1 < line.len() && (line.byte(end) == '-' || line.byte(end) == '*' || line.byte(end) == '+') && line.byte(end + 1) == '\t'
     let (at, new) = if tabbed { (from + end + 2, "[ ] ") } else if end > sign.quote { (from + end, "[ ] ") } else { (from + sign.quote, "- [ ] ") }
     d.begin(.Nothing)
+    let steps = d.trail.len()
     d.put(at, at, new)
     let place = if caret >= at { caret + new.len() } else { at + new.len() }
     d.sel = ui.doc.Selection { anchor: place, caret: place }
-    d.trail[d.trail.len() - 1].after = d.sel
+    d.end_step(steps)
 }
 
 /// Deletes every line that the cursor or the chosen text touches, with one line break.
@@ -491,10 +503,11 @@ pub fn Draft.link(mut d: Draft) {
     let (from, words) = (d.low(), d.selected())
     if note.line_around(d.doc.text(), from).0 < d.note.front { return }
     d.begin(.Nothing)
+    let steps = d.trail.len()
     d.put(from, d.high(), "[$words]()")
     let at = if words.is_empty() { from + 1 } else { from + words.len() + 3 }
     d.sel = ui.doc.Selection { anchor: at, caret: at }
-    d.trail[d.trail.len() - 1].after = d.sel
+    d.end_step(steps)
 }
 
 /// Tab and Shift+Tab: moves the chosen list items in or out. Elsewhere Tab is spaces.
@@ -546,7 +559,7 @@ priv fn Draft.shift_lines(mut d: Draft, back: bool) {
         at = next
     }
     d.sel = ui.doc.Selection { anchor: a, caret: b }
-    if d.trail.len() > steps { d.trail[d.trail.len() - 1].after = d.sel }
+    d.end_step(steps)
 }
 
 /// How far the item in the line at `line`, `deep` letters in, moves to stand beside the one that it belongs to.
@@ -633,10 +646,11 @@ pub fn Draft.set_prop(mut d: Draft, at: u64, name: str, text: str) -> bool {
     if fresh == src[p.start..p.end] { return true }
     let was = d.sel
     d.begin(.Nothing)
+    let steps = d.trail.len()
     d.put(p.start, p.end, fresh)
     let gone = p.end - p.start
     d.sel = ui.doc.Selection { anchor: was.anchor - gone + fresh.len(), caret: was.caret - gone + fresh.len() }
-    d.trail[d.trail.len() - 1].after = d.sel
+    d.end_step(steps)
     true
 }
 
@@ -647,11 +661,12 @@ priv fn place_after(at: u64, from: u64, to: u64, n: u64) -> u64 { if at <= from 
 pub fn Draft.swap(mut d: Draft, from: u64, to: u64, text: str) {
     let was = d.sel
     d.begin(.Nothing)
+    let steps = d.trail.len()
     d.put(from, to, text)
-    if d.trail.is_empty() { return }
+    if d.trail.len() == steps { return }
     let n = text.len()
     d.sel = ui.doc.Selection { anchor: place_after(was.anchor, from, to, n), caret: place_after(was.caret, from, to, n) }
-    d.trail[d.trail.len() - 1].after = d.sel
+    d.end_step(steps)
     d.doing = .Nothing
 }
 
@@ -665,8 +680,9 @@ pub fn Draft.change(mut d: Draft, edits: Vec<index.Edit>, doing: Doing = .Nothin
     if to > src.len() || edits.any({ e => !src.is_char_boundary(e.from) || !src.is_char_boundary(e.to) }) { return }
     let was = d.sel
     d.begin(doing)
+    let steps = d.trail.len()
     d.put(from, to, index.apply(src[0..to].clone(), edits)[from..].clone())
-    if d.trail.is_empty() { return }
+    if d.trail.len() == steps { return }
     let (a, b) = (was.anchor, was.caret)
     for i in 0..edits.len() {
         let e = edits[edits.len() - 1 - i]
@@ -674,7 +690,7 @@ pub fn Draft.change(mut d: Draft, edits: Vec<index.Edit>, doing: Doing = .Nothin
         b = place_after(b, e.from, e.to, e.text.len())
     }
     d.sel = ui.doc.Selection { anchor: a, caret: b }
-    d.trail[d.trail.len() - 1].after = d.sel
+    d.end_step(steps)
     d.doing = doing
 }
 

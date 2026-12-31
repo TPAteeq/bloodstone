@@ -9,9 +9,10 @@ fn Draft.shift(mut d: Draft, way: note.Shift, alone: bool) -> str {
         .Err(why) => return if why is .Unsafe { "This was left where it is: there it would be read as something else." } else { "" }
         .Ok(m) => {
             if d.doc.text()[m.from..m.to] == m.text { return "" }
+            let steps = d.trail.len()
             d.swap(m.from, m.to, m.text)
             d.sel = ui.doc.Selection { anchor: m.anchor, caret: m.caret }
-            d.trail[d.trail.len() - 1].after = d.sel
+            d.end_step(steps)
         }
     }
     ""

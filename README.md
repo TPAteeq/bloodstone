@@ -60,7 +60,7 @@ On one Apple silicon laptop, with the 39 demo notes:
 - Screen readers cannot read the notes in the Mac app yet.
 - No Obsidian plugins, themes or sync. Tasks, boards, a calendar, bases and canvases are built in instead.
 - Embeds, formulas, diagrams, queries and code open as plain text when you click in them. A table stays drawn, and only the cell with the cursor shows its signs. A table that the app cannot cut into cells safely opens as plain text.
-- A change inside a table that would move the cells beside it, such as half of a piece of code with a bar, is taken back with a message.
+- A change inside a table that would move the cells beside it, such as half of a piece of code with a bar, is not made, and a message says so. A table with a comment over several lines opens as plain text.
 - Moving an item is refused, with a message, when the result would be read as something else.
 - The bar over chosen words comes only for a choice inside one paragraph, heading, list item or table cell.
 - On USB sticks and other disks formatted as ExFAT or FAT, do not let two programs change the same note at the same moment: one of the two changes can be lost.

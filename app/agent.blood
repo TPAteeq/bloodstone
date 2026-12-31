@@ -191,6 +191,7 @@ priv fn State.agent_proposes(mut s: State, path: str, params: str, adds: bool) -
 /// Makes one change, as a step of its own for undo, and shows it.
 priv fn State.agent_writes(mut s: State, i: u64, from: u64, to: u64, text: str, who: str) -> Result<str, bridge.Trouble> needs { vault.Files, Ruler } {
     let was = s.drafts[i].doc.to_str()
+    let steps = s.drafts[i].trail.len()
     s.drafts[i].agent_swap(from, to, text)
     s.renamed = .None
     s.drafts[i].touch(s.now)
@@ -199,7 +200,7 @@ priv fn State.agent_writes(mut s: State, i: u64, from: u64, to: u64, text: str, 
     s.lay_draft(i)
     s.show_change(from)
     let id = match s.inbox.add(AgentChange { id: 0, path: s.drafts[i].path.clone(), who: who.clone(), how: "applied", was, from, to, text: text.clone() }) { .Ok(n) => n, .Err(_) => 0 }
-    s.drafts[i].tag(id, true, from, text.len())
+    s.drafts[i].tag(steps, id, true, from, text.len())
     let now = s.drafts[i].doc.to_str()
     .Ok("{\"change\":$id,\"state\":\"applied\",\"version\":\"${version_of(now)}\",\"line\":${line_of(now, from)}}")
 }

@@ -571,10 +571,11 @@ priv fn State.put_change(mut s: State, name: str, c: AgentChange, yes: bool) -> 
         let fit = s.fit_now(c, now, yes) ?? return .Err(if yes { NO_PLACE.clone() } else { NOT_SURE.clone() })
         let d = Halfway { how: how.clone(), before: look_of(now), after: look_of(index.apply(now, [fit.clone()])), by: by.clone() }
         if !s.say_ahead(name, c, d) { return .Err(NOT_KEPT.clone()) }
+        let steps = match s.draft_at(path) { .Some(i) => s.drafts[i].trail.len(), .None => 0 }
         match s.change_note(path, print_all(now), [fit.clone()]) {
             .Ok(_) => {
                 s.inbox.make(.Set { id: c.id, from: c.how.clone(), how: how.clone(), doing: .None })
-                if s.draft_at(path) is .Some(i) { s.drafts[i].tag(c.id, yes, fit.from, fit.text.len()) }
+                if s.draft_at(path) is .Some(i) { s.drafts[i].tag(steps, c.id, yes, fit.from, fit.text.len()) }
                 return .Ok(())
             }
             .Err(reason) => {
