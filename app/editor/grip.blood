@@ -2,10 +2,13 @@
 namespace bloodsidian
 
 /// The handle under the pointer, and the one that is held. Places are bytes of the note, as blocks are counted in another way while one is written.
+/// `path` and `right` are the note and the side of the one that is held.
 pub struct LineGrip {
     off: bool = false
     at: Option<u64> = .None
     held: Option<GripHeld> = .None
+    path: str = ""
+    right: bool = false
 }
 
 @derive(Copy, Eq, Show)
@@ -83,6 +86,15 @@ fn grip_input(s: State, p: Pane, e: ui.InputEvent, gap: f32) -> Option<Msg> {
 
 priv fn grip(move act: GripAct) -> Msg { assist(.Grip { act }) }
 
+/// The handle that is held, while its note is on show there and says what it said. Else it is let go.
+priv fn State.grip_in_hand(mut s: State) -> Option<GripHeld> {
+    let h = s.more.assist.grip.held?
+    let g = s.more.assist.grip
+    let same = g.right == s.right && g.path == s.path() && s.open_draft() is .Some(i) && s.drafts[i].path == g.path && s.drafts[i].version() == h.rev
+    if !same { s.more.assist.grip.held = .None }
+    s.more.assist.grip.held
+}
+
 fn State.grip_act(mut s: State, act: GripAct) {
     match act {
         .Point { at, fold } => {
@@ -95,11 +107,13 @@ fn State.grip_act(mut s: State, act: GripAct) {
             // What is on show has to be the text as it is.
             if s.pane.shown.rev != .Some(d.doc.rev()) { return }
             let (a, z) = d.note.carried(d.doc.to_str(), from) ?? return
-            let rev = d.doc.rev()
+            let rev = d.version()
+            s.more.assist.grip.path = d.path.clone()
+            s.more.assist.grip.right = s.right
             s.more.assist.grip.held = .Some(GripHeld { from: a, to: z, rev, x, y })
         }
         .Move { x, y } => {
-            let h = s.more.assist.grip.held ?? return
+            let h = s.grip_in_hand() ?? return
             if !h.moved && (x - h.x).abs() < STILL && (y - h.y).abs() < STILL { return }
             h.moved = true
             h.goal = .None
@@ -114,7 +128,7 @@ fn State.grip_act(mut s: State, act: GripAct) {
         }
         .Stop => { s.more.assist.grip.held = .None }
         .Drop => {
-            let h = s.more.assist.grip.held ?? return
+            let h = s.grip_in_hand() ?? return
             s.more.assist.grip.held = .None
             if !h.moved { return s.zoom_to(if s.pane.reader.only is .Some(_) { .None } else { .Some(h.from) }) }
             if h.goal is .Some(goal) { s.add_op(.Write { act: .Carry { from: h.from, to: h.to, goal, rev: h.rev } }) }
@@ -147,7 +161,7 @@ priv fn Reader.goal_under(r: Reader, y: f32, h: GripHeld) -> Option<(u64, f32)> 
 
 fn Draft.carry_lines(mut d: Draft, from: u64, to: u64, goal: u64, rev: u64) -> str {
     let src = d.doc.to_str()
-    if rev != d.doc.rev() || to > src.len() { return "" }
+    if rev != d.version() || to > src.len() { return "" }
     let at = if goal >= src.len() { src.len() } else { note.line_around(src, goal).0 }
     match d.note.carry(src, from, to, at) {
         .Err(why) => if why is .Unsafe { "This was left where it is: there it would be read as something else." } else { "" }

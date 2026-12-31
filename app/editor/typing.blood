@@ -229,7 +229,7 @@ fn State.stop_writing(mut s: State) {
     if s.pane.editing { s.add_op(.Leave) }
     s.pane.editing = false
     s.pane.press = Press {}
-    s.names.on = false
+    s.let_go()
     if s.open_draft() is .Some(i) { s.drafts[i].due_ns = 1 }
 }
 
@@ -378,10 +378,12 @@ priv fn State.run_side(mut s: State, move ops: Vec<(str, Op)>) needs { vault.Fil
         n += 1
         // Its place is known, whichever note is open by now.
         if op is .Late { .. } && s.late_draft() is .Some(at) {
-            s.run_guarded(at, op)
+            s.run_wish(at, op)
             if s.drafts[at].path == s.pane.reader.page.path { done = true } else { s.drafts[at].due_ns = 1 }
             continue
         }
+        // Its note may be out of sight by now.
+        if op is .Leave { s.end_writing(path) }
         let i: Option<u64> = if s.pane.reader.page.path == path { s.open_draft() } else { .None }
         if i is .Some(at) {
             // Saving, copying and letting go leave the view where it is.
@@ -390,12 +392,12 @@ priv fn State.run_side(mut s: State, move ops: Vec<(str, Op)>) needs { vault.Fil
                 s.drafts[at].aim = .Some(s.drafts[at].aims[0])
                 s.drafts[at].aims = s.drafts[at].aims[1..].to_vec()
             }
-            s.run_guarded(at, op)
+            s.run_wish(at, op)
             done = true
         } else if path == here && s.pane.wanted is .Some(_) { s.ops.push(Wish { right: s.right, path, op }) }
         else if op.is_writing() && s.draft_at(path) is .Some(at) {
             // Its tab was closed in the same moment. What was typed still counts.
-            s.run_guarded(at, op)
+            s.run_wish(at, op)
             s.drafts[at].due_ns = 1
         }
     }

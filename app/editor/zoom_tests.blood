@@ -63,7 +63,7 @@ test "folding to a level" {
 }
 
 /// The middle of the handle of the line with `word`, and that line's height, in the window.
-priv fn grip_spot(mut s: State, word: str) -> (f32, f32) needs { Ruler } {
+fn grip_spot(mut s: State, word: str) -> (f32, f32) needs { Ruler } {
     let gap = s.note_side(false)
     let r = s.pane.reader
     for n in 0..r.rows.len() {

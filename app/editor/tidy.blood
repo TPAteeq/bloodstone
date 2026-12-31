@@ -10,8 +10,11 @@ pub struct TidyDesk {
     /// Which rules hold, in the order of `note.TIDY_RULES`.
     rules: Vec<bool> = [true, true, true, false, false]
     row: u64 = 0
-    /// The note and the text that `got` was made from.
-    seen: Option<(str, u64)> = .None
+    /// The note, its side and its version that `got` was made from.
+    seen: Option<(str, bool, u64)> = .None
+    /// The note and the side it was opened for.
+    path: str = ""
+    right: bool = false
     got: Compared = Compared {}
     did: Vec<note.TidyRule> = []
     left: Vec<note.TidyRule> = []
@@ -38,6 +41,8 @@ fn State.tidy_act(mut s: State, act: TidyAct, mut cmds: ui.Cmds<Msg>) {
             }
             s.close_panels()
             s.more.assist.tidy.on = true
+            s.more.assist.tidy.path = s.pane.reader.page.path.clone()
+            s.more.assist.tidy.right = s.right
             s.rose = s.now
             cmds.focus(ui.Id.none())
         }
@@ -53,9 +58,13 @@ fn State.tidy_act(mut s: State, act: TidyAct, mut cmds: ui.Cmds<Msg>) {
         }
         .Do => {
             if s.more.assist.tidy.did.is_empty() { return }
+            // Only what was shown is done. A text that changed is shown first.
+            let i = s.open_draft() ?? return
+            let rev = s.drafts[i].version()
+            if s.more.assist.tidy.seen != .Some((s.drafts[i].path.clone(), s.right, rev)) { return }
             let rules = s.more.assist.tidy.chosen()
             s.more.assist.tidy.shut()
-            s.add_op(.Write { act: .Tidy { rules } })
+            s.add_op(.Write { act: .Tidy { rules, rev } })
             if s.pane.editing { cmds.focus(s.note_field()) }
         }
         .Scroll { dy } => {
@@ -91,7 +100,11 @@ fn State.lay_tidy(mut s: State) -> bool needs { Ruler } {
         s.more.assist.tidy.shut()
         return true
     }
-    let now = (s.drafts[i].path.clone(), s.drafts[i].doc.rev())
+    if s.more.assist.tidy.path != s.drafts[i].path || s.more.assist.tidy.right != s.right {
+        s.more.assist.tidy.shut()
+        return true
+    }
+    let now = (s.drafts[i].path.clone(), s.right, s.drafts[i].version())
     let fresh = s.more.assist.tidy.seen != .Some(now.clone())
     if fresh {
         let src = s.drafts[i].doc.to_str()
@@ -148,7 +161,7 @@ fn draw_tidy(s: State, t: TidyDesk, mut v: ui.View<Msg>) {
                 v.stack("r$i", ui.Box { h: .Fixed(line), style }) { mut v =>
                     draw_tick(ui.Rect { x: 12.0, y: (line - 16.0) / 2.0, w: 16.0, h: 16.0 }, t.rules[i], false, look, mut v)
                     let skipped = t.left.contains(note.TIDY_RULES[i])
-                    let name = if skipped { "${TIDY_NAMES[i]}: left out, this note would read otherwise" } else { TIDY_NAMES[i].clone() }
+                    let name = if skipped { "${TIDY_NAMES[i]}: left out, ${if note.TIDY_RULES[i] is .Order { "their order can mean something here" } else { "this note would read otherwise" }}" } else { TIDY_NAMES[i].clone() }
                     let _ = v.paint_text(s.kind.kit.cut(name, look.text.found.size, .Body, inner - 52.0), mark_at(38.0, inner - 44.0, theme.TextSize { size: look.text.found.size, line }, rgb(if skipped { c.muted } else { c.text }), .Body))
                     v.on_click(tidy_msg(.Turn { row: i }))
                 }
