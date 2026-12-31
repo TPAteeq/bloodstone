@@ -274,3 +274,30 @@ test "a card never touches the draft of a note with a like name, and two cards w
         }
     }
 }
+
+test "a card with a file that no tab shows says what it is, and its name opens it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let names: [str; 8] = ["x.pdf", "in/A b.MP3", "c.mov", "d.docx", "gone.pdf", "gone.md", "gone.base", "bad.md"]
+            for n in names[0..4] { put("/e/$n", "%PDF-") }
+            std.sys.Fs.write("/e/bad.md", [255, 254])?
+            let nodes: Vec<str> = []
+            for i in 0..names.len() { nodes.push("{\"id\":\"n$i\",\"type\":\"file\",\"file\":\"${names[i]}\",\"x\":${i * 320},\"y\":0,\"width\":300,\"height\":120}") }
+            put("/e/files.canvas", "{\"nodes\":[${std.text.join(nodes, ",")}],\"edges\":[]}")
+            let s = desk("# One")
+            s.open("files.canvas", "", false)
+            tell(mut s, .Noted)
+            s.pane.canvas.cam = Camera { x: 1300.0, y: 60.0, scale: 0.5 }
+            tell(mut s, .Noted)
+            assert [c.why.clone() for c in s.pane.canvas.cards] == [
+                "A PDF. Click its name to open it in its own app.", "A sound. Click its name to open it in its own app.", "A video. Click its name to open it in its own app.", "This file is in the vault, but it cannot be shown here."
+                "This file is not in the vault.", "This note is not in the vault.", "This file is not in the vault.", "Cannot show this note: it is not valid text."
+            ]
+            s.pane.canvas.cam = Camera { x: 300.0, y: 60.0, scale: 1.0 }
+            hit(mut s, 340.0, 12.0, 1)
+            assert s.sight.opens == "in/A b.MP3" && s.path() == "files.canvas" && s.notice.is_empty()
+            hit(mut s, 15.0, 12.0, 1)
+            assert s.sight.opens == "x.pdf"
+        }
+    }
+}
