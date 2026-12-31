@@ -1,0 +1,9 @@
+/// Plugins: reads what they say of themselves, keeps what the user allowed, and runs them under limits. `home.blood` alone touches the disk, and
+/// only the app's own folder for its settings. A plugin itself reaches no file, no network and no program.
+Package {
+    name: "plugin"
+    version: "0.1.0"
+    deps: [Dep { name: "psychoscript", caps: [] }, Dep { name: "script", caps: [.Clock] }, Dep { name: "note" }, Dep { name: "index", allow_ffi: true }]
+    caps: [.Clock, .Fs]
+    test_caps: [.Clock, .Stdio, .Fs, .Env, .Net, .Process, .Random]
+}

@@ -1,0 +1,9 @@
+{
+  "id": "unsorted",
+  "name": "Unsorted notes",
+  "version": "1.0.0",
+  "api": 1,
+  "author": "Bloodstone",
+  "about": "Finds notes without tags and suggests the tag #unsorted for them.",
+  "permissions": ["read-notes", "change-notes", "commands", "panel"]
+}

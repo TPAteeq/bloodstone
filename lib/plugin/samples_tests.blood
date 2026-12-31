@@ -1,0 +1,83 @@
+/// The plugins in examples/plugins/, as they are there: each one is read, and does what it says.
+namespace plugin
+
+const SAMPLES: [str; 5] = ["word-goal", "sort-lines", "contents", "stamp", "unsorted"]
+
+priv fn file_of(id: str, name: str) -> str needs { std.sys.Fs } {
+    try { std.sys.Fs.read("examples/plugins/$id/$name")?.to_str()? } catch { _ => "" }
+}
+
+/// Runs a sample with the permissions of its own manifest.
+priv fn sample(id: str, what: What, open: Option<Open>) -> Answer needs { std.sys.Fs, std.sys.Clock, Notes } {
+    let may: Vec<May> = match read_manifest(file_of(id, "manifest.json")) { .Ok(m) => m.may.clone(), .Err(_) => [] }
+    match run(Job { code: file_of(id, "main.js"), may, what: what.clone(), open: open.clone(), today: "2027-01-01" }) {
+        .Ok(a) => a
+        .Err(t) => Answer { made: Made {}, acts: [.Say { text: "failed: ${t.text()}" }], parts: [] }
+    }
+}
+
+priv fn on(text: str, from: u64, to: u64) -> Option<Open> { .Some(Open { path: "A.md", text: text.clone(), from, to }) }
+
+/// The text after what was asked for, when that is one edit.
+priv fn after(text: str, a: Answer) -> str {
+    if a.acts.len() != 1 { return "no single change" }
+    match a.acts[0] { .Edit { from, to, text: new } => "${text[0..from]}$new${text[to..]}", .Say { text: said } => "said: $said", _ => "something else" }
+}
+
+test "every sample can be read, starts, and asks for nothing it does not use" {
+    provide { std.sys.Host, FewNotes } {
+        for id in SAMPLES {
+            let .Ok(m) = read_manifest(file_of(id, "manifest.json")) else { assert id == "readable"; return }
+            assert m.id == id && !m.about.is_empty()
+            let made = sample(id, .Start, .None).made
+            assert m.may.contains(.Commands) == !made.commands.is_empty() && m.may.contains(.Panel) == !made.panel.is_empty() && m.may.contains(.Events) == !made.events.is_empty()
+        }
+    }
+}
+
+test "the sample for words counts them under each heading" {
+    provide { std.sys.Host, FewNotes } {
+        let a = sample("word-goal", .Panel, on("---\na: b c\n---\nIt's two\n# Zwölf Wörter\none\n```\n# no heading\n```\n", 0, 0))
+        assert a.parts.len() == 3 && a.acts.is_empty()
+        assert a.parts[1] is .Text { text } && text == "7 words, 993 to go."
+        assert sample("word-goal", .Panel, .None).parts.len() == 2
+    }
+}
+
+test "the sample for lines sorts whole lines and keeps the ends of lines" {
+    provide { std.sys.Host, FewNotes } {
+        let t = "Top\r\nb 10\r\nB 2\r\né😀\r\nb 10\r\nEnd"
+        let end = t.find("End") ?? 0
+        assert after(t, sample("sort-lines", .Command { name: "A to Z" }, on(t, 7, end))) == "Top\r\nB 2\r\nb 10\r\nb 10\r\né😀\r\nEnd"
+        assert after(t, sample("sort-lines", .Command { name: "Take out repeated lines" }, on(t, 7, end))) == "Top\r\nb 10\r\nB 2\r\né😀\r\nEnd"
+        assert after(t, sample("sort-lines", .Command { name: "Z to A" }, on(t, 0, 0))).starts_with("said: Choose")
+    }
+}
+
+test "the sample for headings puts a list in and renews only that" {
+    provide { std.sys.Host, FewNotes } {
+        let t = "---\nx: 1\n---\n\n## One [a]\n~~~\n# not this\n~~~\n### Two\n"
+        let put = What.Command { name: "Put in or renew the list of headings" }
+        let list = "<!-- contents -->\n- [[#One a]]\n  - [[#Two]]\n<!-- /contents -->"
+        let first = after(t, sample("contents", put, on(t, 13, 13)))
+        assert first == "---\nx: 1\n---\n$list\n\n## One [a]\n~~~\n# not this\n~~~\n### Two\n"
+        assert after(first, sample("contents", put, on(first, 0, 0))) == "said: The list is up to date."
+        let more = "$first## Three\n"
+        assert after(more, sample("contents", put, on(more, 0, 0))) == more.replace("  - [[#Two]]\n", "  - [[#Two]]\n- [[#Three]]\n")
+    }
+}
+
+test "the sample for the date changes only notes that have it" {
+    provide { std.sys.Host, FewNotes } {
+        let save = What.Event { name: "save" }
+        assert sample("stamp", save, on("---\nupdated: 2026-01-01\n---\n", 0, 0)).acts == [.Property { name: "updated", text: "2027-01-01", bare: false }]
+        assert sample("stamp", save, on("---\nupdated: 2027-01-01\n---\n", 0, 0)).acts.is_empty() && sample("stamp", save, on("Text", 0, 0)).acts.is_empty()
+    }
+}
+
+test "the sample for tags suggests, and never changes" {
+    provide { std.sys.Host, FewNotes } {
+        assert sample("unsorted", .Command { name: "Suggest the tag #unsorted" }, .None).acts == [.Suggest { path: "A.md", text: "# A\nold Beans\n\n#unsorted\n" }, .Suggest { path: "Sub/Bé.md", text: "---\nstatus: seed\n---\nbéans here [[A]]\n\n#unsorted\n" }, .Say { text: "Suggested for 2 notes." }]
+        assert sample("unsorted", .Panel, .None).parts.len() == 2
+    }
+}

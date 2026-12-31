@@ -1,0 +1,9 @@
+{
+  "id": "word-goal",
+  "name": "Word goal",
+  "version": "1.0.0",
+  "api": 1,
+  "author": "Bloodstone",
+  "about": "How many words this note has, how many are missing, and where they are.",
+  "permissions": ["read-note", "panel"]
+}
