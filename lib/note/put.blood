@@ -33,3 +33,15 @@ priv fn put_word(text: str, was: view str, bare: bool) -> str {
     if is_loaded(text) && !is_quoted(was) { return written(text, "\"", false) }
     written(text, was, false)
 }
+
+/// `src` with the list `name` holding `items`. What is a single word there, or not there at all, becomes a list.
+pub fn put_items(src: str, name: str, items: Vec<str>) -> Result<str, str> {
+    let front = front_end(src)
+    for one in items { if one.is_empty() || one.contains(",") || one.contains("\n") { return .Err("“$one” cannot be written into a list here") } }
+    let low = std.text.lower(name)
+    let all = read_props(src, front)
+    let k = all.find_index({ p => std.text.lower(p.name) == low }) ?? return .Err("$name is not there any more")
+    let p = all[k].clone()
+    if !(p.value is .List { .. }) { return .Err("$name is no list there") }
+    match p.write(src, std.text.join(items, ", ")) { .Ok(text) => .Ok("${src[0..p.start]}$text${src[p.end..]}"), .Err(why) => .Err(why) }
+}

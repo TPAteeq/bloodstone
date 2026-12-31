@@ -3,11 +3,12 @@
 namespace bloodsidian
 
 /// A lane as it is laid out. `from` and `to` count in `Shown.order`, and `ys` has the top of each card and the end of the last one.
-pub struct KanLane { name: str, from: u64, to: u64, ys: Vec<f32> = [0.0], down: f32 = 0.0 }
+/// `col` is its place from the left, and `top` and `room` count only when the board is cut across.
+pub struct KanLane { name: str, from: u64, to: u64, ys: Vec<f32> = [0.0], down: f32 = 0.0, col: u64 = 0, top: f32 = 0.0, room: f32 = 0.0 }
 
 /// What lies under the pointer. `card` counts in the lane, `col` in the properties of the view, and `n` in the places that lead somewhere.
 @derive(Copy, Eq, Show)
-pub enum KanSpot { Nothing, Lane { lane: u64 }, Card { lane: u64, card: u64 }, Prop { lane: u64, card: u64, col: u64 }, Link { lane: u64, card: u64, col: u64, n: u64 } }
+pub enum KanSpot { Nothing, Lane { lane: u64 }, Add { lane: u64 }, Card { lane: u64, card: u64 }, Prop { lane: u64, card: u64, col: u64 }, Link { lane: u64, card: u64, col: u64, n: u64 } }
 
 /// `stuck` when the card cannot be moved and that was said.
 pub struct HeldKan { spot: KanSpot, lane: u64, card: u64, from: BoardPoint, at: BoardPoint, moves: bool = false, stuck: bool = false }
@@ -19,6 +20,10 @@ pub struct Kan {
     /// How high the board is, and how far it is scrolled to the right.
     high: f32 = 0.0
     along: f32 = 0.0
+    /// Cut across: the name of each row of lanes and where it stands, how high all of it is, and how far it is scrolled down.
+    bands: Vec<(str, f32)> = []
+    tall: f32 = 0.0
+    deep: f32 = 0.0
     /// Not all cards are there, because the board stands in a note.
     cut: bool = false
     held: Option<HeldKan> = .None
@@ -50,7 +55,9 @@ fn State.lay_kan(s: State, q: Sheet, v: base.View) -> Kan {
     let tab = q.id.is_empty()
     let k = Kan { on: true }
     let groups: Vec<base.Group> = if v.group is .None { [base.Group { name: "All", from: 0, to: q.shown.order.len() }] } else { q.shown.groups.clone() }
-    let n = std.num.max(groups.len(), 1).to_f32()
+    let bands = if q.table.bands.is_empty() { 1 } else { q.table.bands.len() }
+    let per = std.num.max(groups.len() / bands, 1)
+    let n = per.to_f32()
     // On a phone a lane leaves room for a glimpse of the next one.
     k.wide = if s.is_slim() { q.room - (if n > 1.0 { 26.0 } else { 0.0 }) } else if v.lane > 0.0 { std.num.min(v.lane.to_f32(), q.room) } else { std.num.clamp((q.room + LANE_GAP) / n - LANE_GAP, 256.0, 340.0) }
     k.wide = std.num.max(k.wide.floor(), 80.0)
@@ -67,17 +74,45 @@ fn State.lay_kan(s: State, q: Sheet, v: base.View) -> Kan {
             ys.push(y)
         }
         most = std.num.max(most, y)
-        k.lanes.push(KanLane { name: g.name.clone(), from: g.from, to, ys: move ys })
+        k.lanes.push(KanLane { name: g.name.clone(), from: g.from, to, ys: move ys, col: k.lanes.len() % per })
+    }
+    if !q.table.bands.is_empty() {
+        s.lay_bands(mut k, q, per)
+        return k
     }
     k.high = LANE_HEAD + std.num.max(most, 44.0) + LANE_PAD
     k
 }
 
+/// Puts rows of lanes below each other. All lanes of a row are as high as its fullest one, and the board is scrolled as a whole.
+priv fn State.lay_bands(s: State, mut k: Kan, q: Sheet, per: u64) {
+    let y: f32 = 0.0
+    for b in 0..q.table.bands.len() {
+        let name = s.bases.world.cell_text(q.table.bands[b])
+        k.bands.push((if name.is_empty() { "None" } else { name }, y))
+        y += BAND_HEAD
+        let most: f32 = 44.0
+        let (from, to) = (b * per, std.num.min((b + 1) * per, k.lanes.len()))
+        for l in from..to { most = std.num.max(most, k.lanes[l].tall()) }
+        for l in from..to {
+            k.lanes[l].top = y
+            k.lanes[l].room = most
+        }
+        y += LANE_HEAD + most + LANE_PAD + LANE_GAP
+    }
+    k.tall = std.num.max(y - LANE_GAP, 1.0)
+    k.high = k.tall
+}
+
+/// The height of the name of a row of lanes.
+const BAND_HEAD: f32 = 32.0
+
 /// Puts a new layout in place. Each lane stays scrolled as it was.
 fn Sheet.keep_kan(mut q: Sheet, move k: Kan) {
     if k.on {
         k.along = q.kan.along
-        for l in mut k.lanes { if q.kan.lanes.find_index({ o => o.name == l.name }) is .Some(i) { l.down = q.kan.lanes[i].down } }
+        k.deep = q.kan.deep
+        for l in mut k.lanes { if q.kan.lanes.find_index({ o => o.name == l.name && o.top == l.top }) is .Some(i) { l.down = q.kan.lanes[i].down } }
     } else if !q.kan.lanes.is_empty() {
         // Notes are read again: what was there tells how far it was scrolled.
         q.kan.on = false
@@ -93,15 +128,20 @@ priv fn KanLane.tall(l: KanLane) -> f32 { l.ys[l.ys.len() - 1] }
 /// The room for cards in a lane.
 priv fn Kan.room(k: Kan) -> f32 { std.num.max(k.high - LANE_HEAD - LANE_PAD, 1.0) }
 
-priv fn Kan.lane_x(k: Kan, lane: u64) -> f32 { lane.to_f32() * (k.wide + LANE_GAP) - k.along }
+/// The room for cards in one lane, and where its head begins.
+priv fn Kan.room_of(k: Kan, lane: u64) -> f32 { if k.bands.is_empty() { k.room() } else { k.lanes[lane].room } }
 
-priv fn Kan.lane_high(k: Kan, lane: u64) -> f32 { LANE_HEAD + std.num.min(std.num.max(k.lanes[lane].tall(), 44.0), k.room()) + LANE_PAD }
+priv fn Kan.lane_y(k: Kan, lane: u64) -> f32 { if k.bands.is_empty() { 0.0 } else { k.lanes[lane].top - k.deep } }
+
+priv fn Kan.lane_x(k: Kan, lane: u64) -> f32 { k.lanes[lane].col.to_f32() * (k.wide + LANE_GAP) - k.along }
+
+priv fn Kan.lane_high(k: Kan, lane: u64) -> f32 { LANE_HEAD + std.num.min(std.num.max(k.lanes[lane].tall(), 44.0), k.room_of(lane)) + LANE_PAD }
 
 fn Kan.card_at(k: Kan, lane: u64, card: u64) -> ui.Rect {
     let l = k.lanes[lane]
     let n = l.ys.len() - 1
     let y = l.ys[std.num.min(card, n)]
-    ui.Rect { x: k.lane_x(lane) + LANE_PAD, y: LANE_HEAD + y - l.down, w: k.wide - 2.0 * LANE_PAD, h: if card < n { l.ys[card + 1] - y - CARD_GAP } else { 44.0 } }
+    ui.Rect { x: k.lane_x(lane) + LANE_PAD, y: k.lane_y(lane) + LANE_HEAD + y - l.down, w: k.wide - 2.0 * LANE_PAD, h: if card < n { l.ys[card + 1] - y - CARD_GAP } else { 44.0 } }
 }
 
 /// The first card that ends below `y`, counted from the top of the lane's cards.
@@ -117,13 +157,22 @@ priv fn KanLane.first_below(l: KanLane, y: f32) -> u64 {
 /// The cards of a lane that can be seen: from the first up to the second.
 fn Kan.seen(k: Kan, lane: u64) -> (u64, u64) {
     let l = k.lanes[lane]
-    let from = l.first_below(l.down)
-    (from, std.num.min(l.first_below(l.down + k.room()) + 1, l.ys.len() - 1))
+    // What of the lane is in the window, counted from its first card.
+    let (top, end) = if k.bands.is_empty() { (l.down, l.down + k.room()) } else { (std.num.max(0.0 - k.lane_y(lane) - LANE_HEAD, 0.0), std.num.min(k.high - k.lane_y(lane) - LANE_HEAD, l.room)) }
+    if end <= top { return (0, 0) }
+    (l.first_below(top), std.num.min(l.first_below(end) + 1, l.ys.len() - 1))
 }
 
+/// How many lanes stand side by side.
+priv fn Kan.columns(k: Kan) -> u64 { if k.bands.is_empty() { k.lanes.len() } else { std.num.max(k.lanes.len() / k.bands.len(), 1) } }
+
 fn Sheet.scroll_kan(mut q: Sheet, lane: Option<u64>, dx: f32, dy: f32) {
-    let all = q.kan.lanes.len().to_f32() * (q.kan.wide + LANE_GAP) - LANE_GAP
+    let all = q.kan.columns().to_f32() * (q.kan.wide + LANE_GAP) - LANE_GAP
     q.kan.along = std.num.clamp(q.kan.along + dx, 0.0, std.num.max(all - q.room, 0.0))
+    if !q.kan.bands.is_empty() {
+        q.kan.deep = std.num.clamp(q.kan.deep + dy, 0.0, std.num.max(q.kan.tall - q.kan.high, 0.0))
+        return
+    }
     for l in 0..q.kan.lanes.len() { if lane is .None || lane == .Some(l) { q.kan.lanes[l].down = std.num.clamp(q.kan.lanes[l].down + dy, 0.0, std.num.max(q.kan.lanes[l].tall() - q.kan.room(), 0.0)) } }
 }
 
@@ -187,12 +236,20 @@ priv fn State.links_in(s: State, value: base.Value, at: ui.Rect, size: f32) -> V
 
 priv fn in_rect(x: f32, y: f32, r: ui.Rect) -> bool { x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h }
 
+/// How wide the sign for a new card is.
+const ADD_WIDE: f32 = 28.0
+
+/// Whether lanes offer new cards.
+priv fn State.may_add(s: State, q: Sheet) -> bool { s.may_edit && q.id.is_empty() }
+
 fn State.kan_spot(s: State, q: Sheet, v: base.View, x: f32, y: f32) -> KanSpot {
     let k = q.kan
     for lane in 0..k.lanes.len() {
-        if !in_rect(x, y, ui.Rect { x: k.lane_x(lane), y: 0.0, w: k.wide, h: k.lane_high(lane) }) { continue }
-        if y < LANE_HEAD || y > LANE_HEAD + k.room() { return .Lane { lane } }
-        let card = k.lanes[lane].first_below(y - LANE_HEAD + k.lanes[lane].down)
+        let own = k.lane_y(lane)
+        if !in_rect(x, y, ui.Rect { x: k.lane_x(lane), y: own, w: k.wide, h: k.lane_high(lane) }) { continue }
+        if y < own + LANE_HEAD && s.may_add(q) && x > k.lane_x(lane) + k.wide - ADD_WIDE - 6.0 { return .Add { lane } }
+        if y < own + LANE_HEAD || y > own + LANE_HEAD + k.room_of(lane) { return .Lane { lane } }
+        let card = k.lanes[lane].first_below(y - own - LANE_HEAD + k.lanes[lane].down)
         let r = k.card_at(lane, card)
         let at = q.kan_row(lane, card) ?? return .Lane { lane }
         if !in_rect(x, y, r) { return .Lane { lane } }
@@ -213,9 +270,11 @@ fn State.kan_spot(s: State, q: Sheet, v: base.View, x: f32, y: f32) -> KanSpot {
 /// The lane under the pointer or the nearest one, and the card in front of which something would land.
 priv fn Kan.goal(k: Kan, at: BoardPoint) -> (u64, u64) {
     let far = (at.x + k.along + LANE_GAP / 2.0) / (k.wide + LANE_GAP)
-    let lane = std.num.min(std.num.max(far, 0.0).to_u64(), std.num.max(k.lanes.len(), 1) - 1)
+    let lane = std.num.min(std.num.max(far, 0.0).to_u64(), k.columns() - 1)
+    // The last row of lanes that begins above the pointer.
+    for b in 1..k.bands.len() { if at.y + k.deep >= k.bands[b].1 { lane += k.columns() } }
     let l = k.lanes[lane]
-    let y = at.y - LANE_HEAD + l.down
+    let y = at.y - k.lane_y(lane) - LANE_HEAD + l.down
     let n = l.first_below(y)
     if n < l.ys.len() - 1 && y > (l.ys[n] + l.ys[n + 1] - CARD_GAP) / 2.0 { n += 1 }
     (lane, n)
@@ -243,7 +302,9 @@ fn State.why_fixed(s: State, q: Sheet, v: base.View, r: u64) -> Option<str> {
     let title = base.bare_name(s.bases.world.files[file].path)
     if file >= s.lib.notes { return .Some("$title is no note, so it has no properties that could be changed.") }
     if name is .Ok(own) {
+        if own.contains(".") && s.bases.world.files.any({ f => f.is_nested(own) }) { return .Some("$own lies within another property, so a card cannot be moved to another lane here.") }
         match s.bases.world.files[file].said(own) {
+            .List { .. } if v.split => {}
             .List { .. } => return .Some("$own is a list in $title, so this card cannot be moved. Click on the property to change it.")
             .Object { .. } => return .Some("$own is written in an unusual way in $title, so this card cannot be moved.")
             _ => {}
@@ -259,13 +320,14 @@ fn State.act_on_kan(mut s: State, i: u64, block: Option<u64>, act: KanAct) -> Op
         .Press { x, y } => {
             let spot = s.kan_spot(s.bases.sheets[i], v, x, y)
             match spot {
+                .Add { lane } => { s.bases.sheets[i].kan.held = .Some(HeldKan { spot, lane, card: 0, from: BoardPoint { x, y }, at: BoardPoint { x, y } }) }
                 .Card { lane, card } | .Prop { lane, card, .. } | .Link { lane, card, .. } => { s.bases.sheets[i].kan.held = .Some(HeldKan { spot, lane, card, from: BoardPoint { x, y }, at: BoardPoint { x, y } }) }
                 _ => {}
             }
         }
         .Drag { x, y } => {
             let h = s.bases.sheets[i].kan.held.clone() ?? return .None
-            if h.stuck { return .None }
+            if h.stuck || h.spot is .Add { .. } { return .None }
             if !h.moves && std.f32.abs(x - h.from.x) + std.f32.abs(y - h.from.y) <= 5.0 { return .None }
             if !h.moves {
                 let r = s.bases.sheets[i].kan_row(h.lane, h.card) ?? return .None
@@ -279,7 +341,7 @@ fn State.act_on_kan(mut s: State, i: u64, block: Option<u64>, act: KanAct) -> Op
             // Near an edge the board comes along.
             let (room, high) = (s.bases.sheets[i].room, s.bases.sheets[i].kan.high)
             let dx: f32 = if x < 36.0 { -14.0 } else if x > room - 36.0 { 14.0 } else { 0.0 }
-            let dy: f32 = if y < LANE_HEAD + 20.0 { -12.0 } else if y > high - 24.0 { 12.0 } else { 0.0 }
+            let dy: f32 = if y < (if s.bases.sheets[i].kan.bands.is_empty() { LANE_HEAD } else { 0.0 }) + 20.0 { -12.0 } else if y > high - 24.0 { 12.0 } else { 0.0 }
             let (lane, _) = s.bases.sheets[i].kan.goal(BoardPoint { x, y })
             s.bases.sheets[i].scroll_kan(.Some(lane), dx, dy)
         }
@@ -288,6 +350,7 @@ fn State.act_on_kan(mut s: State, i: u64, block: Option<u64>, act: KanAct) -> Op
             s.bases.sheets[i].kan.held = .None
             // What is on show is about to be worked out again.
             if h.stuck || s.bases.sheets[i].old.rank() > 1 { return .None }
+            if h.spot is .Add { lane } { return s.ask_fresh(i, .Some(lane), .None) }
             let r = s.bases.sheets[i].kan_row(h.lane, h.card) ?? return .None
             if h.moves {
                 let (lane, at) = s.bases.sheets[i].kan.goal(h.at)
@@ -314,10 +377,10 @@ fn State.act_on_kan(mut s: State, i: u64, block: Option<u64>, act: KanAct) -> Op
         .Drop => { s.bases.sheets[i].kan.held = .None }
         .Over { spot } => {
             s.bases.sheets[i].kan.over = spot
-            s.over = spot is .Link { .. }
+            s.over = spot is .Link { .. } | .Add { .. }
         }
         .Scroll { x, y, dx, dy } => {
-            let lane: Option<u64> = match s.kan_spot(s.bases.sheets[i], v, x, y) { .Nothing => .Some(s.bases.sheets[i].kan.lanes.len()), .Lane { lane } | .Card { lane, .. } | .Prop { lane, .. } | .Link { lane, .. } => .Some(lane) }
+            let lane: Option<u64> = match s.kan_spot(s.bases.sheets[i], v, x, y) { .Nothing => .Some(s.bases.sheets[i].kan.lanes.len()), .Lane { lane } | .Add { lane } | .Card { lane, .. } | .Prop { lane, .. } | .Link { lane, .. } => .Some(lane) }
             s.bases.sheets[i].scroll_kan(lane, dx, dy)
         }
     }
@@ -334,11 +397,35 @@ fn State.planned(s: State, i: u64, v: base.View, lane: u64, card: u64, to: u64, 
     let file = q.table.rows[r].file
     let own: Vec<KanWrite> = []
     let out: Vec<(str, Vec<KanWrite>)> = []
-    if to != lane {
+    let per = q.kan.columns()
+    if to / per != lane / per && !q.table.bands.is_empty() {
+        let c = v.across.clone() ?? return .Ok([])
+        if !c.id.starts_with("note.") || c.id[5..].contains(".") { return .Err("These rows come from ${c.name}, which is no plain property, so a card cannot be moved to another one.") }
+        let goal = q.table.bands.get_cloned(to / per) ?? return .Ok([])
+        if base.lane_word(goal) is .None { return .Err("The row ${q.kan.bands[to / per].0} stands for no single value, so no card can be moved into it.") }
+        let name = c.id[5..].clone()
+        own.push(KanWrite { name: name.clone(), was: w.files[file].said(name), to: goal })
+    }
+    if to % per != lane % per {
         let name = match lane_name(v) { .Ok(n) => n, .Err(why) => return .Err(why) }
         let goal = q.table.parts.get_cloned(to) ?? return .Ok([])
         if base.lane_word(goal) is .None { return .Err("The lane ${q.kan.lanes[to].name} stands for no single value, so no card can be moved into it.") }
-        own.push(KanWrite { name: name.clone(), was: w.files[file].said(name), to: goal })
+        let was = w.files[file].said(name)
+        if v.split && was is .List { all } {
+            // One item gives way to another. The rest of the list stays.
+            let old = q.table.parts.get_cloned(lane) ?? base.Value.Nothing
+            let news: Vec<base.Value> = []
+            let put = goal is .Nothing || all.any({ one => w.same(one, goal) })
+            for one in all {
+                if !w.same(one, old) { news.push(one.clone()) } else if !put {
+                    news.push(goal.clone())
+                    put = true
+                }
+            }
+            if !put { news.push(goal.clone()) }
+            goal = .List { all: news }
+        }
+        own.push(KanWrite { name: name.clone(), was, to: goal })
     }
     if v.by_hand() is .Some((hand, down)) {
         if to == lane && (at == card || at == card + 1) { return .Ok([]) }
@@ -382,6 +469,12 @@ priv fn State.with_writes(s: State, path: str, src: str, writes: Vec<KanWrite>) 
     let text = src.clone()
     for one in writes {
         if before.said(one.name) != one.was { return .Err("${one.name} changed in ${file_title(path)} in the meantime") }
+        if one.to is .List { all } {
+            let words: Vec<str> = []
+            for item in all { if base.lane_word(item) is .Some((word, _)) { words.push(word) } else { return .Err("${one.name} holds something that cannot be written again") } }
+            text = match note.put_items(text, one.name, words) { .Ok(t) => t, .Err(why) => return .Err("$why, in ${file_title(path)}") }
+            continue
+        }
         let (word, bare) = base.lane_word(one.to) ?? return .Err("${one.name} cannot be written")
         text = match note.put_prop(text, one.name, word, bare) { .Ok(t) => t, .Err(why) => return .Err("$why, in ${file_title(path)}") }
     }
@@ -461,7 +554,15 @@ fn draw_kan(s: State, q: Sheet, view: base.View, block: Option<u64>, at: ui.Rect
                 if x > at.w || x + k.wide < 0.0 { continue }
                 draw_kan_lane(s, q, view, lane, goal, mut covers, mut v)
             }
-            let all = k.lanes.len().to_f32() * (k.wide + LANE_GAP) - LANE_GAP
+            for (name, y) in k.bands {
+                if y - k.deep > at.h || y - k.deep + BAND_HEAD < 0.0 { continue }
+                put_text(name, ui.Rect { x: 4.0, y: y - k.deep, w: at.w - 8.0, h: BAND_HEAD - 4.0 }, look.text.hit.size, c.heading, .Bold, .Left, mut v)
+            }
+            if k.tall > at.h + 1.0 {
+                let long = at.h * at.h / k.tall
+                put_rect(ui.Rect { x: at.w - 3.0, y: (at.h - long) * k.deep / (k.tall - at.h), w: 3.0, h: long }, c.muted, 1.5, mut v)
+            }
+            let all = k.columns().to_f32() * (k.wide + LANE_GAP) - LANE_GAP
             if all > at.w + 1.0 {
                 let long = at.w * at.w / all
                 put_rect(ui.Rect { x: (at.w - long) * k.along / (all - at.w), y: at.h - 3.0, w: long, h: 3.0 }, c.muted, 1.5, mut v)
@@ -515,14 +616,35 @@ priv fn draw_kan_lane(s: State, q: Sheet, view: base.View, lane: u64, goal: Opti
     let l = k.lanes[lane]
     let x = k.lane_x(lane)
     let high = k.lane_high(lane)
+    let head = k.lane_y(lane)
+    if head > k.high || head + high < 0.0 { return }
     let aimed = goal is .Some((to, _)) && to == lane
     let other = aimed && k.held is .Some(h) && h.lane != lane
-    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y: 0.0, w: k.wide, h: high }, fill: rgb(c.panel), radius: look.space.quick_corner, border_w: if other { 1.5 } else { look.space.rule }, border_color: rgb(if other { c.blue } else if aimed { c.strong_rule } else { c.rule }) })
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y: head, w: k.wide, h: high }, fill: rgb(c.panel), radius: look.space.quick_corner, border_w: if other { 1.5 } else { look.space.rule }, border_color: rgb(if other { c.blue } else if aimed { c.strong_rule } else { c.rule }) })
     let size = look.text.hit.size
     let all = if lane < q.shown.groups.len() { q.shown.groups[lane].to - q.shown.groups[lane].from } else { q.shown.order.len() }
-    put_text(s.kind.kit.cut(l.name, size, .Bold, k.wide - 84.0), ui.Rect { x: x + LANE_PAD + 4.0, y: 0.0, w: k.wide - 80.0, h: LANE_HEAD }, size, if q.table.parts.get_cloned(lane) is .Some(.Nothing) { c.muted } else { c.text }, .Bold, .Left, mut v)
-    put_text("$all", ui.Rect { x: x + k.wide - 74.0, y: 0.0, w: 60.0, h: LANE_HEAD }, look.text.small.size, c.muted, .Body, .Right, mut v)
-    let (top, end) = (LANE_HEAD, LANE_HEAD + k.room())
+    let adds = s.may_add(q)
+    let end_x = x + k.wide - 14.0 - if adds { ADD_WIDE - 6.0 } else { 0.0 }
+    // The limit is for the lane from top to bottom.
+    let whole: u64 = 0
+    for g in 0..q.shown.groups.len() { if g % k.columns() == l.col { whole += q.shown.groups[g].to - q.shown.groups[g].from } }
+    let most: Option<u64> = if view.group is .Some(_) { view.limit_of(l.name) } else { .None }
+    let full = most is .Some(m) && whole > m
+    let tint = if view.coloured && !(q.table.parts.get_cloned(lane) is .Some(.Nothing)) { c.series[l.col % 6] } else { c.panel }
+    let name_x = x + LANE_PAD + 4.0 + if tint != c.panel { 14.0 } else { 0.0 }
+    if tint != c.panel {
+        put_rect(ui.Rect { x: x + LANE_PAD + 3.0, y: head + (LANE_HEAD - 8.0) / 2.0, w: 8.0, h: 8.0 }, tint, 4.0, mut v)
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y: head, w: k.wide, h: high }, fill: ui.Color.from_rgb(tint, 0.10), radius: look.space.quick_corner })
+    }
+    if adds {
+        let hot = k.over == (.Add { lane })
+        if hot { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: x + k.wide - ADD_WIDE - 4.0, y: head + 5.0, w: ADD_WIDE, h: LANE_HEAD - 10.0 }, fill: ui.Color.from_rgb(c.strong_rule, 0.35), radius: look.space.row_corner }) }
+        put_text("+", ui.Rect { x: x + k.wide - ADD_WIDE - 4.0, y: head, w: ADD_WIDE, h: LANE_HEAD }, size * 1.15, if hot { c.text } else { c.muted }, .Body, .Center, mut v)
+    }
+    put_text(s.kind.kit.cut(l.name, size, .Bold, end_x - name_x - 58.0), ui.Rect { x: name_x, y: head, w: end_x - name_x - 54.0, h: LANE_HEAD }, size, if q.table.parts.get_cloned(lane) is .Some(.Nothing) { c.muted } else { c.text }, .Bold, .Left, mut v)
+    let said = if most is .Some(m) && lane < k.columns() { "$whole / $m" } else { "$all" }
+    put_text(said, ui.Rect { x: end_x - 60.0, y: head, w: 60.0, h: LANE_HEAD }, look.text.small.size, if full { c.removed } else { c.muted }, if full { .Bold } else { .Body }, .Right, mut v)
+    let (top, end) = (std.num.max(head + LANE_HEAD, 0.0), head + LANE_HEAD + k.room_of(lane))
     let (from, to) = k.seen(lane)
     for card in from..to {
         let r = k.card_at(lane, card)
@@ -541,7 +663,7 @@ priv fn draw_kan_lane(s: State, q: Sheet, view: base.View, lane: u64, goal: Opti
         let r = k.card_at(lane, at)
         put_rect(ui.Rect { x: r.x, y: std.num.clamp(r.y - CARD_GAP / 2.0 - 1.5, top - 3.0, end), w: r.w, h: 3.0 }, c.blue, 1.5, mut v)
     }
-    let (shown, tall) = (k.room(), l.tall())
+    let (shown, tall) = (k.room_of(lane), l.tall())
     if tall > shown + 1.0 {
         let bar = std.num.max(shown * shown / tall, 24.0)
         put_rect(ui.Rect { x: x + k.wide - 6.0, y: top + (shown - bar) * l.down / (tall - shown), w: 3.0, h: bar }, c.strong_rule, 1.5, mut v)

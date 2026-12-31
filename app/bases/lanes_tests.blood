@@ -1,0 +1,94 @@
+/// Boards of bases that are cut across, with lists, limits and new cards.
+namespace bloodsidian
+
+priv const LANE_PLAN: str = "views:\n  - type: kanban\n    name: Plan\n    filters: file.inFolder(\"K\")\n    groupBy: status\n    order: [file.name]\n"
+
+priv fn plan_cards() -> Vec<(str, str)> {
+    [("a.md", "---\r\nstatus: [Doing, Late] # both\r\nwho: Ann\r\n---\r\n"), ("b.md", "---\nstatus:\n  - Done\nwho: Bo\n---\n"), ("c.md", "---\nstatus: Doing\n---\n")]
+}
+
+test "a note in several lanes changes only the item of the lane it leaves" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            let all = plan_cards()
+            let s = kan_desk("$LANE_PLAN    splitLists: true\n", all)
+            let w = ui.Scene.new<Msg>(1300.0, 800.0)
+            w.prefer(.Instant)
+            step_kan(mut s, mut w, .Move { x: 1.0, y: 1.0 })
+            assert kan_said(s) == "Doing: a c | Done: b | Late: a"
+            let before = kan_texts(all)
+            kan_drag(mut s, mut w, 0, 0, 1, 0)
+            assert file_text("/v/K/a.md") == "---\r\nstatus: [Done, Late] # both\r\nwho: Ann\r\n---\r\n" && kan_said(s) == "Doing: c | Done: a b | Late: a"
+            // In a lane it stands in already, it only leaves the other one.
+            kan_drag(mut s, mut w, 1, 0, 2, 0)
+            assert file_text("/v/K/a.md") == "---\r\nstatus: [Late] # both\r\nwho: Ann\r\n---\r\n" && kan_said(s) == "Doing: c | Done: b | Late: a"
+            // A single word stays one.
+            kan_drag(mut s, mut w, 0, 0, 1, 0)
+            assert file_text("/v/K/c.md") == "---\nstatus: Done\n---\n"
+            for _ in 0..3 { undo_kan(mut s, mut w) }
+            assert kan_texts(all) == before
+        }
+    }
+}
+
+test "a board that is cut across moves a card in both directions" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            let all: Vec<(str, str)> = [("a.md", "---\nstatus: Doing\nwho: Ann\n---\n"), ("b.md", "---\nstatus: Done\nwho: Bo\n---\n"), ("c.md", "---\nstatus: Doing\nwho: Bo\n---\n")]
+            let s = kan_desk("$LANE_PLAN    swimlaneBy: who\n    laneLimit: {Doing: 1}\n    laneColors: true\n", all)
+            let w = ui.Scene.new<Msg>(1200.0, 800.0)
+            w.prefer(.Instant)
+            step_kan(mut s, mut w, .Move { x: 1.0, y: 1.0 })
+            assert kan_said(s) == "Doing: a | Done:  | Doing: c | Done: b" && [b.0.clone() for b in s.bases.sheets[0].kan.bands] == ["Ann", "Bo"]
+            let before = kan_texts(all)
+            kan_drag(mut s, mut w, 0, 0, 3, 0)
+            assert file_text("/v/K/a.md") == "---\nstatus: Done\nwho: Bo\n---\n"
+            undo_kan(mut s, mut w)
+            assert kan_texts(all) == before
+            // Only down.
+            kan_drag(mut s, mut w, 0, 0, 2, 0)
+            assert file_text("/v/K/a.md") == "---\nstatus: Doing\nwho: Bo\n---\n"
+        }
+    }
+}
+
+test "the sign in a lane asks for a new card, which gets the lane and the filters" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            let s = kan_desk("$LANE_PLAN    swimlaneBy: who\n", [("a.md", "---\nstatus: Doing\nwho: Ann\n---\n"), ("b.md", "---\nstatus: Done\nwho: Bo\n---\n")])
+            let w = ui.Scene.new<Msg>(1200.0, 800.0)
+            w.prefer(.Instant)
+            step_kan(mut s, mut w, .Move { x: 1.0, y: 1.0 })
+            let r = s.bases.sheets[0].kan.card_at(3, 0)
+            let (x, y) = kan_point(s, r.x + r.w - 10.0, r.y - 20.0)
+            step_kan(mut s, mut w, .Move { x, y })
+            step_kan(mut s, mut w, .Down { x, y })
+            step_kan(mut s, mut w, .Up { x, y })
+            assert s.ask.on is .Some(.FreshRow) && s.ask.text == "K/"
+            let _ = update(mut s, .AskType { text: "K/New one" }, ui.Cmds.new<Msg>())
+            step_kan(mut s, mut w, .Key { key: .Enter })
+            assert file_text("/v/K/New one.md") == "---\nstatus: Done\nwho: Bo\n---\n" && s.path() == "Plan.base"
+            step_kan(mut s, mut w, .Move { x: 1.0, y: 1.0 })
+            assert kan_said(s) == "Doing: a | Done:  | Doing:  | Done: b New one"
+        }
+    }
+}
+
+test "a limit for a lane is asked for and written" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            let s = kan_desk(LANE_PLAN, plan_cards())
+            let w = ui.Scene.new<Msg>(1200.0, 800.0)
+            step_kan(mut s, mut w, .Move { x: 1.0, y: 1.0 })
+            for (typed, want) in [("x", ""), ("2", "    laneLimit: {\"Doing\": 2}\n"), ("", "")] {
+                let _ = update(mut s, setup(.Limit { lane: "Doing" }), ui.Cmds.new<Msg>())
+                let _ = update(mut s, .AskType { text: typed.clone() }, ui.Cmds.new<Msg>())
+                let _ = update(mut s, .AskEnter, ui.Cmds.new<Msg>())
+                assert (s.ask.on is .Some(_)) == (typed == "x")
+                let _ = update(mut s, .AskClose, ui.Cmds.new<Msg>())
+                step_kan(mut s, mut w, .Move { x: 2.0, y: 1.0 })
+                assert file_text("/v/Plan.base") == "$LANE_PLAN$want"
+            }
+        }
+    }
+}

@@ -18,6 +18,7 @@ fn State.ask_fresh(mut s: State, i: u64, lane: Option<u64>, day: Option<i64>) ->
         for (c, value) in [(v.group.clone(), part), (v.across.clone(), band)] {
             let by = c ?? continue
             if value is .Nothing { continue }
+            if by.id.starts_with("note.") && by.id[5..].contains(".") && w.files.any({ f => f.is_nested(by.id[5..].clone()) }) { continue }
             if !by.id.starts_with("note.") || base.lane_word(value) is .None && !(value is .List { .. }) {
                 s.notice = "This lane comes from ${by.name}, which cannot be written into a note, so the new note may stand in another lane."
                 continue
@@ -28,7 +29,7 @@ fn State.ask_fresh(mut s: State, i: u64, lane: Option<u64>, day: Option<i64>) ->
     }
     if day is .Some(d) && v.start is .Some(c) && c.id.starts_with("note.") { props.push((c.id[5..].clone(), .Date { at: d * DAY_MS, timed: false })) }
     // What the filters want counts only where nothing else was said.
-    for (name, value) in wants.props { if !props.any({ p => std.text.lower(p.0) == std.text.lower(name) }) { props.push((name.clone(), value.clone())) } }
+    for (name, value) in wants.props { if !props.any({ p => std.text.lower(p.0) == std.text.lower(name) }) && !(name.contains(".") && w.files.any({ f => f.is_nested(name) })) { props.push((name.clone(), value.clone())) } }
     let folder = if !q.base.folder.is_empty() { q.base.folder.clone() } else { wants.folder ?? (std.path.parent(q.path) ?? "") }
     while folder.ends_with("/") { folder = folder[0..folder.len() - 1].clone() }
     let plan = FreshPlan { path: q.path.clone(), view: q.view, props, tags: wants.tags, stay: lane is .Some(_) || day is .Some(_) }
