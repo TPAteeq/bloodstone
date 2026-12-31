@@ -2,7 +2,7 @@
 // (`--read-pictures`), so that the memory they need is given back, and a damaged file can stop only that process.
 // Both frameworks are loaded when the first file comes, never by the app itself.
 //
-// In: one byte for the kind ('I' a picture, 'P' a PDF, small letters: at once, 's' a picture to be made smaller), 8 bytes with the length, and the file.
+// In: one byte for the kind ('I' a picture, 'P' a PDF, small letters: at once, 's' a picture to be made smaller, and those of pages_mac.m for open PDFs), 8 bytes with the length, and the file.
 // Out: one byte ('t' text, 's' a picture, 'n' it cannot be read), 4 bytes with the length, and the text. Numbers start with the low byte.
 // A picture is four numbers of 4 bytes, its width and height and those of the file, and then red, green, blue and alpha of every point.
 #import <Foundation/Foundation.h>
@@ -10,11 +10,14 @@
 #import <PDFKit/PDFKit.h>
 #import <Vision/Vision.h>
 #include <dlfcn.h>
+#include "reading.h"
 #include <sandbox.h>
 #include <sys/resource.h>
 #include <unistd.h>
 
 enum { MOST_BYTES = 64 * 1024 * 1024, MOST_PIXELS = 50 * 1000 * 1000, LONGEST = 4096, PICTURE_TEXT = 20000, PDF_TEXT = 300000, PDF_PAGES = 500 };
+// A PDF that is looked at may be larger than one that is only searched.
+enum { MOST_OPENED = 512 * 1024 * 1024 };
 // The longest side of a picture for the screen is LONGEST in app/pictures.blood. Scanned plans have up to some 200 megapixels.
 enum { SCREEN = 2400, MOST_SCANNED = 250 * 1000 * 1000 };
 
@@ -85,7 +88,7 @@ static NSString *picture_text(NSData *file) {
     return out;
 }
 
-static void number(uint8_t *at, size_t n) { for (int i = 0; i < 4; i++) at[i] = n >> (8 * i) & 255; }
+#define number bloodstone_number
 
 // A picture as large as a screen needs it, turned the way the camera was held. ImageIO reads a JPEG at a smaller size at once.
 static NSData *small_picture(NSData *file) {
@@ -156,13 +159,20 @@ int64_t bloodstone_read_pictures(void) {
         if (!take(head, sizeof head)) return 0;
         uint64_t n = 0;
         for (int i = 8; i > 0; i--) n = n << 8 | head[i];
-        bool small = head[0] == 's', now = small || head[0] == 'i' || head[0] == 'p', pdf = head[0] == 'P' || head[0] == 'p';
-        if ((!now && !pdf && head[0] != 'I') || n > MOST_BYTES) return 2;
+        bool pages = bloodstone_is_about_pages(head[0]), small = pages || head[0] == 's', now = small || head[0] == 'i' || head[0] == 'p', pdf = head[0] == 'P' || head[0] == 'p';
+        if ((!now && !pdf && head[0] != 'I') || n > (head[0] == 'o' ? MOST_OPENED : MOST_BYTES)) return 2;
         NSMutableData *file = [NSMutableData dataWithLength:(NSUInteger)n];
         if (file == nil || !take(file.mutableBytes, (size_t)n)) return 2;
         // Work that nobody waits for leaves the fast processors and the disk to others.
         if (now == quiet) setpriority(PRIO_DARWIN_PROCESS, 0, now ? 0 : PRIO_DARWIN_BG);
         quiet = !now;
+        if (pages) {
+            NSData *said = nil;
+            uint8_t sign = 'n';
+            @try { said = bloodstone_answer_pages(head[0], file, &sign); } @catch (NSException *e) { (void)e; said = nil; sign = 'n'; }
+            if (!give(sign, said)) return 0;
+            continue;
+        }
         if (small) {
             NSData *picture = nil;
             @try { picture = small_picture(file); } @catch (NSException *e) { (void)e; }

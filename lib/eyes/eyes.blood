@@ -63,10 +63,10 @@ priv fn start(r: Reader) -> Option<std.sys.IoChild> needs { std.sys.Process } {
 }
 
 /// What came back for one file.
-priv enum Heard { Data { bytes: Vec<u8> }, Unreadable, Late, NoReader, Stopped }
+enum Heard { Data { bytes: Vec<u8> }, Unreadable, Late, NoReader, Stopped }
 
 /// The same, and whether the reader can go on with the next.
-priv struct Said { heard: Heard, whole: bool = false, broke: bool = false }
+priv struct Turn { heard: Heard, whole: bool = false, broke: bool = false }
 
 /// Reads one file. With `urgent`, somebody waits for it. When `ends` closes, it stops at once.
 pub fn Eyes.read(mut e: Eyes, file: [u8], pdf: bool, urgent: bool, ends: std.sync.Channel<u64>, most_ms: u64 = MOST_MS) -> Answer needs { std.sys.Process, std.sys.Clock } {
@@ -92,11 +92,11 @@ pub fn Eyes.shrink(mut e: Eyes, file: [u8], ends: std.sync.Channel<u64>, most_ms
 }
 
 /// The reader reads files of strangers, so what it says is not believed before it fits.
-priv fn small_of(b: Vec<u8>) -> Option<Small> {
+fn small_of(b: Vec<u8>, most: u64 = MOST_SIDE) -> Option<Small> {
     if b.len() < 16 { return .None }
     let v = b.view_of()
     let (w, h, full_w, full_h) = (number(v, 0, 4), number(v, 4, 4), number(v, 8, 4), number(v, 12, 4))
-    if w == 0 || h == 0 || w > MOST_SIDE || h > MOST_SIDE || full_w < w || full_h < h || b.len() != 16 + w * h * 4 { return .None }
+    if w == 0 || h == 0 || w > most || h > most || full_w < w || full_h < h || b.len() != 16 + w * h * 4 { return .None }
     .Some(Small { w, h, full_w, full_h, pixels: v[16..v.len].to_vec() })
 }
 
@@ -105,18 +105,24 @@ priv fn Eyes.tell(mut e: Eyes, file: [u8], kind: u8, ends: std.sync.Channel<u64>
     let said = e.ask(file, kind, ends, most_ms)
     // The system may have ended a reader that rested, so the file gets a new one before it is called unreadable.
     if said.broke && used { said = e.ask(file, kind, ends, most_ms) }
-    let Said { heard, .. } = move said
+    let Turn { heard, .. } = move said
     heard
 }
 
-priv fn Eyes.ask(mut e: Eyes, file: [u8], kind: u8, ends: std.sync.Channel<u64>, most_ms: u64) -> Said needs { std.sys.Process, std.sys.Clock } {
+/// The same, with `lead` in front of the file. A reader that ended is not started again for it: it had open files.
+fn Eyes.tell_once(mut e: Eyes, file: [u8], kind: u8, ends: std.sync.Channel<u64>, most_ms: u64, lead: Vec<u8>) -> Heard needs { std.sys.Process, std.sys.Clock } {
+    let Turn { heard, .. } = e.ask(file, kind, ends, most_ms, lead)
+    heard
+}
+
+priv fn Eyes.ask(mut e: Eyes, file: [u8], kind: u8, ends: std.sync.Channel<u64>, most_ms: u64, lead: Vec<u8> = []) -> Turn needs { std.sys.Process, std.sys.Clock } {
     let was: Option<std.sys.IoChild> = .None
     std.mem.swap(mut was, mut e.child)
     let c = match move was {
         .Some(c) => move c
-        .None => match start(e.reader) { .Some(c) => move c, .None => return Said { heard: .NoReader } }
+        .None => match start(e.reader) { .Some(c) => move c, .None => return Turn { heard: .NoReader } }
     }
-    let said = talk(mut c, file, kind, ends, most_ms)
+    let said = talk(mut c, lead, file, kind, ends, most_ms)
     // After anything but a whole answer nobody knows what it says next.
     if said.whole {
         let back: Option<std.sys.IoChild> = .Some(move c)
@@ -126,26 +132,27 @@ priv fn Eyes.ask(mut e: Eyes, file: [u8], kind: u8, ends: std.sync.Channel<u64>,
     said
 }
 
-priv fn number(b: [u8], from: u64, n: u64) -> u64 {
+fn number(b: [u8], from: u64, n: u64) -> u64 {
     let out: u64 = 0
     for i in 0..n { out = out * 256 + b[from + n - 1 - i].to_u64() }
     out
 }
 
-/// Hands over the file and waits for the answer.
-priv fn talk(mut c: std.sys.IoChild, file: [u8], kind: u8, ends: std.sync.Channel<u64>, most_ms: u64) -> Said needs { std.sys.Process, std.sys.Clock } {
+/// Hands over the file, with `lead` in front of it, and waits for the answer.
+priv fn talk(mut c: std.sys.IoChild, lead: Vec<u8>, file: [u8], kind: u8, ends: std.sync.Channel<u64>, most_ms: u64) -> Turn needs { std.sys.Process, std.sys.Clock } {
     let until = std.sys.Clock.now() + most_ms * 1_000_000
     let head = std.bytes.Bytes.new()
     head.push_byte(kind)
-    head.push_u64_le(file.len)
+    head.push_u64_le(lead.len() + file.len)
+    head.push_bytes(lead.view_of())
     // A reader that ended says why below.
     let _ = try { c.write_all(head.view_of())? } catch { std.sys.IoError { .. } => () }
     let _ = try { c.write_all(file)? } catch { std.sys.IoError { .. } => () }
     let got = std.bytes.Bytes.new()
-    let (sign, most): (u8, u64) = if kind == 's' { ('s', 16 + MOST_SIDE * MOST_SIDE * 4) } else { ('t', MOST_TEXT) }
+    let (sign, most): (u8, u64) = if kind == 's' { ('s', 16 + MOST_SIDE * MOST_SIDE * 4) } else { paper_sign(kind) ?? ('t', MOST_TEXT) }
     loop {
-        if ends.is_closed() { return Said { heard: .Stopped } }
-        if std.sys.Clock.now() >= until { return Said { heard: .Late } }
+        if ends.is_closed() { return Turn { heard: .Stopped } }
+        if std.sys.Clock.now() >= until { return Turn { heard: .Late } }
         let over = false
         let n = try { c.read_stdout_within(mut got, 100_000_000)? } catch {
             std.sys.IoError { kind, .. } => {
@@ -156,16 +163,16 @@ priv fn talk(mut c: std.sys.IoChild, file: [u8], kind: u8, ends: std.sync.Channe
         if n == 0 || over {
             let exit = try { c.wait_within(1_000_000_000)? } catch { std.sys.IoError { .. } => .None }
             // This is how it says that this system has nothing to read with.
-            if exit is .Some(.Code { code }) && (code == 3 || code == 127) { return Said { heard: .NoReader } }
-            return Said { heard: .Unreadable, broke: true }
+            if exit is .Some(.Code { code }) && (code == 3 || code == 127) { return Turn { heard: .NoReader } }
+            return Turn { heard: .Unreadable, broke: true }
         }
         let b = got.view_of()
         if b.len < 5 { continue }
         let len = number(b, 1, 4)
-        if len > most || b.len > len + 5 { return Said { heard: .Unreadable } }
+        if len > most || b.len > len + 5 { return Turn { heard: .Unreadable } }
         if b.len < len + 5 { continue }
-        if b[0] != sign { return Said { heard: .Unreadable, whole: b[0] == 'n' } }
-        return Said { heard: .Data { bytes: b[5..b.len].to_vec() }, whole: true }
+        if b[0] != sign { return Turn { heard: .Unreadable, whole: b[0] == 'n' } }
+        return Turn { heard: .Data { bytes: b[5..b.len].to_vec() }, whole: true }
     }
 }
 
