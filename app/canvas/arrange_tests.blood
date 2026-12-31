@@ -1,0 +1,135 @@
+/// Folded groups, walking, new cards beside the chosen one, cards in line, and a canvas in a note.
+namespace bloodsidian
+
+priv const YARD: str = "{\n\t\"nodes\":[\n\t\t{\"id\":\"g\",\"type\":\"group\",\"x\":0,\"y\":0,\"width\":400,\"height\":300,\"label\":\"Beds\"},\n\t\t{\"id\":\"a\",\"type\":\"text\",\"text\":\"Soil #bed/clay\",\"x\":40,\"y\":60,\"width\":200,\"height\":100},\n\t\t{\"id\":\"b\",\"type\":\"file\",\"file\":\"n.md\",\"x\":600,\"y\":60,\"width\":300,\"height\":200},\n\t\t{\"id\":\"c\",\"type\":\"text\",\"text\":\"Straw\",\"x\":620,\"y\":400,\"width\":200,\"height\":100}\n\t],\n\t\"edges\":[\n\t\t{\"id\":\"e\",\"fromNode\":\"a\",\"toNode\":\"b\"}\n\t]\n}"
+
+priv fn yard() -> (State, ui.Scene<Msg>) needs { std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    put("/e/b.canvas", YARD)
+    put("/e/Shows.md", "Top\n\n![[b.canvas]]\n\nEnd\n")
+    let s = desk("# One\n\nWords")
+    s.refresh(vault.list_all("/e"))
+    s.open("b.canvas", "", false)
+    tell(mut s, .Noted)
+    let w = ui.Scene.new<Msg>(s.width, s.height)
+    w.prefer(.Instant)
+    step_once(mut s, mut w, .Move { x: 1.0, y: 1.0 })
+    (s, w)
+}
+
+priv fn yard_key(mut s: State, mut w: ui.Scene<Msg>, move key: ui.KeyIn, mods: ui.Mods) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } { step_once(mut s, mut w, .Key { key: move key, mods }) }
+
+priv fn yard_now(mut s: State) -> str needs { std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    s.save_soon()
+    tell(mut s, .Noted)
+    on_disk("/e/b.canvas") ?? "(gone)"
+}
+
+test "a group folds with a key, hides its cards, and is one step" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let (s, w) = yard()
+            s.pane.canvas.chosen = [0]
+            step_once(mut s, mut w, .Move { x: 2.0, y: 1.0 })
+            yard_key(mut s, mut w, .Char { ch: 'f' }, ui.Mods {})
+            let shut = YARD.replace("\"label\":\"Beds\"}", "\"label\":\"Beds\",\"collapsed\":true}")
+            assert yard_now(mut s) == shut
+            assert s.pane.canvas.is_hidden(1) && !s.pane.canvas.is_hidden(0) && s.pane.canvas.area(0).h == canvas.FOLDED_HIGH
+            // Where the card was is only ground, and the line leads to the group.
+            let (cw, ch) = s.canvas_room(s.right)
+            let p = s.pane.canvas.cam.shown(canvas.Spot { x: 100.0, y: 120.0 }, cw, ch)
+            tell(mut s, .Canvas { act: .Down { x: p.x, y: p.y, clicks: 1, more: false } })
+            tell(mut s, .Canvas { act: .Up })
+            assert s.pane.canvas.chosen.is_empty() && s.pane.canvas.edge_curve(0).a.y <= canvas.FOLDED_HIGH
+            tell(mut s, .Edit { op: .Undo })
+            assert yard_now(mut s) == YARD && !s.pane.canvas.is_hidden(1)
+        }
+    }
+}
+
+test "a card that is dropped into a folded group opens it, in one step" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let (s, w) = yard()
+            s.pane.canvas.chosen = [0]
+            tell(mut s, order(.Fold))
+            let shut = yard_now(mut s)
+            tell(mut s, .Canvas { act: .LetGo })
+            let (cw, ch) = s.canvas_room(s.right)
+            let (p, q) = (s.pane.canvas.cam.shown(canvas.Spot { x: 720.0, y: 450.0 }, cw, ch), s.pane.canvas.cam.shown(canvas.Spot { x: 280.0, y: 240.0 }, cw, ch))
+            tell(mut s, .Canvas { act: .Down { x: p.x, y: p.y, clicks: 1, more: false } })
+            tell(mut s, .Canvas { act: .Move { x: q.x, y: q.y } })
+            tell(mut s, .Canvas { act: .Up })
+            assert !s.pane.canvas.board.nodes[0].folded && s.pane.canvas.board.nodes[3].at.x < 300.0 && !yard_now(mut s).contains("collapsed")
+            tell(mut s, .Edit { op: .Undo })
+            assert yard_now(mut s) == shut
+            let _ = w
+        }
+    }
+}
+
+test "keys walk between cards and put a new one beside the chosen card" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let (s, w) = yard()
+            s.pane.canvas.chosen = [1]
+            step_once(mut s, mut w, .Move { x: 2.0, y: 1.0 })
+            yard_key(mut s, mut w, .Right, ui.Mods { opt: true })
+            assert s.pane.canvas.chosen == [2]
+            yard_key(mut s, mut w, .Down, ui.Mods { opt: true })
+            assert s.pane.canvas.chosen == [3] && yard_now(mut s) == YARD
+            yard_key(mut s, mut w, .Right, ui.Mods { cmd: true })
+            let b = s.pane.canvas.board
+            assert b.nodes.len() == 5 && b.nodes[4].at == canvas.Area { x: 900.0, y: 400.0, w: 260.0, h: 120.0 } && s.pane.canvas.writing is .Some(_)
+            assert b.edges.len() == 2 && b.edges[1].from == 3 && b.edges[1].to == 4 && b.edges[1].from_side == .Some(.Right)
+            tell(mut s, .Edit { op: .Type { text: "Hay" } })
+            s.leave_card()
+            // The next one finds that place taken.
+            s.pane.canvas.chosen = [3]
+            tell(mut s, order(.Beside { side: .Right }))
+            assert s.pane.canvas.board.nodes[5].at.y > 520.0
+        }
+    }
+}
+
+test "chosen cards line up as one step" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let (s, _) = yard()
+            tell(mut s, order(.Align { how: .Left }))
+            assert s.notice.contains("two or more") && yard_now(mut s) == YARD
+            s.pane.canvas.chosen = [2, 3]
+            tell(mut s, order(.Align { how: .Left }))
+            assert yard_now(mut s) == YARD.replace("\"x\":620", "\"x\":600")
+            tell(mut s, .Edit { op: .Undo })
+            assert yard_now(mut s) == YARD
+        }
+    }
+}
+
+test "a canvas in a note is a picture with the words of its cards, and tags in cards count" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let (s, _) = yard()
+            s.open("Shows.md", "", false)
+            tell(mut s, .Noted)
+            let i = s.pane.reader.page.note.blocks.find_index({ b => b.info == BOARD_VIEW }) ?? 0
+            let d = match picture_of(s.pane.reader.page.note, i, 700.0, s.kind.kit) { .Ok(d) => d, .Err(_) => draw.Drawing {} }
+            let words = [text.clone() for x in d.shapes if x.form is .Label { text, .. }]
+            assert words.contains("Beds") && words.contains("n") && words.contains("Straw") && words.any({ t => t.contains("Words") }) && d.w <= 700.0
+            assert s.pane.reader.page.note.blocks[i - 1].text.plain == "b"
+            // The picture follows the canvas.
+            put("/e/b.canvas", YARD.replace("Straw", "Hay"))
+            s.heard(["b.canvas"])
+            tell(mut s, .Noted)
+            assert s.pane.reader.page.note.blocks.any({ b => b.info == BOARD_VIEW && b.text.plain.contains("Hay") })
+            put("/e/b.canvas", "{ broken")
+            s.heard(["b.canvas"])
+            tell(mut s, .Noted)
+            assert s.pane.reader.page.note.blocks.any({ b => b.text.plain.contains("is damaged") })
+            assert board_picture("{}", 300.0, s.kind.kit) is .Err(_) && board_picture("x", 300.0, s.kind.kit) is .Err(_)
+            let cards = index.Books {}
+            cards.add("b.canvas", "Soil #bed/clay", note.tags_of("Soil #bed/clay", 0))
+            assert [t.name.clone() for t in s.books.tag_tree_with(cards)].contains("bed/clay")
+        }
+    }
+}

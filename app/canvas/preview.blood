@@ -1,0 +1,202 @@
+/// A canvas that is shown in a note: a small picture of its cards, groups and lines.
+namespace bloodsidian
+
+/// The word after the fence for a canvas that was made ready. No note has it by chance.
+const BOARD_VIEW: str = "canvas-view"
+
+@derive(Eq, Show, std.Json)
+struct ViewCard { at: Vec<f32>, group: bool = false, title: str = "", words: str = "", color: Option<u32> = .None, preset: Option<u64> = .None }
+
+@derive(Eq, Show, std.Json)
+struct ViewLine { points: Vec<f32>, start: bool, end: bool, label: str = "", color: Option<u32> = .None, preset: Option<u64> = .None }
+
+@derive(Eq, Show, std.Json)
+struct SmallBoard { cards: Vec<ViewCard> = [], lines: Vec<ViewLine> = [] }
+
+/// More than this is not seen in a small picture.
+const VIEW_CARDS: u64 = 400
+const VIEW_LINES: u64 = 400
+/// The text of this many notes on cards is read, and so much of each card is kept.
+const VIEW_NOTES: u64 = 24
+const VIEW_WORDS: u64 = 700
+const VIEW_HIGH: f32 = 460.0
+
+/// The beginning of what a note says.
+priv fn plain_start(n: note.Note, from: u64 = 0, to: u64 = 1_000_000) -> str {
+    let out = ""
+    for i in from..std.num.min(to, n.blocks.len()) {
+        let b = n.blocks[i].clone()
+        if b.kind is .Code | .Embed || b.text.plain.trim_view().is_empty() { continue }
+        if !out.is_empty() { out.push("\n") }
+        out.push(b.text.plain)
+        if out.len() > VIEW_WORDS { return "${out[0..out.floor_char_boundary(VIEW_WORDS)]}…" }
+    }
+    out
+}
+
+priv fn split_color(c: Option<canvas.Color>) -> (Option<u32>, Option<u64>) { match c { .Some(.Own { rgb: own }) => (.Some(own), .None), .Some(.Preset { n }) => (.None, .Some(n)), .None => (.None, .None) } }
+
+/// The canvas at `path` as a block that can be drawn. When there is none its `info` is empty, and its text says why. For others (`strict`)
+/// private remarks are left out, and so is the text of notes on cards.
+fn view_block(path: str, root: str, mut inside: std.Map<str, note.Note>, strict: bool) -> note.Block needs { vault.Files } {
+    if inside.get_view(path) is .Some(n) && n.blocks.len() == 1 { return n.blocks[0].clone() }
+    let made = try_view(path, root, mut inside, strict)
+    inside.insert(path.clone(), note.Note { blocks: [made.clone()] })
+    made
+}
+
+priv fn say_view(why: str) -> note.Block { note.Block { kind: .Para, start: 0, end: 0, text: note.Text { plain: why.clone() } } }
+
+priv fn try_view(path: str, root: str, mut inside: std.Map<str, note.Note>, strict: bool) -> note.Block needs { vault.Files } {
+    let src = match vault.read_note(root, path) { .Ok(s) => s, .Err(_) => return say_view("Cannot show $path here.") }
+    let b = match canvas.read(src) { .Ok(b) => move b, .Err(t) => return say_view("Cannot show this canvas: line ${t.line} is damaged. ${t.why}") }
+    let d = Desk {}
+    d.stands = b.stand_ins()
+    d.board = move b
+    let view = SmallBoard {}
+    let read: u64 = 0
+    // Groups lie under everything else.
+    for groups in [true, false] {
+        for i in 0..d.board.nodes.len() {
+            let n = d.board.nodes[i].clone()
+            if n.is_group() != groups || d.is_hidden(i) || view.cards.len() >= VIEW_CARDS { continue }
+            let a = d.own_area(i)
+            let (color, preset) = split_color(n.color)
+            let card = ViewCard { at: [a.x, a.y, a.w, a.h], group: groups, color, preset }
+            match n.what {
+                .Text { text } => { card.words = plain_start(note.read(text, strict)) }
+                .File { path: file, part } => {
+                    card.title = title_of(n.what)
+                    if strict || read >= VIEW_NOTES || !(sheet_of(file) is .Note) || !file.ends_with(".md") { view.cards.push(move card); continue }
+                    read += 1
+                    if !inside.contains(file) && vault.read_note(root, file) is .Ok(text) { inside.insert(file.clone(), note.read(text, strict)) }
+                    if inside.get_view(file) is .Some(shown) {
+                        let name = part.strip_prefix("#") ?? part
+                        let (from, to) = if name.is_empty() { (0u64, shown.blocks.len()) } else { shown.find_part(name) ?? (0, 0) }
+                        // The name of the note stands above it already.
+                        let twice = from < to && shown.blocks[from].kind is .Heading { .. } && card.title.ends_with(shown.blocks[from].text.plain)
+                        card.words = plain_start(shown, if twice { from + 1 } else { from }, to)
+                    }
+                }
+                _ => { card.title = title_of(n.what) }
+            }
+            view.cards.push(move card)
+        }
+    }
+    for i in 0..d.board.edges.len() {
+        let e = d.board.edges[i].clone()
+        if view.lines.len() >= VIEW_LINES || (d.stands[e.from] == d.stands[e.to] && d.is_hidden(e.from)) { continue }
+        let c = d.edge_curve(i)
+        let (color, preset) = split_color(e.color)
+        view.lines.push(ViewLine { points: [c.a.x, c.a.y, c.p.x, c.p.y, c.q.x, c.q.y, c.b.x, c.b.y], start: e.from_arrow, end: e.to_arrow, label: e.label.clone(), color, preset })
+    }
+    if view.cards.is_empty() { return say_view("${file_title(path)} is an empty canvas.") }
+    note.Block { kind: .Code, start: 0, end: 0, info: BOARD_VIEW, text: note.Text { plain: std.json.encode(view) } }
+}
+
+priv fn view_ink(color: Option<u32>, preset: Option<u64>, kit: draw.Kit) -> Option<u32> { if preset is .Some(n) { .Some(kit.look.card_color(n)) } else { color } }
+
+/// Draws what `view_block` made.
+fn board_picture(src: str, room: f32, kit: draw.Kit) -> Result<draw.Drawing, draw.Trouble> {
+    let bad = draw.Trouble { why: "This picture of a canvas cannot be read." }
+    let v = try { std.json.decode<SmallBoard>(src)? } catch { std.json.Bad { .. } => return .Err(bad.clone()) }
+    if v.cards.is_empty() || v.cards.len() > VIEW_CARDS || v.lines.len() > VIEW_LINES || v.cards.any({ c => c.at.len() != 4 }) || v.lines.any({ l => l.points.len() != 8 }) { return .Err(bad.clone()) }
+    let (x, y, r, b) = (v.cards[0].at[0], v.cards[0].at[1], v.cards[0].at[0] + v.cards[0].at[2], v.cards[0].at[1] + v.cards[0].at[3])
+    for c in v.cards {
+        // The name of a group stands above it.
+        let top = if c.group && !c.title.is_empty() { c.at[1] - 34.0 } else { c.at[1] }
+        x = std.num.min(x, c.at[0])
+        y = std.num.min(y, top)
+        r = std.num.max(r, c.at[0] + c.at[2])
+        b = std.num.max(b, c.at[1] + c.at[3])
+    }
+    let z = std.num.min(std.num.min(room / std.num.max(r - x, 1.0), VIEW_HIGH / std.num.max(b - y, 1.0)), 1.0)
+    let look = kit.look
+    // Room for the button "Enlarge".
+    y -= look.text.body.size * 1.5 / z
+    let d = draw.Drawing { w: (r - x) * z, h: (b - y) * z }
+    let size = look.text.body.size * z
+    let small = std.num.clamp(size, 9.0, look.text.body.size)
+    for i in 0..v.cards.len() {
+        if v.cards[i].group { d.view_card(v, i, x, y, z, small, kit) }
+    }
+    for i in 0..v.lines.len() {
+        let l = v.lines[i].clone()
+        let color = draw.ink(view_ink(l.color, l.preset, kit) ?? look.color.muted)
+        let (p0, p1, p2, p3) = (view_point(l, 0, x, y, z), view_point(l, 1, x, y, z), view_point(l, 2, x, y, z), view_point(l, 3, x, y, z))
+        let last = p0
+        for s in 1..13 {
+            let t = s.to_f32() / 12.0
+            let u = 1.0 - t
+            let (e, f, g, h) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t)
+            let next = draw.Pt { x: e * p0.x + f * p1.x + g * p2.x + h * p3.x, y: e * p0.y + f * p1.y + g * p2.y + h * p3.y }
+            d.line("line $i part $s", last, next, draw.Pen { ink: color, width: std.num.max(2.0 * z, 1.0) })
+            last = next
+        }
+        if l.end { d.view_tip("line $i end", p3, p2, z, color) }
+        if l.start { d.view_tip("line $i start", p0, p1, z, color) }
+    }
+    for i in 0..v.cards.len() {
+        if !v.cards[i].group { d.view_card(v, i, x, y, z, small, kit) }
+    }
+    for i in 0..v.lines.len() {
+        let l = v.lines[i].clone()
+        if l.label.trim_view().is_empty() { continue }
+        let (p0, p1, p2, p3) = (view_point(l, 0, x, y, z), view_point(l, 1, x, y, z), view_point(l, 2, x, y, z), view_point(l, 3, x, y, z))
+        let text = kit.cut(l.label.lines()[0], small, .Body, 200.0)
+        let wide = kit.width(text, small, .Body) + 8.0
+        let mid = draw.Pt { x: (p0.x + 3.0 * p1.x + 3.0 * p2.x + p3.x) / 8.0, y: (p0.y + 3.0 * p1.y + 3.0 * p2.y + p3.y) / 8.0 }
+        let at = draw.Area { x: std.num.clamp(mid.x - wide / 2.0, 0.0, std.num.max(d.w - wide, 0.0)), y: mid.y - small * 0.7, w: wide, h: small * 1.4 }
+        d.fill_box("line $i ground", at, draw.ink(look.color.ground), 3.0)
+        d.add("line $i name", .Label { at, text, size: small, face: .Body, side: .Center, ink: draw.ink(view_ink(l.color, l.preset, kit) ?? look.color.muted) })
+    }
+    .Ok(d)
+}
+
+priv fn view_point(l: ViewLine, k: u64, x: f32, y: f32, z: f32) -> draw.Pt { draw.Pt { x: (l.points[2 * k] - x) * z, y: (l.points[2 * k + 1] - y) * z } }
+
+/// An arrow at `at`, coming from `from`.
+priv fn draw.Drawing.view_tip(mut d: draw.Drawing, name: str, at: draw.Pt, from: draw.Pt, z: f32, color: draw.Ink) {
+    let (dx, dy) = (from.x - at.x, from.y - at.y)
+    let long = std.f32.sqrt(dx * dx + dy * dy)
+    if long < 0.1 { return }
+    let tip = std.num.clamp(14.0 * z, 5.0, 14.0)
+    let (ux, uy) = (dx / long * tip, dy / long * tip)
+    d.fill(name, [draw.Tri { a: at, b: draw.Pt { x: at.x + ux - uy * 0.5, y: at.y + uy + ux * 0.5 }, c: draw.Pt { x: at.x + ux + uy * 0.5, y: at.y + uy - ux * 0.5 } }], color)
+}
+
+priv fn draw.Drawing.view_card(mut d: draw.Drawing, v: SmallBoard, i: u64, x: f32, y: f32, z: f32, small: f32, kit: draw.Kit) {
+    let c = v.cards[i].clone()
+    let look = kit.look
+    let own = view_ink(c.color, c.preset, kit)
+    let at = draw.Area { x: (c.at[0] - x) * z, y: (c.at[1] - y) * z, w: c.at[2] * z, h: c.at[3] * z }
+    let edge = draw.Pen { ink: draw.ink(own ?? if c.group { look.color.muted } else { look.color.strong_rule }), width: 1.0 }
+    let fill = if c.group { draw.Ink { rgb: own ?? look.color.muted, alpha: 0.05 } } else { draw.ink(if own is .Some(o) { blend(look.color.ground, o, 0.12) } else { look.color.ground }) }
+    d.add("card $i", .Box { at, fill, border: edge, corner: std.num.max(theme.CARD_CORNER * z, 2.0) })
+    let line = small * 1.4
+    if c.group {
+        if c.title.is_empty() { return }
+        // A folded group has its name inside.
+        let folded = c.at[3] <= canvas.FOLDED_HIGH
+        d.add("card $i name", .Label { at: draw.Area { x: at.x + 4.0, y: if folded { at.y + (at.h - line) / 2.0 } else { at.y - line }, w: std.num.max(at.w - 8.0, 1.0), h: line }, text: kit.cut(c.title, small, .Bold, at.w - 8.0), size: small, face: .Bold, side: .Left, ink: draw.ink(own ?? look.color.text) })
+        return
+    }
+    let pad = std.num.max(theme.CARD_PAD * z * 0.7, 3.0)
+    let room = at.w - 2.0 * pad
+    let top = at.y + pad * 0.7
+    if room < 14.0 { return }
+    if !c.title.is_empty() && top + line <= at.bottom() + 1.0 {
+        d.add("card $i name", .Label { at: draw.Area { x: at.x + pad, y: top, w: room, h: line }, text: kit.cut(c.title, small, .Bold, room), size: small, face: .Bold, side: .Left, ink: draw.ink(look.color.link) })
+        top += line * 1.15
+    }
+    let n: u64 = 0
+    for part in c.words.split("\n") {
+        let left = (at.bottom() - pad * 0.5 - top) / line
+        if left < 1.0 { return }
+        for words in kit.wrap(part, small, room, left.to_u64()) {
+            d.add("card $i words $n", .Label { at: draw.Area { x: at.x + pad, y: top, w: room, h: line }, text: words.clone(), size: small, face: .Body, side: .Left, ink: draw.ink(look.color.text) })
+            top += line
+            n += 1
+        }
+    }
+}

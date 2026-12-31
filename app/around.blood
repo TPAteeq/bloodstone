@@ -219,7 +219,7 @@ pub fn State.run_around(mut s: State) -> bool needs { vault.Files, Ruler } {
     }
     s.around.reading = false
     s.sync_books()
-    if s.around.tab is .Tags { s.around.tags = s.books.tag_tree() } else if !path.is_empty() {
+    if s.around.tab is .Tags { s.around.tags = s.books.tag_tree_with(s.shelf.books) } else if !path.is_empty() {
         s.around.back = s.books.links_to(s.lib.index, path)
         for h in s.boards_to(path) { s.around.back.push(h.clone()) }
         s.around.said = [h.clone() for h in s.books.mentions(path, note.aliases_in(s.pane.reader.props)) if !s.aside.out.contains(h.path)]

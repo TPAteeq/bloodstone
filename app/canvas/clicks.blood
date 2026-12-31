@@ -182,10 +182,11 @@ fn State.tend_shelf(mut s: State) needs { vault.Files } {
         let e = place.at
         s.pane.canvas.chosen = []
         s.pane.canvas.line = .Some(e)
-        let mid = s.pane.canvas.board.curve(s.pane.canvas.board.edges[e]).at(0.5)
+        let mid = s.pane.canvas.edge_curve(e).at(0.5)
         s.pane.canvas.cam = Camera { x: mid.x, y: mid.y, scale: std.num.max(s.pane.canvas.cam.scale, 0.8) }
     } else {
-        let n = place.at
+        // A card in a folded group is where the group is.
+        let n = s.pane.canvas.stands[place.at]
         s.pane.canvas.chosen = [n]
         s.pane.canvas.line = .None
         let at = s.pane.canvas.board.nodes[n].at
