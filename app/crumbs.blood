@@ -1,0 +1,81 @@
+/// The trail above a note: the folders that it is in. A click on one shows what stands beside it.
+namespace bloodsidian
+
+const CRUMBS_HIGH: f32 = 24.0
+/// The longest list that a click brings.
+const CRUMB_ROWS: u64 = 18
+
+/// The strip of tabs is higher while the trail is below it, so that everything else about a note's place stays true.
+fn State.fit_crumbs(mut s: State) {
+    let on = s.way.keep.crumbs && !s.is_slim()
+    if on == s.way.widened { return }
+    s.way.widened = on
+    s.look.space.tabs += if on { CRUMBS_HIGH } else { -CRUMBS_HIGH }
+}
+
+/// The parts of a path: what each says, and its whole path. The vault comes first.
+fn State.crumbs(s: State, path: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = [(s.title.clone(), "")]
+    let at = ""
+    for part in path.split("/") {
+        at = if at.is_empty() { part.clone() } else { "$at/$part" }
+        out.push((if at == path { s.name_of(path) } else { part.clone() }, at.clone()))
+    }
+    out
+}
+
+/// What stands beside `path`, or the top of the vault.
+fn State.beside_items(s: State, path: str) -> Vec<(str, MenuPick)> { s.inside_items(std.path.parent(path) ?? "") }
+
+fn State.inside_items(s: State, folder: str) -> Vec<(str, MenuPick)> {
+    let out: Vec<(str, MenuPick)> = []
+    let all = s.held_in(folder)
+    for i in all {
+        let e = s.tree.entries[i].clone()
+        if out.len() + 1 == CRUMB_ROWS && all.len() > CRUMB_ROWS {
+            out.push(("${all.len() - out.len()} more, in the sidebar", .Go { path: folder.clone(), shows: true }))
+            break
+        }
+        out.push((if e.kind is .Folder { "${e.name}  ›" } else { s.name_of(e.path) }, .Go { path: e.path.clone(), shows: false }))
+    }
+    out
+}
+
+fn State.pick_place(mut s: State, m: TreeMenu, path: str, shows: bool) {
+    if shows || path.is_empty() { return s.show_list(path) }
+    if s.is_folder(path) {
+        let items = s.inside_items(path)
+        if items.is_empty() { return s.show_list(path) }
+        s.tidying.menu = .Some(TreeMenu { path: path.clone(), folder: true, x: m.x, y: m.y, items })
+        return
+    }
+    s.stop_writing()
+    s.open(path, "", false)
+}
+
+fn draw_crumbs(s: State, path: str, right: bool, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    let size = theme.TextSize { size: look.text.small.size, line: CRUMBS_HIGH }
+    let room = s.pane_box(right).1 - 2.0 * look.space.sidebar_pad
+    v.row("crumbs", ui.Box { h: .Fixed(CRUMBS_HIGH), pad: ui.Insets { left: look.space.sidebar_pad } }) { mut v =>
+        if path.is_empty() { return }
+        let all = s.crumbs(path)
+        let x: f32 = 0.0
+        for i in 0..all.len() {
+            let w = std.num.min(s.kind.kit.width(all[i].0, size.size, .Body) + 10.0, 220.0)
+            if x + w > room { break }
+            let last = i + 1 == all.len()
+            let style = v.style(ui.Style { radius: look.space.row_corner, hover_bg: .Some(rgb(c.panel)) })
+            v.stack("c$i", ui.Box { w: .Fixed(w), h: .Fixed(CRUMBS_HIGH), style }) { mut v => let _ = v.paint_text(all[i].0, mark_at(5.0, w - 6.0, size, rgb(if last { c.text } else { c.muted }), .Body)) }
+            let at = all[i].1.clone()
+            v.on_input() { move e => match e.kind {
+                .Down { button: .Left, .. } => .Take
+                .Up { button: .Left } => if is_inside(e.x, e.y, e.rect) { .Send(way(.Beside { path: at.clone(), x: e.rect.x, y: e.rect.y + e.rect.h })) } else { .Take }
+                _ => .Pass
+            } }
+            if !last { v.stack("s$i", ui.Box { w: .Fixed(10.0), h: .Fixed(CRUMBS_HIGH) }) { mut v => let _ = v.paint_text("›", mark_at(2.0, 9.0, size, rgb(c.muted), .Body)) } }
+            x += w + 10.0
+        }
+    }
+}
