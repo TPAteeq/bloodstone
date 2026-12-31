@@ -39,6 +39,9 @@ fn definition_parts(whole: view str, from: u64, to: u64) -> Vec<(u64, u64, bool)
 fn Reader.put_definitions(mut r: Reader, b: md.Batch, span: md.Span, mut inl: md.Inlines, whole: str, at: u64, end: u64, id: str, src: md.Span) -> bool {
     let parts = definition_parts(whole, at, end)
     if parts.is_empty() { return false }
+    // Code that goes over the end of a line joins the two, and what stands in it is no sign.
+    let words = unveil(whole[at..end]).trim()
+    if r.inline(mut inl, words, false, src).plain.count("\n") < words.count("\n") { return false }
     for i in 0..parts.len() {
         let (from, to, is_def) = parts[i]
         let words = from + if is_def { colon_sign(whole, from, to) } else { 0 }
@@ -52,8 +55,8 @@ fn Reader.put_definitions(mut r: Reader, b: md.Batch, span: md.Span, mut inl: md
 /// A definition that an empty line parts from its term is a paragraph of its own. On a page the two belong together. `places` are
 /// those of the letters while the block is written in.
 pub fn Block.become_definition(mut b: Block, mut places: Vec<u64>) -> bool {
-    let n = if b.kind is .Para && b.info.is_empty() && b.marker is .None { colon_sign(b.text.plain, 0, b.text.plain.len()) } else { 0 }
-    if n == 0 { return false }
+    let n = if b.kind is .Para && b.info.is_empty() && b.marker is .None { b.colon } else { 0 }
+    if n == 0 || n > b.text.plain.len() || !b.text.plain.starts_with(":") { return false }
     b.text.plain = b.text.plain[n..].clone()
     for m in mut b.text.marks {
         m.start = m.start - std.num.min(m.start, n)
@@ -80,5 +83,5 @@ test "terms and definitions are blocks of their own, and every letter is found" 
         let m = read(s2)
         assert m.blocks.len() == 3 && m.blocks[1].text.plain == "words" && s2[m.blocks[1].trace(s2, 0)[0]..].starts_with("words$ends")
     }
-    for odd in ["Bean\n:", "Bean\n:x", ": alone", "a\n:: b", "`a\n: b`", "Look ![[x.png]]\n: b"] { assert !read(odd).blocks.any({ b => b.is_definition() }) || odd.starts_with("`") }
+    for odd in ["Bean\n:", "Bean\n:x", ": alone", "a\n:: b", "`a\n: b`", "x ``a\n: b`` c", "Bean\n\\: b", "Bean\n`: b`", "Look ![[x.png]]\n: b"] { assert !read(odd).blocks.any({ b => b.is_definition() }) }
 }

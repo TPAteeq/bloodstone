@@ -91,6 +91,8 @@ pub struct Block {
     piece: u64 = 0
     /// The number of a formula, as it is shown.
     tag: str = ""
+    /// How many bytes of the text are a `: ` with which the paragraph really begins in the file, and not in code or behind a backslash.
+    colon: u64 = 0
     /// How many comments for people begin in it.
     said: u64 = 0
     /// Where private remarks stand in it, counted from `start`. They are never in the text.
