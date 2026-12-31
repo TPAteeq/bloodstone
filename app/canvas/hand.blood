@@ -27,6 +27,7 @@ fn State.act_on_canvas(mut s: State, act: CanvasAct) {
             s.pane.canvas.line = .None
         }
         .Enter => s.enter_card(writes)
+        .Order { act: what } => s.order_cards(what, writes)
         _ => { if writes { s.change_by(act) } }
     }
     let cam = s.pane.canvas.cam
@@ -46,7 +47,12 @@ priv fn Desk.any_at(d: Desk, p: canvas.Spot) -> Option<u64> { match d.node_at(p,
 priv fn Desk.near_card(d: Desk, p: canvas.Spot) -> Option<u64> {
     if d.node_at(p, false) is .Some(n) { return .Some(n) }
     let r = REACH / d.cam.scale
-    d.board.nodes.find_index() { n => !n.is_group() && canvas.Area { x: n.at.x - r, y: n.at.y - r, w: n.at.w + 2.0 * r, h: n.at.h + 2.0 * r }.has(p.x, p.y) }
+    for i in 0..d.board.nodes.len() {
+        let at = d.board.nodes[i].at
+        let wide = canvas.Area { x: at.x - r, y: at.y - r, w: at.w + 2.0 * r, h: at.h + 2.0 * r }
+        if !d.board.nodes[i].is_group() && !d.is_hidden(i) && wide.has(p.x, p.y) { return .Some(i) }
+    }
+    .None
 }
 
 /// The topmost card or group at a point of the canvas.
@@ -54,7 +60,7 @@ priv fn Desk.node_at(d: Desk, p: canvas.Spot, groups: bool) -> Option<u64> {
     let n = d.board.nodes.len()
     for i in 0..n {
         let at = n - 1 - i
-        if d.board.nodes[at].is_group() == groups && d.board.nodes[at].at.has(p.x, p.y) { return .Some(at) }
+        if d.board.nodes[at].is_group() == groups && !d.is_hidden(at) && d.own_area(at).has(p.x, p.y) { return .Some(at) }
     }
     .None
 }
@@ -64,7 +70,8 @@ priv fn Desk.line_at(d: Desk, p: canvas.Spot) -> Option<u64> {
     let best: Option<u64> = .None
     let least = reach
     for i in 0..d.board.edges.len() {
-        let far = d.board.curve(d.board.edges[i]).far(p.x, p.y)
+        if d.stands[d.board.edges[i].from] == d.stands[d.board.edges[i].to] && d.is_hidden(d.board.edges[i].from) { continue }
+        let far = d.edge_curve(i).far(p.x, p.y)
         if far <= least {
             least = far
             best = .Some(i)
@@ -80,7 +87,7 @@ priv fn Desk.knob_at(d: Desk, p: canvas.Spot) -> Option<(u64, canvas.Side)> {
     let reach = REACH / d.cam.scale
     for n in d.with_knobs() {
         for side in SIDES {
-            let k = d.board.nodes[n].at.side(side)
+            let k = d.own_area(n).side(side)
             if std.f32.abs(k.x - p.x) <= reach && std.f32.abs(k.y - p.y) <= reach { return .Some((n, side)) }
         }
     }
@@ -89,14 +96,14 @@ priv fn Desk.knob_at(d: Desk, p: canvas.Spot) -> Option<(u64, canvas.Side)> {
 
 fn Desk.with_knobs(d: Desk) -> Vec<u64> {
     let out: Vec<u64> = []
-    if d.chosen.len() == 1 { out.push(d.chosen[0]) }
+    if d.chosen.len() == 1 && !d.is_hidden(d.chosen[0]) { out.push(d.chosen[0]) }
     if d.over is .Some(n) && n < d.board.nodes.len() && !d.board.nodes[n].is_group() && !out.contains(n) { out.push(n) }
     out
 }
 
 /// The sides of the only chosen card that the pointer would pull: left, top, right, bottom.
 priv fn Desk.border_at(d: Desk, p: canvas.Spot) -> Option<Hold> {
-    if d.chosen.len() != 1 { return .None }
+    if d.chosen.len() != 1 || d.board.nodes[d.chosen[0]].folded { return .None }
     let a = d.board.nodes[d.chosen[0]].at
     let r = REACH / d.cam.scale
     if p.x < a.x - r || p.x > a.right() + r || p.y < a.y - r || p.y > a.bottom() + r { return .None }
@@ -143,6 +150,10 @@ priv fn State.canvas_down(mut s: State, x: f32, y: f32, clicks: u32, more: bool,
     if !s.pane.canvas.chosen.contains(n) { s.pane.canvas.chosen = [n] }
     if clicks == 2 {
         s.pane.canvas.hold = .Nothing
+        if s.pane.canvas.board.nodes[n].folded && writes {
+            s.order_cards(.Fold, writes)
+            return
+        }
         // Twice on a group is a new card in it, but on its name it is another name.
         if s.pane.canvas.board.nodes[n].is_group() && writes && p.y > s.pane.canvas.board.nodes[n].at.y + REACH / s.pane.canvas.cam.scale { s.add_text(p) } else { s.enter_card(writes) }
         return
@@ -209,7 +220,7 @@ priv fn State.canvas_up(mut s: State) {
                 let at = s.pane.canvas.board.nodes[n].at
                 all.push((n, canvas.Area { x: at.x + dx, y: at.y + dy, ..at }))
             }
-            s.change_canvas(s.pane.canvas.board.place(all))
+            s.change_canvas(s.pane.canvas.with_unfolded(s.pane.canvas.board.place(all), all))
         }
         .Edge { node, at, .. } => { if moved { s.change_canvas(s.pane.canvas.board.place([(node, at)])) } }
         .Line { from, side, x, y, to } => {
@@ -332,10 +343,10 @@ const NEW_W: f32 = 260.0
 const NEW_H: f32 = 120.0
 
 /// Adds a node and chooses it.
-priv fn State.add_node(mut s: State, what: canvas.What, at: canvas.Area) -> Option<u64> {
+fn State.add_node(mut s: State, what: canvas.What, at: canvas.Area) -> Option<u64> {
     let count = s.pane.canvas.board.nodes.len()
     let id = s.pane.canvas.board.free_id(s.now)
-    s.change_canvas(s.pane.canvas.board.add_node(canvas.NewNode { id, what: what.clone(), at }), .Card)
+    s.change_canvas(s.pane.canvas.with_unfolded(s.pane.canvas.board.add_node(canvas.NewNode { id, what: what.clone(), at }), [(count, at)]), .Card)
     if s.pane.canvas.board.nodes.len() != count + 1 { return .None }
     s.pane.canvas.chosen = [count]
     s.pane.canvas.line = .None
@@ -370,7 +381,7 @@ fn State.add_file_card(mut s: State, path: str) {
 }
 
 /// What is done next is a step of its own for undo.
-priv fn State.end_step(mut s: State) {
+fn State.end_step(mut s: State) {
     let i = s.draft_at(s.path()) ?? return
     let at = s.drafts[i].sel.caret
     s.drafts[i].go(at, false)
@@ -473,9 +484,13 @@ fn State.canvas_commands(s: State) -> Vec<Command> {
     out.push(command("Canvas: add a card", "", .Canvas { act: .AddText }))
     out.push(command("Canvas: add a note or picture", "", .Canvas { act: .AddFile }))
     out.push(command("Canvas: add a group", "", .Canvas { act: .AddGroup }))
-    if s.pane.canvas.line is .None && s.pane.canvas.chosen.is_empty() { return out }
+    if s.pane.canvas.line is .None && s.pane.canvas.chosen.is_empty() {
+        s.canvas_order_commands(mut out)
+        return out
+    }
     out.push(command("Canvas: edit what is chosen", "Enter", .Canvas { act: .Enter }))
     out.push(command("Canvas: delete what is chosen", "Delete", .Canvas { act: .Delete }))
+    s.canvas_order_commands(mut out)
     out
 }
 
@@ -488,6 +503,7 @@ fn draw_canvas_keys(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: '+' }, ui.Mods { shift: true }, .Canvas { act: .Grow { by: 1.25 } })
     v.key(.Char { ch: '=' }, plain, .Canvas { act: .Grow { by: 1.25 } })
     v.key(.Char { ch: '-' }, plain, .Canvas { act: .Grow { by: 0.8 } })
+    draw_order_keys(s, mut v)
     let i = s.open_draft()
     if i is .Some(d) && s.drafts[d].may_redo() {
         v.key(.Char { ch: 'z' }, ui.Mods { cmd: true, shift: true }, .Edit { op: .Redo })

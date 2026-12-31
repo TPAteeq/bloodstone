@@ -167,7 +167,7 @@ pub fn read_signs(s: view str) -> Signs {
 }
 
 /// Where the words of a list item start, and the letter in its box with its place.
-priv fn item_at(line: view str) -> Option<(u64, Option<(u64, str)>)> {
+fn item_at(line: view str) -> Option<(u64, Option<(u64, str)>)> {
     let i: u64 = 0
     while i < line.len() && (line.byte(i) == ' ' || line.byte(i) == '\t' || line.byte(i) == '>') { i += 1 }
     let from = i
@@ -183,7 +183,7 @@ priv fn item_at(line: view str) -> Option<(u64, Option<(u64, str)>)> {
 }
 
 /// Where a name such as ` ^plan` starts at the end of a line, or the line's end without trailing spaces.
-priv fn words_end(line: view str) -> u64 {
+fn words_end(line: view str) -> u64 {
     let end = line.trim_end().len()
     let i = end
     while i > 0 && (std.text.is_ascii_alnum(line.byte(i - 1)) || line.byte(i - 1) == '-') { i -= 1 }
@@ -322,3 +322,6 @@ pub fn Signs.day(g: Signs, done: bool) -> Option<i64> {
     if g.due is .Some(_) { return g.due }
     if g.planned is .Some(_) { g.planned } else { g.begins }
 }
+
+/// Whether one of the plugin's signs, with what belongs to it, starts here.
+fn sign_starts(s: view str, at: u64) -> bool { sign_at(s, at) is .Some(_) || completion_at(s, at) is .Some(_) }

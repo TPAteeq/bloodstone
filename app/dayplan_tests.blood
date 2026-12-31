@@ -1,0 +1,129 @@
+/// The day beside the note, with a real pointer and real keys.
+namespace bloodsidian
+
+priv const PLANNED: str = "# Day\r\n- [ ] 09:00 - 10:00 Write [[A]]\r\n- [ ] Call 🌱\r\n- 11:00 Tea\r\n"
+
+priv fn step_plan(mut s: State, mut w: ui.Scene<Msg>, move input: ui.Input) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    step_once(mut s, mut w, move input)
+    for _ in 0..2 { let _ = s.run_around() }
+    settle_base(mut s)
+    let _ = s.run_around()
+    w.invalidate()
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+}
+
+priv fn plan_desk(open: str) -> (State, ui.Scene<Msg>) needs { std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    put("/v/1970-01-02.md", PLANNED)
+    // The second day of 1970, wherever this Mac is.
+    std.sys.Clock.sleep(std.time.Duration { ns: 36 * 3_600_000_000_000 })
+    let s = base_shelf()
+    s.refresh(vault.list_all("/v"))
+    s.open(open, "", false)
+    let w = ui.Scene.new<Msg>(1200.0, 800.0)
+    w.prefer(.Instant)
+    step_plan(mut s, mut w, .Move { x: 1.0, y: 1.0 })
+    let _ = update(mut s, plan(.Show), ui.Cmds.new<Msg>())
+    step_plan(mut s, mut w, .Move { x: 2.0, y: 1.0 })
+    (s, w)
+}
+
+/// A point of the column in the window.
+priv fn plan_point(s: State, x: f32, y: f32) -> (f32, f32) { (s.width - s.around_width() + x, s.look.space.tabs + s.look.text.small.line + s.look.space.tight + y) }
+
+priv fn minute_point(s: State, minute: u64) -> (f32, f32) { plan_point(s, 100.0, s.hours_top() + minute.to_f32() * DAY_HOUR / 60.0 + 8.0 - s.data.plan.deep) }
+
+priv fn plan_drag(mut s: State, mut w: ui.Scene<Msg>, from: (f32, f32), to: (f32, f32)) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    step_plan(mut s, mut w, .Move { x: from.0, y: from.1 })
+    step_plan(mut s, mut w, .Down { x: from.0, y: from.1 })
+    step_plan(mut s, mut w, .Move { x: to.0, y: to.1 })
+    step_plan(mut s, mut w, .Up { x: to.0, y: to.1 })
+}
+
+priv fn plan_undo(mut s: State, mut w: ui.Scene<Msg>) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } { step_plan(mut s, mut w, .Key { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } }) }
+
+test "tasks are moved, lengthened and dragged into the day, and each is one step" {
+    for open in ["1970-01-02.md", "A.md"] {
+        provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+            provide { save.Notes.Disk("/v", "/b") } {
+                let (s, w) = plan_desk(open)
+                assert s.data.plan.day == 1 && s.data.plan.items.len() == 2 && s.data.plan.loose.len() == 1
+                // The time now is somewhere on show, so the morning is looked for.
+                s.data.plan.deep = 7.0 * DAY_HOUR
+                step_plan(mut s, mut w, .Move { x: 3.0, y: 1.0 })
+                plan_drag(mut s, mut w, minute_point(s, 570), minute_point(s, 652))
+                let first = PLANNED.replace("09:00 - 10:00", "10:15 - 11:15")
+                assert file_text("/v/1970-01-02.md") == first && s.path() == open
+                // Its lower end makes it longer.
+                let (x, y) = minute_point(s, 675)
+                plan_drag(mut s, mut w, (x - 40.0, y - 4.0), minute_point(s, 720))
+                let second = first.replace("10:15 - 11:15", "10:15 - 12:00")
+                assert file_text("/v/1970-01-02.md") == second
+                plan_drag(mut s, mut w, plan_point(s, 60.0, 36.0), minute_point(s, 780))
+                assert file_text("/v/1970-01-02.md") == second.replace("- [ ] Call", "- [ ] 13:00 - 13:30 Call") && s.data.plan.loose.is_empty()
+                plan_undo(mut s, mut w)
+                assert file_text("/v/1970-01-02.md") == second
+                if open == "A.md" { return }
+                plan_undo(mut s, mut w)
+                assert file_text("/v/1970-01-02.md") == first
+                plan_undo(mut s, mut w)
+                assert file_text("/v/1970-01-02.md") == PLANNED
+            }
+        }
+    }
+}
+
+test "a click goes to the line, a drop beside the day changes nothing, and what has no end keeps none" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            let (s, w) = plan_desk("A.md")
+            s.data.plan.deep = 7.0 * DAY_HOUR
+            step_plan(mut s, mut w, .Move { x: 3.0, y: 1.0 })
+            plan_drag(mut s, mut w, minute_point(s, 570), (500.0, 300.0))
+            plan_drag(mut s, mut w, minute_point(s, 570), minute_point(s, 571))
+            assert file_text("/v/1970-01-02.md") == PLANNED && s.data.plan.held is .None
+            plan_drag(mut s, mut w, minute_point(s, 665), minute_point(s, 605))
+            assert file_text("/v/1970-01-02.md") == PLANNED.replace("11:00 Tea", "10:00 Tea")
+            let at = minute_point(s, 550)
+            plan_drag(mut s, mut w, at, at)
+            assert s.path() == "1970-01-02.md"
+        }
+    }
+}
+
+test "undo works at once after a drag while the note is written in" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            let (s, w) = plan_desk("1970-01-02.md")
+            let _ = update(mut s, .Begin, ui.Cmds.new<Msg>())
+            step_plan(mut s, mut w, .Move { x: 3.0, y: 1.0 })
+            s.data.plan.deep = 7.0 * DAY_HOUR
+            click_at(mut s, mut w, "Tea")
+            step_plan(mut s, mut w, .Move { x: 4.0, y: 1.0 })
+            plan_drag(mut s, mut w, minute_point(s, 665), minute_point(s, 605))
+            assert file_text("/v/1970-01-02.md") == PLANNED.replace("11:00 Tea", "10:00 Tea")
+            plan_undo(mut s, mut w)
+            assert file_text("/v/1970-01-02.md") == PLANNED
+        }
+    }
+}
+
+test "a line that changed meanwhile is left alone, and a day without a note offers one" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            let (s, w) = plan_desk("A.md")
+            let item = s.data.plan.items[0].clone()
+            put("/v/1970-01-02.md", PLANNED.replace("Write", "Read"))
+            s.data.plan.asks.push(DayAsk { path: "1970-01-02.md", item, from: 600, to: .None })
+            step_plan(mut s, mut w, .Move { x: 3.0, y: 1.0 })
+            assert s.notice.contains("changed in the meantime") && file_text("/v/1970-01-02.md") == PLANNED.replace("Write", "Read")
+            s.vault.day.format = "[Log] YYYY-MM-DD"
+            s.around.stale = true
+            step_plan(mut s, mut w, .Move { x: 4.0, y: 1.0 })
+            assert s.data.plan.missing
+            let at = plan_point(s, 60.0, 36.0)
+            plan_drag(mut s, mut w, at, at)
+            assert s.path() == "Log 1970-01-02.md"
+        }
+    }
+}

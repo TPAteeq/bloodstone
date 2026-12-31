@@ -13,6 +13,19 @@ pub struct Folds { path: str, shut: Vec<u32> }
 @derive(Eq, Show, std.Json)
 pub struct ForFolder { folder: str = "", template: str = "" }
 
+/// The task that time is taken for: its line, where that stood, and when it began, in seconds since 1970. With `goal` it is a round of
+/// that many minutes.
+@derive(Eq, Show, std.Json)
+pub struct Timing { path: str = "", raw: str = "", start: u64 = 0, since: i64 = 0, goal: u64 = 0 }
+
+/// A dot of the graph that was moved by hand, and where to.
+@derive(Eq, Show, std.Json)
+pub struct Pin { path: str, x: f32, y: f32 }
+
+/// How the graph was left: what it shows only, the searches with a colour, tags as dots, and dots that were moved.
+@derive(Eq, Show, std.Json)
+pub struct GraphKept { filter: str = "", colours: Vec<str> = [], tags: bool = false, pins: Vec<Pin> = [] }
+
 @derive(Eq, Show, std.Json)
 pub struct Saved {
     version: u64 = 1
@@ -22,7 +35,7 @@ pub struct Saved {
     side: f32 = 0.0
     sidebar: bool = true
     sections: bool = false
-    /// What the panel beside the note shows: `links`, `tags`, or its sections.
+    /// What the panel beside the note shows: `links`, `tags`, `day`, or its sections.
     beside: str = ""
     props: bool = false
     /// Nothing moves.
@@ -88,6 +101,10 @@ pub struct Saved {
     goal: u64 = 0
     goal_day: i64 = 0
     goal_words: i64 = 0
+    /// The timer that is running, and how many minutes a round has.
+    timer: Option<Timing> = .None
+    round: u64 = 25
+    graph: GraphKept = GraphKept {}
 }
 
 /// The only code in the app that writes. It takes a name, not a path, so it cannot reach another folder.

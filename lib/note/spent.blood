@@ -1,0 +1,78 @@
+/// Time spent on a task, kept in its line as `[spent:: 1h 25m]`. Dataview reads that as a length of time.
+namespace note
+
+/// `1h 25m`, `25m` or `2h`.
+pub fn length_text(minutes: u64) -> str {
+    let (h, m) = (minutes / 60, minutes % 60)
+    if h == 0 { "${m}m" } else if m == 0 { "${h}h" } else { "${h}h ${m}m" }
+}
+
+/// The minutes in `1h 25m`, `90 minutes`, `1 hour, 5 min` or `1.5h`. Nothing for anything else.
+pub fn read_length(text: str) -> Option<u64> {
+    let i: u64 = 0
+    let sum: f64 = 0.0
+    let some = false
+    while i < text.len() {
+        let c = text.byte(i)
+        if c == ' ' || c == ',' {
+            i += 1
+            continue
+        }
+        let from = i
+        while i < text.len() && (std.text.is_ascii_digit(text.byte(i)) || text.byte(i) == '.') { i += 1 }
+        if i == from || i > from + 9 { return .None }
+        let n = try { std.num.parse_f64(text[from..i])? } catch { std.Malformed { .. } => return .None }
+        while i < text.len() && text.byte(i) == ' ' { i += 1 }
+        let word = i
+        while i < text.len() && std.text.is_ascii_alnum(text.byte(i)) && !std.text.is_ascii_digit(text.byte(i)) { i += 1 }
+        sum += n * match std.text.lower(text[word..i].clone()) {
+            "d" | "day" | "days" => 1440.0
+            "h" | "hr" | "hrs" | "hour" | "hours" => 60.0
+            "m" | "min" | "mins" | "minute" | "minutes" => 1.0
+            "s" | "sec" | "secs" | "second" | "seconds" => 1.0 / 60.0
+            _ => return .None
+        }
+        some = true
+    }
+    if some && sum < 1.0e9 { .Some((sum + 0.5).to_u64()) } else { .None }
+}
+
+/// The value of the field `spent` in a line that can be read, and where it stands.
+priv fn spent_in(line: str) -> Option<(u64, u64, u64)> {
+    let i: u64 = 0
+    while i < line.len() {
+        let c = line.byte(i)
+        if c != '[' && c != '(' {
+            i += 1
+            continue
+        }
+        let rest = line[i + 1..]
+        let end = rest.find(if c == '[' { "]" } else { ")" }) ?? return .None
+        let inner = rest[0..end].clone()
+        let cut = inner.find("::") ?? inner.len()
+        if cut < inner.len() && std.text.lower(inner[0..cut].trim()) == "spent" && read_length(inner[cut + 2..].trim()) is .Some(n) {
+            let from = i + 1 + cut + 2
+            while line.byte(from) == ' ' && from < i + 1 + end { from += 1 }
+            return .Some((n, from, i + 1 + end))
+        }
+        i += 1
+    }
+    .None
+}
+
+/// How many minutes a task says were spent on it.
+pub fn Task.spent(t: Task) -> u64 { if spent_in(t.raw) is .Some((n, _, _)) { n } else { 0 } }
+
+/// Adds minutes to a task. A new field stands before the signs for dates, which the plugin Tasks only reads at the end of a line.
+pub fn Task.add_spent(t: Task, minutes: u64) -> Patch {
+    if spent_in(t.raw) is .Some((n, from, to)) { return Patch { from: t.start + from, to: t.start + to, text: length_text(n + minutes) } }
+    let words = (item_at(t.raw) ?? (0, .None)).0
+    let at = std.num.max(words_end(t.raw), words)
+    for i in words..at { if sign_starts(t.raw[0..at], i) {
+        at = i
+        break
+    } }
+    while at > words && t.raw.byte(at - 1) == ' ' { at -= 1 }
+    let field = "[spent:: ${length_text(minutes)}]"
+    Patch { from: t.start + at, to: t.start + at, text: if at == words { "$field " } else { " $field" } }
+}

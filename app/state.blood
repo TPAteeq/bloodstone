@@ -642,7 +642,7 @@ pub fn State.to_save(mut s: State) -> state.Saved {
     }
     let saved = state.Saved {
         calendar: match s.calendar.wish { .Some(w) => if w { 1 } else { 2 }, .None => 0 }
-        width: s.width, height: s.height, side: s.side ?? 0.0, sidebar: s.sidebar, sections: s.sections, beside: (match s.around.tab { .Links => "links", .Tags => "tags", .Sections => "" }), props: s.props, still: s.pics.still, order: s.tools.order.word()
+        width: s.width, height: s.height, side: s.side ?? 0.0, sidebar: s.sidebar, sections: s.sections, beside: (match s.around.tab { .Links => "links", .Tags => "tags", .Day => "day", .Sections => "" }), props: s.props, still: s.pics.still, order: s.tools.order.word()
         tabs: [t.path.clone() for t in s.pane.tabs], active: s.pane.active, second, second_active, right: s.right, share: s.share, folders: s.tree.open_folders()
         recent: [p.clone() for p in s.recent if exists.contains(p)], readings
     }
@@ -651,6 +651,7 @@ pub fn State.to_save(mut s: State) -> state.Saved {
     saved.link_cards = s.pics.cards
     s.more.to_save(exists, mut saved)
     saved.way = s.save_way()
+    s.data.to_save(mut saved)
     saved
 }
 
@@ -668,7 +669,7 @@ priv fn Pane.restore(mut p: Pane, tabs: Vec<str>, active: u64, tree: Tree) {
 pub fn State.restore(mut s: State, saved: state.Saved) {
     s.sidebar = saved.sidebar
     s.sections = saved.sections
-    s.around.tab = if saved.beside == "links" { .Links } else if saved.beside == "tags" { .Tags } else { .Sections }
+    s.around.tab = if saved.beside == "links" { .Links } else if saved.beside == "tags" { .Tags } else if saved.beside == "day" { .Day } else { .Sections }
     s.props = saved.props
     s.pics.still = saved.still
     s.calendar.wish = if saved.calendar == 0 { .None } else { .Some(saved.calendar == 1) }
@@ -683,6 +684,7 @@ pub fn State.restore(mut s: State, saved: state.Saved) {
     s.pics.cards = saved.link_cards
     s.more.restore(saved)
     s.restore_way(saved.way)
+    s.data.restore(saved)
     s.pane.restore(saved.tabs, saved.active, s.tree)
     if !s.pane.tabs.is_empty() { s.want_active() }
     s.share = std.num.clamp(saved.share, 0.1, 0.9)
@@ -872,8 +874,10 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .Graph { act } => {
             let was = s.graph.on
             let seeks = act is .Seek
+            let picks = act is .Pick { act: what } && what is .Seek
             s.act_on_graph(act)
             if seeks { cmds.focus(graph_field()) }
+            if picks { cmds.focus(pick_field()) }
             if s.graph.on && !was { cmds.focus(ui.Id.none()) }
             if was && !s.graph.on && s.pane.editing { cmds.focus(s.note_field()) }
         }
@@ -1224,6 +1228,7 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
         v.key(.Char { ch: 'f' }, ctrl, .Graph { act: .Seek })
         v.key(.Char { ch: '/' }, plain, .Graph { act: .Seek })
         v.key(.Char { ch: 'h' }, plain, .Graph { act: .All })
+        draw_pick_keys(mut v)
         v.key(.Enter, plain, .Graph { act: .Enter })
         v.key(.Tab, plain, .Graph { act: .Near })
         v.key(.Char { ch: '0' }, plain, .Graph { act: .Fit })
@@ -1438,6 +1443,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         if s.drawer { draw_drawer(s, mut v) }
         if s.around.over { draw_around_over(s, mut v) }
         draw_count(s, mut v)
+        draw_timer(s, mut v)
         draw_composing(s, mut v)
         let said = s.message()
         if !said.is_empty() { draw_notice(s, said, mut v) }

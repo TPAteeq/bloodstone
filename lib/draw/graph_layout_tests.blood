@@ -35,3 +35,14 @@ test "five thousand notes are placed, none is lost and none lies on another" {
     for p in at { most = std.num.max(most, std.num.max(std.f32.abs(p.x), std.f32.abs(p.y))) }
     assert most > 500.0 && most < 20000.0
 }
+
+test "dots that were put somewhere stay there, and the others go around them" {
+    let ties: Vec<(u64, u64)> = [(0, 1), (1, 2), (3, 4)]
+    let put = Pt { x: 900.0, y: -400.0 }
+    let at = place_around(6, ties, [(1, put)])
+    assert at[1] == put && at == place_around(6, ties, [(1, put)])
+    // The linked ones follow, the others do not.
+    let far = [std.f32.sqrt((a.x - put.x) * (a.x - put.x) + (a.y - put.y) * (a.y - put.y)) for a in at]
+    assert far[0] < far[3] && far[2] < far[4] && far[0] > 1.0
+    assert place_around(6, ties, []) == place_graph(6, ties)
+}

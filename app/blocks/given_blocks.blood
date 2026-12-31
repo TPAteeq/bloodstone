@@ -90,6 +90,7 @@ priv fn put_box(mut page: Page, host: note.Block, path: str, lib: Library, deep:
             match find_embed(b.target, path, lib) {
                 .Picture { path: p } => { b.target = p }
                 .Other { path: p, .. } | .Note { path: p, .. } => name_only(mut b, p)
+                .Canvas { path: p } => name_canvas(mut b, p)
                 .Outside { path: p } => name_instead(mut b, p)
                 .Nothing { why } => say_instead(mut b, why)
             }

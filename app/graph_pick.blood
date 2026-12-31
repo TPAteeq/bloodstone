@@ -1,0 +1,470 @@
+/// What the graph shows: a filter in the language of the search, colours for searches, tags as dots, dots that were moved by hand, and
+/// a slider over the days on which notes were made. The filter and the slider only hide dots, so nothing jumps.
+namespace bloodsidian
+
+/// The notes that a search finds, or why it cannot be used.
+priv struct Sieve { text: str, rev: u64, search: Option<index.Search> = .None, found: std.Map<str, bool> = std.Map.new(), trouble: str = "" }
+
+pub struct GraphPick {
+    kept: state.GraphKept = state.GraphKept {}
+    sieves: Vec<Sieve> = []
+    /// The slider is on show. `until` is the last moment that counts, in milliseconds since 1970, or nothing for all notes.
+    time: bool = false
+    until: Option<i64> = .None
+    sliding: bool = false
+    made: std.Map<str, i64> = std.Map.new()
+    /// The books whose days are known.
+    made_rev: Option<u64> = .None
+    first: i64 = 0
+    last: i64 = 0
+}
+
+@derive(Eq, Show)
+pub enum PickAct {
+    /// Goes to the box for the filter, what is typed there, and takes it away again.
+    Seek
+    Type { text: str }
+    Clear
+    /// Gives a colour to what the filter finds, and takes one away.
+    Colour
+    Uncolour { at: u64 }
+    Tags
+    Time
+    Slide { share: f32 }
+    SlideEnd
+    /// A month back, or on.
+    Month { on: bool }
+    /// Lets all moved dots find their own places again.
+    Free
+}
+
+/// More could not be told apart.
+const COLOURS_MAX: u64 = 8
+const PINS_MAX: u64 = 2000
+/// How long a search or reading dates may take between two frames.
+const PICK_NS: u64 = 4_000_000
+const PICK_MONTH: i64 = 2_629_800_000
+
+fn picked(act: PickAct) -> Msg { .Graph { act: .Pick { act: act.clone() } } }
+
+/// Where the keyboard goes for the filter.
+fn pick_field() -> ui.Id { ui.key("root").child("graph").child("side").child("box").child("pick").child("field") }
+
+fn GraphPick.renamed(mut p: GraphPick, from: str, to: str) {
+    for i in 0..p.kept.pins.len() {
+        let path = p.kept.pins[i].path.clone()
+        if path == from { p.kept.pins[i].path = to.clone() } else if path.starts_with("$from/") { p.kept.pins[i].path = "$to${path[from.len()..]}" }
+    }
+}
+
+priv fn GraphPick.sieve(p: GraphPick, text: str) -> Option<u64> { p.sieves.find_index({ x => x.text == text }) }
+
+fn State.act_on_pick(mut s: State, act: PickAct) {
+    if !s.graph.on { s.act_on_graph(.Open) }
+    match act {
+        .Seek => {}
+        .Type { text } => {
+            s.data.graph.kept.filter = text.clone()
+            s.graph.card = .None
+            s.graph.over = .None
+            s.sift_dots()
+        }
+        .Clear => {
+            if s.data.graph.kept.filter.is_empty() {
+                s.act_on_graph(.Back)
+                return
+            }
+            s.act_on_pick(.Type { text: "" })
+            s.fit_graph()
+        }
+        .Colour => {
+            let text = s.data.graph.kept.filter.trim()
+            if text.is_empty() || s.data.graph.kept.colours.contains(text) { return }
+            if s.data.graph.kept.colours.len() >= COLOURS_MAX {
+                s.notice = "The graph has $COLOURS_MAX colours. Take one away first."
+                return
+            }
+            s.data.graph.kept.colours.push(text)
+            s.graph.only = .None
+            s.graph.rev = .None
+            s.act_on_pick(.Type { text: "" })
+        }
+        .Uncolour { at } => {
+            if at >= s.data.graph.kept.colours.len() { return }
+            s.data.graph.kept.colours = [s.data.graph.kept.colours[k].clone() for k in 0..s.data.graph.kept.colours.len() if k != at]
+            s.graph.only = .None
+            s.graph.rev = .None
+        }
+        .Tags => {
+            s.data.graph.kept.tags = !s.data.graph.kept.tags
+            s.graph.show_anew()
+        }
+        .Time => {
+            s.data.graph.time = !s.data.graph.time
+            s.data.graph.until = .None
+            s.data.graph.sliding = false
+            s.sift_dots()
+        }
+        .Slide { share } => {
+            let p = std.num.clamp(share, 0.0, 1.0)
+            s.data.graph.sliding = true
+            let (a, b) = (s.data.graph.first, s.data.graph.last)
+            s.slide_to(if p >= 1.0 { b } else { a + ((b - a).to_f64() * p.to_f64()).to_i64() })
+        }
+        .SlideEnd => { s.data.graph.sliding = false }
+        .Month { on } => {
+            if !s.data.graph.time { return }
+            s.slide_to((s.data.graph.until ?? s.data.graph.last) + if on { PICK_MONTH } else { -PICK_MONTH })
+        }
+        .Free => {
+            s.data.graph.kept.pins = []
+            s.graph.id = 0
+            s.graph.show_anew()
+        }
+    }
+}
+
+priv fn State.slide_to(mut s: State, at: i64) {
+    let (a, b) = (s.data.graph.first, s.data.graph.last)
+    s.data.graph.until = if at >= b { .None } else { .Some(std.num.max(at, a)) }
+    s.graph.over = .None
+    s.sift_dots()
+}
+
+/// Asks the searches and reads the days, a slice at a time. True when something new is known, or there is more to do.
+fn State.run_picks(mut s: State) -> bool needs { vault.Files } {
+    let want = [c.clone() for c in s.data.graph.kept.colours]
+    let filter = s.data.graph.kept.filter.trim()
+    if !filter.is_empty() { want.push(filter) }
+    if s.data.graph.sieves.len() > want.len() { s.data.graph.sieves.retain() { x => want.contains(x.text) } }
+    for w in 0..want.len() {
+        let text = want[w].clone()
+        let known = s.data.graph.sieve(text)
+        if known is .Some(i) && s.data.graph.sieves[i].rev == s.books.rev && s.data.graph.sieves[i].search is .None { continue }
+        let i = known ?? s.data.graph.sieves.len()
+        if known is .None { s.data.graph.sieves.push(Sieve { text: text.clone(), rev: s.books.rev }) }
+        let q = index.read_query(text)
+        if !q.trouble.is_empty() || !q.hint.is_empty() || q.is_empty() {
+            s.data.graph.sieves[i] = Sieve { text, rev: s.books.rev, trouble: if q.trouble.is_empty() { q.hint.clone() } else { q.trouble.clone() } }
+        } else {
+            let search = std.mem.take(mut s.data.graph.sieves[i].search) ?? s.books.begin(q)
+            if search.work(s.books, std.perf.now_ns() + PICK_NS) {
+                s.data.graph.sieves[i].search = .Some(move search)
+                return true
+            }
+            let found = search.paths(s.books)
+            s.data.graph.sieves[i] = Sieve { text, rev: s.books.rev, found: move found }
+        }
+        if w < s.data.graph.kept.colours.len() { s.graph.rev = .None } else {
+            let was = s.graph.shown.clone()
+            s.sift_dots()
+            // The first dots are not placed yet, and what is typed on the way moves nothing when it changes nothing.
+            if was != s.graph.shown && !s.graph.at.is_empty() && !s.graph.moved { s.fit_graph() }
+        }
+        return true
+    }
+    s.data.graph.time && s.read_days()
+}
+
+/// Reads when notes were made. A disk that does not know has the day of the last change.
+priv fn State.read_days(mut s: State) -> bool needs { vault.Files } {
+    if s.data.graph.made_rev == .Some(s.books.rev) { return false }
+    let end = std.perf.now_ns() + PICK_NS
+    for i in 0..s.books.docs.len() {
+        let path = s.books.docs[i].path.clone()
+        if s.data.graph.made.contains(path) { continue }
+        let about = try { vault.Files.about(std.path.join(s.lib.root, path))? } catch { std.sys.IoError { .. } => vault.About { size: 0, changed: 0 } }
+        s.data.graph.made.insert(path, if about.made > 0 { about.made } else { about.changed / 1_000_000 })
+        if std.perf.now_ns() >= end { return true }
+    }
+    let (first, last) = (std.i64.MAX, 0i64)
+    for d in s.books.docs {
+        let at = s.data.graph.made.get_cloned(d.path) ?? 0
+        if at <= 0 { continue }
+        first = std.num.min(first, at)
+        last = std.num.max(last, at)
+    }
+    s.data.graph.first = std.num.min(first, last)
+    s.data.graph.last = last
+    s.data.graph.made_rev = .Some(s.books.rev)
+    s.sift_dots()
+    true
+}
+
+/// Decides which dots are on show. Headings and ideas go with their note, and a tag with the notes that have it.
+fn State.sift_dots(mut s: State) {
+    let filter = s.data.graph.kept.filter.trim()
+    let sieve: Option<u64> = if filter.is_empty() { .None } else { s.data.graph.sieve(filter) }
+    if sieve is .Some(i) && (!s.data.graph.sieves[i].trouble.is_empty() || s.data.graph.sieves[i].search is .Some(_)) { sieve = .None }
+    // Until a new filter has its answer, the last one stays.
+    if sieve is .None && !filter.is_empty() && s.data.graph.sieve(filter) is .None && s.graph.shown.len() == s.graph.facts.len() { return }
+    let until = s.data.graph.until
+    if sieve is .None && until is .None {
+        s.graph.shown = []
+        return
+    }
+    let out: Vec<bool> = []
+    for f in s.graph.facts {
+        let on = if sieve is .Some(i) { s.data.graph.sieves[i].found.contains(f.path) } else { true }
+        if on && until is .Some(t) { on = !f.path.is_empty() && (s.data.graph.made.get_cloned(f.path) ?? 0) <= t }
+        out.push(on && f.tag.is_empty())
+    }
+    // A tag comes after the one that it is part of, so the other way round each knows about those below it.
+    for k in 0..out.len() {
+        let i = out.len() - 1 - k
+        if !s.graph.facts[i].tag.is_empty() { out[i] = s.graph.web.near[i].any({ n => out[n] }) }
+    }
+    s.graph.shown = move out
+    if s.graph.card is .Some(i) && i < s.graph.shown.len() && !s.graph.shown[i] { s.graph.card = .None }
+}
+
+fn Graph.count_shown(g: Graph) -> u64 {
+    let n: u64 = 0
+    for on in g.shown { if on { n += 1 } }
+    n
+}
+
+/// Adds the tags, and gives the colours of the searches instead of those of folders.
+fn State.dress_chart(s: State, mut c: Chart) {
+    let kept = s.data.graph.kept
+    if !kept.colours.is_empty() {
+        c.groups = [Group { name: t.clone(), count: 0 } for t in kept.colours]
+        let sieves = [s.data.graph.sieve(t) for t in kept.colours]
+        for i in 0..c.facts.len() {
+            c.facts[i].group = .None
+            for k in 0..sieves.len() {
+                if sieves[k] is .Some(n) && s.data.graph.sieves[n].found.contains(c.facts[i].path) {
+                    c.facts[i].group = .Some(k)
+                    c.groups[k].count += 1
+                    break
+                }
+            }
+        }
+    }
+    if kept.tags { c.add_tags(s.books) }
+}
+
+/// Every tag of the notes in the chart is a dot, tied to its notes, and `work/plan` to `work`.
+fn Chart.add_tags(mut c: Chart, books: index.Books) {
+    let notes: std.Map<str, u64> = std.Map.new()
+    for i in 0..c.facts.len() { if c.facts[i].kind is .Page && !c.facts[i].path.is_empty() { notes.insert(c.facts[i].path.clone(), i) } }
+    let at: std.Map<str, u64> = std.Map.new()
+    for d in books.docs {
+        let i = notes.get_cloned(d.path) ?? continue
+        let own: Vec<u64> = []
+        for tag in d.tags {
+            let (name, last): (str, Option<u64>) = ("", .None)
+            for part in tag.split("/") {
+                if part.is_empty() { continue }
+                name = if name.is_empty() { part.clone() } else { "$name/$part" }
+                let n = at.get_cloned(name) ?? c.facts.len()
+                if n == c.facts.len() {
+                    at.insert(name.clone(), n)
+                    c.facts.push(Fact { title: "#$name", kind: .Idea, tag: name.clone() })
+                    // No file can have this name.
+                    c.web.paths.push("\n#$name")
+                    c.web.near.push([])
+                    if last is .Some(up) { c.tie_tag(up, n, "below") }
+                }
+                last = .Some(n)
+            }
+            if last is .Some(n) && !own.contains(n) {
+                own.push(n)
+                c.tie_tag(i, n, "has the tag")
+            }
+        }
+    }
+}
+
+priv fn Chart.tie_tag(mut c: Chart, a: u64, b: u64, word: str) {
+    c.web.ties.push(index.Tie { a, b, count: 1 })
+    c.hows.push(How { word: word.clone() })
+    c.web.near[a].push(b)
+    c.web.near[b].push(a)
+}
+
+/// Shows the notes with a tag in the search.
+fn State.find_tag_of(mut s: State, tag: str) {
+    s.graph.on = false
+    s.find.on = true
+    s.find.check = true
+    s.find.text = "tag:$tag"
+    s.find.stale = true
+}
+
+/// The dots of the chart that were moved by hand. What is near one note is a picture of its own, where nothing is kept.
+fn State.pins_of(s: State, c: Chart) -> Vec<(u64, draw.Pt)> {
+    let pins = s.data.graph.kept.pins
+    if s.graph.near || pins.is_empty() { return [] }
+    let at: std.Map<str, u64> = std.Map.new()
+    for i in 0..c.web.paths.len() { at.insert(c.web.paths[i].clone(), i) }
+    let out: Vec<(u64, draw.Pt)> = []
+    for p in pins { if at.get_cloned(p.path) is .Some(i) { out.push((i, draw.Pt { x: p.x, y: p.y })) } }
+    out
+}
+
+/// The dot goes where the pointer is.
+fn State.move_dot(mut s: State, i: u64, x: f32, y: f32) {
+    if i >= s.graph.at.len() { return }
+    let c = s.graph_middle()
+    let p = draw.Pt { x: (x - c.x) / s.graph.scale + s.graph.mid.x, y: (y - c.y) / s.graph.scale + s.graph.mid.y }
+    s.graph.at[i] = p
+    s.graph.old[i] = p
+}
+
+fn State.pin_dot(mut s: State, i: u64) {
+    if s.graph.near || i >= s.graph.at.len() { return }
+    let path = s.graph.web.paths[i].clone()
+    let p = s.graph.at[i]
+    s.data.graph.kept.pins.retain() { x => x.path != path }
+    if s.data.graph.kept.pins.len() >= PINS_MAX { s.data.graph.kept.pins = s.data.graph.kept.pins[1..].to_vec() }
+    s.data.graph.kept.pins.push(state.Pin { path, x: p.x, y: p.y })
+}
+
+fn State.pick_commands(s: State, mut out: Vec<Command>) {
+    out.push(command("Graph: show only what a search finds", "", picked(.Seek)))
+    out.push(command("Graph: show or hide tags", "", picked(.Tags)))
+    out.push(command("Graph: show or hide the slider over time", "", picked(.Time)))
+    if !s.data.graph.kept.filter.is_empty() { out.push(command("Graph: take the filter away", "", picked(.Type { text: "" }))) }
+    if !s.data.graph.kept.pins.is_empty() { out.push(command("Graph: let moved dots find their own places", "", picked(.Free))) }
+}
+
+fn draw_pick_keys(mut v: ui.View<Msg>) {
+    let plain = ui.Mods {}
+    v.key(.Char { ch: 'f' }, plain, picked(.Seek))
+    v.key(.Char { ch: 't' }, plain, picked(.Tags))
+    v.key(.Char { ch: 'o' }, plain, picked(.Time))
+    v.key(.Char { ch: ',' }, plain, picked(.Month { on: false }))
+    v.key(.Char { ch: '.' }, plain, picked(.Month { on: true }))
+}
+
+/// Brings one of them up for a picture.
+fn State.show_pick(mut s: State, name: str) needs { vault.Files } {
+    s.act_on_graph(.Open)
+    if name == "graph-tags" { s.act_on_pick(.Tags) }
+    if name == "graph-time" { s.act_on_pick(.Time) }
+    if name == "graph-filter" { s.data.graph.kept = state.GraphKept { filter: "a", colours: ["path:\"Projects\"", "tag:#person"] } }
+    for _ in 0..3 {
+        while s.run_graph() {}
+        for job in std.mem.take(mut s.graph.jobs) { s.hear_graph(place_job(job)) }
+    }
+    if name == "graph-time" { s.act_on_pick(.Slide { share: 0.6 }) }
+    s.fit_graph()
+}
+
+/// The open note is larger than the others, with a ring in the colour of links.
+priv fn wide_ring(s: State, r: f32, p: draw.Pt, mut v: ui.View<Msg>) {
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: p.x - r, y: p.y - r, w: 2.0 * r, h: 2.0 * r }, fill: rgb(s.look.color.ground), radius: r, border_w: 2.6, border_color: rgb(s.look.color.link) })
+}
+
+fn paint_open(s: State, g: Graph, i: u64, p: draw.Pt, mut v: ui.View<Msg>) {
+    let r = std.num.max(g.radius(i), 6.0)
+    wide_ring(s, r + 5.0, p, mut v)
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: p.x - r, y: p.y - r, w: 2.0 * r, h: 2.0 * r }, fill: rgb(s.look.color.text), radius: r })
+}
+
+/// The box for the filter, and what can be done with it.
+fn draw_pick(s: State, w: f32, row: theme.TextSize, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    let size = look.text.hit.size
+    let filter = s.data.graph.kept.filter
+    let ink = v.style(ui.Style { bg: .Some(rgb(c.ground)), radius: look.space.row_corner, color: .Some(rgb(c.text)), caret_ink: .Some(rgb(c.blue)), pad: ui.Insets { left: 8.0, right: 8.0 } })
+    let h = size * 1.5 + 8.0
+    v.stack("pick", ui.Box { h: .Fixed(h + 6.0) }) { mut v =>
+        v.field("field", "Show only, as tag:work", filter, ui.FieldSpec { h: .Fixed { pt: h }, font: .Some(font(.Body, size)), style: ink }) { move text => picked(.Type { text }) }
+        v.on_key(.Escape, ui.Mods {}, picked(.Clear))
+        v.on_key(.Enter, ui.Mods {}, .Graph { act: .Fit })
+    }
+    let at = s.data.graph.sieve(filter.trim()) ?? return
+    let why = s.data.graph.sieves[at].trouble
+    if !why.is_empty() {
+        v.stack("why", ui.Box { h: .Fixed(row.line) }) { mut v =>
+            let _ = v.paint_text(s.kind.kit.cut(why, look.text.small.size, .Body, w - 16.0), mark_at(8.0, w - 12.0, theme.TextSize { size: look.text.small.size, line: row.line }, rgb(c.muted), .Body))
+        }
+        return
+    }
+    let style = v.style(ui.Style { radius: look.space.row_corner, hover_bg: .Some(rgb(c.chosen)) })
+    v.stack("colour", ui.Box { h: .Fixed(row.line), style }) { mut v =>
+        let _ = v.paint_text("Give these a colour", mark_at(8.0, w - 16.0, row, rgb(c.link), .Body))
+        v.on_click(picked(.Colour))
+    }
+}
+
+/// The cross that takes a colour away.
+fn draw_uncolour(s: State, i: u64, w: f32, row: theme.TextSize, mut v: ui.View<Msg>) {
+    let at = ui.Rect { x: w - 24.0, y: 0.0, w: 22.0, h: row.line }
+    let style = v.style(ui.Style { radius: s.look.space.row_corner, hover_bg: .Some(rgb(s.look.color.selection)) })
+    v.stack("off", around(at)) { mut v =>
+        v.stack("on", within(at, style)) { mut v =>
+            let _ = v.paint_text("×", mark_at(6.0, 14.0, row, rgb(s.look.color.muted), .Body))
+            v.on_click(picked(.Uncolour { at: i }))
+        }
+    }
+}
+
+priv fn draw_pick_switch(s: State, key: str, label: str, sign: str, on: bool, act: PickAct, w: f32, row: theme.TextSize, mut v: ui.View<Msg>) {
+    let c = s.look.color
+    let style = v.style(ui.Style { radius: s.look.space.row_corner, hover_bg: .Some(rgb(c.chosen)) })
+    v.stack(key, ui.Box { h: .Fixed(row.line), style }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 7.0, y: row.line / 2.0 - 6.5, w: 13.0, h: 13.0 }, fill: if on { rgb(c.blue) } else { ui.Color.clear() }, radius: 3.5, border_w: 1.5, border_color: rgb(if on { c.blue } else { c.strong_rule }) })
+        let _ = v.paint_text(label, mark_at(28.0, w - 60.0, row, rgb(c.text), .Body))
+        let _ = v.paint_text(sign, mark_to(w - 48.0, 40.0, row, rgb(c.muted), .Body, .Right))
+        v.on_click(picked(act))
+    }
+}
+
+fn draw_pick_switches(s: State, w: f32, row: theme.TextSize, mut v: ui.View<Msg>) {
+    draw_pick_switch(s, "tags", "Tags", "T", s.data.graph.kept.tags, .Tags, w, row, mut v)
+    draw_pick_switch(s, "time", "Over time", "O", s.data.graph.time, .Time, w, row, mut v)
+    let n = s.data.graph.kept.pins.len()
+    if n == 0 || s.graph.near { return }
+    let style = v.style(ui.Style { radius: s.look.space.row_corner, hover_bg: .Some(rgb(s.look.color.chosen)) })
+    v.stack("free", ui.Box { h: .Fixed(row.line), style }) { mut v =>
+        let _ = v.paint_text(if n == 1 { "Let go of 1 moved dot" } else { "Let go of $n moved dots" }, mark_at(8.0, w - 16.0, row, rgb(s.look.color.link), .Body))
+        v.on_click(picked(.Free))
+    }
+}
+
+/// The room that the slider takes under the head.
+fn State.time_high(s: State) -> f32 { if s.data.graph.time { 38.0 } else { 0.0 } }
+
+/// Where the slider lies in the window.
+fn State.time_spot(s: State) -> ui.Rect {
+    let left: f32 = if s.is_slim() { 16.0 } else { SIDE_WIDE + 20.0 }
+    ui.Rect { x: left, y: s.graph_top(), w: std.num.max(s.width - left - 20.0, 80.0), h: 34.0 }
+}
+
+fn draw_time(s: State, _g: Graph, mut v: ui.View<Msg>) {
+    let p = s.data.graph
+    if !p.time { return }
+    let at = s.time_spot()
+    let c = s.look.color
+    let small = theme.TextSize { size: s.look.text.section.size, line: at.h }
+    let words: f32 = 104.0
+    let knob = s.look.space.knob
+    let way = at.w - words - knob
+    let wide = std.num.max((p.last - p.first).to_f32(), 1.0)
+    let share: f32 = if p.until is .Some(t) { (t - p.first).to_f32() / wide } else { 1.0 }
+    let held = p.sliding
+    v.stack("time", around(at)) { mut v =>
+        v.stack("on", within(at, ui.StyleId.none())) { mut v =>
+            let bar = s.look.space.track_line
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: knob / 2.0, y: at.h / 2.0 - bar / 2.0, w: way, h: bar }, fill: rgb(c.strong_rule), radius: bar / 2.0 })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: knob / 2.0, y: at.h / 2.0 - bar / 2.0, w: way * share, h: bar }, fill: rgb(c.blue), radius: bar / 2.0 })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: way * share, y: at.h / 2.0 - knob / 2.0, w: knob, h: knob }, fill: rgb(if held { c.text } else { c.blue }), radius: knob / 2.0 })
+            let day = if p.made_rev is .None { "Reading…" } else { note.date_text(((p.until ?? p.last) + s.bases.zone) / 1000, "D MMM YYYY") }
+            let _ = v.paint_text(day, mark_to(at.w - words, words, small, rgb(c.text), .Body, .Right))
+        }
+        v.on_input() { move e =>
+            let to = (e.x - knob / 2.0) / way
+            match e.kind {
+                .Down { button: .Left, .. } => .Send(picked(.Slide { share: to }))
+                .Move => if held { .Send(picked(.Slide { share: to })) } else { .Take }
+                .Up { .. } | .Cancel => if held { .Send(picked(.SlideEnd)) } else { .Take }
+                .Down { .. } | .Wheel { .. } => .Take
+                _ => .Pass
+            }
+        }
+    }
+}

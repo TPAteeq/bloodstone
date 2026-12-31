@@ -70,6 +70,13 @@ pub fn Search.work(mut s: Search, l: Books, until: u64) -> bool {
     s.at < l.docs.len()
 }
 
+/// Every note that was found, in no order. Only once `work` has looked at all of them.
+pub fn Search.paths(s: Search, l: Books) -> std.Map<str, bool> {
+    let out: std.Map<str, bool> = std.Map.new()
+    if s.q.ask.is_empty() { for i in 0..l.docs.len() { if !s.out.contains(l.docs[i].path) && l.docs[i].count(s.q, s.names) is .Some(_) { out.insert(l.docs[i].path.clone(), true) } } } else { for f in s.found { out.insert(l.docs[f.doc].path.clone(), true) } }
+    out
+}
+
 /// What was found, the best notes first.
 pub fn Search.hits(mut s: Search, l: Books) -> Vec<Hit> {
     if s.q.ask.is_empty() { return l.best(s.q, s.names, s.most, s.out) }

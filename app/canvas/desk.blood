@@ -51,6 +51,8 @@ pub struct Desk {
     moved: bool = false
     /// The path of the draft that holds the text of the card being written.
     writing: Option<str> = .None
+    /// The folded group that stands for each node, or the node itself.
+    stands: Vec<u64> = []
 }
 
 @derive(Copy, Eq)
@@ -70,6 +72,8 @@ pub enum CanvasAct {
     AddFile
     AddGroup
     Paint { color: Option<canvas.Color> }
+    /// Folding, walking, adding beside, and putting cards in order: `arrange.blood`.
+    Order { act: OrderAct }
 }
 
 const FAR: f32 = 0.05
@@ -163,6 +167,7 @@ fn Desk.take(mut d: Desk, src: str) {
         d.hold = .Nothing
         d.over = .None
     }
+    d.stands = fresh.stand_ins()
     d.board = move fresh
     d.cards = move cards
     d.chosen = move chosen
@@ -173,7 +178,7 @@ fn Desk.take(mut d: Desk, src: str) {
 
 /// Where node `n` is now, also while it is moved.
 fn Desk.area(d: Desk, n: u64) -> canvas.Area {
-    let at = d.board.nodes[n].at
+    let at = d.own_area(n)
     match d.hold {
         .Cards { dx, dy, .. } => if d.moved && d.goes_along(n) { canvas.Area { x: at.x + dx, y: at.y + dy, ..at } } else { at }
         .Edge { node, at: new, .. } => if node == n { new } else { at }
@@ -284,7 +289,7 @@ fn State.tend_canvas(mut s: State) needs { vault.Files } {
     let home = s.path()
     for i in 0..s.pane.canvas.cards.len() {
         if s.pane.canvas.cards[i].what is .File { path, .. } && s.draft_at(path) is .Some(d) && s.drafts[d].doc.text() != s.pane.canvas.cards[i].src { s.pane.canvas.cards[i].made = false }
-        if s.pane.canvas.cards[i].made || !meets(s.pane.canvas.cam.rect(s.pane.canvas.area(i), w, h), w, h) { continue }
+        if s.pane.canvas.cards[i].made || s.pane.canvas.is_hidden(i) || !meets(s.pane.canvas.cam.rect(s.pane.canvas.area(i), w, h), w, h) { continue }
         s.pane.canvas.cards[i].made = true
         let what = s.pane.canvas.cards[i].what.clone()
         match what {
@@ -391,7 +396,7 @@ fn State.prepare_canvas(mut s: State) needs { Ruler } {
     let bare = s.wear_size(z)
     for i in 0..cards.len() {
         let at = s.pane.canvas.cam.rect(s.pane.canvas.area(i), w, h)
-        if !meets(at, w, h) { continue }
+        if !meets(at, w, h) || s.pane.canvas.is_hidden(i) { continue }
         let picture = match cards[i].what { .File { path, .. } => path.clone(), .Group { picture, .. } => picture.clone(), _ => "" }
         if vault.is_picture(picture) && s.lib.index.paths.contains(picture) { s.pics.want(picture) }
         if z < READABLE || cards[i].reader.rows.is_empty() { continue }

@@ -1,0 +1,194 @@
+/// The times of a day: list items such as `- [ ] 09:00 - 10:00 Write`, as the plugin Day Planner writes them. A change touches the
+/// times of one line and nothing else.
+namespace note
+
+/// How a time is written: `09:00`, `9:00`, `9:00 am` or `9am`.
+@derive(Copy, Eq, Show)
+pub struct ClockForm { half: bool = false, spaced: bool = false, large: bool = false, padded: bool = true, bare: bool = false }
+
+/// An item of the day, or a task that has no time yet. `start` is where its line starts and `raw` the line as it is written. Times are
+/// minutes since midnight, and an end after midnight is more than a day. `at` is where the times stand in the file, or would stand.
+@derive(Eq, Show)
+pub struct Slot { start: u64, raw: str, from: Option<u64>, to: Option<u64>, words: str, is_task: bool, done: bool, at: (u64, u64), form: ClockForm = ClockForm {}, dash: str = " - " }
+
+const DAY_MINUTES: u64 = 1440
+/// How long something takes that has no end.
+pub const SLOT_USUAL: u64 = 30
+
+priv fn past_blanks(s: view str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() && s.byte(i) == ' ' { i += 1 }
+    i
+}
+
+/// The time at `at`, how it is written, and where it ends.
+priv fn clock_at(s: view str, at: u64) -> Option<(u64, ClockForm, u64)> {
+    let i = at
+    let hour: u64 = 0
+    while i < s.len() && i < at + 2 && std.text.is_ascii_digit(s.byte(i)) {
+        hour = hour * 10 + (s.byte(i) - '0').to_u64()
+        i += 1
+    }
+    if i == at { return .None }
+    let form = ClockForm { padded: i == at + 2, bare: true }
+    let minute: u64 = 0
+    if i + 2 < s.len() && s.byte(i) == ':' && std.text.is_ascii_digit(s.byte(i + 1)) && std.text.is_ascii_digit(s.byte(i + 2)) {
+        minute = ((s.byte(i + 1) - '0') * 10 + s.byte(i + 2) - '0').to_u64()
+        form.bare = false
+        i += 3
+    }
+    let word = past_blanks(s, i)
+    if word + 2 <= s.len() && word <= i + 1 {
+        let (a, m) = (s.byte(word), s.byte(word + 1))
+        let ends = word + 2 == s.len() || !std.text.is_ascii_alnum(s.byte(word + 2))
+        if ends && (m == 'm' || m == 'M') && (a == 'a' || a == 'A' || a == 'p' || a == 'P') {
+            if hour == 0 || hour > 12 { return .None }
+            hour = hour % 12 + if a == 'p' || a == 'P' { 12 } else { 0 }
+            form.half = true
+            form.padded = form.padded && s.byte(at) == '0'
+            form.spaced = word > i
+            form.large = a == 'A' || a == 'P'
+            i = word + 2
+        }
+    }
+    // A number alone is no time.
+    if form.bare && !form.half { return .None }
+    if hour > 24 || minute > 59 || (hour == 24 && minute > 0) { return .None }
+    if i < s.len() && (std.text.is_ascii_alnum(s.byte(i)) || s.byte(i) == ':' || s.byte(i) == '%') { return .None }
+    .Some((hour * 60 + minute, form, i))
+}
+
+/// Where a dash with its spaces ends.
+priv fn dash_at(s: view str, at: u64) -> Option<u64> {
+    let i = past_blanks(s, at)
+    for sign in ["--", "-", "–", "—"] { if s[i..].starts_with(sign) { return .Some(past_blanks(s, i + sign.len())) } }
+    .None
+}
+
+pub fn ClockForm.write(f: ClockForm, minute: u64) -> str {
+    let all = minute % DAY_MINUTES
+    let (hour, rest) = (all / 60, all % 60)
+    let shown = if !f.half { hour } else if hour % 12 == 0 { 12 } else { hour % 12 }
+    let out = if shown < 10 && f.padded { "0$shown" } else { "$shown" }
+    if !(f.bare && rest == 0) { out.push(if rest < 10 { ":0$rest" } else { ":$rest" }) }
+    if f.half {
+        if f.spaced { out.push(" ") }
+        out.push(if hour < 12 { if f.large { "AM" } else { "am" } } else if f.large { "PM" } else { "pm" })
+    }
+    out
+}
+
+/// The item in the line that starts at `start`: one with a time, or a task.
+pub fn slot_at(src: view str, start: u64) -> Option<Slot> {
+    if start > src.len() || !src.is_char_boundary(start) { return .None }
+    let end = start
+    while end < src.len() && src.byte(end) != '\n' { end += 1 }
+    if end > start && src.byte(end - 1) == '\r' { end -= 1 }
+    let line = src[start..end]
+    let (words, mark) = item_at(line) ?? return .None
+    let to = std.num.max(words_end(line), words)
+    let letter: str = if mark is .Some((_, l)) { l.clone() } else { "" }
+    let s = Slot { start, raw: line.clone(), from: .None, to: .None, words: "", is_task: mark is .Some(_), done: letter == "x" || letter == "X" || letter == "-", at: (start + words, start + words) }
+    let rest = words
+    if clock_at(line[0..to], words) is .Some((from, form, past)) && from < DAY_MINUTES {
+        s.from = .Some(from)
+        s.form = form
+        rest = past
+        if dash_at(line[0..to], past) is .Some(next) {
+            if clock_at(line[0..to], next) is .Some((till, _, after)) {
+                s.dash = line[past..next].clone()
+                // An end before the start is on the next day.
+                s.to = .Some(if till > from { till } else { till + DAY_MINUTES })
+                rest = after
+            }
+        }
+        s.at.1 = start + rest
+        // `09:00 - Write` has a dash between the time and the words.
+        if s.to is .None && dash_at(line[0..to], rest) is .Some(next) { rest = next }
+    } else if !s.is_task { return .None }
+    s.words = read_signs(line[rest..to]).text
+    .Some(s)
+}
+
+priv fn deep_of(line: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..line.len() { if line.byte(i) == '\t' { n += 4 } else if line.byte(i) == ' ' || line.byte(i) == '>' { n += 1 } else { break } }
+    n
+}
+
+/// Everything with a time in a note, and the open tasks without one. What stands below an item with a time belongs to it, and is left
+/// out unless it has a time of its own. Code, private remarks and properties are left out.
+pub fn slots_of(src: str) -> Vec<Slot> {
+    let out: Vec<Slot> = []
+    let i = front_end(src)
+    let parts = stretches(src, i)
+    let hidden = [(g.from, g.to) for g in parts.all if g.kind is .Code || (g.kind is .Html && src[g.from..g.to].contains("<!--"))]
+    for r in parts.remarks { hidden.push((r.0, r.1)) }
+    let above: Option<u64> = .None
+    while i < src.len() {
+        let from = i
+        while i < src.len() && src.byte(i) != '\n' { i += 1 }
+        let line = src[from..i]
+        i += 1
+        if line.trim_view().is_empty() { continue }
+        let deep = deep_of(line.clone())
+        if above is .Some(d) && deep <= d { above = .None }
+        let s = slot_at(src, from) ?? continue
+        if hidden.any({ h => h.0 <= s.at.0 && h.1 > s.at.0 }) { continue }
+        if s.from is .Some(_) { if above is .None { above = .Some(deep) } } else if above is .Some(_) || s.done || s.words.is_empty() { continue }
+        out.push(move s)
+    }
+    out
+}
+
+/// The item that said `raw`, near where it was, in a text that may have changed since.
+pub fn find_slot(src: str, raw: str, start: u64) -> Option<Slot> {
+    let best: Option<Slot> = .None
+    let least: u64 = 0
+    for s in slots_of(src) {
+        if s.raw != raw { continue }
+        let far = if s.start > start { s.start - start } else { start - s.start }
+        if best is .None || far < least {
+            best = .Some(s.clone())
+            least = far
+        }
+    }
+    best
+}
+
+/// How long it takes.
+pub fn Slot.long(s: Slot) -> u64 {
+    let from = s.from ?? 0
+    if s.to is .Some(to) { to - from } else { SLOT_USUAL }
+}
+
+/// What writes these times into the line. Without `to` the item keeps having no end.
+pub fn Slot.put(s: Slot, from: u64, to: Option<u64>, form: ClockForm) -> Patch {
+    let f = if s.from is .Some(_) { s.form } else { form }
+    let text = f.write(from)
+    if to is .Some(end) { text.push("${s.dash}${f.write(end)}") }
+    if s.from is .None { text.push(" ") }
+    Patch { from: s.at.0, to: s.at.1, text }
+}
+
+/// Side by side where they overlap: for each span its column, and how many columns there are at that time. Spans are in order.
+pub fn lanes_of(spans: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let ends: Vec<u64> = []
+    let (first, last) = (0u64, 0u64)
+    for i in 0..spans.len() {
+        let (from, to) = spans[i]
+        if i > first && from >= last {
+            for k in first..i { out[k].1 = ends.len() }
+            ends.clear()
+            first = i
+            last = 0
+        }
+        let lane = ends.find_index({ e => e <= from }) ?? ends.len()
+        if lane == ends.len() { ends.push(to) } else { ends[lane] = to }
+        out.push((lane, 1))
+        last = std.num.max(last, to)
+    }
+    for k in first..spans.len() { out[k].1 = ends.len() }
+    out
+}

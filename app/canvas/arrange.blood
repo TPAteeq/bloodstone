@@ -1,0 +1,187 @@
+/// Folding groups, walking from card to card, new cards beside the chosen one, and cards in line.
+namespace bloodsidian
+
+@derive(Copy, Eq, Show)
+pub enum OrderAct {
+    /// Folds the chosen group, or opens it.
+    Fold
+    /// Goes to the nearest card on a side, or puts a new one there.
+    Walk { side: canvas.Side }
+    Beside { side: canvas.Side }
+    Align { how: canvas.Align }
+    /// Equal gaps, one above the other or side by side.
+    Spread { down: bool }
+}
+
+fn order(act: OrderAct) -> Msg { .Canvas { act: .Order { act } } }
+
+/// How far a new card stands from the one that it is made beside.
+const BESIDE: f32 = 80.0
+
+/// Whether node `n` lies in a folded group.
+fn Desk.is_hidden(d: Desk, n: u64) -> bool { n < d.stands.len() && d.stands[n] != n }
+
+/// The place of node `n` while nothing is moved. A folded group is only as high as its name.
+fn Desk.own_area(d: Desk, n: u64) -> canvas.Area {
+    let at = d.board.nodes[n].at
+    if d.board.nodes[n].folded { canvas.Area { h: std.num.min(at.h, canvas.FOLDED_HIGH), ..at } } else { at }
+}
+
+/// The line `e` as it is seen: to the folded group when its card lies in one.
+fn Desk.edge_curve(d: Desk, i: u64) -> canvas.Curve {
+    let e = d.board.edges[i].clone()
+    let (f, t) = (d.own_area(d.stands[e.from]), d.own_area(d.stands[e.to]))
+    let (a, b) = (e.from_side ?? canvas.facing(f, t), e.to_side ?? canvas.facing(t, f))
+    canvas.curve_between(f.side(a), a, t.side(b), b)
+}
+
+/// Opens every folded group that something new comes to lie in, in the same step. Else it would be gone from sight.
+fn Desk.with_unfolded(d: Desk, move edits: Vec<index.Edit>, all: Vec<(u64, canvas.Area)>) -> Vec<index.Edit> {
+    for g in 0..d.board.nodes.len() {
+        if !d.board.nodes[g].folded || all.any({ a => a.0 == g }) { continue }
+        let into = false
+        for (n, at) in all { if d.board.nodes[g].at.holds(at) && !(n < d.stands.len() && d.is_hidden(n)) { into = true } }
+        if into { for e in d.board.fold(g, false) { edits.push(e.clone()) } }
+    }
+    edits.sort_by { a, b => std.Ord.cmp(a.from, b.from) }
+    edits
+}
+
+fn State.order_cards(mut s: State, act: OrderAct, writes: bool) {
+    let chosen = s.pane.canvas.chosen.clone()
+    match act {
+        .Walk { side } => {
+            s.leave_card()
+            let d = s.pane.canvas
+            let among = [i for i in 0..d.board.nodes.len() if !d.is_hidden(i) && (!d.board.nodes[i].is_group() || d.board.nodes[i].folded) && !(chosen.len() == 1 && chosen[0] == i)]
+            if among.is_empty() { return }
+            let to = if chosen.is_empty() { s.nearest_card(among) } else { s.pane.canvas.board.next(s.pane.canvas.own_area(chosen[0]), side, among) }
+            let n = to ?? return
+            s.pane.canvas.chosen = [n]
+            s.pane.canvas.line = .None
+            s.reveal_area(s.pane.canvas.own_area(n))
+        }
+        _ if !writes => {}
+        .Fold => {
+            if chosen.len() != 1 || !s.pane.canvas.board.nodes[chosen[0]].is_group() {
+                s.notice = "Choose one group first."
+                return
+            }
+            s.change_canvas(s.pane.canvas.board.fold(chosen[0], !s.pane.canvas.board.nodes[chosen[0]].folded))
+            s.pane.canvas.over = .None
+        }
+        .Beside { side } => {
+            if chosen.len() != 1 { return }
+            let (from, id) = (chosen[0], s.pane.canvas.board.nodes[chosen[0]].id.clone())
+            let a = s.pane.canvas.own_area(from)
+            let at = s.beside(a, side)
+            let n = s.add_node(.Text { text: "" }, at) ?? return
+            // The new card may have opened a group, so the old one is looked for again.
+            from = s.pane.canvas.board.node_called(id) ?? return
+            s.change_canvas(s.pane.canvas.board.connect(s.pane.canvas.board.free_id(s.now + 1), from, side, n, side.across()), .Card)
+            s.reveal_area(at)
+            s.write_card(n, true)
+        }
+        .Align { how } => s.put_in_line(s.pane.canvas.board.align(chosen, how), chosen.len() < 2, "Choose two or more cards first.")
+        .Spread { down } => s.put_in_line(s.pane.canvas.board.spread(chosen, down), chosen.len() < 3, "Choose three or more cards first.")
+    }
+}
+
+priv fn State.put_in_line(mut s: State, all: Vec<(u64, canvas.Area)>, few: bool, why: str) {
+    if few {
+        s.notice = why.clone()
+        return
+    }
+    s.change_canvas(s.pane.canvas.board.place(all))
+    s.end_step()
+}
+
+/// The card nearest to the middle of what is seen.
+priv fn State.nearest_card(s: State, among: Vec<u64>) -> Option<u64> {
+    let cam = s.pane.canvas.cam
+    let best: Option<u64> = .None
+    let least: f32 = 0.0
+    for i in among {
+        let a = s.pane.canvas.own_area(i)
+        let far = std.f32.abs(a.x + a.w / 2.0 - cam.x) + std.f32.abs(a.y + a.h / 2.0 - cam.y)
+        if best is .None || far < least {
+            best = .Some(i)
+            least = far
+        }
+    }
+    best
+}
+
+/// A free place on one side of a card. When it is taken, the next one along that side is tried.
+priv fn State.beside(s: State, a: canvas.Area, side: canvas.Side) -> canvas.Area {
+    let (w, h) = (NEW_W, NEW_H)
+    let at = match side {
+        .Right => canvas.Area { x: a.right() + BESIDE, y: a.y, w, h }
+        .Left => canvas.Area { x: a.x - BESIDE - w, y: a.y, w, h }
+        .Bottom => canvas.Area { x: a.x, y: a.bottom() + BESIDE, w, h }
+        .Top => canvas.Area { x: a.x, y: a.y - BESIDE - h, w, h }
+    }
+    at = canvas.Area { x: step(at.x), y: step(at.y), ..at }
+    let across = side is .Left | .Right
+    for _ in 0..200 {
+        let taken: Option<canvas.Area> = .None
+        for i in 0..s.pane.canvas.board.nodes.len() {
+            let n = s.pane.canvas.own_area(i)
+            if s.pane.canvas.is_hidden(i) || (s.pane.canvas.board.nodes[i].is_group() && !s.pane.canvas.board.nodes[i].folded) { continue }
+            if n.x < at.right() && n.right() > at.x && n.y < at.bottom() && n.bottom() > at.y { taken = .Some(n) }
+        }
+        let .Some(n) = taken else { break }
+        at = if across { canvas.Area { y: step(n.bottom() + STEP * 1.5), ..at } } else { canvas.Area { x: step(n.right() + STEP * 1.5), ..at } }
+    }
+    at
+}
+
+fn State.canvas_order_commands(s: State, mut out: Vec<Command>) {
+    out.push(command("Canvas: go to the next card", "⌥ arrows", order(.Walk { side: .Right })))
+    let chosen = s.pane.canvas.chosen
+    if chosen.is_empty() { return }
+    if chosen.len() == 1 {
+        out.push(command("Canvas: new card on the right", "⌘→", order(.Beside { side: .Right })))
+        out.push(command("Canvas: new card on the left", "⌘←", order(.Beside { side: .Left })))
+        out.push(command("Canvas: new card below", "⌘↓", order(.Beside { side: .Bottom })))
+        out.push(command("Canvas: new card above", "⌘↑", order(.Beside { side: .Top })))
+        if s.pane.canvas.board.nodes[chosen[0]].is_group() { out.push(command("Canvas: fold or open the group", "F", order(.Fold))) }
+        return
+    }
+    let all: [(str, canvas.Align); 6] = [("left sides", .Left), ("middles, side to side", .Center), ("right sides", .Right), ("tops", .Top), ("middles, up and down", .Middle), ("bottoms", .Bottom)]
+    for (words, how) in all { out.push(command("Canvas: line up the $words", "", order(.Align { how }))) }
+    if chosen.len() > 2 {
+        out.push(command("Canvas: equal gaps side by side", "", order(.Spread { down: false })))
+        out.push(command("Canvas: equal gaps one above the other", "", order(.Spread { down: true })))
+    }
+}
+
+fn draw_order_keys(s: State, mut v: ui.View<Msg>) {
+    let sides: [(ui.KeyIn, canvas.Side); 4] = [(.Left, .Left), (.Right, .Right), (.Up, .Top), (.Down, .Bottom)]
+    for (key, side) in sides {
+        // Elsewhere these two go back and on in what was open.
+        if on_mac() || key is .Up | .Down { v.key(key, ui.Mods { opt: true }, order(.Walk { side })) }
+        if s.may_edit && s.pane.canvas.chosen.len() == 1 { v.key(key, ui.Mods { cmd: true }, order(.Beside { side })) }
+    }
+    if s.may_edit && s.pane.canvas.chosen.len() == 1 && s.pane.canvas.board.nodes[s.pane.canvas.chosen[0]].is_group() { v.key(.Char { ch: 'f' }, ui.Mods {}, order(.Fold)) }
+}
+
+/// A folded group: its name, and how many cards are in it.
+fn draw_folded(s: State, d: Desk, i: u64, at: ui.Rect, ink: u32, mut v: ui.View<Msg>) {
+    let look = s.look
+    let on = d.chosen.contains(i)
+    let z = d.cam.scale
+    let _ = v.paint_rect(ui.PaintRect { at, fill: rgb(blend(look.color.ground, ink, 0.14)), radius: theme.CARD_CORNER * z, border_w: if on { 2.0 } else { 1.0 }, border_color: rgb(if on { look.color.blue } else { ink }) })
+    let size = std.num.clamp(look.text.body.size * z, 8.0, 40.0)
+    if at.w < 30.0 || at.h < size { return }
+    let n: u64 = 0
+    for k in 0..d.stands.len() { if k != i && d.stands[k] == i && !d.board.nodes[k].is_group() { n += 1 } }
+    let count = if n == 1 { "1 card" } else { "$n cards" }
+    let wide = s.kind.kit.width(count, size, .Body) + 4.0
+    let label = if d.board.nodes[i].what is .Group { label, .. } && !label.is_empty() { label.clone() } else { "Group" }
+    let pad = 10.0 * std.num.min(z, 1.0)
+    let line = ui.Rect { x: at.x + pad, y: at.y + (at.h - size * 1.5) / 2.0, w: std.num.max(at.w - 2.0 * pad, 1.0), h: size * 1.5 }
+    let room = line.w - if line.w > wide * 2.0 { wide + 8.0 } else { 0.0 }
+    put_text("› ${s.kind.kit.cut(label, size, .Bold, room - size)}", line, size, look.color.text, .Bold, .Left, mut v)
+    if line.w > wide * 2.0 { put_text(count, line, size, look.color.muted, .Body, .Right, mut v) }
+}

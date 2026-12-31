@@ -185,9 +185,7 @@ pub fn Books.mentions(l: Books, path: str, aliases: Vec<str>) -> Vec<Hit> {
     out
 }
 
-/// All tags. Under each stand those that begin with it and `/`; of tags side by side, those in most notes come first.
-pub fn Books.tag_tree(l: Books) -> Vec<TagRow> {
-    let counts: std.Map<str, u64> = std.Map.new()
+priv fn Books.count_tags(l: Books, mut counts: std.Map<str, u64>) {
     for d in l.docs {
         let own: Vec<str> = []
         for t in d.tags {
@@ -200,6 +198,16 @@ pub fn Books.tag_tree(l: Books) -> Vec<TagRow> {
         }
         for t in own { counts.insert(t.clone(), (counts.get_cloned(t) ?? 0) + 1) }
     }
+}
+
+/// All tags. Under each stand those that begin with it and `/`; of tags side by side, those in most notes come first.
+pub fn Books.tag_tree(l: Books) -> Vec<TagRow> { l.tag_tree_with(Books {}) }
+
+/// The same with the tags of other files, such as canvases.
+pub fn Books.tag_tree_with(l: Books, more: Books) -> Vec<TagRow> {
+    let counts: std.Map<str, u64> = std.Map.new()
+    l.count_tags(mut counts)
+    more.count_tags(mut counts)
     let below: std.Map<str, Vec<(u64, str)>> = std.Map.new()
     for name in counts.keys() { below.push_entry(std.path.parent(name) ?? "", (counts.get_cloned(name) ?? 0, name.clone())) }
     let out: Vec<TagRow> = []

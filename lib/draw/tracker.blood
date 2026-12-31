@@ -1,0 +1,239 @@
+/// Habits and numbers from daily notes: a year of squares, a line, or how many days in a row. The block in the note is a few lines of
+/// `name: value`, the app looks the days up, and what it found is drawn here.
+namespace draw
+
+/// Where the numbers come from.
+@derive(Copy, Eq, Show)
+pub enum TrackBy { Property, Tag, Task }
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum TrackShow { Year, Line, Streak }
+
+/// What a block asks for. `days` counts back from today, unless a `year` is named.
+@derive(Eq, Show)
+pub struct Tracker { by: Vec<(TrackBy, str)> = [], show: TrackShow = .Year, title: str = "", goal: Option<f64> = .None, days: u64 = 0, year: Option<i64> = .None }
+
+/// The numbers of one thing, one for each day.
+@derive(Eq, Show, std.Json)
+pub struct Track { name: str, values: Vec<Option<f64>> }
+
+/// A tracker with its numbers. Days count from 1970, and `monday` is the first day of a week, where 0 is Sunday.
+@derive(Eq, Show, std.Json)
+pub struct Tracked { show: TrackShow, title: str = "", goal: Option<f64> = .None, first: i64, today: i64, week: i64 = 0, all: Vec<Track> = [] }
+
+pub const TRACK_HELP: str = "Write lines such as “property: sleep”, “tag: #run” or “task: Read”, and “show: year”, “line” or “streak”."
+pub const TRACK_DAYS: u64 = 731
+
+priv fn track_wrong(i: u64, why: str) -> Result<Tracker, Trouble> { .Err(Trouble { line: i + 1, why: why.clone() }) }
+
+/// Reads the block. One that is written for the plugin Tracker is refused, because it means something else.
+pub fn read_tracker(src: str) -> Result<Tracker, Trouble> {
+    let t = Tracker {}
+    let shown = false
+    let lines = src.split("\n")
+    for line in lines {
+        let low = std.text.lower(line.trim())
+        if low.starts_with("searchtype") || low.starts_with("searchtarget") { return .Err(Trouble { why: "This block is written for the plugin Tracker, which does not run here. The trackers of Bloodstone are written in another way. $TRACK_HELP" }) }
+    }
+    for i in 0..lines.len() {
+        let line = lines[i].trim()
+        if line.is_empty() || line.starts_with("#") || line.starts_with("//") { continue }
+        let cut = line.find(":") ?? return track_wrong(i, "this is no “name: value”. $TRACK_HELP")
+        let value = line[cut + 1..].trim()
+        if value.len() >= 2 && (value.byte(0) == '"' || value.byte(0) == '\'') && value.byte(value.len() - 1) == value.byte(0) { value = value[1..value.len() - 1].clone() }
+        let name = std.text.lower(line[0..cut].trim())
+        if value.is_empty() { return track_wrong(i, "“$name” has no value.") }
+        match name {
+            "property" => t.by.push((.Property, value))
+            "tag" => t.by.push((.Tag, value.strip_prefix("#") ?? value))
+            "task" => t.by.push((.Task, value))
+            "title" => { t.title = value }
+            "show" => {
+                shown = true
+                t.show = match std.text.lower(value) { "year" => .Year, "line" => .Line, "streak" => .Streak, _ => return track_wrong(i, "“$value” is not known. A tracker shows a year, a line or a streak.") }
+            }
+            "goal" => { t.goal = .Some(note.read_number(value) ?? return track_wrong(i, "the goal must be a number.")) }
+            "days" => {
+                let n = try { std.num.parse_u64(value)? } catch { std.Malformed { .. } | std.Overflow { .. } => 0 }
+                if n < 2 || n > TRACK_DAYS { return track_wrong(i, "days must be a number from 2 to $TRACK_DAYS.") }
+                t.days = n
+            }
+            "year" => {
+                let n = try { std.num.parse_u64(value)? } catch { std.Malformed { .. } | std.Overflow { .. } => 0 }
+                if n < 1971 || n > 2999 { return track_wrong(i, "“$value” is no year.") }
+                t.year = .Some(n.to_i64())
+            }
+            _ => return track_wrong(i, "“$name” is not known here. $TRACK_HELP")
+        }
+    }
+    if t.by.is_empty() { return .Err(Trouble { why: "Nothing to look for. $TRACK_HELP" }) }
+    if !shown { t.show = if t.by.any({ b => b.0 is .Property }) { .Line } else { .Year } }
+    if t.by.len() > 1 && !(t.show is .Line) { return .Err(Trouble { why: "Only a line can show more than one thing." }) }
+    if t.by.len() > MOST_SERIES { return .Err(Trouble { why: "A tracker shows at most $MOST_SERIES things." }) }
+    if t.days == 0 { t.days = if t.show is .Line { 90 } else { 365 } }
+    .Ok(t)
+}
+
+/// The first and the last day that it needs.
+pub fn Tracker.span(t: Tracker, today: i64) -> (i64, i64) {
+    if t.year is .Some(y) { return (note.day_number(y, 1, 1) ?? today, note.day_number(y, 12, 31) ?? today) }
+    (today - t.days.to_i64() + 1, today)
+}
+
+pub fn Tracked.write(t: Tracked) -> str { std.json.encode(t) }
+
+/// Draws what `write` made.
+pub fn tracked_picture(src: str, room: f32, k: Kit) -> Result<Drawing, Trouble> {
+    let t = try { std.json.decode<Tracked>(src)? } catch { std.json.Bad { .. } => return .Err(Trouble { why: "These numbers cannot be read." }) }
+    if t.all.is_empty() || t.all[0].values.is_empty() || t.all.any({ a => a.values.len() != t.all[0].values.len() || a.values.len() > TRACK_DAYS }) { return .Err(Trouble { why: "There are no days to show." }) }
+    match t.show { .Line => track_line(t, room, k), .Year => .Ok(track_year(t, room, k)), .Streak => .Ok(track_streak(t, room, k)) }
+}
+
+/// Whether a day counts: something is there, and as much as the goal wants.
+fn Tracked.counts(t: Tracked, i: u64) -> bool {
+    let v = t.all[0].values[i] ?? return false
+    if t.goal is .Some(g) { v >= g } else { v > 0.0 }
+}
+
+/// How many days in a row up to now, the most ever, and how many in all. A day that is not over yet breaks nothing.
+pub fn Tracked.streaks(t: Tracked) -> (u64, u64, u64) {
+    let (run, best, all, now) = (0u64, 0u64, 0u64, 0u64)
+    for i in 0..t.all[0].values.len() {
+        let day = t.first + i.to_i64()
+        if day > t.today { break }
+        if t.counts(i) {
+            run += 1
+            all += 1
+            best = std.num.max(best, run)
+        } else if day < t.today { run = 0 }
+        now = run
+    }
+    (now, best, all)
+}
+
+priv fn track_line(t: Tracked, room: f32, k: Kit) -> Result<Drawing, Trouble> {
+    let n = t.all[0].values.len()
+    let c = note.Chart { title: t.title.clone(), names: [note.date_text((t.first + i.to_i64()) * 86400, if n < 330 { "D MMM" } else { "D MMM YY" }) for i in 0..n] }
+    for a in t.all { c.series.push(note.Series { name: a.name.clone(), shape: .Line, values: a.values.clone() }) }
+    if c.series.all({ s => s.values.all({ v => v is .None }) }) { return .Err(Trouble { why: "No daily note of these days has this." }) }
+    if t.goal is .Some(g) { c.series.push(note.Series { name: "Goal", shape: .Line, values: [.Some(g) for _ in 0..n] }) }
+    if c.title.is_empty() && t.all.len() == 1 { c.title = t.all[0].name.clone() }
+    chart(c, room, k)
+}
+
+priv fn Tracked.head(t: Tracked) -> str { if t.title.is_empty() { t.all[0].name.clone() } else { t.title.clone() } }
+
+/// What the pointer is told about a day.
+priv fn Tracked.tells(t: Tracked, i: u64) -> Vec<str> {
+    let day = note.date_text((t.first + i.to_i64()) * 86400, "ddd, D MMM YYYY")
+    [day, if t.all[0].values[i] is .Some(v) { "${t.all[0].name}: ${full_number(v)}" } else { "nothing" }]
+}
+
+/// The colour of a day: stronger for more.
+priv fn Tracked.day_ink(t: Tracked, i: u64, most: f64, k: Kit) -> Ink {
+    let nothing = Ink { alpha: if t.first + i.to_i64() > t.today { 0.12 } else { 0.34 }, ..ink(k.look.color.strong_rule) }
+    let v = t.all[0].values[i] ?? return nothing
+    if v <= 0.0 { return nothing }
+    let share = if t.goal is .Some(g) && v >= g { 1.0 } else if most <= 0.0 { 1.0 } else { v / most }
+    // Four steps are easier to tell apart than many.
+    let step: f32 = if share > 0.75 { 1.0 } else if share > 0.5 { 0.76 } else if share > 0.25 { 0.54 } else { 0.36 }
+    Ink { alpha: step, ..ink(k.look.color.blue) }
+}
+
+priv fn Tracked.most(t: Tracked) -> f64 {
+    let most: f64 = if t.goal is .Some(g) { g } else { 0.0 }
+    for v in t.all[0].values { if v is .Some(n) && t.goal is .None { most = std.f64.max(most, n) } }
+    most
+}
+
+/// Weeks as columns, with a square for each day. When it gets too narrow the weeks go on below.
+priv fn track_year(t: Tracked, room: f32, k: Kit) -> Drawing {
+    let text = k.look.text.chart
+    let muted = ink(k.look.color.muted)
+    let n = t.all[0].values.len()
+    // 1970 began on a Thursday.
+    let lead = ((t.first + 4 - t.week) % 7 + 7) % 7
+    let weeks = (lead.to_u64() + n + 6) / 7
+    let left = k.width("Mon", text.size, .Body) + 6.0
+    let rows = std.num.clamp(std.f32.ceil(weeks.to_f32() * 9.0 / std.num.max(room - left, 60.0)).to_u64(), 1, 4)
+    let each = (weeks + rows - 1) / rows
+    let cell = std.f32.min(((room - left) / each.to_f32()).floor(), 16.0)
+    cell = std.f32.max(cell, 4.0)
+    let gap: f32 = if cell > 8.0 { 2.0 } else { 1.0 }
+    let d = Drawing { w: left + each.to_f32() * cell }
+    let title = t.head()
+    let (_, _, all) = t.streaks()
+    d.w = std.f32.max(d.w, std.f32.min(room, 260.0))
+    // At the right end the window has its button.
+    let told = if all == 1 { "1 day" } else { "$all days" }
+    let right = k.width(told, text.size, .Body) + 80.0
+    let name = k.cut(title, text.size + 1.5, .Bold, std.f32.max(d.w - right - 8.0, 40.0))
+    let wide = k.width(name, text.size + 1.5, .Bold) + 4.0
+    d.label("title", Area { w: wide, h: k.look.text.chart_title.line }, name, text.size + 1.5, .Left, ink(k.look.color.text))
+    d.label("days", Area { x: wide + 8.0, w: right - 80.0 + 4.0, h: k.look.text.chart_title.line }, told, text.size, .Left, muted)
+    let top = k.look.text.chart_title.line + 2.0
+    let band = text.line + 7.0 * cell + 8.0
+    let most = t.most()
+    let names = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+    for r in 0..rows { if cell >= 9.0 { for w in 0u64..7 {
+        let name = names[((w.to_i64() + t.week) % 7).to_u64()]
+        if name == "Mon" || name == "Wed" || name == "Fri" { d.label("weekday $name $r", Area { y: top + r.to_f32() * band + text.line + w.to_f32() * cell + cell / 2.0 - text.line / 2.0, w: left - 6.0, h: text.line }, name.clone(), text.size * 0.86, .Left, muted) }
+    } } }
+    let free: Vec<f32> = [0.0 for _ in 0..rows]
+    for i in 0..n {
+        let day = t.first + i.to_i64()
+        let at = lead.to_u64() + i
+        let (week, line) = (at / 7, at % 7)
+        let (r, col) = (week / each, week % each)
+        let y = top + r.to_f32() * band + text.line
+        let a = Area { x: left + col.to_f32() * cell, y: y + line.to_f32() * cell, w: cell - gap, h: cell - gap }
+        d.fill_box("day ${note.day_text(day)}", a, t.day_ink(i, most, k), std.f32.min(cell * 0.2, 3.0))
+        d.spots.push(Spot { at: Area { w: cell, h: cell, ..a }, lines: t.tells(i) })
+        let (_, _, first) = note.day_parts(day)
+        // A name stands over the week in which its month begins, if the one before leaves room.
+        if first == 1 && a.x >= free[r] {
+            let name = note.date_text(day * 86400, "MMM")
+            let w = k.width(name, text.size * 0.86, .Body) + 4.0
+            if a.x + w <= d.w + 4.0 {
+                d.label("month ${note.day_text(day)[0..7].clone()}", Area { x: a.x, y: y - text.line, w, h: text.line }, name, text.size * 0.86, .Left, muted)
+                free[r] = a.x + w + 4.0
+            }
+        }
+    }
+    d.h = top + rows.to_f32() * band - 4.0
+    d
+}
+
+/// Three numbers, and the last days as a row of squares.
+priv fn track_streak(t: Tracked, room: f32, k: Kit) -> Drawing {
+    let text = k.look.text.chart
+    let muted = ink(k.look.color.muted)
+    let d = Drawing { w: std.f32.min(room, 420.0) }
+    let n = t.all[0].values.len()
+    d.label("title", Area { w: d.w, h: k.look.text.chart_title.line }, k.cut(t.head(), text.size + 1.5, .Bold, d.w), text.size + 1.5, .Left, ink(k.look.color.text))
+    let top = k.look.text.chart_title.line + 4.0
+    let (now, best, all) = t.streaks()
+    let past = std.num.clamp(t.today - t.first + 1, 0, n.to_i64())
+    let third = d.w / 3.0
+    let cells: [(str, u64, str); 3] = [("now", now, "in a row now"), ("best", best, "most in a row"), ("all", all, "of $past days")]
+    for i in 0u64..3 {
+        let (name, number, words) = cells[i]
+        let x = i.to_f32() * third
+        d.label("number $name", Area { x, y: top, w: third - 6.0, h: 38.0 }, "$number", 30.0, .Left, if i == 0 && number > 0 { ink(k.look.color.blue) } else { ink(k.look.color.text) })
+        d.label("words $name", Area { x, y: top + 38.0, w: third - 6.0, h: text.line }, k.cut(words, text.size, .Body, third - 6.0), text.size, .Left, muted)
+    }
+    let y = top + 38.0 + text.line + 10.0
+    let cell: f32 = 14.0
+    let end = past.to_u64()
+    let count = std.num.min((d.w / cell).to_u64(), end)
+    let most = t.most()
+    for j in 0..count {
+        let i = end - count + j
+        let a = Area { x: j.to_f32() * cell, y, w: cell - 3.0, h: cell - 3.0 }
+        let color = if t.counts(i) { ink(k.look.color.blue) } else { let c = t.day_ink(i, most, k); Ink { alpha: std.f32.min(c.alpha, 0.36), ..c } }
+        d.fill_box("day ${note.day_text(t.first + i.to_i64())}", a, color, 3.0)
+        d.spots.push(Spot { at: Area { w: cell, h: cell, ..a }, lines: t.tells(i) })
+    }
+    d.h = y + cell
+    d
+}

@@ -1,0 +1,213 @@
+/// A timer for one task at a time. It counts by the clock, so it goes on while the app is closed. What it counted is added to the line of
+/// the task as `[spent:: 25m]`.
+namespace bloodsidian
+
+pub struct Timer {
+    on: Option<state.Timing> = .None
+    /// How many minutes a round has.
+    round: u64 = 25
+    asks: Vec<TimerAsk> = []
+    /// The minutes that are on show, and the text that the line was last looked for in.
+    shown: i64 = -1
+    seen: u64 = 0
+}
+
+/// What waits for the next frame: the time goes into the note, and then another task may begin.
+priv struct TimerAsk { add: Option<(state.Timing, i64)>, next: Option<state.Timing> }
+
+@derive(Copy, Eq, Show)
+pub enum TimerAct {
+    /// Begins with the task under the cursor or the chosen one, or stops when it is the same.
+    Turn
+    Start { round: bool }
+    Stop
+    /// Stops, and adds nothing.
+    Drop
+    Go
+}
+
+const ROUNDS: Vec<u64> = [15, 25, 50]
+
+fn timer(act: TimerAct) -> Msg { data(.Timer { act }) }
+
+/// Seconds since 1970, wherever this Mac is.
+priv fn State.seconds(s: State) -> i64 { (s.bases.clock - s.bases.zone) / 1000 }
+
+/// The task that would be started: the chosen one in the list of tasks, or the one in the line of the cursor.
+fn State.task_here(s: State) -> Option<state.Timing> {
+    if !s.may_edit { return .None }
+    if s.tasks.on {
+        let one = s.tasks.all.get_view(s.edited_task()?)?
+        return .Some(state.Timing { path: one.path.clone(), raw: one.task.raw.clone(), start: one.task.start })
+    }
+    if !s.pane.editing || !(s.pane.sheet() is .Note) { return .None }
+    let i = s.open_draft()?
+    let text = s.drafts[i].doc.to_str()
+    let (from, _) = note.line_around(text, s.drafts[i].sel.caret)
+    let t = note.task_at(text, from)?
+    if t.signs.text.is_empty() { return .None }
+    .Some(state.Timing { path: s.path(), raw: t.raw, start: from })
+}
+
+/// How many seconds the timer counts.
+priv fn State.counted(s: State, t: state.Timing) -> i64 { std.num.max(s.seconds() - t.since, 0) }
+
+fn State.act_on_timer(mut s: State, act: TimerAct) {
+    let now = s.data.timer.on.clone()
+    match act {
+        .Turn | .Start { .. } => {
+            let one = s.task_here() ?? {
+                if act is .Turn && now is .Some(_) { return s.act_on_timer(.Stop) }
+                s.notice = "Put the cursor on a task first."
+                return
+            }
+            if act is .Turn && now is .Some(t) && t.path == one.path && t.raw == one.raw && t.start == one.start { return s.act_on_timer(.Stop) }
+            one.since = s.seconds()
+            if act is .Start { round: true } { one.goal = s.data.timer.round }
+            // Only one runs at a time. The time of the one before is not lost.
+            s.data.timer.asks.push(TimerAsk { add: if now is .Some(t) { .Some((t.clone(), s.counted(t))) } else { .None }, next: .Some(one) })
+        }
+        .Stop => { if now is .Some(t) { s.data.timer.asks.push(TimerAsk { add: .Some((t.clone(), s.counted(t))), next: .None }) } }
+        .Drop => {
+            if now is .None { return }
+            s.data.timer.on = .None
+            s.notice = "The timer stopped, and nothing was added."
+            s.touched = true
+        }
+        .Go => {
+            let t = now ?? return
+            if s.tree.find(t.path) is .None { return }
+            s.open(t.path, "", false)
+            s.pane.wanted = .Some(Goal { path: t.path, found: .Some((t.start, t.start + t.raw.trim_end().len())) })
+        }
+    }
+}
+
+fn Timer.renamed(mut t: Timer, from: str, to: str) { if t.on is .Some(one) && one.path == from { t.on = .Some(state.Timing { path: to.clone(), ..one.clone() }) } }
+
+/// Writes what was counted, and follows the line while it is written in. True when there is something new to draw.
+fn State.run_timer(mut s: State) -> bool needs { vault.Files } {
+    let asks: Vec<TimerAsk> = []
+    std.mem.swap(mut asks, mut s.data.timer.asks)
+    let new = !asks.is_empty()
+    for a in asks {
+        if a.add is .Some((t, seconds)) { s.add_time(t, seconds) }
+        s.data.timer.on = a.next.clone()
+        s.data.timer.seen = 0
+        s.touched = true
+    }
+    let .Some(t) = s.data.timer.on.clone() else {
+        s.data.timer.shown = -1
+        return new
+    }
+    if s.draft_at(t.path) is .Some(i) && s.drafts[i].doc.rev() + 1 != s.data.timer.seen {
+        s.data.timer.seen = s.drafts[i].doc.rev() + 1
+        let text = s.drafts[i].doc.to_str()
+        if follow_task(text, t) is .Some(now) && (now.raw != t.raw || now.start != t.start) {
+            s.data.timer.on = .Some(state.Timing { raw: now.raw, start: now.start, ..t.clone() })
+            s.touched = true
+        }
+    }
+    let minutes = s.counted(t) / 60
+    if minutes == s.data.timer.shown { return new }
+    s.data.timer.shown = minutes
+    true
+}
+
+/// The task in a text that changed since: the same line, or what became of it at its place.
+priv fn follow_task(text: str, t: state.Timing) -> Option<note.Task> {
+    let end = t.start + t.raw.len()
+    // Most of the time nothing happened above it.
+    if end <= text.len() && text.is_char_boundary(t.start) && text.is_char_boundary(end) && text[t.start..end] == t.raw && (t.start == 0 || text.byte(t.start - 1) == '\n') && (end == text.len() || text.byte(end) == '\n' || text.byte(end) == '\r') { return note.task_at(text, t.start) }
+    if note.find_task(text, t.raw, t.start) is .Some(one) { return .Some(one) }
+    if t.start > 0 && t.start <= text.len() && text.byte(t.start - 1) != '\n' { return .None }
+    note.task_at(text, t.start)
+}
+
+/// The words of a task, short enough for a message.
+priv fn State.task_said(s: State, raw: str, room: f32) -> str {
+    let words = if note.task_at(raw, 0) is .Some(t) { t.signs.text } else { raw.trim() }
+    let field = words.find(" [spent::") ?? words.len()
+    s.kind.kit.cut(plain_words(words[0..field].clone()), s.look.text.small.size, .Body, room)
+}
+
+priv fn State.add_time(mut s: State, t: state.Timing, seconds: i64) needs { vault.Files } {
+    let minutes = ((seconds + 30) / 60).to_u64()
+    if minutes == 0 {
+        s.notice = "Less than half a minute, so nothing was added to the task."
+        return
+    }
+    let said = note.length_text(minutes)
+    let i = s.fresh_draft(t.path) ?? {
+        s.notice = "${file_title(t.path)} cannot be changed now. The timer had $said."
+        return
+    }
+    // Only the line itself, also when the file was changed by something else.
+    let text = s.drafts[i].doc.to_str()
+    let task = note.find_task(text, t.raw, t.start) ?? {
+        s.notice = "The task is not in ${file_title(t.path)} any more. The timer had $said."
+        return
+    }
+    let p = task.add_spent(minutes)
+    s.change_line(t.path, i, [index.Edit { from: p.from, to: p.to, text: p.text }])
+    s.notice = keys("Added $said to “${s.task_said(t.raw, 300.0)}”. Ctrl+Z takes it back.")
+}
+
+fn State.timer_commands(s: State, mut out: Vec<Command>) {
+    if !s.may_edit { return }
+    if s.data.timer.on is .Some(_) {
+        out.push(command("Stop the timer and add its time to the task", "", timer(.Stop)))
+        out.push(command("Stop the timer without adding its time", "", timer(.Drop)))
+        out.push(command("Go to the task of the timer", "", timer(.Go)))
+    }
+    if s.task_here() is .None { return }
+    out.push(command("Start a timer for this task", "", timer(.Start { round: false })))
+    out.push(command("Start a timer of ${s.data.timer.round} minutes for this task", "", timer(.Start { round: true })))
+}
+
+/// The timer, small in the corner to the left of the count of words. A click goes to the task, and the square stops it.
+fn draw_timer(s: State, mut v: ui.View<Msg>) {
+    let t = s.data.timer.on ?? return
+    let look = s.look
+    let c = look.color
+    let size = look.text.small.size
+    let line: f32 = 24.0
+    let minutes = s.counted(t) / 60
+    let over = t.goal > 0 && minutes >= t.goal.to_i64()
+    let long = note.length_text(std.num.max(minutes, 0).to_u64())
+    let time = if over { "$long, ${t.goal} are over" } else if t.goal > 0 { "$long of ${t.goal}" } else { long }
+    let (left, room) = s.pane_box(s.right)
+    let beside = if s.shows_sections() { look.space.sections } else { 0.0 }
+    let corner = s.corner_text()
+    let count = if corner.is_empty() { 0.0 } else { rich.plain_width(corner, .Body, s.kind.kit.adv) * size + 26.0 }
+    let first = s.kind.kit.width(time, size, .Body)
+    let most = std.num.min(room - beside - count - first - 70.0, 200.0)
+    let words = if most > 40.0 { s.task_said(t.raw, most) } else { "" }
+    let w = first + (if words.is_empty() { 0.0 } else { s.kind.kit.width(words, size, .Body) + 12.0 }) + 46.0
+    let at = ui.Rect { x: left + room - beside - count - w - 6.0, y: s.height - line - 6.0, w, h: line }
+    v.stack("timer", around(at)) { mut v =>
+        let style = v.style(ui.Style { radius: look.space.row_corner, bg: .Some(rgb(c.ground)), hover_bg: .Some(rgb(c.panel)) })
+        v.stack("box", within(at, style)) { mut v =>
+            put_rect(ui.Rect { x: 8.0, y: line / 2.0 - 3.0, w: 6.0, h: 6.0 }, if over { c.removed } else { c.blue }, 3.0, mut v)
+            put_text(time, ui.Rect { x: 20.0, y: 0.0, w: first + 6.0, h: line }, size, if over { c.removed } else { c.text }, .Body, .Left, mut v)
+            if !words.is_empty() { put_text(words, ui.Rect { x: 28.0 + first, y: 0.0, w: w - first - 48.0, h: line }, size, c.muted, .Body, .Left, mut v) }
+            v.on_click(timer(.Go))
+            let stop = ui.Rect { x: w - 24.0, y: 2.0, w: 22.0, h: line - 4.0 }
+            let round = v.style(ui.Style { radius: look.space.row_corner, hover_bg: .Some(rgb(c.chosen)) })
+            v.stack("stop", around(stop)) { mut v =>
+                v.stack("on", within(stop, round)) { mut v =>
+                    put_rect(ui.Rect { x: 7.0, y: 6.0, w: 8.0, h: 8.0 }, c.muted, 1.5, mut v)
+                    v.on_click(timer(.Stop))
+                }
+            }
+        }
+    }
+}
+
+/// A timer for a picture, on the first task of the open note.
+fn State.show_timer(mut s: State, over: bool) {
+    let i = s.open_draft() ?? return
+    let all = note.tasks_of(s.drafts[i].doc.to_str())
+    if all.is_empty() { return }
+    s.data.timer.on = .Some(state.Timing { path: s.path(), raw: all[0].raw.clone(), start: all[0].start, since: s.seconds() - if over { 1700 } else { 760 }, goal: if over { 25 } else { 0 } })
+}

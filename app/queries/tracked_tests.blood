@@ -1,0 +1,57 @@
+/// Trackers in notes: numbers from daily notes, and new ones after a change.
+namespace bloodsidian
+
+priv fn track_shelf(block: str) -> State needs { std.sys.Fs, std.sys.Clock, vault.Files } {
+    put("/v/1970-01-02.md", "---\nsleep: 7\ntags: [run/long]\n---\n- [x] 08:00 - 09:00 Read 20 pages\n")
+    put("/v/1970-01-03.md", "---\nsleep: \"8.5 h\"\n---\n- [x] Ready\n- [ ] read\n#run\n")
+    put("/v/1970-01-04.md", "sleep\n- [X] Read ✅ 1970-01-04\n")
+    put("/v/Look.md", "Top\n\n```tracker\n$block\n```\n\nEnd\n")
+    // The fifth day of 1970, wherever this Mac is.
+    std.sys.Clock.sleep(std.time.Duration { ns: 108 * 3_600_000_000_000 })
+    let kind = Type { kit: draw.Kit { adv: rich.Advances.fixed(0.5), look: theme.Theme.plain() }, rise: [0.3 for _ in 0..rich.FACES] }
+    let s = State.new("/v", vault.list_all("/v"), move kind, 1200.0, 800.0)
+    s.may_edit = true
+    s.tell_time()
+    s.open("Look.md", "", false)
+    s
+}
+
+priv fn numbers(s: State) -> str {
+    for b in s.pane.reader.page.note.blocks { if b.info == TRACKED {
+        let t = try { std.json.decode<draw.Tracked>(b.text.plain)? } catch { std.json.Bad { .. } => return "bad" }
+        return std.text.join(["${a.name} ${std.text.join([if v is .Some(n) { "$n".replace(".0", "") } else { "-" } for v in a.values], " ")}" for a in t.all], " | ")
+    } }
+    "none"
+}
+
+test "a tracker counts a property, a tag and a ticked task, and follows changes" {
+    for (block, want) in [
+        ("property: Sleep\ndays: 4", "Sleep 7 8.5 - -"), ("tag: #run\ndays: 4", "#run 1 1 - -"), ("task: Read\ndays: 4\nshow: streak", "Read 1 0 1 -")
+        ("property: sleep\ntag: run\ndays: 3", "sleep 8.5 - - | #run 1 - -")
+    ] {
+        provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+            provide { save.Notes.Disk("/v", "/b") } {
+                let s = track_shelf(block)
+                settle_query(mut s)
+                assert numbers(s) == want
+                let pictures = [r for r in 0..s.pane.reader.rows.len() if s.pane.reader.rows[r].extra.picture is .Some(_)]
+                assert pictures.len() == 1
+                let was = numbers(s)
+                put("/v/1970-01-04.md", "---\nsleep: 3\ntags: run\n---\n- [ ] Read\n")
+                s.heard(["1970-01-04.md"])
+                settle_query(mut s)
+                assert numbers(s) != was && on_disk("/v/Look.md") == .Some("Top\n\n```tracker\n$block\n```\n\nEnd\n")
+            }
+        }
+    }
+}
+
+test "a block for the plugin Tracker stays as it is written, and says why" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            let s = track_shelf("searchType: frontmatter\nsearchTarget: sleep\nfolder: /\nline:\n  title: Sleep")
+            settle_query(mut s)
+            assert seen(s).contains("written for the plugin Tracker") && seen(s).contains("searchTarget: sleep") && numbers(s) == "none"
+        }
+    }
+}

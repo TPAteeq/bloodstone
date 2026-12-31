@@ -22,8 +22,9 @@ pub enum What {
 @derive(Copy, Eq, Show)
 pub struct Area { x: f32 = 0.0, y: f32 = 0.0, w: f32 = 0.0, h: f32 = 0.0 }
 
+/// `folded` is for groups: what lies in one is not shown. The file has it as `"collapsed": true`, as the plugin Advanced Canvas does.
 @derive(Eq, Show)
-pub struct Node { id: str, what: What, at: Area, color: Option<Color> = .None, item: u64 }
+pub struct Node { id: str, what: What, at: Area, color: Option<Color> = .None, item: u64, folded: bool = false }
 
 /// A line from node `from` to node `to`, both places in `Board.nodes`.
 @derive(Eq, Show)
@@ -87,7 +88,7 @@ priv fn list_in(root: Json, name: str) -> Result<Option<u64>, Trouble> {
     if root.fields[i].value.kind is .List { .Ok(.Some(i)) } else { .Err(Trouble { line: 1, why: "Its \"$name\" are not a list." }) }
 }
 
-priv fn node_of(j: Json, item: u64) -> Option<Node> {
+priv fn node_of(src: str, j: Json, item: u64) -> Option<Node> {
     let id = j.text("id")?
     let kind = j.text("type")?
     let at = Area { x: j.number("x")?, y: j.number("y")?, w: j.number("width")?, h: j.number("height")? }
@@ -100,7 +101,8 @@ priv fn node_of(j: Json, item: u64) -> Option<Node> {
         _ => .Other { name: kind.clone() }
     }
     let color: Option<Color> = match j.text("color") { .Some(c) => color_of(c), .None => .None }
-    .Some(Node { id, what, at, color, item })
+    let folded = what is .Group { .. } && j.find("collapsed") is .Some(f) && src[j.fields[f].value.from..j.fields[f].value.to] == "true"
+    .Some(Node { id, what, at, color, item, folded })
 }
 
 /// Reads a canvas. An empty file is an empty canvas, as in Obsidian.
@@ -115,7 +117,7 @@ pub fn read(src: str) -> Result<Board, Trouble> {
         .Ok(.None) => ()
         .Ok(.Some(f)) => {
             for i in 0..root.fields[f].value.items.len() {
-                match node_of(root.fields[f].value.items[i], i) {
+                match node_of(src, root.fields[f].value.items[i], i) {
                     .Some(n) => {
                         // Of two with one name, lines lead to the first.
                         if !place.contains(n.id) { place.insert(n.id.clone(), b.nodes.len()) }

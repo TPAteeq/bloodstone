@@ -1,0 +1,61 @@
+/// Looks up what a `tracker` block asks for: a property, a tag or a ticked task in the daily notes. What it finds is a block of its own
+/// kind in the page, which is drawn like a chart.
+namespace bloodsidian
+
+/// The word after the fence for numbers that were looked up. No note has it by chance.
+const TRACKED: str = "tracked-days"
+
+/// A number from a property: a number, a tick, or a text that starts with one such as `7.5 h`.
+priv fn number_of(v: base.Value) -> Option<f64> {
+    match v {
+        .Num { n } => .Some(n)
+        .Yes { on } => .Some(if on { 1.0 } else { 0.0 })
+        .Text { text } => {
+            let words = text.trim()
+            let end: u64 = 0
+            while end < words.len() && (std.text.is_ascii_digit(words.byte(end)) || words.byte(end) == '.' || words.byte(end) == ',' || (end == 0 && words.byte(0) == '-')) { end += 1 }
+            // A date or a time of day is no number.
+            if end == 0 || (end < words.len() && words.byte(end) != ' ' && words.byte(end) != '%' && !(words.byte(end) >= 'a' && words.byte(end) <= 'z')) { return .None }
+            note.read_number(words[0..end])
+        }
+        .List { all } => if all.is_empty() { .None } else { .Some(all.len().to_f64()) }
+        _ => .None
+    }
+}
+
+/// The number that one note has. `leaf` is where its tasks are kept.
+priv fn State.track_value(s: State, file: u64, by: draw.TrackBy, name: str) -> Option<f64> {
+    let f = s.bases.world.files.get_view(file) ?? return .None
+    match by {
+        .Property => number_of(f.said(name))
+        .Tag => {
+            let want = std.text.lower(name)
+            if f.tags.any({ t => let own = std.text.lower(t.strip_prefix("#") ?? t); own == want || own.starts_with("$want/") }) { .Some(1.0) } else { .None }
+        }
+        .Task => {
+            let leaf = s.queries.known.leaves.get_view(s.queries.known.place.get_cloned(file) ?? return .None) ?? return .None
+            let want = std.text.lower(name)
+            let seen = false
+            for i in leaf.items {
+                if i.status is .None { continue }
+                let own = std.text.lower(match note.slot_at(i.raw, 0) { .Some(t) => t.words, .None => i.text.clone() })
+                // `Read` is also ticked by `Read 20 pages`, but not by `Ready`.
+                if !own.starts_with(want) || (own.len() > want.len() && std.text.is_ascii_alnum(own.byte(want.len()))) { continue }
+                if i.is_done() { return .Some(1.0) }
+                seen = true
+            }
+            if seen { .Some(0.0) } else { .None }
+        }
+    }
+}
+
+fn State.track(s: State, src: str, code: note.Block) -> dataview.Answer {
+    let t = match draw.read_tracker(src) { .Ok(t) => t, .Err(why) => return dataview.refused(why.text(), code) }
+    let today = std.num.max(s.bases.clock, s.bases.world.now) / 86_400_000
+    let (first, last) = t.span(today)
+    if diary_path(s.vault.day, today).is_empty() { return dataview.refused("The names of the daily notes in this vault are not understood, so no days can be found.", code) }
+    let files = [s.bases.at.get_cloned(diary_path(s.vault.day, d)) for d in first..last + 1]
+    let out = draw.Tracked { show: t.show, title: t.title.clone(), goal: t.goal, first, today, week: s.week_start() }
+    for (by, name) in t.by { out.all.push(draw.Track { name: if by is .Tag { "#$name" } else { name.clone() }, values: [if f is .Some(at) { s.track_value(at, by, name) } else { .None } for f in files] }) }
+    dataview.Answer { blocks: [note.Block { kind: .Code, start: 0, end: 0, text: note.Text { plain: out.write() }, info: TRACKED }] }
+}

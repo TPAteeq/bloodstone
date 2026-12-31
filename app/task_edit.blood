@@ -37,7 +37,7 @@ priv fn DayPick.go(mut p: DayPick, day: i64) {
 }
 
 /// The task that keys and clicks are for: the one whose day is picked, or the chosen row.
-priv fn State.edited_task(s: State) -> Option<u64> {
+fn State.edited_task(s: State) -> Option<u64> {
     if s.tasks.pick is .Some(p) { return s.tasks.all.find_index() { l => l.path == p.path && l.task.raw == p.raw && l.task.start == p.start } }
     match s.tasks.rows.get_view(s.tasks.chosen) { .Some(r) => if r is .One { at } { .Some(at) } else { .None }, .None => .None }
 }
@@ -202,6 +202,7 @@ fn task_keys(s: State, mut v: ui.View<Msg>) {
     let cmd = ui.Mods { cmd: true }
     v.key(.Char { ch: 'n' }, cmd, edits(.New))
     v.key(.Char { ch: 'd' }, cmd, edits(.Pick { row: .None }))
+    v.key(.Enter, ui.Mods { cmd: true, shift: true }, timer(.Turn))
     v.key(.Up, cmd, edits(.Raise { up: true }))
     v.key(.Down, cmd, edits(.Raise { up: false }))
     if s.tasks.pick is .Some(p) {

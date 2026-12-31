@@ -1,0 +1,47 @@
+namespace draw
+
+priv fn track_kit() -> Kit { Kit { adv: rich.Advances.fixed(0.5), look: theme.Theme.plain() } }
+
+priv fn tracked(show: TrackShow, values: Vec<Option<f64>>, first: i64, today: i64) -> Tracked { Tracked { show, first, today, all: [Track { name: "x", values: values.clone() }] } }
+
+test "a tracker block is read, and what is wrong is said with its line" {
+    assert read_tracker("property: sleep\ngoal: 7.5\r\n\ntitle: \"My: sleep\"") == .Ok(Tracker { by: [(.Property, "sleep")], show: .Line, title: "My: sleep", goal: .Some(7.5), days: 90 })
+    assert read_tracker("tag: #run\nyear: 2026") is .Ok(t) && t.show is .Year && t.span(9) == (20454, 20818)
+    assert read_tracker("task: Read\nshow: Streak\ndays: 30") is .Ok(t) && t.show is .Streak && t.span(100) == (71, 100)
+    for (src, line, why) in [
+        ("searchType: tag\nsearchTarget: x\nline:\n", 0u64, "written for the plugin Tracker"), ("", 0, "Nothing to look for"), ("tag: a\nshow: pie", 2, "“pie” is not known"), ("tag: a\ncolor: red", 2, "“color” is not known here")
+        ("tag: a\ndays: 9999", 2, "from 2 to 731"), ("tag: a\ntag: b", 0, "Only a line"), ("tag a", 1, "name: value"), ("tag: a\ngoal: much", 2, "must be a number"), ("tag:", 1, "has no value")
+    ] { assert read_tracker(src) is .Err(t) && t.line == line && t.why.contains(why) }
+}
+
+test "days in a row end with a gap, and today may still come" {
+    let v: Vec<Option<f64>> = [.Some(1.0), .Some(1.0), .Some(1.0), .None, .Some(1.0), .Some(2.0), .None]
+    assert tracked(.Streak, v, 10, 16).streaks() == (2, 3, 5)
+    assert tracked(.Streak, v, 10, 15).streaks() == (2, 3, 5)
+    assert tracked(.Streak, v, 10, 17).streaks() == (0, 3, 5)
+    let t = tracked(.Streak, v, 10, 16)
+    t.goal = .Some(2.0)
+    assert t.streaks() == (1, 1, 1)
+}
+
+test "a year has a square for each day, with a name that stays, at every width" {
+    let (first, last) = (note.day_number(2026, 1, 1) ?? 0, note.day_number(2026, 12, 31) ?? 0)
+    let values: Vec<Option<f64>> = [if i % 3 == 0 { .Some(i.to_f64()) } else { .None } for i in 0..(last - first + 1).to_u64()]
+    let t = tracked(.Year, values, first, first + 200)
+    for room in [120.0f32, 340.0, 700.0, 1200.0] {
+        let d = match tracked_picture(t.write(), room, track_kit()) { .Ok(d) => d, .Err(_) => Drawing {} }
+        assert d.spots.len() == 365 && d.w <= room + 1.0
+        let days = [s.name.clone() for s in d.shapes if s.name.starts_with("day ")]
+        assert days.len() == 365 && days[0] == "day 2026-01-01" && days[364] == "day 2026-12-31"
+        for s in d.shapes { if s.form is .Box { at, .. } { assert at.x >= 0.0 && at.right() <= d.w && at.bottom() <= d.h } }
+        for i in 1..d.spots.len() { assert !(d.spots[i].at.x == d.spots[i - 1].at.x && d.spots[i].at.y == d.spots[i - 1].at.y) }
+    }
+}
+
+test "lines and streaks are drawn, and nothing at all is said" {
+    let none: Vec<Option<f64>> = [.None, .None, .None]
+    assert tracked_picture(tracked(.Line, none, 5, 7).write(), 600.0, track_kit()) is .Err(t) && t.why.contains("No daily note")
+    assert tracked_picture(tracked(.Line, [.Some(1.0), .Some(2.0), .None], 5, 7).write(), 600.0, track_kit()) is .Ok(d) && d.shapes.any({ s => s.name.starts_with("line x to ") })
+    assert tracked_picture(tracked(.Streak, none, 5, 7).write(), 300.0, track_kit()) is .Ok(d) && d.shapes.any({ s => s.form is .Label { text, .. } && text == "of 3 days" })
+    for bad in ["", "{}", "{\"show\":\"Year\"}"] { assert tracked_picture(bad, 300.0, track_kit()) is .Err(_) }
+}

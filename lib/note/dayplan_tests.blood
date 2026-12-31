@@ -1,0 +1,39 @@
+namespace note
+
+priv fn slot_said(s: Slot) -> str { "${if s.from is .Some(f) { "$f" } else { "-" }}..${if s.to is .Some(t) { "$t" } else { "-" }} ${s.words}" }
+
+test "times are read as Day Planner writes them, and other numbers are not" {
+    let src = "---\nx: 1\n---\n- [ ] 09:00 - 10:00 Write 📅 2026-12-16\n- 9:30 Tea\n\t- [ ] cups\n- [x] 1:15pm-2 pm Nap ^nap\n- [ ] Buy 3 eggs\n- 3 eggs\n- [ ] 10 - 11 no\n- [ ] 22:00 – 01:00 Night\n- 25:00 no\n- [x] ticked\n```\n- 08:00 code\n```\n%%\n- 07:00 hidden\n%%\n1. 12:00 - Lunch\n- 9:301 no\n"
+    let all = slots_of(src)
+    assert [slot_said(s) for s in all] == ["540..600 Write", "570..- Tea", "795..840 Nap", "-..- Buy 3 eggs", "-..- 10 - 11 no", "1320..1500 Night", "720..- Lunch"]
+    assert all[2].done && !all[1].is_task && all[5].dash == " – "
+}
+
+priv fn slot_put(src: str, s: Slot, from: u64, to: Option<u64>) -> str {
+    let p = s.put(from, to, ClockForm {})
+    "${src[0..p.from]}${p.text}${src[p.to..]}"
+}
+
+test "only the times of the line change, in the way they are written" {
+    for (line, from, to, want) in [
+        ("- [ ] 09:00 - 10:00 Write", 555u64, Option<u64>.Some(615), "- [ ] 09:15 - 10:15 Write")
+        ("\t* [/] 9:00–9:30 🌱 שלום [[a|b]]\r\nnext", 600, .Some(660), "\t* [/] 10:00–11:00 🌱 שלום [[a|b]]\r\nnext")
+        ("- 9am Tea", 13 * 60, .None, "- 1pm Tea"), ("- 9am - 10am Tea", 13 * 60 + 15, .Some(840), "- 1:15pm - 2pm Tea")
+        ("- 9:00 AM Tea", 0, .Some(60), "- 12:00 AM - 1:00 AM Tea"), ("- 22:00 - 23:00 x", 1380, .Some(1440), "- 23:00 - 00:00 x")
+        ("- [ ] Write", 540, .Some(570), "- [ ] 09:00 - 09:30 Write"), ("- 08:05 - Go", 600, .None, "- 10:00 - Go")
+    ] {
+        let s = slot_at(line, 0) ?? Slot { start: 9, raw: "", from: .None, to: .None, words: "", is_task: false, done: false, at: (0, 0) }
+        assert slot_put(line, s, from, to) == want
+    }
+}
+
+test "an item is found again after lines above it changed, and never another one" {
+    let src = "- 09:00 a\n- 10:00 b\n- 09:00 a\n"
+    assert find_slot("new\n$src", "- 09:00 a", 20) is .Some(s) && s.start == 24
+    assert find_slot(src, "- 09:00 c", 0) is .None
+}
+
+test "what overlaps stands side by side, and what follows has all the room" {
+    assert lanes_of([(0, 60), (30, 90), (60, 70), (100, 130)]) == [(0, 2), (1, 2), (0, 2), (0, 1)]
+    assert lanes_of([]).is_empty()
+}

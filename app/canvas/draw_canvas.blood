@@ -2,12 +2,12 @@
 namespace bloodsidian
 
 /// The colour of a card or a line, if it has one.
-priv fn ink_of(c: Option<canvas.Color>, look: theme.Theme) -> Option<u32> {
+fn ink_of(c: Option<canvas.Color>, look: theme.Theme) -> Option<u32> {
     match c { .Some(.Preset { n }) => .Some(look.card_color(n)), .Some(.Own { rgb: own }) => .Some(own), .None => .None }
 }
 
 /// A colour between two others.
-priv fn blend(a: u32, b: u32, share: f32) -> u32 {
+fn blend(a: u32, b: u32, share: f32) -> u32 {
     let out: u32 = 0
     for shift in [16u32, 8, 0] {
         let (x, y) = (((a >> shift) & 255).to_f32(), ((b >> shift) & 255).to_f32())
@@ -45,11 +45,11 @@ pub fn draw_canvas(s: State, p: Pane, right: bool, mut v: ui.View<Msg>) {
         draw_ground(d.cam, w, h, look, mut v)
         if d.board.nodes.is_empty() { draw_canvas_words("This canvas is empty.", if s.may_edit { "Double-click to write a card." } else { "" }, w, h, look, mut v) }
         let z = d.cam.scale
-        for i in 0..d.board.nodes.len() { if d.board.nodes[i].is_group() { draw_frame(s, d, i, w, h, mut v) } }
+        for i in 0..d.board.nodes.len() { if d.board.nodes[i].is_group() && !d.is_hidden(i) { draw_frame(s, d, i, w, h, mut v) } }
         draw_lines(s, d, w, h, mut v)
         let small = look.scaled(z)
         for i in 0..d.board.nodes.len() {
-            if d.board.nodes[i].is_group() { continue }
+            if d.board.nodes[i].is_group() || d.is_hidden(i) { continue }
             let at = d.cam.rect(d.area(i), w, h)
             if meets(at, w, h) { draw_card(s, p, i, at, w, h, small, mut v) }
         }
@@ -97,6 +97,10 @@ priv fn draw_frame(s: State, d: Desk, i: u64, w: f32, h: f32, mut v: ui.View<Msg
     let z = d.cam.scale
     v.stack("g$i", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
         let _ = v.paint_rect(ui.PaintRect { at, fill: ui.Color.from_rgb(ink, 0.025), radius: theme.CARD_CORNER * z, border_w: if on { 2.0 } else { 1.0 }, border_color: if on { rgb(look.color.blue) } else { ui.Color.from_rgb(ink, 0.6) } })
+        if d.board.nodes[i].folded {
+            draw_folded(s, d, i, at, ink, mut v)
+            return
+        }
         if d.board.nodes[i].what is .Group { label, .. } && !label.is_empty() {
             let size = name_size(look.text.body.size * 1.05, z)
             let name = s.kind.kit.cut(label, size, .Bold, std.num.max(at.w - 8.0, 40.0))
@@ -134,7 +138,9 @@ priv fn draw_lines(s: State, d: Desk, w: f32, h: f32, mut v: ui.View<Msg>) {
     let all: Vec<(u64, canvas.Curve)> = []
     for i in 0..d.board.edges.len() {
         let e = d.board.edges[i].clone()
-        let (f, t) = (d.area(e.from), d.area(e.to))
+        let (from, to) = (d.stands[e.from], d.stands[e.to])
+        if from == to && d.is_hidden(e.from) { continue }
+        let (f, t) = (d.area(from), d.area(to))
         let (a, b) = (e.from_side ?? canvas.facing(f, t), e.to_side ?? canvas.facing(t, f))
         let c = canvas.curve_between(f.side(a), a, t.side(b), b)
         let on = canvas.Curve { a: d.cam.shown(c.a, w, h), p: d.cam.shown(c.p, w, h), q: d.cam.shown(c.q, w, h), b: d.cam.shown(c.b, w, h), ..c }
@@ -317,6 +323,7 @@ priv fn draw_canvas_bar(s: State, d: Desk, w: f32, h: f32, mut v: ui.View<Msg>) 
     } else if s.may_edit {
         tools.push((if d.line is .Some(_) { "Words" } else { "Edit" }, 54.0, .Enter))
         tools.push(("Delete", 60.0, .Delete))
+        if d.chosen.len() == 1 && d.board.nodes[d.chosen[0]].is_group() { tools.push((if d.board.nodes[d.chosen[0]].folded { "Unfold" } else { "Fold" }, 58.0, .Order { act: .Fold })) }
         if d.chosen.len() > 1 && !slim { tools.push(("Group", 58.0, .AddGroup)) }
     }
     let ink: f32 = if slim { 20.0 } else { 24.0 }
