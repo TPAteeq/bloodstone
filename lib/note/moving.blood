@@ -1,0 +1,623 @@
+/// Moving paragraphs and list items, and moving items in or out, with what is under them or without it. Whole lines change
+/// places; what a line says stays. The result is read again, and what would mean something else is not done.
+namespace note
+
+/// `In` makes an item a part of the one above it, and `Out` puts it beside the one that it belongs to.
+@derive(Copy, Eq, Show)
+pub enum Shift { Up, Down, In, Out }
+
+/// Why nothing was done: there is no place further on, or the text would be read as something else there.
+@derive(Copy, Eq, Show)
+pub enum Halt { End, Unsafe }
+
+/// `text` takes the place of `from..to`, and the chosen text is then between `anchor` and `caret`.
+@derive(Eq, Show)
+pub struct Moved { from: u64, to: u64, text: str, anchor: u64, caret: u64 }
+
+/// One line. `was` is its number before the change, or `FRESH`.
+priv struct Row { text: str, eol: str, was: u64 }
+
+const FRESH: u64 = 0xffff_ffff
+
+/// A list item: its lines from `row` up to `end`, without the empty ones behind it. Items of one list have the same `list`.
+priv struct ListItem { row: u64, end: u64, depth: u64, group: Option<u64>, parent: Option<u64>, list: u64 }
+
+/// The sign of an item: how many bytes stand before it, its number, and the column where its words start.
+@derive(Copy)
+priv struct ItemSign { lead: u64, digits: u64, number: u64, close: u8, column: u64, bare: bool }
+
+/// The lines around the change, with the pieces of the note that they make.
+priv struct Field { from: u64, rows: Vec<Row>, starts: Vec<u64>, pieces: Vec<(u64, u64)>, first: u64 }
+
+/// Whether a line has nothing but blanks and quote signs.
+priv fn is_void(line: view str) -> bool {
+    for i in 0..line.len() { if !is_blank(line.byte(i)) && line.byte(i) != '>' { return false } }
+    true
+}
+
+/// The column that byte `to` of a line is in. A tab goes on to the next fourth one.
+priv fn column_at(line: view str, to: u64) -> u64 {
+    let n: u64 = 0
+    for i in 0..std.num.min(to, line.len()) { n += if line.byte(i) == '\t' { 4 - n % 4 } else { 1 } }
+    n
+}
+
+priv fn lead_of(line: view str) -> u64 {
+    let i: u64 = 0
+    while i < line.len() && (is_blank(line.byte(i)) || line.byte(i) == '>') { i += 1 }
+    i
+}
+
+priv fn item_sign(line: view str) -> Option<ItemSign> {
+    let lead = lead_of(line)
+    let i = lead
+    let number: u64 = 0
+    while i < line.len() && i - lead < 9 && std.text.is_ascii_digit(line.byte(i)) {
+        number = number * 10 + (line.byte(i) - '0').to_u64()
+        i += 1
+    }
+    let digits = i - lead
+    if i >= line.len() { return .None }
+    let close = line.byte(i)
+    if digits > 0 { if close != '.' && close != ')' { return .None } } else if close != '-' && close != '*' && close != '+' { return .None }
+    i += 1
+    if i < line.len() && !is_blank(line.byte(i)) { return .None }
+    let after = column_at(line, i)
+    let words = i
+    while words < line.len() && is_blank(line.byte(words)) { words += 1 }
+    let bare = words == line.len()
+    let column = column_at(line, words)
+    // Far behind the sign stands code, which belongs to an item that starts right behind it.
+    if bare || column > after + 4 { column = after + 1 }
+    .Some(ItemSign { lead, digits, number, close, column, bare })
+}
+
+priv fn rows_in(part: view str) -> Vec<Row> {
+    let out: Vec<Row> = []
+    let at: u64 = 0
+    loop {
+        let (_, to) = line_around(part, at)
+        let next = next_line(part, at)
+        let last = next == part.len() && (part.is_empty() || part.byte(next - 1) != '\n')
+        out.push(Row { text: part[at..to].clone(), eol: if last { "" } else { part[to..next].clone() }, was: out.len() })
+        if last { break }
+        at = next
+    }
+    out
+}
+
+/// The row that holds a byte of the file.
+priv fn row_at(starts: Vec<u64>, at: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = starts.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if starts[mid] <= at { lo = mid + 1 } else { hi = mid }
+    }
+    lo - std.num.min(lo, 1)
+}
+
+/// Lays out the pieces from `first` to `last` of a note as lines. Nothing when pieces share a line.
+priv fn Note.field(n: Note, src: str, first: u64, last: u64) -> Option<Field> {
+    let from = n.pieces[first].start
+    let rows = rows_in(src[from..n.pieces[last].end])
+    let starts: Vec<u64> = Vec.with_capacity(rows.len())
+    let at = from
+    for r in rows {
+        starts.push(at)
+        at += r.text.len() + r.eol.len()
+    }
+    let pieces: Vec<(u64, u64)> = []
+    for p in first..=last {
+        let q = n.pieces[p]
+        if q.start != line_around(src, q.start).0 || (p > first && q.start <= n.pieces[p - 1].end) { return .None }
+        pieces.push((row_at(starts, q.start), row_at(starts, q.end) + 1))
+    }
+    .Some(Field { from, rows: move rows, starts: move starts, pieces: move pieces, first })
+}
+
+/// The blocks of piece `p`.
+priv fn Note.blocks_in(n: Note, p: u64) -> (u64, u64) { (n.pieces[p].block, if p + 1 < n.pieces.len() { n.pieces[p + 1].block } else { n.blocks.len() }) }
+
+/// The row before `end` that says something, and one more. Not before `from`.
+priv fn trimmed(rows: Vec<Row>, from: u64, end: u64) -> u64 {
+    let e = end
+    while e > from + 1 && is_void(rows[e - 1].text) { e -= 1 }
+    e
+}
+
+/// The items of piece `p`. Of items that start on one line, only the outer one counts.
+priv fn Note.items(n: Note, f: Field, p: u64, mut lists: u64) -> Vec<ListItem> {
+    let out: Vec<ListItem> = []
+    let open: Vec<u64> = []
+    let (a, z) = n.blocks_in(p)
+    let last: u64 = 0
+    for i in a..z {
+        let b = n.blocks.get_view(i) ?? break
+        let row = row_at(f.starts, b.start)
+        let marked = !(b.marker is .None)
+        // The words of an item can start on the line below its sign.
+        if marked && item_sign(f.rows[row].text) is .None && row > 0 && item_sign(f.rows[row - 1].text) is .Some(g) && g.bare { row -= 1 }
+        last = std.num.max(last, row_at(f.starts, std.num.max(b.end, b.start + 1) - 1))
+        let gone: Option<u64> = .None
+        while !open.is_empty() {
+            let t = open[open.len() - 1]
+            if !(out[t].depth > b.depth || (marked && out[t].depth == b.depth)) { break }
+            out[t].end = trimmed(f.rows, out[t].row, row)
+            gone = .Some(t)
+            open.truncate(open.len() - 1)
+        }
+        if !marked || (!out.is_empty() && out[out.len() - 1].row == row) { continue }
+        let parent: Option<u64> = if open.is_empty() { .None } else { .Some(open[open.len() - 1]) }
+        let list = if gone is .Some(g) && out[g].depth == b.depth && out[g].group == b.group && out[g].parent == parent { out[g].list } else {
+            lists += 1
+            lists
+        }
+        open.push(out.len())
+        out.push(ListItem { row, end: row + 1, depth: b.depth, group: b.group, parent, list })
+    }
+    let stop = f.pieces[p - f.first].1
+    for t in open {
+        // Lines without a block of their own, such as where a link leads, belong to the item only when they are moved in.
+        let end = std.num.max(last, out[t].row) + 1
+        let column = match item_sign(f.rows[out[t].row].text) { .Some(g) => g.column, .None => 1 }
+        while end < stop {
+            let line = f.rows[end].text
+            if !is_void(line) && column_at(line, lead_of(line)) < column { break }
+            end += 1
+        }
+        out[t].end = trimmed(f.rows, out[t].row, std.num.min(end, stop))
+    }
+    out
+}
+
+/// The innermost item with this row. An empty row belongs to what stands above it.
+priv fn item_with(items: Vec<ListItem>, rows: Vec<Row>, row: u64) -> Option<u64> {
+    let found: Option<u64> = .None
+    for i in 0..items.len() { if items[i].row <= row && row < items[i].end { found = .Some(i) } }
+    if found is .None && is_void(rows[row].text) { for i in 0..items.len() { if items[i].row <= row { found = .Some(i) } } }
+    found
+}
+
+priv fn beside_item(items: Vec<ListItem>, i: u64, back: bool) -> Option<u64> {
+    if back {
+        for k in 1..=i { if items[i - k].list == items[i].list { return .Some(i - k) } }
+        return .None
+    }
+    for k in i + 1..items.len() { if items[k].list == items[i].list { return .Some(k) } }
+    .None
+}
+
+priv fn first_child(items: Vec<ListItem>, i: u64) -> Option<u64> { if i + 1 < items.len() && items[i + 1].parent == .Some(i) { .Some(i + 1) } else { .None } }
+
+/// Where the lines of the item itself end, before the first item under it.
+priv fn own_end(items: Vec<ListItem>, rows: Vec<Row>, i: u64) -> u64 { match first_child(items, i) { .Some(c) => trimmed(rows, items[i].row, items[c].row), .None => items[i].end } }
+
+priv fn lead_text(rows: Vec<Row>, row: u64) -> str { rows[row].text[0..lead_of(rows[row].text)].clone() }
+
+/// What is being done: the lines in their new order, how much deeper each old line gets, and which items were moved.
+priv struct Job { rows: Vec<Row>, deeper: Vec<i64>, tops: Vec<u64> }
+
+priv fn Job.add(mut j: Job, rows: Vec<Row>, from: u64, to: u64) { for i in from..to { j.rows.push(Row { text: rows[i].text.clone(), eol: rows[i].eol.clone(), was: rows[i].was }) } }
+
+/// The same with another beginning of the lines.
+priv fn Job.add_led(mut j: Job, rows: Vec<Row>, from: u64, to: u64, old: str, new: str, by: i64) {
+    for i in from..to {
+        let text = rows[i].text.clone()
+        if !is_void(text) && text.starts_with(old) { text = "$new${text[old.len()..]}" }
+        j.rows.push(Row { text, eol: rows[i].eol.clone(), was: rows[i].was })
+        j.deeper[rows[i].was] = by
+    }
+}
+
+priv fn Job.add_gap(mut j: Job) {
+    if j.rows.is_empty() || is_void(j.rows[j.rows.len() - 1].text) { return }
+    j.rows.push(Row { text: "", eol: "", was: FRESH })
+}
+
+/// How the lines of an item under item `p` begin: as those that are there, or as elsewhere in this list.
+priv fn lead_under(items: Vec<ListItem>, rows: Vec<Row>, p: u64) -> str {
+    if first_child(items, p) is .Some(c) { return lead_text(rows, items[c].row) }
+    let own = lead_text(rows, items[p].row)
+    let column = match item_sign(rows[items[p].row].text) { .Some(g) => g.column, .None => 2 }
+    for i in items {
+        let .Some(q) = i.parent else { continue }
+        let (above, here) = (lead_text(rows, items[q].row), lead_text(rows, i.row))
+        if !here.starts_with(above) { continue }
+        let lead = "$own${here[above.len()..]}"
+        let at = column_at(lead, lead.len())
+        if at >= column && at < column + 4 { return lead }
+    }
+    if own.ends_with("\t") { "$own\t" } else { "$own${std.text.repeat(" ", column - std.num.min(column_at(own, own.len()), column))}" }
+}
+
+/// Moves the paragraph, the list item or the chosen ones among them. `alone` leaves behind what is under an item.
+pub fn Note.shift(n: Note, src: str, anchor: u64, caret: u64, way: Shift, alone: bool) -> Result<Moved, Halt> {
+    let (low, high) = (std.num.min(anchor, caret), std.num.max(anchor, caret))
+    // A choice that ends where a line starts holds nothing of that line.
+    if high > low && src.byte(high - 1) == '\n' { high -= 1 }
+    let a = match n.piece_at(low) { .Ok(p) => p, .Err(p) => if low == high { return .Err(.End) } else { p } }
+    let z = match n.piece_at(high) { .Ok(p) => p, .Err(p) => if p == 0 { return .Err(.End) } else { p - 1 } }
+    if a > z || z >= n.pieces.len() { return .Err(.End) }
+    let f = n.field(src, a - std.num.min(a, 2), std.num.min(z + 2, n.pieces.len() - 1)) ?? return .Err(.Unsafe)
+    let (top, bottom) = (row_at(f.starts, std.num.max(low, n.pieces[a].start)), row_at(f.starts, std.num.min(high, n.pieces[z].end)))
+    let halt: Halt = .End
+    // The second time with empty lines around what was moved.
+    for airy in [false, true] {
+        let j = Job { rows: [], deeper: [0i64 for _ in f.rows], tops: [] }
+        let done = if a == z { n.shift_code(f, a, top, bottom, way, mut j) } else { false }
+        if done { return .Ok(f.finish(n, src, j, low, high, anchor > caret)) }
+        let lists: u64 = 0
+        let items = if a == z { n.items(f, a, mut lists) } else { [] }
+        let (x, y) = pick(items, f.rows, top, if alone { top } else { bottom })
+        let went = if x is .Some(from) && y is .Some(to) { n.shift_items(f, items, a, from, to, way, alone, airy, mut j) }
+            else if way is .In | .Out { false } else { shift_pieces(f, a - f.first, z - f.first, way is .Up, airy, mut j) }
+        if !went { return .Err(.End) }
+        n.count_again(src, f, mut j)
+        if n.is_kept(src, f, j) { return .Ok(f.finish(n, src, j, low, high, anchor > caret)) }
+        halt = .Unsafe
+    }
+    .Err(halt)
+}
+
+/// The first and the last of the neighbours that hold both rows.
+priv fn pick(items: Vec<ListItem>, rows: Vec<Row>, top: u64, bottom: u64) -> (Option<u64>, Option<u64>) {
+    let (x, y) = (item_with(items, rows, top), item_with(items, rows, bottom))
+    while x is .Some(i) && y is .Some(k) {
+        if items[i].list == items[k].list { return (x, y) }
+        if items[i].depth >= items[k].depth { x = items[i].parent }
+        if items[k].depth >= items[i].depth { y = items[k].parent }
+    }
+    (.None, .None)
+}
+
+/// Lines inside a code block move there and stay in it.
+priv fn Note.shift_code(n: Note, f: Field, p: u64, top: u64, bottom: u64, way: Shift, mut j: Job) -> bool {
+    let (a, z) = n.blocks_in(p)
+    let (first, end) = f.pieces[p - f.first]
+    if z != a + 1 || !(n.blocks[a].kind is .Code) || top == first || bottom + 1 == end || end - first < 3 || way is .In | .Out { return false }
+    let (head, foot) = (f.rows[first].text.trim_view(), f.rows[end - 1].text.trim_view())
+    if !(head.starts_with("```") || head.starts_with("~~~")) || !(foot.starts_with("```") || foot.starts_with("~~~")) { return false }
+    let up = way is .Up
+    if up && top == first + 1 || !up && bottom + 2 == end { j.add(f.rows, 0, f.rows.len()); return true }
+    let (from, mid, to) = if up { (top - 1, top, bottom + 1) } else { (top, bottom + 1, bottom + 2) }
+    j.add(f.rows, 0, from)
+    j.add(f.rows, mid, to)
+    j.add(f.rows, from, mid)
+    j.add(f.rows, to, f.rows.len())
+    true
+}
+
+/// `from..mid` and `next..to` change places, and what is between them stays there.
+priv fn Job.swap(mut j: Job, rows: Vec<Row>, from: u64, mid: u64, next: u64, to: u64) {
+    j.add(rows, 0, from)
+    j.add(rows, next, to)
+    j.add(rows, mid, next)
+    j.add(rows, from, mid)
+    j.add(rows, to, rows.len())
+}
+
+priv fn shift_pieces(f: Field, a: u64, z: u64, up: bool, airy: bool, mut j: Job) -> bool {
+    if up && a == 0 || !up && z + 1 >= f.pieces.len() { return false }
+    let (one, two) = if up { ((f.pieces[a - 1].0, f.pieces[a - 1].1), (f.pieces[a].0, f.pieces[z].1)) } else { ((f.pieces[a].0, f.pieces[z].1), (f.pieces[z + 1].0, f.pieces[z + 1].1)) }
+    if !airy {
+        j.swap(f.rows, one.0, one.1, two.0, two.1)
+        return true
+    }
+    j.add(f.rows, 0, one.0)
+    j.add_gap()
+    j.add(f.rows, two.0, two.1)
+    j.add(f.rows, one.1, two.0)
+    j.add_gap()
+    j.add(f.rows, one.0, one.1)
+    if two.1 < f.rows.len() && !is_void(f.rows[two.1].text) { j.add_gap() }
+    j.add(f.rows, two.1, f.rows.len())
+    true
+}
+
+priv fn Note.shift_items(n: Note, f: Field, items: Vec<ListItem>, p: u64, x: u64, y: u64, way: Shift, only: bool, airy: bool, mut j: Job) -> bool {
+    let rows = f.rows
+    let (from, to) = (items[x].row, items[y].end)
+    for i in x..=y { if items[i].list == items[x].list { j.tops.push(items[i].row) } }
+    let kids = first_child(items, x)
+    let alone = only && kids is .Some(_)
+    let own = own_end(items, rows, x)
+    if alone {
+        // Words of the item behind what is under it would go to another item.
+        let last = to
+        for i in items { if i.parent == .Some(x) { last = i.end } }
+        if last < to { return false }
+    }
+    let lead = lead_text(rows, from)
+    let (before, after) = (beside_item(items, x, true), beside_item(items, y, false))
+    match way {
+        .In => {
+            let above = before ?? return false
+            let new = lead_under(items, rows, above)
+            if alone && first_child(items, above) is .None && kids is .Some(k) { new = lead_text(rows, items[k].row) }
+            j.add(rows, 0, from)
+            if alone && kids is .Some(k) {
+                j.add_led(rows, from, own, lead, new, 1)
+                j.add(rows, own, items[k].row)
+                j.add_led(rows, items[k].row, to, lead_text(rows, items[k].row), new, 0)
+            } else { j.add_led(rows, from, to, lead, new, 1) }
+            j.add(rows, to, rows.len())
+            true
+        }
+        .Out => {
+            let above = items[x].parent ?? return false
+            let new = lead_text(rows, items[above].row)
+            if items[above].group != items[x].group { return false }
+            j.add(rows, 0, from)
+            j.add_led(rows, from, to, lead, new, -1)
+            // Those behind it are under it now, so they stand at least as far in as its words.
+            if after is .Some(k) {
+                let g = item_sign(rows[items[y].row].text) ?? return false
+                let column = g.column - std.num.min(column_at(lead, lead.len()), g.column) + column_at(new, new.len())
+                let old = lead_text(rows, items[k].row)
+                let deep = if column_at(old, old.len()) >= column { old } else { "$new${std.text.repeat(" ", column - column_at(new, new.len()))}" }
+                j.add(rows, to, items[k].row)
+                j.add_led(rows, items[k].row, items[above].end, old, deep, 0)
+                j.add(rows, items[above].end, rows.len())
+            } else { j.add(rows, to, rows.len()) }
+            true
+        }
+        .Up | .Down => {
+            let up = way is .Up
+            if alone && kids is .Some(k) {
+                let deep = lead_text(rows, items[k].row)
+                let under = if before is .Some(b) && first_child(items, b) is .Some(c) { lead_text(rows, items[c].row) } else { deep }
+                if up {
+                    let above = before ?? return false
+                    j.add(rows, 0, items[above].row)
+                    j.add(rows, from, own)
+                    j.add(rows, items[above].row, from)
+                    j.add(rows, own, items[k].row)
+                    j.add_led(rows, items[k].row, to, deep, under, 0)
+                    j.add(rows, to, rows.len())
+                    return true
+                }
+                let below = after ?? return false
+                j.add(rows, 0, from)
+                // Without an item above to take them, those under it come out into its place.
+                if before is .Some(_) { j.add_led(rows, items[k].row, to, deep, under, 0) } else { j.add_led(rows, items[k].row, to, deep, lead, -1) }
+                j.add(rows, to, items[below].end)
+                j.add(rows, from, own)
+                j.add(rows, items[below].end, rows.len())
+                return true
+            }
+            if up && before is .Some(b) {
+                j.swap(rows, items[b].row, items[b].end, from, to)
+                return true
+            }
+            if !up && after is .Some(b) {
+                j.swap(rows, from, to, items[b].row, items[b].end)
+                return true
+            }
+            if items[x].parent is .Some(q) {
+                // Past the end of its own list, it goes to the item beside the one that it belongs to.
+                let r = beside_item(items, q, up) ?? return false
+                if items[q].group != items[x].group { return false }
+                let new = if first_child(items, r) is .Some(c) { lead_text(rows, items[c].row) } else { lead }
+                let at = if up { items[r].end } else { own_end(items, rows, r) }
+                if !up { j.add(rows, 0, from); j.add(rows, to, at) } else { j.add(rows, 0, at) }
+                j.add_led(rows, from, to, lead, new, 0)
+                if up { j.add(rows, at, from); j.add(rows, to, rows.len()) } else { j.add(rows, at, rows.len()) }
+                return true
+            }
+            n.leave_list(f, p, from, to, up, airy, mut j)
+        }
+    }
+}
+
+/// Whether piece `p` is a list, and whether there are empty lines between its items.
+priv fn Note.list_piece(n: Note, p: u64) -> Option<bool> {
+    let (a, z) = n.blocks_in(p)
+    if a >= z || n.blocks[a].marker is .None || n.blocks[a].group is .Some(_) { return .None }
+    .Some(z > a + 1 && !n.blocks[a].tight)
+}
+
+/// The first or last item of a list goes past what stands beside the list. When another list comes then, it goes into that.
+priv fn Note.leave_list(n: Note, f: Field, p: u64, from: u64, to: u64, up: bool, airy: bool, mut j: Job) -> bool {
+    let i = p - f.first
+    let rows = f.rows
+    let (start, stop) = f.pieces[i]
+    if n.list_piece(p) is .None || (up && (i == 0 || from != start)) || (!up && i + 1 >= f.pieces.len()) { return false }
+    let (one, two) = f.pieces[if up { i - 1 } else { i + 1 }]
+    // What is left of the list.
+    let rest = Job { rows: [], deeper: [], tops: [] }
+    rest.add(rows, start, from)
+    rest.add(rows, to, stop)
+    while !rest.rows.is_empty() && is_void(rest.rows[0].text) { let _ = rest.rows.try_remove(0) }
+    while !rest.rows.is_empty() && is_void(rest.rows[rest.rows.len() - 1].text) { rest.rows.truncate(rest.rows.len() - 1) }
+    let some = !rest.rows.is_empty()
+    if up {
+        let far: Option<bool> = if i >= 2 { n.list_piece(p - 2) } else { .None }
+        if far is .Some(loose) && !airy {
+            let end = f.pieces[i - 2].1
+            j.add(rows, 0, end)
+            if loose { j.add_gap() }
+            j.add(rows, from, to)
+            j.add(rows, end, one)
+            if end == one { j.add_gap() }
+        } else {
+            j.add(rows, 0, one)
+            if airy { j.add_gap() }
+            j.add(rows, from, to)
+            j.add_gap()
+        }
+        j.add(rows, one, two)
+        if some { j.add(rows, two, start); j.add(rest.rows, 0, rest.rows.len()) }
+        j.add(rows, stop, rows.len())
+        return true
+    }
+    j.add(rows, 0, start)
+    j.add(rest.rows, 0, rest.rows.len())
+    if some { j.add(rows, stop, one) }
+    j.add(rows, one, two)
+    let far: Option<bool> = if i + 2 < f.pieces.len() { n.list_piece(p + 2) } else { .None }
+    if far is .Some(loose) && !airy {
+        let next = f.pieces[i + 2].0
+        j.add(rows, two, next)
+        j.add(rows, from, to)
+        if loose { j.add_gap() }
+        j.add(rows, next, rows.len())
+        return true
+    }
+    j.add_gap()
+    j.add(rows, from, to)
+    if airy && two < rows.len() && !is_void(rows[two].text) { j.add_gap() }
+    j.add(rows, two, rows.len())
+    true
+}
+
+/// Gives every line but the last its end.
+priv fn Job.text(j: Job, src: str) -> str {
+    let nl = if src.contains("\r\n") { "\r\n" } else { "\n" }
+    let out = ""
+    for i in 0..j.rows.len() {
+        out.push(j.rows[i].text)
+        if i + 1 < j.rows.len() { out.push(if j.rows[i].eol.is_empty() { nl } else { j.rows[i].eol }) }
+    }
+    out
+}
+
+/// The whole note after the change.
+priv fn Job.note(j: Job, src: str, from: u64, to: u64) -> str { "${src[0..from]}${j.text(src)}${src[to..]}" }
+
+priv fn Field.end(f: Field) -> u64 { let last = f.rows.len() - 1; f.starts[last] + f.rows[last].text.len() }
+
+/// Numbered items that follow each other in one list, by their rows.
+priv fn number_runs(items: Vec<ListItem>, rows: Vec<Row>) -> Vec<Vec<u64>> {
+    let out: Vec<Vec<u64>> = []
+    // The run that each list is in, and the sign behind its numbers.
+    let runs: std.Map<u64, (u64, u8)> = std.Map.new()
+    for i in items {
+        let g = item_sign(rows[i.row].text) ?? continue
+        if g.digits == 0 {
+            let _ = runs.remove(i.list)
+            continue
+        }
+        if runs.get_cloned(i.list) is .Some((at, close)) && close == g.close { out[at].push(i.row) } else {
+            runs.insert(i.list, (out.len(), g.close))
+            out.push([i.row])
+        }
+    }
+    out
+}
+
+priv fn Note.runs_in(n: Note, f: Field) -> (Vec<ListItem>, Vec<Vec<u64>>) {
+    let all: Vec<ListItem> = []
+    let lists: u64 = 0
+    for k in 0..f.pieces.len() { all.append_move(n.items(f, f.first + k, mut lists)) }
+    let runs = number_runs(all, f.rows)
+    (move all, move runs)
+}
+
+/// The numbers of lists that got other items count again from where they began.
+priv fn Note.count_again(n: Note, src: str, f: Field, mut j: Job) {
+    let (_, old) = n.runs_in(f)
+    if old.is_empty() { return }
+    // Only a list that starts with 1 can follow a line of text, so until they are counted all have that number, as wide as theirs.
+    for k in 0..j.rows.len() {
+        let was = j.rows[k].was
+        if was == FRESH || !old.any({ o => o.contains(was) }) { continue }
+        let line = j.rows[k].text.clone()
+        let g = item_sign(line) ?? continue
+        j.rows[k].text = "${line[0..g.lead]}${std.text.repeat("0", g.digits - 1)}1${line[g.lead + g.digits..]}"
+    }
+    let whole = j.note(src, f.from, f.end())
+    let now = read(whole)
+    let first = match now.piece_at(f.from) { .Ok(p) => p, .Err(p) => p }
+    let last = first
+    let end = f.from + j.text(src).len()
+    if first >= now.pieces.len() { return }
+    while last + 1 < now.pieces.len() && now.pieces[last + 1].start <= end { last += 1 }
+    let g = now.field(whole, first, last) ?? return
+    // Rows of `g` are those of the job as long as both start with the same line.
+    if g.from != f.from || g.rows.len() > j.rows.len() { return }
+    let (items, runs) = now.runs_in(g)
+    for run in runs {
+        let was = [j.rows[r].was for r in run]
+        if old.any({ o => o == was }) {
+            for k in 0..run.len() { j.number(items, run[k], digits_of(f.rows[was[k]].text)) }
+            continue
+        }
+        let (from, lazy) = (1u64, false)
+        for w in was {
+            if j.tops.contains(w) { continue }
+            let o = old.find() { o => o.contains(w) } ?? break
+            let said = [match item_sign(f.rows[r].text) { .Some(s) => s.number, .None => 1 } for r in o]
+            from = said[0]
+            lazy = said.len() > 1 && said.all({ v => v == from })
+            break
+        }
+        for k in 0..run.len() { j.number(items, run[k], "${if lazy { from } else { from + k }}") }
+    }
+}
+
+priv fn digits_of(line: str) -> str { match item_sign(line) { .Some(g) => line[g.lead..g.lead + g.digits].clone(), .None => "" } }
+
+/// Gives the item at `row` another number. When that is longer, what is under it moves along if it has to.
+priv fn Job.number(mut j: Job, items: Vec<ListItem>, row: u64, new: str) {
+    let line = j.rows[row].text.clone()
+    let g = item_sign(line) ?? return
+    j.rows[row].text = "${line[0..g.lead]}$new${line[g.lead + g.digits..]}"
+    if new.len() <= g.digits { return }
+    let more = new.len() - g.digits
+    let item = items.find() { i => i.row == row } ?? return
+    let inside = [i for i in row + 1..item.end if !is_void(j.rows[i].text) && column_at(j.rows[i].text, lead_of(j.rows[i].text)) >= g.column]
+    if !inside.any({ i => column_at(j.rows[i].text, lead_of(j.rows[i].text)) < g.column + more }) { return }
+    for i in inside {
+        let text = j.rows[i].text.clone()
+        let at = std.num.min(g.lead, lead_of(text))
+        let tab = at < text.len() && text.byte(at) == '\t'
+        j.rows[i].text = "${text[0..at]}${if tab { "\t" } else { std.text.repeat(" ", more) }}${text[at..]}"
+    }
+}
+
+/// What a block is, without its place. Numbers of footnotes count through the note, so they may change.
+priv fn Block.looks(b: Block, deeper: i64) -> str {
+    let sort = match b.marker { .None => "", .Bullet => "-", .Number { .. } => "1", .Task { done } => if done { "x" } else { "o" } }
+    let words = if b.text.marks.any({ m => m.style.sup }) { "" } else { b.text.plain }
+    "$sort ${b.depth.to_i64() + deeper} ${b.quote} ${b.kind} ${b.cells.len()} ${b.id} ${b.state} ${b.target} $words"
+}
+
+/// Whether the note still has the same blocks, each as deep in its lists as it was meant to be.
+priv fn Note.is_kept(n: Note, src: str, f: Field, j: Job) -> bool {
+    let now = read(j.note(src, f.from, f.end()))
+    if now.front != n.front || now.blocks.len() != n.blocks.len() || now.groups.len() != n.groups.len() { return false }
+    let (a, z) = (n.blocks_in(f.first).0, n.blocks_in(f.first + f.pieces.len() - 1).1)
+    let old = [n.blocks[i].looks(j.deeper[row_at(f.starts, n.blocks[i].start)]) for i in a..z]
+    let new = [now.blocks[i].looks(0) for i in a..z]
+    // The name of a whole list stays with the list, whichever item is first.
+    for i in a..z {
+        old.push(n.blocks[i].whole.clone())
+        new.push(now.blocks[i].whole.clone())
+    }
+    old.sort()
+    new.sort()
+    old == new
+}
+
+/// The change as one replaced stretch, and where the chosen text is then.
+priv fn Field.finish(f: Field, _n: Note, src: str, j: Job, low: u64, high: u64, back: bool) -> Moved {
+    let p = narrowed(src, f.from, f.end(), j.text(src))
+    let (a, z) = (f.place(src, j, low), f.place(src, j, high))
+    Moved { from: p.from, to: p.to, text: p.text, anchor: if back { z } else { a }, caret: if back { a } else { z } }
+}
+
+/// Where a place in an old line is now. It is counted from the line's end, because only what stands at its start may change.
+priv fn Field.place(f: Field, src: str, j: Job, at: u64) -> u64 {
+    if at < f.from { return at }
+    let row = row_at(f.starts, at)
+    let behind = f.starts[row] + f.rows[row].text.len()
+    let tail = behind - std.num.min(at, behind)
+    let nl: u64 = if src.contains("\r\n") { 2 } else { 1 }
+    let start = f.from
+    for r in j.rows {
+        if r.was == row { return start + r.text.len() - std.num.min(tail, r.text.len()) }
+        start += r.text.len() + if r.eol.is_empty() { nl } else { r.eol.len() }
+    }
+    f.from
+}
