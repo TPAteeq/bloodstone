@@ -55,6 +55,7 @@ fn ready(mut s: State, sh: ui.Window) -> bool needs { ui.WindowHost, vault.Files
         s.count_note()
         if s.lay_past() { loaded = true }
         if s.lay_inbox() { loaded = true }
+        if s.lay_tidy() { loaded = true }
         if s.run_offers() { loaded = true }
         if s.run_find() { loaded = true }
         if s.run_graph() { loaded = true }

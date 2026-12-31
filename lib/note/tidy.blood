@@ -11,8 +11,8 @@ pub const TIDY_RULES: [TidyRule; 5] = [.Ends, .Gaps, .Bullets, .Order, .Levels]
 @derive(Eq, Show)
 pub struct TidyEdit { from: u64, to: u64, text: str }
 
-/// The tidy text, the rules that found something, and those that were left out as the note would say something else.
-pub struct Tidy { text: str, did: Vec<TidyRule> = [], left: Vec<TidyRule> = [] }
+/// The tidy text, the changes that lead to it one after the other, the rules that found something, and those that were left out as the note would say something else.
+pub struct Tidy { text: str, steps: Vec<Vec<TidyEdit>> = [], did: Vec<TidyRule> = [], left: Vec<TidyRule> = [] }
 
 pub fn tidied(src: str, rules: Vec<TidyRule>) -> Tidy {
     let out = Tidy { text: src.clone() }
@@ -25,6 +25,7 @@ pub fn tidied(src: str, rules: Vec<TidyRule>) -> Tidy {
         if says_same(n, read(next), out.text, next, r) {
             out.text = next
             out.did.push(r)
+            out.steps.push(edits)
         } else { out.left.push(r) }
     }
     out
