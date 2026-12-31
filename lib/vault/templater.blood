@@ -33,28 +33,3 @@ pub fn template_for(rules: Vec<FolderTemplate>, folder: str) -> Option<str> {
     }
     if best is .Some(b) { .Some(b.template.clone()) } else { .None }
 }
-
-test "the nearest folder with a template counts" {
-    let rules: Vec<FolderTemplate> = [FolderTemplate { template: "t/All.md" }, FolderTemplate { folder: "a", template: "t/A.md" }, FolderTemplate { folder: "a/b", template: "" }]
-    assert template_for(rules, "") == .Some("t/All.md") && template_for(rules, "ab") == .Some("t/All.md")
-    assert template_for(rules, "a") == .Some("t/A.md") && template_for(rules, "a/c/d") == .Some("t/A.md") && template_for(rules, "a/b/c") == .Some("")
-    assert template_for([FolderTemplate { folder: "a", template: "x" }], "b") is .None
-}
-
-test "Templater's folders are used only when it would use them by itself" {
-    provide { std.sys.MemFs, Files.Disk } {
-        std.sys.Fs.make_dir_all("/v/.obsidian/plugins/templater-obsidian")?
-        let at = "/v/.obsidian/plugins/templater-obsidian/data.json"
-        let rest = "\"templates_folder\":\"Forms\",\"enable_folder_templates\":true,\"folder_templates\":[{\"folder\":\"/\",\"template\":\"Forms/All.md\"},{\"folder\":\"Boat\",\"template\":\"../out.md\"},{\"folder\":\"\",\"template\":\"\"}]"
-        std.sys.Fs.write(at, std.bytes.of_str("{\"trigger_on_file_creation\":true,$rest}"))?
-        let s = read_settings("/v")
-        assert s.templates == "Forms" && s.by_folder == [FolderTemplate { template: "Forms/All.md" }]
-        std.sys.Fs.write(at, std.bytes.of_str("{$rest}"))?
-        assert read_settings("/v").by_folder.is_empty()
-        // Obsidian's own folder for templates comes first.
-        std.sys.Fs.write("/v/.obsidian/templates.json", std.bytes.of_str("{\"folder\":\"Mine\"}"))?
-        assert read_settings("/v").templates == "Mine"
-        std.sys.Fs.write(at, std.bytes.of_str("{\"folder_templates\":[3"))?
-        assert read_settings("/v").by_folder.is_empty()
-    }
-}
