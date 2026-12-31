@@ -1,9 +1,9 @@
 /// What the graph shows: the app's own links together with what Graphify found, so that neither can lose anything.
 namespace bloodsidian
 
-/// What a dot stands for. `path` can be opened when it is a note of the vault. `group` is a place in `Chart.groups`.
+/// What a dot stands for. `path` can be opened when it is a note of the vault. `group` is a place in `Chart.groups`, and `tag` is the tag that it stands for, if it is no note.
 @derive(Eq, Show)
-pub struct Fact { title: str, kind: graphify.Kind = .Page, path: str = "", line: u64 = 0, group: Option<u64> = .None }
+pub struct Fact { title: str, kind: graphify.Kind = .Page, path: str = "", line: u64 = 0, group: Option<u64> = .None, tag: str = "" }
 
 /// How two dots hang together. Lines that are not sure come from a language model.
 @derive(Eq, Show)

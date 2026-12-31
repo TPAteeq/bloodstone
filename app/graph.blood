@@ -3,10 +3,10 @@
 namespace bloodsidian
 
 /// Notes to place. It is done beside the window, because a large vault takes a moment.
-pub struct GraphJob { id: u64, count: u64, ties: Vec<(u64, u64)> }
+pub struct GraphJob { id: u64, count: u64, ties: Vec<(u64, u64)>, pins: Vec<(u64, draw.Pt)> = [] }
 pub struct GraphDone { id: u64, at: Vec<draw.Pt> }
 
-pub fn place_job(job: GraphJob) -> GraphDone { GraphDone { id: job.id, at: draw.place_graph(job.count, job.ties) } }
+pub fn place_job(job: GraphJob) -> GraphDone { GraphDone { id: job.id, at: draw.place_around(job.count, job.ties, job.pins) } }
 
 /// Runs on its own thread.
 fn place_graphs(jobs: std.sync.Channel<GraphJob>, done: std.sync.Channel<GraphDone>) {
@@ -59,6 +59,10 @@ pub struct Graph {
     hits: Vec<u64> = []
     hit: u64 = 0
     maps: Mapping = Mapping {}
+    /// Which dots the filter and the slider leave on show. Empty when they leave all.
+    shown: Vec<bool> = []
+    /// The dot that is being moved.
+    lifted: Option<u64> = .None
 }
 
 @derive(Eq)
@@ -78,6 +82,8 @@ pub enum GraphAct {
     Back
     /// Copies the command that installs Graphify.
     Get
+    /// The filter, colours, tags, moved dots and the slider.
+    Pick { act: PickAct }
     Down { x: f32, y: f32 }, Move { x: f32, y: f32 }, Up, Zoom { x: f32, y: f32, by: f32 }, Grow { by: f32 }, Pan { x: f32, y: f32 }
 }
 
@@ -95,7 +101,7 @@ fn Graph.radius(g: Graph, i: u64) -> f32 {
 }
 
 /// Whether a dot is on show at all.
-fn Graph.has(g: Graph, i: u64) -> bool { g.only is .None || g.facts[i].group == g.only }
+fn Graph.has(g: Graph, i: u64) -> bool { (i >= g.shown.len() || g.shown[i]) && (g.only is .None || g.facts[i].group == g.only) }
 
 /// Where a note is in the window.
 fn State.graph_point(s: State, i: u64, share: f32) -> draw.Pt {
@@ -173,6 +179,7 @@ fn State.act_on_graph(mut s: State, act: GraphAct) {
         .Fit => s.fit_graph()
         .Down { x, y } => {
             s.graph.held = .Some(draw.Pt { x, y })
+            s.graph.lifted = s.dot_at(x, y)
             s.graph.dragged = false
         }
         .Move { x, y } => {
@@ -180,6 +187,10 @@ fn State.act_on_graph(mut s: State, act: GraphAct) {
                 // A hand that shakes a little still clicks.
                 if !s.graph.dragged && std.f32.abs(x - from.x) + std.f32.abs(y - from.y) < 5.0 { return }
                 s.graph.dragged = true
+                if s.graph.lifted is .Some(i) {
+                    s.move_dot(i, x, y)
+                    return
+                }
                 s.graph.moved = true
                 s.graph.mid.x -= (x - from.x) / s.graph.scale
                 s.graph.mid.y -= (y - from.y) / s.graph.scale
@@ -193,6 +204,8 @@ fn State.act_on_graph(mut s: State, act: GraphAct) {
             let click = s.graph.held is .Some(_) && !s.graph.dragged
             let from = s.graph.held
             s.graph.held = .None
+            if s.graph.lifted is .Some(i) && s.graph.dragged { s.pin_dot(i) }
+            s.graph.lifted = .None
             if click { s.graph.card = .None }
             if click && from is .Some(p) {
                 s.graph.over = s.dot_at(p.x, p.y)
@@ -214,12 +227,17 @@ fn State.act_on_graph(mut s: State, act: GraphAct) {
             let i = s.graph.over ?? s.graph.card ?? return
             if i >= s.graph.facts.len() { return }
             let fact = s.graph.facts[i].clone()
+            if !fact.tag.is_empty() {
+                s.find_tag_of(fact.tag)
+                return
+            }
             // A file that is no note cannot be opened here.
             if s.tree.find(fact.path) is .None { return }
             s.graph.on = false
             s.stop_writing()
             s.open(fact.path, if fact.kind is .Part { fact.title } else { "" }, false)
         }
+        .Pick { act: what } => s.act_on_pick(what)
         .All | .Only { .. } | .Seek | .Type { .. } | .Step { .. } | .Go { .. } | .Back | .Get => s.choose_in_graph(act)
     }
 }
@@ -229,14 +247,19 @@ pub fn State.run_graph(mut s: State) -> bool needs { vault.Files } {
     if !s.graph.on { return false }
     if s.read_books() { return true }
     s.tend_map()
+    if s.run_picks() { return true }
     if s.graph.rev == .Some(s.books.rev) { return false }
     s.graph.rev = .Some(s.books.rev)
     let chart = chart_of(s.books.web(s.lib.index), s.graph.maps.map, s.graph.all).without(s.aside.out, if s.graph.near { s.path() } else { "" })
     if s.graph.near { chart = chart.around(s.path(), NEAR_STEPS) }
+    s.dress_chart(mut chart)
     // Most changes of a note change no link. Then only colours may be new.
     if s.graph.id > 0 && chart.web == s.graph.next.web {
         s.graph.next = move chart
-        if !s.graph.busy { s.graph.wear_chart() }
+        if !s.graph.busy {
+            s.graph.wear_chart()
+            s.sift_dots()
+        }
         if s.graph.fit && !s.graph.busy {
             s.graph.fit = false
             s.fit_graph()
@@ -245,7 +268,7 @@ pub fn State.run_graph(mut s: State) -> bool needs { vault.Files } {
     }
     s.graph.id += 1
     s.graph.busy = true
-    s.graph.jobs.push(GraphJob { id: s.graph.id, count: chart.web.paths.len(), ties: [(t.a, t.b) for t in chart.web.ties] })
+    s.graph.jobs.push(GraphJob { id: s.graph.id, count: chart.web.paths.len(), ties: [(t.a, t.b) for t in chart.web.ties], pins: s.pins_of(chart) })
     s.graph.next = move chart
     false
 }
@@ -266,6 +289,7 @@ fn State.hear_graph(mut s: State, move d: GraphDone) {
     let order = [(s.graph.web.near[i].len(), i) for i in 0..s.graph.at.len()]
     order.sort_by { a, b => if a.0 == b.0 { std.Ord.cmp(a.1, b.1) } else { std.Ord.cmp(b.0, a.0) } }
     s.graph.order = [o.1 for o in order]
+    s.sift_dots()
     // What was chosen has other numbers now.
     s.graph.card = if card.is_empty() { .None } else { s.graph.web.paths.find_index() { p => p == card } }
     s.graph.only = if only.is_empty() { .None } else { s.graph.groups.find_index() { g => g.name == only } }
@@ -354,6 +378,7 @@ pub fn draw_graph(s: State, g: Graph, mut v: ui.View<Msg>) {
     let share = settled(g.since, s.now, look, s.pics.still)
     let veil = v.style(ui.Style { overlay: true, bg: .Some(rgb(c.ground)), opacity: s.risen(), transition: .Curve(gentle(look)), animate: true })
     let here = s.path()
+    let open: Option<u64> = if here.is_empty() { .None } else { g.web.paths.find_index({ p => p == here }) }
     let all = [s.graph_point(i, share) for i in 0..g.at.len()]
     let lit: Vec<bool> = [false for _ in all]
     let chosen = g.over ?? all.len()
@@ -370,13 +395,15 @@ pub fn draw_graph(s: State, g: Graph, mut v: ui.View<Msg>) {
             for i in 0..all.len() {
                 let (p, r) = (all[i], g.radius(i))
                 if !g.has(i) || p.x + r < 0.0 || p.y + r < 0.0 || p.x - r > s.width || p.y - r > s.height { continue }
-                let ring = i == chosen || g.web.paths[i] == here || (g.over is .None && g.card == .Some(i))
+                let ring = i == chosen || open == .Some(i) || (g.over is .None && g.card == .Some(i))
                 paint_note(s, g, i, p, if calm || lit[i] { 1.0 } else { 0.2 }, ring, mut v)
             }
+            if open is .Some(i) && g.has(i) { paint_open(s, g, i, all[i], mut v) }
             draw_dot_names(s, g, all, lit, calm, mut v)
         }
         draw_graph_head(s, g, mut v)
         draw_graph_side(s, g, mut v)
+        draw_time(s, g, mut v)
         draw_graph_card(s, g, mut v)
     }
     v.on_input() { move e =>
@@ -416,12 +443,15 @@ priv fn draw_dot_names(s: State, g: Graph, all: Vec<draw.Pt>, lit: Vec<bool>, ca
         let name = s.kind.kit.cut(g.facts[i].title, size, .Body, 220.0)
         let w = s.kind.kit.width(name, size, .Body) + 4.0
         // At the right edge the name stands on the other side.
-        let left = all[i].x + g.radius(i) + 4.0 + w > s.width - 4.0
-        let at = draw.Area { x: if left { all[i].x - g.radius(i) - 4.0 - w } else { all[i].x + g.radius(i) + 4.0 }, y: all[i].y - line / 2.0, w, h: line }
+        let open = g.web.paths[i] == s.path()
+        let r = if open { std.num.max(g.radius(i), 6.0) + 7.0 } else { g.radius(i) }
+        let left = all[i].x + r + 4.0 + w > s.width - 4.0
+        let at = draw.Area { x: if left { all[i].x - r - 4.0 - w } else { all[i].x + r + 4.0 }, y: all[i].y - line / 2.0, w, h: line }
+        if open && !left && all.any({ q => at.holds(q.x, q.y) }) { at.x = all[i].x - r - 4.0 - w }
         // Nothing is written under what lies beside the graph.
         if at.x < room.x || at.y < room.y || at.y + line > room.y + room.h || taken.any({ t => t.meets(at) }) { continue }
         // In a small graph there is time to keep names off the other dots as well.
-        if all.len() <= 600 && all.any({ q => at.holds(q.x, q.y) }) { continue }
+        if !open && all.len() <= 600 && all.any({ q => at.holds(q.x, q.y) }) { continue }
         taken.push(at)
         let box = ui.Rect { x: at.x, y: at.y, w: at.w, h: at.h }
         // Lines behind a name are made faint, so that it can be read.
@@ -439,7 +469,7 @@ priv fn draw_graph_head(s: State, g: Graph, mut v: ui.View<Msg>) {
     v.row("head", ui.Box { h: .Fixed(line + 24.0), pad: ui.Insets.all(12.0) }) { mut v =>
         let said = if g.busy && g.at.is_empty() { "Placing the notes…" } else {
             let (n, m) = (g.web.paths.len(), g.web.ties.len())
-            "$n ${if g.all { if n == 1 { "dot" } else { "dots" } } else if n == 1 { "note" } else { "notes" }}, $m ${if m == 1 { "link" } else { "links" }}"
+            if !g.shown.is_empty() { "${g.count_shown()} of $n shown" } else { "$n ${if g.all || s.data.graph.kept.tags { if n == 1 { "dot" } else { "dots" } } else if n == 1 { "note" } else { "notes" }}, $m ${if m == 1 { "link" } else { "links" }}" }
         }
         v.stack("said", ui.Box { w: .Fixed(std.num.max(s.width - 24.0 - tools - 10.0, 80.0)), h: .Fixed(line) }) { mut v =>
             let w = std.num.max(s.width - 24.0 - tools - 20.0, 70.0)

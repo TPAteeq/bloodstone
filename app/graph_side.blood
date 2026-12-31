@@ -14,7 +14,7 @@ fn State.graph_top(s: State) -> f32 { s.look.text.hit.line + 24.0 }
 
 /// The part of the window that nothing covers, where the graph is shown.
 fn State.graph_room(s: State) -> ui.Rect {
-    let top = s.graph_top()
+    let top = s.graph_top() + s.time_high()
     if s.is_slim() { return ui.Rect { x: 0.0, y: top + 46.0, w: s.width, h: std.num.max(s.height - top - 46.0 - s.chips_high(), 60.0) } }
     ui.Rect { x: SIDE_WIDE, y: top, w: std.num.max(s.width - SIDE_WIDE, 60.0), h: std.num.max(s.height - top, 60.0) }
 }
@@ -58,6 +58,7 @@ fn Graph.look_for(mut g: Graph) {
     let words = text.split(" ")
     let begins: Vec<u64> = []
     for i in g.order {
+        if i < g.shown.len() && !g.shown[i] { continue }
         let name = std.text.lower(g.facts[i].title)
         if !words.all({ w => name.contains(w) }) { continue }
         if name.starts_with(text) { begins.push(i) } else { g.hits.push(i) }
@@ -155,7 +156,7 @@ priv fn draw_seek(s: State, g: Graph, mut v: ui.View<Msg>) {
 /// The groups with a colour of their own that have a dot on show.
 priv fn State.told_groups(s: State, most: u64) -> Vec<u64> {
     let out: Vec<u64> = []
-    for i in 0..std.num.min(s.graph.groups.len(), s.look.groups().len()) { if s.graph.groups[i].count > 0 && out.len() < most { out.push(i) } }
+    for i in 0..std.num.min(s.graph.groups.len(), s.look.groups().len()) { if (s.graph.groups[i].count > 0 || !s.data.graph.kept.colours.is_empty()) && out.len() < most { out.push(i) } }
     out
 }
 
@@ -169,15 +170,16 @@ pub fn draw_graph_side(s: State, g: Graph, mut v: ui.View<Msg>) {
     let small = look.text.small
     let row = theme.TextSize { size: look.text.section.size, line: look.text.section.line }
     let inner = SIDE_WIDE - 12.0 - 2.0 * look.space.quick_pad
-    let room = s.height - s.graph_top() - 240.0
+    let room = s.height - s.graph_top() - 390.0
     let told = s.told_groups(std.num.max((room / row.line).to_u64(), 2))
     v.stack("side", ui.Box { h: .Fill, pad: ui.Insets { left: 12.0, top: s.graph_top() } }) { mut v =>
         let style = v.style(panel_style(look))
         v.col("box", ui.Box { w: .Fixed(SIDE_WIDE - 12.0), style }) { mut v =>
             draw_seek(s, g, mut v)
+            draw_pick(s, inner, row, mut v)
             if !told.is_empty() {
                 v.stack("title", ui.Box { h: .Fixed(small.line) }) { mut v =>
-                    let _ = v.paint_text(if s.graph.maps.map is .Some(_) { "Communities" } else { "Folders" }, mark_at(8.0, inner - 16.0, small, rgb(c.muted), .Body))
+                    let _ = v.paint_text(if !s.data.graph.kept.colours.is_empty() { "Colours" } else if s.graph.maps.map is .Some(_) { "Communities" } else { "Folders" }, mark_at(8.0, inner - 16.0, small, rgb(c.muted), .Body))
                 }
             }
             for i in told { draw_community(s, g, i, inner, row, mut v) }
@@ -190,6 +192,7 @@ pub fn draw_graph_side(s: State, g: Graph, mut v: ui.View<Msg>) {
                 }
             }
             if s.graph.maps.map is .Some(_) { draw_all_switch(s, g, inner, row, mut v) }
+            draw_pick_switches(s, inner, row, mut v)
             draw_source(s, inner, mut v)
         }
         v.on_input() { move e => match e.kind { .Down { .. } | .Wheel { .. } | .Move => .Take, _ => .Pass } }
@@ -208,9 +211,10 @@ priv fn draw_community(s: State, g: Graph, i: u64, w: f32, row: theme.TextSize, 
     let style = v.style(ui.Style { radius: look.space.row_corner, bg: if on { .Some(rgb(c.chosen)) } else { .None }, hover_bg: .Some(rgb(c.chosen)) })
     v.stack("g$i", ui.Box { h: .Fixed(row.line), style }) { mut v =>
         paint_dot(s, .Some(i), faint, 8.0, row.line, mut v)
-        let _ = v.paint_text(s.kind.kit.cut(g.groups[i].name, row.size, .Body, w - 74.0), mark_at(28.0, w - 72.0, row, rgb(if faint { c.muted } else { c.text }), .Body))
-        let _ = v.paint_text("${g.groups[i].count}", mark_to(w - 48.0, 40.0, row, rgb(c.muted), .Body, .Right))
+        let _ = v.paint_text(s.kind.kit.cut(g.groups[i].name, row.size, .Body, w - 92.0), mark_at(28.0, w - 90.0, row, rgb(if faint { c.muted } else { c.text }), .Body))
+        let _ = v.paint_text("${g.groups[i].count}", mark_to(w - if i < s.data.graph.kept.colours.len() { 66.0 } else { 48.0 }, 40.0, row, rgb(c.muted), .Body, .Right))
         v.on_click(.Graph { act: .Only { group: i } })
+        if i < s.data.graph.kept.colours.len() { draw_uncolour(s, i, w, row, mut v) }
     }
 }
 
@@ -263,7 +267,7 @@ priv fn draw_chips(s: State, g: Graph, mut v: ui.View<Msg>) {
     let look = s.look
     let c = look.color
     let row = theme.TextSize { size: look.text.section.size, line: look.space.slim_row - 6.0 }
-    v.stack("side", ui.Box { h: .Fill, pad: ui.Insets { left: 12.0, top: s.graph_top() - 4.0 } }) { mut v =>
+    v.stack("side", ui.Box { h: .Fill, pad: ui.Insets { left: 12.0, top: s.graph_top() + s.time_high() - 4.0 } }) { mut v =>
         v.col("box", ui.Box { w: .Fixed(s.width - 24.0) }) { mut v => draw_seek(s, g, mut v) }
         v.on_input() { move e => match e.kind { .Down { .. } => .Take, _ => .Pass } }
     }
@@ -284,6 +288,7 @@ priv fn draw_chips(s: State, g: Graph, mut v: ui.View<Msg>) {
 /// What a dot is, in a few words.
 priv fn Fact.about(f: Fact) -> str {
     let note = file_title(f.path)
+    if !f.tag.is_empty() { return "Tag. A click shows its notes." }
     match f.kind {
         .Page => if f.path.is_empty() { "A file that is no note" } else { std.path.parent(f.path) ?? "" }
         .Part => if note.is_empty() { "Heading" } else { "Heading in $note" }

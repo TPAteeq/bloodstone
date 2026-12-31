@@ -30,6 +30,8 @@ pub struct Data {
     kin: index.Kin = index.Kin.none("")
     plan: DayPlan = DayPlan {}
     timer: Timer = Timer {}
+    /// What the graph shows, its colours, and dots that were moved.
+    graph: GraphPick = GraphPick {}
 }
 
 fn data(act: DataAct) -> Msg { .Data { act: act.clone() } }
@@ -87,6 +89,7 @@ fn State.data_commands(s: State, mut out: Vec<Command>) {
     out.push(command("Review flashcards", "", cards(.Open { only: false })))
     out.push(command("Show or hide the plan of the day", "", plan(.Show)))
     s.timer_commands(mut out)
+    s.pick_commands(mut out)
     if s.pane.sheet() is .Note && s.may_edit { out.push(command("Review the flashcards of this note", "", cards(.Open { only: true }))) }
     if s.may_edit && !s.path().is_empty() { out.push(command("New note with the tasks of this folder", "", setup(.Tasks))) }
     s.setup_commands(mut out)
@@ -96,16 +99,19 @@ fn State.data_commands(s: State, mut out: Vec<Command>) {
 fn Data.to_save(d: Data, mut saved: state.Saved) {
     saved.timer = d.timer.on.clone()
     saved.round = d.timer.round
+    saved.graph = d.graph.kept.clone()
 }
 
 fn Data.restore(mut d: Data, saved: state.Saved) {
     d.timer.on = saved.timer.clone()
     d.timer.round = saved.round
+    d.graph.kept = saved.graph.clone()
 }
 
 /// A note has a new name.
 fn Data.renamed(mut d: Data, from: str, to: str) {
     d.timer.renamed(from, to)
+    d.graph.renamed(from, to)
 }
 
 /// Draws one of them for a picture: `--show NAME`. False when the name is not known here.
@@ -119,6 +125,7 @@ fn State.show_data(mut s: State, name: str) -> bool needs { vault.Files } {
         }
         "day" | "day-drag" => s.show_plan(name == "day-drag")
         "timer" | "timer-over" => s.show_timer(name == "timer-over")
+        "graph-filter" | "graph-tags" | "graph-time" => s.show_pick(name)
         "decks" => { let _ = s.act_on_cards(.Open { only: false }) }
         "flashcard" | "answer" => {
             let _ = s.act_on_cards(.Open { only: true })
