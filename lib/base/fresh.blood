@@ -1,0 +1,121 @@
+/// What a new note needs so that a view shows it: what the filters ask for, as far as they ask for one certain thing.
+namespace base
+
+pub struct Wants {
+    folder: Option<str> = .None
+    props: Vec<(str, Value)> = []
+    /// Without `#`.
+    tags: Vec<str> = []
+}
+
+/// What the filters of a base and of one of its views want. `lists` says whether a property is a list elsewhere.
+pub fn World.wants(w: World, b: Base, v: View) -> Wants {
+    let out = Wants {}
+    for f in [b.filter.clone(), v.filter.clone()] { if f is .Some(one) { w.want(one, mut out) } }
+    out
+}
+
+priv fn World.want(w: World, f: Filter, mut out: Wants) {
+    match f {
+        .Test { e } => w.want_expr(e, mut out)
+        .All { of } => { for one in of { w.want(one, mut out) } }
+        // One of them is enough.
+        .Any { of } => { if !of.is_empty() { w.want(of[0], mut out) } }
+        .None { .. } => {}
+    }
+}
+
+priv fn World.literal(w: World, e: Expr) -> Option<Value> {
+    match e.op {
+        .Text { text } => .Some(.Text { text: text.clone() })
+        .Num { n } => .Some(.Num { n })
+        .Yes { on } => .Some(.Yes { on })
+        .Call { name } => {
+            if name == "today" { return .Some(.Date { at: days_in(w.now) * DAY, timed: false }) }
+            if e.kids.len() != 1 { return .None }
+            let .Text { text } = e.kids[0].op else { return .None }
+            if name == "link" { return .Some(.Link { to: text.clone(), shown: "", home: 0 }) }
+            if name == "date" && read_date(text) is .Some((at, timed)) { return .Some(.Date { at, timed }) }
+            .None
+        }
+        _ => .None
+    }
+}
+
+priv fn Wants.put(mut out: Wants, name: str, v: Value) {
+    let low = std.text.lower(name)
+    if !out.props.any({ p => std.text.lower(p.0) == low }) { out.props.push((name.clone(), v.clone())) }
+}
+
+priv fn World.want_expr(w: World, e: Expr, mut out: Wants) {
+    match e.op {
+        .Join { sign: .And } => {
+            w.want_expr(e.kids[0], mut out)
+            w.want_expr(e.kids[1], mut out)
+        }
+        .Join { sign: .Or } => w.want_expr(e.kids[0], mut out)
+        .Join { sign: .Same } => {
+            let v = w.literal(e.kids[1]) ?? return
+            if e.kids[0].op is .Own { name } { out.put(name, v) }
+            if e.kids[0].op is .Get { name } && name == "folder" && e.kids[0].kids[0].op is .File && v is .Text { text } { out.folder = .Some(text.clone()) }
+        }
+        .Method { name } if e.kids.len() >= 2 => {
+            let v = w.literal(e.kids[1]) ?? return
+            if e.kids[0].op is .File && v is .Text { text } {
+                if name == "inFolder" && out.folder is .None { out.folder = .Some(text.clone()) }
+                if name == "hasTag" {
+                    let tag = if text.starts_with("#") { text[1..].clone() } else { text.clone() }
+                    if !tag.is_empty() && !out.tags.contains(tag) { out.tags.push(tag) }
+                }
+            }
+            if e.kids[0].op is .Own { name: own } && name == "contains" { out.put(own, if w.is_listed(own) { .List { all: [v] } } else { v }) }
+        }
+        _ => {}
+    }
+}
+
+/// Whether a property is a list in any note.
+pub fn World.is_listed(w: World, name: str) -> bool {
+    let low = std.text.lower(name)
+    if low == "tags" || low == "aliases" || low == "cssclasses" { return true }
+    for f in w.files { for (k, v) in f.props { if v is .List { .. } && std.text.lower(k) == low { return true } } }
+    false
+}
+
+/// A note with these properties and tags put in. A value that stands there already gives way only when `v` is not empty.
+pub fn with_wants(src: str, props: Vec<(str, Value)>, tags: Vec<str>) -> Result<str, str> {
+    let text = src.clone()
+    let all = [p.clone() for p in props]
+    if !tags.is_empty() { all.push(("tags", .List { all: [.Text { text: t.clone() } for t in tags] })) }
+    for (name, v) in all {
+        let front = note.front_end(text)
+        let low = std.text.lower(name)
+        let there = note.read_props(text, front).find({ p => std.text.lower(p.name) == low })
+        if v is .List { all: items } {
+            let words: Vec<str> = []
+            for one in items { if lane_word(one) is .Some((word, _)) { words.push(word) } }
+            if there is .Some(p) {
+                let now: Vec<str> = if p.value is .List { items: old } { old.clone() } else if p.value is .Text { text: one } { if one.is_empty() { [] } else { [one.clone()] } } else { return .Err("$name of the template is no list") }
+                for one in words { if !now.contains(one) { now.push(one.clone()) } }
+                match p.value {
+                    .List { .. } => match p.write(text, std.text.join(now, ", ")) { .Ok(t) => { text = "${text[0..p.start]}$t${text[p.end..]}" }, .Err(why) => return .Err(why) }
+                    _ => { text = "${text[0..p.start]}${if text.byte(p.start - 1) == ':' { " " } else { "" }}[${std.text.join([word_for(one) for one in now], ", ")}]${text[p.end..]}" }
+                }
+                continue
+            }
+            let put = match note.add_prop(text, front, name, "") { .Ok(p) => p, .Err(why) => return .Err(why) }
+            let colon = put.text.rfind(":") ?? return .Err("$name cannot be added")
+            // Tags are written as Obsidian does it.
+            let made = if words.any({ t => t.contains(",") }) { "[${std.text.join([word_for(one) for one in words], ", ")}]" } else { "" }
+            let below = std.text.join(["\n  - ${written(one)}" for one in words], "")
+            let rest = put.text[colon + 1..].clone()
+            let tail = rest.find("\n") ?? rest.len()
+            text = "${text[0..put.from]}${put.text[0..colon + 1]}${if made.is_empty() { below } else { " $made" }}${rest[tail..]}${text[put.to..]}"
+            continue
+        }
+        let (word, bare) = lane_word(v) ?? continue
+        if word.is_empty() { continue }
+        text = match note.put_prop(text, name, word, bare) { .Ok(t) => t, .Err(why) => return .Err(why) }
+    }
+    .Ok(text)
+}

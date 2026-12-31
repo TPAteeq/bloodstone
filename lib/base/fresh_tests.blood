@@ -1,0 +1,49 @@
+/// New notes for a view, and single settings.
+namespace base
+
+priv fn wanted(filters: str, notes: str = "") -> str {
+    let w = World { files: [read_note("n.md", notes, 0)], now: DAY * 3 + 5 }
+    let .Ok(b) = read_base("filters:\n  and:\n    - '${filters.replace("'", "''")}'\n") else { return "bad" }
+    let out = w.wants(b, b.views[0])
+    let text = match with_wants("", out.props, out.tags) { .Ok(t) => t, .Err(why) => why }
+    "${out.folder ?? "-"} ${text.replace("\n", "|")}"
+}
+
+test "a new note gets what the filters ask for" {
+    assert wanted("file.inFolder(\"A\") && kind == \"Root\" && days == 3 && done == false") == "A ---|kind: Root|days: 3|done: false|---|"
+    assert wanted("file.hasTag(\"seed\") && by == link(\"Ann\") && on == today()") == "- ---|by: \"[[Ann]]\"|on: 1970-01-04|tags:|  - seed|---|"
+    assert wanted("a > 3 && !b && c.isEmpty() && file.name == \"x\"") == "- "
+    assert wanted("k.contains(\"x\")", "---\nk: [y]\n---\n") == "- ---|k:|  - x|---|" && wanted("k.contains(\"x\")") == "- ---|k: x|---|"
+    assert wanted("a == \"12\" || a == 5") == "- ---|a: \"12\"|---|"
+}
+
+test "a template keeps its text, and gets the values" {
+    let src = "---\r\nkind: Old # c\r\ntags: [a]\r\n---\r\nHi\r\n"
+    assert with_wants(src, [("Kind", .Text { text: "Root" })], ["a", "b"]) == .Ok(src.replace("Old", "Root").replace("[a]", "[a, b]"))
+    assert with_wants("---\ntags:\n---\n", [], ["b"]) == .Ok("---\ntags: [\"b\"]\n---\n") || with_wants("---\ntags:\n---\n", [], ["b"]) == .Ok("---\ntags: [b]\n---\n")
+}
+
+test "a setting of a view is written, changed and taken away" {
+    let src = "views:\n  - type: kanban\n    name: A # one\n\n  - type: table\n# end\n"
+    let set = with_word(src, 0, "laneLimit", .Some("{\"a b\": 3}"))
+    assert set == .Ok(src.replace("# one\n", "# one\n    laneLimit: {\"a b\": 3}\n"))
+    let .Ok(text) = set else { return }
+    assert with_word(text, 0, "laneLimit", .Some("2")) == .Ok(text.replace("{\"a b\": 3}", "2")) && with_word(text, 0, "laneLimit", .None) == .Ok(src.clone())
+    let map = src.replace("# one\n", "# one\n    laneLimit:\n      a: 3\n")
+    assert with_word(map, 0, "laneLimit", .Some("2")) == .Ok(src.replace("# one\n", "# one\n    laneLimit: 2\n"))
+    assert with_word(map.replace("a: 3", "a: 3 # why"), 0, "laneLimit", .Some("2")) is .Err(_)
+    assert with_word(src, 0, "type", .None) is .Err(_) && with_word(src, 5, "x", .Some("1")) is .Err(_) && with_word(src, 1, "x", .Some("[")) is .Err(_)
+}
+
+test "a view is added behind the others" {
+    let src = "views:\r\n- type: table\r\n  name: A\r\n# end\r\n"
+    assert with_view(src, "calendar", ["name: Days"]) == .Ok(src.replace("A\r\n", "A\r\n- type: calendar\r\n  name: Days\r\n"))
+    assert with_view("filters: a\n", "calendar", ["name: Days"]) == .Ok("filters: a\nviews:\n  - type: calendar\n    name: Days\n")
+    assert with_view("views: [{type: table}]", "calendar", []) is .Err(_)
+}
+
+test "a calendar has the keys of the plugin, and folders for new notes are read" {
+    let .Ok(b) = read_base("newItemFolder: In\nnewItemTemplate: T/x\nviews:\n  - type: calendar\n    startDate: note.due\n    endDate: end\n    weekStartDay: sunday\n  - type: calendar\n") else { assert false; return }
+    assert b.folder == "In" && b.template == "T/x" && b.views[0].look is .Month && b.views[0].ignored.is_empty() && b.views[0].monday == .Some(false)
+    assert b.views[0].start is .Some(c) && c.id == "note.due" && b.views[0].end is .Some(e) && e.id == "note.end" && b.views[1].start is .Some(d) && d.id == "note.date" && b.views[1].name == "Calendar"
+}

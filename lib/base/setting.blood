@@ -1,0 +1,81 @@
+/// One setting of a view that is a word, a number or something in brackets, and new views. See change.blood for how careful this is.
+namespace base
+
+/// Sets `key` of a view to `text`, which is YAML in one line, or takes the setting away.
+pub fn with_word(src: str, view: u64, key: str, text: Option<str>) -> Result<str, str> {
+    let cannot: Result<str, str> = .Err(CANNOT)
+    let old = match read_base(src) { .Ok(b) => b, .Err(t) => return .Err(t.text()) }
+    if view >= old.views.len() { return cannot }
+    let top = match read_yaml(src) { .Ok(n) => n, .Err(t) => return .Err(t.text()) }
+    let .Some(Node { shape: .Items { all: views }, .. }) = top.at("views") else { return .Err("This base has no views of its own yet, so there is nothing to change.") }
+    if view >= views.len() || views[view].line == 0 { return cannot }
+    let returns = src.contains("\r\n")
+    if returns && src.replace("\r\n", "").contains("\n") { return cannot }
+    let lines = lines_of(src)
+    let first = lines[views[view].line - 1].trim()
+    if first.starts_with("- {") { return cannot }
+    let v = place_of(lines, views[view].line - 1) ?? return cannot
+    let out: Vec<str> = []
+    let given = text is .Some(_)
+    if setting_in(lines, v, key) is .Some(p) {
+        let line = lines[p.at]
+        let at = value_at(line, v.deep, key)
+        let note = if comment_in(line) is .Some(c) { line[c..].clone() } else { "" }
+        for i in 0..p.at { out.push(lines[i].clone()) }
+        if text is .Some(word) { out.push("${line[0..at].trim_end()} $word${if note.is_empty() { "" } else { " $note" }}") } else if p.at == v.at || !note.is_empty() { return cannot }
+        // A map below the name goes, and so would a comment in it.
+        for i in p.end..lines.len() { out.push(lines[i].clone()) }
+    } else {
+        let word = text ?? return .Ok(src.clone())
+        out = put_in(lines, v.end, ["$key: $word"], v.deep)
+    }
+    let now = std.text.join(out, if returns { "\r\n" } else { "\n" })
+    let after = match read_yaml(now) { .Ok(n) => n, .Err(_) => return cannot }
+    if without(after, view, key) != without(top, view, key) || !keeps_comments(src, now) { return cannot }
+    let fresh = match read_base(now) { .Ok(b) => b, .Err(t) => return .Err(t.text()) }
+    if fresh.views[view].trouble is .Some(t) && old.views[view].trouble is .None { return .Err(t.text()) }
+    if given == (after.at("views") is .Some(Node { shape: .Items { all }, .. }) && all[view].at(key) is .None) { return cannot }
+    .Ok(now)
+}
+
+/// Puts a new view behind the others. `settings` are its lines after `type:`.
+pub fn with_view(src: str, kind: str, settings: Vec<str>) -> Result<str, str> {
+    let cannot: Result<str, str> = .Err(CANNOT)
+    let old = match read_base(src) { .Ok(b) => b, .Err(t) => return .Err(t.text()) }
+    let top = match read_yaml(src) { .Ok(n) => n, .Err(t) => return .Err(t.text()) }
+    let returns = src.contains("\r\n")
+    if returns && src.replace("\r\n", "").contains("\n") { return cannot }
+    let lines = lines_of(src)
+    let news: Vec<str> = ["- type: $kind"]
+    for l in settings { news.push("  $l") }
+    let own: u64 = 0
+    let out: Vec<str> = []
+    if top.at("views") is .Some(n) {
+        let .Items { all } = n.shape else { return cannot }
+        if all.is_empty() || all[all.len() - 1].line == 0 { return cannot }
+        own = all.len()
+        let first = all[own - 1].line - 1
+        let line = lines[first]
+        if !line.trim().starts_with("- ") || line.trim().starts_with("- {") { return cannot }
+        out = put_in(lines, (place_of(lines, first) ?? return cannot).end, news, lead_of(line))
+    } else {
+        if src.trim().starts_with("{") { return cannot }
+        let end = lines.len()
+        while end > 0 && lines[end - 1].trim().is_empty() { end -= 1 }
+        let all: Vec<str> = ["views:"]
+        for l in news { all.push("  $l") }
+        out = put_in(lines, end, all, 0)
+        if end == lines.len() { out.push("") }
+    }
+    let now = std.text.join(out, if returns { "\r\n" } else { "\n" })
+    let b = match read_base(now) { .Ok(b) => b, .Err(t) => return .Err(t.text()) }
+    if b.views.len() != own + 1 || !keeps_comments(src, now) { return cannot }
+    for i in 0..own { if b.views[i].name != old.views[i].name { return cannot } }
+    .Ok(now)
+}
+
+/// A name as it is written in the settings of a view.
+pub fn word_for(text: str) -> str { "\"${text.replace("\\", "\\\\").replace("\"", "\\\"")}\"" }
+
+/// The name of a property in a base, with quotes if YAML wants them.
+pub fn id_for(id: str) -> str { written(id) }

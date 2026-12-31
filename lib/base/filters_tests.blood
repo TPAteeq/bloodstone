@@ -1,0 +1,96 @@
+/// Changing filters in their own lines, and properties within properties.
+namespace base
+
+priv const SEEDY: str = "# Seeds\nfilters:\n  and:\n    - file.hasTag(\"seed\") # only seeds\n    # by hand\n    - or:\n        - kind == \"Root\"\n        - days > 50\nviews:\n  - type: table\n    name: All\n    filters:\n      not:\n        - '!sown'\n    order:\n      - file.name\n  - type: cards\n    name: Two\n# end\n"
+
+priv fn to(src: str, view: Option<u64>, change: FilterChange) -> str { match with_filter(src, view, change) { .Ok(t) => t, .Err(why) => "no: $why" } }
+
+priv fn said(src: str, view: Option<u64>) -> str { std.text.join(["${" ".repeat(r.deep)}${if r.on { "" } else { "off " }}${if r.word.is_empty() { r.text.clone() } else { "${r.word}:" }}${if r.may { "" } else { " (fixed)" }}" for r in filter_rows(src, view)], "|") }
+
+test "filters are listed with their groups" {
+    assert said(SEEDY, .None) == "and:| file.hasTag(\"seed\")| or:|  kind == \"Root\"|  days > 50"
+    assert said(SEEDY, .Some(0)) == "not:| !sown" && said(SEEDY, .Some(1)) == "" && said("x: [", .None) == ""
+    assert said("filters: a == 1\n", .None) == "a == 1 (fixed)"
+    assert said("filters:\n  and: [a, b]\n", .None) == "and: (fixed)| a (fixed)| b (fixed)"
+}
+
+test "a filter is turned off and on again and the file is as before" {
+    let off = to(SEEDY, .None, .Turn { line: 3 })
+    assert off == SEEDY.replace("- file.hasTag", "# off: file.hasTag")
+    assert said(off, .None) == "and:| off file.hasTag(\"seed\")| or:|  kind == \"Root\"|  days > 50"
+    assert to(off, .None, .Turn { line: 3 }) == SEEDY
+    // The last one of a group leaves empty brackets, which hide nothing.
+    let none = to(SEEDY, .Some(0), .Turn { line: 13 })
+    assert none == SEEDY.replace("not:\n        - '!sown'", "not: []\n        # off: '!sown'") && said(none, .Some(0)) == "not:| off !sown"
+    assert read_base(none) is .Ok(b) && b.views[0].filter is .None
+    assert to(none, .Some(0), .Turn { line: 13 }) == SEEDY
+    let one = to(to(SEEDY, .None, .Turn { line: 6 }), .None, .Turn { line: 7 })
+    assert said(one, .None) == "and:| file.hasTag(\"seed\")| or:|  off kind == \"Root\"|  off days > 50"
+    assert to(to(one, .None, .Turn { line: 7 }), .None, .Turn { line: 6 }) == SEEDY
+}
+
+test "filters are added where they mean what they say" {
+    assert to(SEEDY, .None, .Add { text: "!done" }) == SEEDY.replace("        - days > 50\n", "        - days > 50\n    - '!done'\n")
+    // A view without filters gets them, and a base too.
+    assert to(SEEDY, .Some(1), .Add { text: "a == \"x: y\"" }) == SEEDY.replace("    name: Two\n", "    name: Two\n    filters:\n      and:\n        - 'a == \"x: y\"'\n")
+    assert to("views:\n  - type: table\n", .None, .Add { text: "a" }) == "filters:\n  and:\n    - a\nviews:\n  - type: table\n"
+    // Behind "not" it would hide what it should show.
+    let mixed = to(SEEDY, .Some(0), .Add { text: "days > 3" })
+    assert said(mixed, .Some(0)) == "and:| not:|  !sown| days > 3"
+    assert mixed.contains("    filters:\n      and:\n        - not:\n            - '!sown'\n        - days > 3\n    order:\n")
+    assert to("filters: a == 1 # why\n", .None, .Add { text: "b" }) == "filters:\n  and:\n    - a == 1 # why\n    - b\n"
+    assert to("filters:\n  and: []\n", .None, .Add { text: "b" }) == "filters:\n  and:\n    - b\n"
+    let windows = "filters:\r\n  and:\r\n    - a\r\nviews:\r\n  - type: table"
+    assert to(windows, .None, .Add { text: "🌱 == 1" }) == windows.replace("- a\r\n", "- a\r\n    - 🌱 == 1\r\n")
+    for bad in ["", "a ==", "a\nb", "nosuch(1)"] { assert to(SEEDY, .None, .Add { text: bad.clone() }).starts_with("no: ") }
+}
+
+test "filters are taken away, rewritten and joined differently" {
+    // What is written above the next one stays.
+    assert to(SEEDY, .Some(0), .Drop { line: 12 }) == SEEDY.replace("    filters:\n      not:\n        - '!sown'\n", "")
+    assert to(SEEDY, .None, .Drop { line: 6 }) == SEEDY.replace("        - kind == \"Root\"\n", "")
+    assert to(SEEDY, .None, .Drop { line: 5 }) == SEEDY.replace("    - or:\n        - kind == \"Root\"\n        - days > 50\n", "")
+    assert to(SEEDY, .Some(0), .Drop { line: 13 }) == SEEDY.replace("not:\n        - '!sown'", "not: []")
+    assert to(SEEDY, .None, .Join { line: 5, word: "not" }) == SEEDY.replace("- or:", "- not:")
+    assert to(SEEDY, .None, .Write { line: 3, text: "kind == \"Leaf\"" }) == SEEDY.replace("file.hasTag(\"seed\")", "kind == \"Leaf\"")
+    let off = to(SEEDY, .None, .Turn { line: 7 })
+    assert to(off, .None, .Drop { line: 7 }) == SEEDY.replace("        - days > 50\n", "")
+}
+
+test "filters in other shapes are left alone" {
+    for odd in ["filters:\n  and: [a, b]\n", "filters:\r\n  and:\n    - a\n", "filters: >\n  a == 1\n", "views: [{type: table}]\n", "filters:\n\t- a\n"] {
+        for change in [FilterChange.Turn { line: 1 }, .Drop { line: 1 }, .Drop { line: 2 }, .Join { line: 1, word: "or" }, .Write { line: 1, text: "c" }] { assert to(odd, .None, change).starts_with("no: ") }
+        assert to(odd, .Some(0), .Add { text: "c" }).starts_with("no: ") && to(odd, .None, .Add { text: "c" }) != odd
+    }
+}
+
+test "filters are said in words" {
+    for (text, want) in [("file.hasTag(\"seed\")", "has the tag #seed"), ("!file.inFolder(\"A/B\")", "not in the folder A/B"), ("author.name == \"Ann\"", "author.name is Ann"), ("days >= 3", "days is at least 3"), ("!sown", "sown is not set or no"), ("a + 1", "a + 1"), ("!a.isEmpty()", "a is not empty")] { assert filter_said(text, []) == want }
+}
+
+test "properties within properties are found by their path" {
+    let text = "---\nauthor:\n  name: Ann\n  Born:\n    year: 1950\na.b: own\n---\n"
+    let w = World { files: [read_note("n.md", text, 0)] }
+    assert w.prop(0, "author.name") == .Text { text: "Ann" } && w.prop(0, "Author.born.year") == .Num { n: 1950.0 }
+    assert w.prop(0, "a.b") == .Text { text: "own" } && w.prop(0, "author.none") is .Nothing && w.prop(0, "none.name") is .Nothing
+    assert w.files[0].is_nested("author.name") && !w.files[0].is_nested("a.b") && !w.files[0].is_nested("author")
+    assert names_within("author", w.files[0].props[0].1) == ["author.name", "author.Born", "author.Born.year"]
+    let .Ok(b) = read_base("filters: author.born.year < 1960\nviews:\n  - type: table\n    order: [author.name]\n    groupBy: author.born.year\n") else { assert false; return }
+    let t = w.table(b, b.views[0], 0)
+    assert t.rows.len() == 1 && t.rows[0].cells == [Value.Text { text: "Ann" }] && t.parts == [Value.Num { n: 1950.0 }]
+}
+
+test "a list puts a note into several groups, and lanes are cut across" {
+    let w = World { files: [read_note("a.md", "---\nk: [x, y, x]\np: 2\n---\n", 0), read_note("b.md", "---\nk: y\np: 1\n---\n", 1), read_note("c.md", "---\nk: []\n---\n", 2)] }
+    let head = "views:\n  - type: kanban\n    groupBy: k\n    order: [file.name]\n    summaries: {file.name: Count}\n"
+    let .Ok(whole) = read_base(head) else { assert false; return }
+    assert w.table(whole, whole.views[0], 0).rows.len() == 3
+    let .Ok(b) = read_base("$head    splitLists: true\n    laneLimit: {y: 1}\n") else { assert false; return }
+    let t = w.table(b, b.views[0], 0)
+    assert [r.file for r in t.rows] == [0, 0, 1, 2] && [w.text(p) for p in t.parts] == ["x", "y", ""]
+    // Each note counts once.
+    assert w.shown(b, b.views[0], t, .None, "", 0).sums == ["3"] && b.views[0].limit_of("y") == .Some(1) && b.views[0].limit_of("x") is .None && b.views[0].ignored.is_empty()
+    let .Ok(c) = read_base("$head    splitLists: true\n    swimlaneBy: p\n") else { assert false; return }
+    let u = w.table(c, c.views[0], 0)
+    assert [w.text(p) for p in u.bands] == ["1", "2", ""] && u.parts.len() == 9 && [(r.file, r.part) for r in u.rows] == [(1, 1), (0, 3), (0, 4), (2, 8)]
+}
