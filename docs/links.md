@@ -22,6 +22,7 @@ What a link can and cannot do:
 - `vault` is the name of the vault's folder. Only vaults that you opened in Bloodstone before can be opened. Without `vault` it is the open one.
 - A web page can call these links too. So whatever writes is shown first, with the place and the text, and you say yes or no.
   Return does not answer: click, or press ⌘Return. In the settings, *Links that write* can be set to *Allow* for a vault.
+- A long text can be scrolled in the question, and the question says how long it is. Yes counts only after its end was on show.
 - A link never writes over a note. A name that is taken gets a number. Undo takes back what was written.
 - `obsidian://` links from other programs still go to Obsidian.
 

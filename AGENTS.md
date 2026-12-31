@@ -209,8 +209,10 @@
 - **Exported pages:** `lib/export` makes one web page of a note, and its `outbox.blood` alone writes it, always as a new file, in `~/Downloads`
   or the folder in `BLOODSTONE_EXPORTS`. `--show export` writes one, so set that variable first.
 - **Other programs:** `app/reach/` has a file for each: `links.blood` (`lib/reach` reads links and web clips), `cli.blood`, `ask.blood` with `ask_run.blood`, `sync.blood`,
-  `imports.blood` (`lib/imports` only turns texts into a plan) and `cites.blood` (`lib/cite`). `reach.blood` joins their messages (`Msg.More`, `.Reach`) and state (`State.more.reach`), and draws the box they ask with (`Tell`).
+  `imports.blood` (`lib/imports` only turns texts into a plan) and `cites.blood` (`lib/cite`). `reach.blood` joins their messages (`Msg.More`, `.Reach`) and state (`State.more.reach`), and `tell.blood` draws the box they ask with (`Tell`): a yes there counts only when `State.tell_read()` says that all of the text was on show.
   Whatever comes from outside is shown before it is written. Never run the real `claude` or `codex` in a test: `ask_tests.blood` has a pretended one, and nothing may be passed that skips permissions.
+  Each question has a socket of its own (`bridge.serve_own`), so the app knows what comes from it: `State.answer_asked` lets it use only `ASK_TOOLS`, and all its changes wait.
+  Files from elsewhere (`lib/imports`, `lib/cite`) may be made to do harm: every reader has limits, and `mean_tests.blood` cuts, repeats and shuffles them.
   Imports write through `save.Notes.create` and `attachment`, some with each frame. `Page.finish` ends a page that is only read: footnotes, then references.
   `--show link|clip|ask|ask-first|push|import|import-first|cite|references` draws them.
 - **Find in the note:** `app/find_here.blood`. `--show here|newprop` draws the bar and the box for a new property.
