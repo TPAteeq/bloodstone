@@ -1,0 +1,228 @@
+/// Several notes and folders chosen in the tree, with the real way of saving on a vault in memory.
+namespace bloodsidian
+
+priv fn full_shelf() -> State needs { std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    put("/e/Home.md", "See [[Boat/Plan]], [[A]] and [b](./B.md).\r\n\tترحيب 🚤")
+    put("/e/A.md", "To [[B]] and [p](Boat/Plan.md)")
+    put("/e/B.md", "To [a](A.md)")
+    put("/e/Boat/Plan.md", "Up: [h](../Home.md), [a](../A.md)")
+    put("/e/Boat/in/Sail.md", "sail")
+    put("/e/Den/x.md", "x")
+    put("/e/Shelf.base", "views:\n  - type: table\n")
+    let s = desk("One")
+    s.refresh(vault.list_all("/e"))
+    turn(mut s)
+    s
+}
+
+const FULL_SHELF: [str; 7] = ["Home.md", "A.md", "B.md", "Boat/Plan.md", "Boat/in/Sail.md", "Den/x.md", "Shelf.base"]
+
+/// Every file of the shelf that is in its first place, with its text.
+priv fn on_shelf() -> Vec<(str, str)> needs { std.sys.Fs } {
+    let out: Vec<(str, str)> = []
+    for p in FULL_SHELF { if on_disk("/e/$p") is .Some(t) { out.push((p.clone(), t)) } }
+    out
+}
+
+priv fn same_files(a: Vec<(str, str)>, b: Vec<(str, str)>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i].0 != b[i].0 || a[i].1 != b[i].1 { return false } }
+    true
+}
+
+priv fn tree_row_of(s: State, path: str) -> u64 { s.tree.row_of(s.tree.find(path) ?? 9999) ?? 9999 }
+
+/// A click as the row gets it, because a test's pointer has no keys.
+priv fn click_row(mut s: State, path: str, mods: ui.Mods) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    let e = ui.InputEvent { kind: .Up { button: .Left }, x: 5.0, y: 5.0, rect: ui.Rect { x: 10.0, y: 90.0, w: 200.0, h: 30.0 }, mods, time_ns: 0 }
+    if tree_input(s, tree_row_of(s, path), path, e) is .Send(msg) { tell(mut s, msg.clone()) }
+}
+
+priv fn choose_rows(mut s: State, paths: Vec<str>) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    tell(mut s, several(.Clear))
+    for p in paths { click_row(mut s, p, ui.Mods { opt: true }) }
+}
+
+priv fn answer_box(mut s: State, act: SeveralAct, text: str) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    tell(mut s, several(act))
+    if act is .AskMove { tell(mut s, .AskType { text: text.clone() }) }
+    tell(mut s, .AskEnter)
+    for _ in 0..4 { tell(mut s, .Edit { op: .NoNames }) }
+}
+
+test "clicks with Shift and Alt choose, a plain one and Command do what they did" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = full_shelf()
+            // Rows: Boat, Den, A, B, Home, n, Shelf.
+            click_row(mut s, "Den", ui.Mods { opt: true })
+            click_row(mut s, "Home.md", ui.Mods { shift: true })
+            assert s.several() == ["Den", "A.md", "B.md", "Home.md"]
+            // The range goes from the same row again, also upwards.
+            click_row(mut s, "Boat", ui.Mods { shift: true })
+            assert s.several() == ["Boat", "Den"]
+            click_row(mut s, "B.md", ui.Mods { opt: true })
+            click_row(mut s, "Boat", ui.Mods { opt: true })
+            assert s.several() == ["Den", "B.md"] && s.path() == "n.md"
+            let tabs = s.pane.tabs.len()
+            click_row(mut s, "A.md", ui.Mods { cmd: true })
+            assert s.pane.tabs.len() == tabs + 1 && s.path() == "A.md" && s.several().is_empty()
+            click_row(mut s, "B.md", ui.Mods { opt: true })
+            click_row(mut s, "Home.md", ui.Mods {})
+            assert s.path() == "Home.md" && s.several().is_empty()
+            // With nothing chosen before, a range begins at the open row.
+            click_row(mut s, "A.md", ui.Mods { shift: true })
+            assert s.several() == ["A.md", "B.md", "Home.md"]
+            // Nothing is chosen where nothing may be changed.
+            tell(mut s, several(.Clear))
+            s.may_edit = false
+            click_row(mut s, "B.md", ui.Mods { shift: true })
+            assert s.several().is_empty() && s.path() == "B.md"
+        }
+    }
+}
+
+test "a folder and what is in it move once, with all links, and one undo brings every byte back" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            for open in ["n.md", "Home.md", "A.md", "Boat/Plan.md"] {
+                let s = full_shelf()
+                let before = on_shelf()
+                s.open(open, "", false)
+                turn(mut s)
+                if s.tree.find("Boat") is .Some(e) { s.tree.reveal(s.tree.find("Boat/Plan.md") ?? e) }
+                choose_rows(mut s, ["Boat", "Boat/Plan.md", "A.md", "B.md"])
+                assert s.several() == ["Boat", "A.md", "B.md"] && s.say_several(s.several()) == "2 notes and 1 folder"
+                answer_box(mut s, .AskMove, "Den/new")
+                assert on_disk("/e/Den/new/Boat/in/Sail.md") is .Some(_) && on_disk("/e/A.md") is .None && on_disk("/e/Boat/Plan.md") is .None
+                assert (on_disk("/e/Home.md") ?? "") == "See [[Boat/Plan]], [[A]] and [b](Den/new/B.md).\r\n\tترحيب 🚤"
+                assert (on_disk("/e/Den/new/A.md") ?? "") == "To [[B]] and [p](Boat/Plan.md)"
+                assert (on_disk("/e/Den/new/Boat/Plan.md") ?? "") == "Up: [h](../../../Home.md), [a](../A.md)"
+                assert s.notice.contains("2 notes and 1 folder") && s.notice.contains("Den/new") && s.several().is_empty()
+                tell(mut s, .Edit { op: .Undo })
+                for _ in 0..4 { tell(mut s, .Edit { op: .NoNames }) }
+                assert same_files(on_shelf(), before) && s.notice.contains("All 3 are back") && s.path() == open
+                assert s.renamed is .None
+                for p in ["/e/Den/new/A.md", "/e/Den/new/B.md", "/e/Den/new/Boat/Plan.md"] { assert on_disk(p) is .None }
+            }
+        }
+    }
+}
+
+test "what cannot move is named and stays chosen, and undo takes back only what moved" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = full_shelf()
+            put("/e/Den/b.md", "another")
+            s.refresh(vault.list_all("/e"))
+            let before = on_shelf()
+            choose_rows(mut s, ["A.md", "B.md", "Shelf.base", "Home.md"])
+            answer_box(mut s, .AskMove, "Den")
+            assert s.notice.starts_with("Not moved: B (the name is taken there), Shelf (a base keeps its place).") && s.notice.contains("Moved to Den: A, Home")
+            assert s.several() == ["B.md", "Shelf.base"] && on_disk("/e/Den/b.md") == .Some("another") && on_disk("/e/Den/A.md") is .Some(_)
+            tell(mut s, .Unrename)
+            for _ in 0..4 { tell(mut s, .Noted) }
+            assert same_files(on_shelf(), before)
+            // Refused before anything is done.
+            choose_rows(mut s, ["Den", "A.md"])
+            for (text, why) in [("Den/deep", "itself"), ("a:b", ":")] {
+                answer_box(mut s, .AskMove, text)
+                assert s.ask.trouble.contains(why)
+                tell(mut s, .AskClose)
+            }
+            answer_box(mut s, .AskMove, "")
+            assert s.notice.contains("there already") && same_files(on_shelf(), before)
+        }
+    }
+}
+
+test "a move that the disk refuses halfway leaves the rest moved, and says so" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = full_shelf()
+            let before = on_shelf()
+            // Another program made it, and the app has not heard of it.
+            put("/e/Den/B.md", "theirs")
+            choose_rows(mut s, ["A.md", "B.md", "Home.md"])
+            answer_box(mut s, .AskMove, "Den")
+            assert s.notice.starts_with("Not moved: B (") && s.notice.contains("Moved to Den: A, Home") && s.several() == ["B.md"]
+            assert (on_disk("/e/Den/B.md") ?? "") == "theirs" && on_disk("/e/B.md") is .Some(_) && on_disk("/e/Den/Home.md") is .Some(_)
+            tell(mut s, .Unrename)
+            for _ in 0..4 { tell(mut s, .Noted) }
+            assert same_files(on_shelf(), before) && (on_disk("/e/Den/B.md") ?? "") == "theirs"
+        }
+    }
+}
+
+test "all are thrown away after one question with their count" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = full_shelf()
+            s.open("A.md", "", false)
+            turn(mut s)
+            tell(mut s, .Begin)
+            type_in(mut s, "Last words. ")
+            s.tree.reveal(s.tree.find("Boat/Plan.md") ?? 0)
+            choose_rows(mut s, ["Boat", "Boat/Plan.md", "A.md"])
+            tell(mut s, several(.AskDelete))
+            let words = s.folder_words(.DeleteAll { paths: s.several() })
+            assert s.ask.on is .Some(q) && q.is_still() && words.0 == "Delete 1 note and 1 folder?" && words.1.contains("2 files")
+            tell(mut s, .AskClose)
+            assert on_disk("/e/A.md") is .Some(_)
+            answer_box(mut s, .AskDelete, "")
+            assert on_disk("/e/.trash/A.md") is .Some(t) && t.starts_with("Last words. ")
+            assert on_disk("/e/.trash/Boat/Plan.md") is .Some(_) && on_disk("/e/.trash/Plan.md") is .None && on_disk("/e/Boat/Plan.md") is .None
+            assert s.path() != "A.md" && s.several().is_empty() && on_disk("/e/B.md") is .Some(_)
+        }
+    }
+}
+
+test "the arrows with Shift choose, Escape gives up, and the pointer carries all of them" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = full_shelf()
+            let w = ui.Scene.new<Msg>(1200.0, 800.0)
+            w.prefer(.Instant)
+            let shell = ui.FakeShell {}
+            let top = s.look.space.sidebar_pad + s.look.text.vault.line + s.look.space.vault_gap
+            let line = s.tree_row()
+            s.tree.cursor = tree_row_of(s, "A.md")
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+            let shift = ui.Mods { shift: true }
+            for (key, want) in [(ui.KeyIn.Down, 2u64), (.Down, 3), (.Up, 2), (.Up, 1), (.Up, 2)] {
+                w.input_with(mut s, .Key { key, mods: shift }, draw, update)
+                assert s.several().len() == want
+            }
+            assert s.several() == ["Den", "A.md"]
+            w.invalidate()
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+            w.input_with(mut s, .Key { key: .Delete }, draw, update)
+            assert s.ask.on is .Some(.Folder { ask: .DeleteAll { paths } }) && paths.len() == 2
+            tell(mut s, .AskClose)
+            w.invalidate()
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+            w.input_with(mut s, .Key { key: .Escape }, draw, update)
+            assert s.several().is_empty()
+            // A and B are dragged onto Den by the row of B.
+            choose_rows(mut s, ["A.md", "B.md"])
+            w.invalidate()
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+            let y = top + (tree_row_of(s, "B.md").to_f32() + 0.5) * line
+            w.input_with(mut s, .Down { x: 60.0, y }, draw, update)
+            w.input_with(mut s, .Move { x: 64.0, y: top + 1.5 * line }, draw, update)
+            assert s.tidying.held is .Some(h) && h.into == .Some("Den") && s.many_at(h.path) == 2
+            w.input_with(mut s, .Up { x: 64.0, y: top + 1.5 * line }, draw, update)
+            for _ in 0..4 { tell(mut s, .Edit { op: .NoNames }) }
+            assert on_disk("/e/Den/A.md") is .Some(_) && on_disk("/e/Den/B.md") is .Some(_)
+            // The menu of a chosen row is about all of them, that of another row about that one.
+            choose_rows(mut s, ["Boat", "Home.md"])
+            tell(mut s, .Folder { act: .Open { path: "Boat", x: 5.0, y: 5.0 } })
+            assert s.tidying.menu is .Some(m) && [n.clone() for (n, _) in m.rows()] == ["Move 2 to a folder", "Delete 2"]
+            tell(mut s, .Folder { act: .Pick { at: 0 } })
+            assert s.ask.on is .Some(.Folder { ask: .MoveAll { .. } })
+            tell(mut s, .AskClose)
+            tell(mut s, .Folder { act: .Open { path: "Den", x: 5.0, y: 5.0 } })
+            assert s.tidying.menu is .Some(m) && m.rows().len() == 4
+        }
+    }
+}

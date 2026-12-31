@@ -1213,7 +1213,7 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
             v.key(.F { n: 2 }, plain, .Ask { question: .Rename { path: here.clone() } })
             // Properties, ticks, replaced words and what agents wrote are changed without the cursor in the note.
             if !s.pane.editing && !s.writes_card() && s.renamed is .None && s.open_draft() is .Some(i) && s.drafts[i].may_undo() { v.key(.Char { ch: 'z' }, ctrl, .Edit { op: .Undo }) }
-            if !s.pane.editing && !s.here.on && !s.writes_card() { v.key(.Delete, plain, .Ask { question: .Delete { path: here.clone() } }) }
+            if !s.pane.editing && !s.here.on && !s.writes_card() && s.tidying.several.paths.is_empty() { v.key(.Delete, plain, .Ask { question: .Delete { path: here.clone() } }) }
         }
         if sheet_of(here) is .Base && s.renamed is .None && s.may_undo_cell() { v.key(.Char { ch: 'z' }, ctrl, .Base { block: .None, act: .Undo }) }
         if !s.pane.editing && s.renamed is .Some(_) { v.key(.Char { ch: 'z' }, ctrl, .Unrename) }
@@ -1253,7 +1253,10 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
         v.key(.PageUp, plain, .Reveal { act: .Back })
         return
     }
-    if !s.notice.is_empty() && !s.pane.editing && !s.here.on { v.key(.Escape, plain, .Noted) }
+    if !s.tidying.several.paths.is_empty() && !s.pane.editing && !s.here.on && !s.writes_card() {
+        v.key(.Escape, plain, several(.Clear))
+        v.key(.Delete, plain, several(.AskDelete))
+    } else if !s.notice.is_empty() && !s.pane.editing && !s.here.on { v.key(.Escape, plain, .Noted) }
     v.key(.Char { ch: 'p' }, ctrl_shift, .Props)
     v.key(.Char { ch: 'P' }, ctrl_shift, .Props)
     v.key(.Char { ch: '\\' }, ctrl_shift, .Split)
@@ -1290,6 +1293,7 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
     if s.pane.board.menu is .Some(_) && s.on_board(s.pane) { v.key(.Escape, plain, .Board { act: .Lane { lane: .None, act: .Close } }) }
     v.key(.Up, plain, .Tree { step: .Up })
     v.key(.Down, plain, .Tree { step: .Down })
+    draw_several_keys(s, mut v)
     v.key(.Left, plain, .Tree { step: .Left })
     v.key(.Right, plain, .Tree { step: .Right })
     v.key(.Enter, plain, .Tree { step: .Enter })
