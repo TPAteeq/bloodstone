@@ -1,0 +1,122 @@
+namespace eyes
+
+/// A reader of made-up PDFs. A file is `NAME PAGES`; some names make it do something else.
+const PAPERS: str = r#"
+import sys, struct, json, os
+r = sys.stdin.buffer; w = sys.stdout.buffer
+def say(k, t): w.write(k + struct.pack("<I", len(t)) + t); w.flush()
+files = {}
+def letters(t, skew=0):
+    out = b""; at = 0
+    for i, c in enumerate(t):
+        out += struct.pack("<I4f", at + skew, 50 + i * 10, 40, 10, 12); at += len(c.encode())
+    return struct.pack("<2I", len(t), at) + out + t.encode()
+while True:
+    h = r.read(9)
+    if len(h) < 9: break
+    b = r.read(struct.unpack("<Q", h[1:])[0])
+    n = struct.unpack("<I", b[:4])[0]
+    if h[:1] == b"o":
+        name, pages = (b[4:].decode() + " 1").split(" ")[:2]
+        if name == "locked": say(b"o", b'{"locked":true}'); continue
+        if name == "torn": say(b"o", b'{"sizes":[600,800,0]}'); continue
+        if name == "flat": say(b"o", b'{"sizes":[600,0,0,0,0]}'); continue
+        if name == "junk": say(b"o", b'nothing'); continue
+        if name == "bad": say(b"n", b""); continue
+        files[n] = name
+        say(b"o", json.dumps({"sizes": [600, 800, 5, 6, 1] * int(pages), "marks": [{"title": "One", "depth": 0, "page": 0, "y": 20}, {"title": "Gone", "depth": 0, "page": 99, "y": 0}]}).encode())
+    elif h[:1] == b"c": files.pop(n, None); say(b"c", b"")
+    elif n not in files: say(b"n", b"")
+    elif h[:1] == b"r":
+        _, page, milli, x, y, wide, high = struct.unpack("<7I", b)
+        if files[n] == "dies": os._exit(9)
+        if files[n] == "small": wide -= 1
+        say(b"s", struct.pack("<4I", wide, high, wide, high) + bytes([page]) * (wide * high * 4))
+    elif h[:1] == b"t":
+        _, page, many = struct.unpack("<3I", b)
+        say(b"t", json.dumps(["grün %d" % (page + i) for i in range(min(many, 2))]).encode())
+    elif h[:1] == b"w":
+        page = struct.unpack("<I", b[4:8])[0]
+        if files[n] == "skew": say(b"w", letters("grün", 1)); continue
+        if files[n] == "many": say(b"w", struct.pack("<2I", 90000, 1) + b"x"); continue
+        say(b"w", letters("grün %d" % page) + (b"" if files[n] == "bare" else b'[{"x":1,"y":2,"w":3,"h":4,"page":2,"down":7.5},{"x":1,"y":2,"w":3,"h":4,"url":"https://a.example"}]'))
+"#
+
+priv fn papers() -> Reader { Reader { program: "/usr/bin/env", args: ["python3", "-c", PAPERS] } }
+
+priv fn said<T>(s: Said<T>) -> str { match s { .Fine { .. } => "fine", .Locked => "locked", .Unreadable => "unreadable", .Lost => "lost", .NoReader => "no reader", .Stopped => "stopped" } }
+
+priv fn opened(mut e: Eyes, name: u64, what: str, ends: std.sync.Channel<u64>) -> str needs { std.sys.Process, std.sys.Clock, std.tasks.Tasks } { said(e.open_paper(name, std.bytes.of_str(what).view_of(), ends)) }
+
+test "a PDF stays open, and its pages are drawn and read one by one" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let ends: std.sync.Channel<u64> = std.sync.Channel.unbounded<u64>()
+        let e = open(papers())
+        assert e.open_paper(7, std.bytes.of_str("book 3").view_of(), ends) is .Fine { it: p } && p.leaves.len() == 3 && p.leaves[2] == Leaf { w: 600.0, h: 800.0, x: 5.0, y: 6.0, turns: 1 }
+            // A line of the outline that leads to no page is left out.
+            && p.chapters == [Chapter { title: "One", y: 20.0 }]
+        assert opened(mut e, 8, "bare", ends) == "fine"
+        assert e.draw_paper(7, 2, Part { milli: 2000, x: 0, y: 0, w: 30, h: 20 }, ends) is .Fine { it: s } && s.w == 30 && s.pixels.len() == 2400 && s.pixels[0] == 2
+        assert e.read_paper(7, 1, ends) is .Fine { it: w } && w.text == "grün 1" && [l.at.to_u64() for l in w.letters] == [0, 1, 2, 4, 5, 6] && w.letters[1].x == 60.0 && w.links.len() == 2 && w.links[0].page == 2 && w.links[1].url == "https://a.example"
+        assert e.read_paper(8, 0, ends) is .Fine { it: w } && w.links.is_empty()
+        assert e.tell_paper(7, 1, 9, ends) is .Fine { it: t } && t == ["grün 1", "grün 2"]
+        e.close_paper(7, ends)
+        assert said(e.read_paper(7, 1, ends)) == "unreadable" && said(e.read_paper(8, 1, ends)) == "fine"
+        (move e).close()
+        ends.release()
+    }
+}
+
+test "what a damaged PDF brings back is not believed" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let ends: std.sync.Channel<u64> = std.sync.Channel.unbounded<u64>()
+        let e = open(papers())
+        assert opened(mut e, 1, "locked", ends) == "locked"
+        for bad in ["torn", "flat", "junk", "bad"] { assert opened(mut e, 1, bad, ends) == "unreadable" }
+        // Letters that begin inside another one, and more of them than there are bytes.
+        for bad in ["skew", "many"] {
+            assert opened(mut e, 1, bad, ends) == "fine"
+            assert said(e.read_paper(1, 0, ends)) == "unreadable"
+        }
+        assert opened(mut e, 1, "small", ends) == "fine"
+        assert said(e.draw_paper(1, 0, Part { milli: 1000, x: 0, y: 0, w: 9, h: 9 }, ends)) == "unreadable"
+        (move e).close()
+        ends.release()
+    }
+}
+
+test "a reader that ended says that its files are lost" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let ends: std.sync.Channel<u64> = std.sync.Channel.unbounded<u64>()
+        let e = open(papers())
+        assert opened(mut e, 1, "dies", ends) == "fine"
+        assert said(e.draw_paper(1, 0, Part { milli: 1000, x: 0, y: 0, w: 9, h: 9 }, ends)) == "lost"
+        assert opened(mut e, 1, "book", ends) == "fine" && said(e.read_paper(1, 0, ends)) == "fine"
+        ends.close()
+        assert said(e.read_paper(1, 0, ends)) == "stopped"
+        (move e).close()
+        ends.release()
+    }
+}
+
+test "a reader that never reads, never answers or stops in the middle holds nothing up" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let ends: std.sync.Channel<u64> = std.sync.Channel.unbounded<u64>()
+        // More than a pipe takes, so that writing it would wait as well.
+        let large = std.Vec.zeroed_u8(3_000_000)
+        for what in ["import time; time.sleep(60)", "import sys,time; sys.stdin.buffer.read(3000013); time.sleep(60)", "import sys,time; sys.stdin.buffer.read(3000013); sys.stdout.buffer.write(b'o\\x09\\x00\\x00\\x00{'); sys.stdout.flush(); time.sleep(60)"] {
+            let e = open(Reader { program: "/usr/bin/env", args: ["python3", "-c", what.clone()] })
+            let from = std.sys.Clock.now()
+            assert said(e.open_paper(1, large.view_of(), ends, 1500)) == "lost" || what.starts_with("import time")
+            assert std.sys.Clock.now() < from + 15_000_000_000
+            (move e).close()
+        }
+        ends.close()
+        let e = open(Reader { program: "/usr/bin/env", args: ["python3", "-c", "import time; time.sleep(60)"] })
+        let from = std.sys.Clock.now()
+        let _ = e.open_paper(1, large.view_of(), ends)
+        assert std.sys.Clock.now() < from + 10_000_000_000
+        (move e).close()
+        ends.release()
+    }
+}

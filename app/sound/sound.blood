@@ -1,0 +1,509 @@
+/// Sound and video in notes. `![[a.m4a]]` is a small player, `[[a.m4a#t=65]]` plays from there, and a video is a picture that opens in the
+/// player of the Mac. One sound plays at a time. Nothing is started before the first click or the first video on show.
+namespace bloodsidian
+
+pub enum SoundWhat { Open, Play, Stop, Go { at: f64 }, Rate { rate: f64 }, Clip }
+
+/// `path` is in the vault. `of` is the number of the sound or video: each time one is opened it gets a new one, and what is said about another is late.
+pub struct SoundAsk { of: u64, path: str, what: SoundWhat }
+pub struct SoundSaid { of: u64, news: eyes.SoundNews, why: str = "" }
+
+/// The picture of a video.
+pub struct FilmPicture { path: str, of: u64 = 0, image: ui.ImageId = ui.ImageId.none(), w: f32 = 0.0, h: f32 = 0.0, seconds: f64 = 0.0, bad: bool = false }
+
+pub struct Sounds {
+    on: bool = false
+    /// The sound that is open. `long` is 0 until that is known.
+    path: str = ""
+    of: u64 = 0
+    next: u64 = 1
+    long: f64 = 0.0
+    at: f64 = 0.0
+    heard: u64 = 0
+    playing: bool = false
+    rate: f64 = 1.0
+    why: str = ""
+    drag: bool = false
+    asks: Vec<SoundAsk> = []
+    clips: Vec<FilmPicture> = []
+}
+
+@derive(Eq)
+pub enum SoundAct {
+    /// Play or pause. `from` is where a sound begins that was not open.
+    Turn { path: str, from: f64 }
+    /// A press, a pull or the end of it on the line of time, from 0 to 1.
+    Hold { path: str, from: f64, part: f32 }
+    Pull { part: f32 }
+    Free
+    Skip { by: f64 }
+    Rate
+    /// Writes a link to this moment where the cursor is.
+    Time
+    Outside { path: str }
+}
+
+const RATES: [f64; 6] = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
+const CLIPS_KEPT: u64 = 24
+
+fn is_media(b: note.Block) -> bool {
+    if !(b.kind is .Embed) || b.target.is_empty() { return false }
+    let name = index.split_target(b.target).name
+    vault.is_heard(name) || vault.is_seen(name)
+}
+
+/// The second in `t=65`, `t=1:05` or `t=65,80`.
+fn time_in(part: str) -> Option<f64> {
+    for p in part.split("&") {
+        let t = p.strip_prefix("t=") ?? continue
+        let sum = 0.0f64
+        for n in t.split(",")[0].split(":") {
+            let x = try { std.num.parse_f64(n.trim())? } catch { std.Malformed { .. } => return .None }
+            if !(x >= 0.0 && x < 1.0e6) { return .None }
+            sum = sum * 60.0 + x
+        }
+        return .Some(sum)
+    }
+    .None
+}
+
+priv fn two_digits(x: u64) -> str { if x < 10 { "0$x" } else { "$x" } }
+
+/// `1:05`, or `1:02:05` for an hour and more.
+fn time_words(seconds: f64) -> str {
+    let n = std.num.max(seconds, 0.0).to_u64()
+    if n >= 3600 { "${n / 3600}:${two_digits(n / 60 % 60)}:${two_digits(n % 60)}" } else { "${n / 60}:${two_digits(n % 60)}" }
+}
+
+/// Where it is now. The player tells it four times a second, and between that the clock goes on.
+fn Sounds.now(d: Sounds, now: u64) -> f64 {
+    let at = d.at + if d.playing && now > d.heard { std.num.min((now - d.heard).to_f64() / 1.0e9, 1.0) * d.rate } else { 0.0 }
+    if d.long > 0.0 { std.num.min(at, d.long) } else { at }
+}
+
+fn Sounds.waits(d: Sounds) -> bool { d.playing }
+
+priv fn Sounds.ask(mut d: Sounds, move what: SoundWhat) { d.asks.push(SoundAsk { of: d.of, path: d.path.clone(), what }) }
+
+priv fn Sounds.go(mut d: Sounds, to: f64, now: u64) {
+    d.at = std.num.clamp(to, 0.0, d.long)
+    d.heard = now
+    d.ask(.Go { at: d.at })
+}
+
+/// Opens a sound and plays it from there.
+fn Sounds.start(mut d: Sounds, path: str, from: f64, now: u64) {
+    if d.path != path || !d.why.is_empty() {
+        d.path = path.clone()
+        d.of = d.next
+        d.next += 1
+        d.long = 0.0
+        d.why = ""
+        d.playing = false
+        d.ask(.Open)
+        if d.rate != 1.0 { d.ask(.Rate { rate: d.rate }) }
+    }
+    d.at = from
+    d.heard = now
+    if from > 0.0 || d.long > 0.0 { d.ask(.Go { at: from }) }
+    d.ask(.Play)
+}
+
+priv fn Sounds.turn(mut d: Sounds, path: str, from: f64, now: u64) {
+    if d.path != path || !d.why.is_empty() { return d.start(path, from, now) }
+    // At its end it begins again.
+    if !d.playing && d.long > 0.0 && d.at >= d.long - 0.1 { d.go(0.0, now) }
+    d.at = d.now(now)
+    d.heard = now
+    d.ask(if d.playing { .Stop } else { .Play })
+    d.playing = !d.playing
+}
+
+priv fn Sounds.faster(mut d: Sounds, now: u64) {
+    d.at = d.now(now)
+    d.heard = now
+    d.rate = RATES[((RATES.find_index({ r => r == d.rate }) ?? 1) + 1) % RATES.len]
+    if !d.path.is_empty() { d.ask(.Rate { rate: d.rate }) }
+}
+
+/// Does what was asked. The text goes to where the cursor is.
+fn State.act_on_sound(mut s: State, act: SoundAct) -> Option<str> {
+    let now = s.now
+    match act {
+        .Turn { path, from } => s.pics.sound.turn(path, from, now)
+        .Hold { path, from, part } => {
+            if s.pics.sound.path != path || s.pics.sound.long <= 0.0 { return s.act_on_sound(.Turn { path: path.clone(), from }) }
+            s.pics.sound.drag = true
+            s.pics.sound.go(part.to_f64() * s.pics.sound.long, now)
+        }
+        .Pull { part } => { if s.pics.sound.drag { s.pics.sound.go(part.to_f64() * s.pics.sound.long, now) } }
+        .Free => { s.pics.sound.drag = false }
+        .Skip { by } => { if s.pics.sound.long > 0.0 { s.pics.sound.go(std.num.min(s.pics.sound.now(now) + by, s.pics.sound.long), now) } }
+        .Rate => s.pics.sound.faster(now)
+        .Time => {
+            if s.pics.sound.path.is_empty() {
+                s.notice = "Play a sound first."
+                return .None
+            }
+            if !s.may_edit || !s.pane.editing || !(s.pane.sheet() is .Note) {
+                s.notice = "Click into the note where the time should stand first."
+                return .None
+            }
+            if !note.can_be_linked(s.pics.sound.path) {
+                s.notice = NOT_LINKED.clone()
+                return .None
+            }
+            return .Some(s.moment_link())
+        }
+        .Outside { path } => { s.sight.opens = path.clone() }
+    }
+    .None
+}
+
+/// A link to this moment, by the shortest name that is clear.
+priv fn State.moment_link(s: State) -> str {
+    let path = s.pics.sound.path
+    let file = std.path.file_name(path) ?? path.clone()
+    // The name is written as it is, so it may have no sign that ends it.
+    let name = if s.lib.outside_for(file, s.path()) is .Some(p) && p == path { file } else { path.clone() }
+    let at = s.pics.sound.now(s.now)
+    "[[$name#t=${at.to_u64()}|${time_words(at)}]] "
+}
+
+/// Plays what a link names. False when it is no sound.
+fn State.play_link(mut s: State, name: str, part: str, from: str) -> bool {
+    if !s.pics.sound.on { return false }
+    let path = s.lib.outside_for(name, from) ?? return false
+    if !vault.is_heard(path) { return false }
+    let at = time_in(part)
+    if at is .None && s.pics.sound.path == path { let _ = s.act_on_sound(.Turn { path: path.clone(), from: 0.0 }) } else { s.pics.sound.start(path, at ?? 0.0, s.now) }
+    if s.notice.is_empty() { s.notice = "Playing ${std.path.file_name(path) ?? path}." }
+    true
+}
+
+/// Takes in what the player said. A picture for a video comes back and has to be put on the graphics card.
+fn Sounds.hear(mut d: Sounds, move said: SoundSaid, now: u64) -> Option<(str, eyes.Small, f64)> {
+    let SoundSaid { of, news, why } = move said
+    match move news {
+        .Picture { small, seconds } => { if d.clips.find_index({ c => c.of == of }) is .Some(i) { return .Some((d.clips[i].path.clone(), small, seconds)) } }
+        .NoPicture => {
+            if d.clips.find_index({ c => c.of == of }) is .Some(i) { d.clips[i].bad = true }
+        }
+        _ if of != d.of => ()
+        .Long { seconds } => { d.long = seconds }
+        .At { seconds, playing } => {
+            d.at = seconds
+            d.playing = playing
+            d.heard = now
+        }
+        .End => {
+            d.at = d.long
+            d.playing = false
+        }
+        .Bad | .Gone => {
+            d.playing = false
+            d.why = if why.is_empty() { "it cannot be played here" } else { why }
+        }
+    }
+    .None
+}
+
+fn State.hear_sound(mut s: State, move said: SoundSaid, mut sh: ui.Window) needs { ui.WindowHost } {
+    let (path, small, seconds) = s.pics.sound.hear(move said, s.now) ?? return
+    let i = s.pics.sound.clips.find_index({ c => c.path == path }) ?? return
+    let id = sh.upload_image(small.pixels, small.w, small.h)
+    s.pics.sound.clips[i].image = id
+    s.pics.sound.clips[i].bad = id.is_none()
+    s.pics.sound.clips[i].w = small.w.to_f32()
+    s.pics.sound.clips[i].h = small.h.to_f32()
+    s.pics.sound.clips[i].seconds = seconds
+    s.media_came(path)
+}
+
+/// The rows that show it get their new height.
+priv fn State.media_came(mut s: State, path: str) {
+    s.pane.reader.lay_media(path)
+    if s.peek.on { s.peek.pane.reader.lay_media(path) }
+    if s.other is .None { return }
+    s.flip()
+    s.pane.reader.lay_media(path)
+    s.flip()
+}
+
+priv fn Reader.lay_media(mut r: Reader, path: str) {
+    for i in 0..r.rows.len() {
+        let b = r.page.note.blocks.get_view(r.rows[i].block) ?? continue
+        if is_media(b) && index.split_target(b.target).name == path { r.rows[i].laid = false }
+    }
+}
+
+/// The videos on show in a note.
+priv fn Pane.clips_shown(p: Pane) -> Vec<str> {
+    let out: Vec<str> = []
+    let at = p.reader.list.shown()
+    for n in at.first..std.num.min(at.end, p.reader.rows.len()) {
+        if !p.reader.rows[n].extra.media { continue }
+        let b = p.reader.page.note.blocks.get_view(p.reader.rows[n].block) ?? break
+        let path = index.split_target(b.target).name
+        if vault.is_seen(path) { out.push(path) }
+    }
+    out
+}
+
+/// Asks for the pictures of the videos on show, on both sides and in the card of a link.
+fn State.want_clips(mut s: State) {
+    if !s.pics.sound.on { return }
+    let paths = s.pane.clips_shown()
+    if s.other is .Some(o) { paths.append_move(o.clips_shown()) }
+    if s.peek.on { paths.append_move(s.peek.pane.clips_shown()) }
+    for path in paths {
+        if s.pics.sound.clips.any({ c => c.path == path }) { continue }
+        // The oldest that is out of sight makes room, and none on show.
+        if s.pics.sound.clips.len() >= CLIPS_KEPT && s.pics.sound.clips.find_index({ c => !paths.contains(c.path) }) is .Some(i) {
+            if !s.pics.sound.clips[i].image.is_none() { s.pics.papers.loose.push(s.pics.sound.clips[i].image) }
+            let _ = try { s.pics.sound.clips.remove(i)? } catch { std.NotFound { .. } => continue }
+        }
+        let of = s.pics.sound.next
+        s.pics.sound.next += 1
+        s.pics.sound.clips.push(FilmPicture { path: path.clone(), of })
+        s.pics.sound.asks.push(SoundAsk { of, path: path.clone(), what: .Clip })
+    }
+}
+
+/// How high the row is that shows a sound or a video.
+fn Sounds.block_size(d: Sounds, b: note.Block, room: f32, look: theme.Theme) -> (f32, f32) {
+    let path = index.split_target(b.target).name
+    let line = look.text.small.line
+    if vault.is_heard(path) { return (std.num.min(room, 560.0), line * 2.0 + 20.0) }
+    let foot = line + 2.0 * look.space.tight
+    if d.clips.find_index({ c => c.path == path }) is .Some(i) && d.clips[i].w > 0.0 {
+        let (w, h) = picture_size((d.clips[i].w, d.clips[i].h), b.info, room)
+        // A video held upright does not fill the whole window.
+        if h > 480.0 { return (w * 480.0 / h, 480.0 + foot) }
+        return (w, h + foot)
+    }
+    (std.num.min(room, 480.0), 100.0 + foot)
+}
+
+fn draw_media(s: State, b: note.Block, at: ui.Rect, room: f32, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    let d = s.pics.sound
+    let t = index.split_target(b.target)
+    let path = t.name
+    let (w, h) = d.block_size(b, room, look)
+    let small = look.text.small
+    let box = ui.Rect { x: at.x, y: at.y, w, h }
+    if !vault.is_heard(path) { return draw_clip(s, path, box, mut v) }
+    let from = time_in(t.part) ?? 0.0
+    let mine = d.path == path
+    let now = if mine { d.now(s.now) } else { from }
+    let style = v.style(ui.Style { radius: look.space.row_corner, bg: .Some(rgb(c.panel)), border_w: look.space.rule, border: .Some(rgb(c.rule)) })
+    v.stack("sound", around(box)) { mut v =>
+        v.stack("on", within(box, style)) { mut v =>
+            // A click beside the buttons does not move the cursor.
+            v.stack("under", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v => v.on_input() { move e => match e.kind { .Down { .. } => .Take, _ => .Pass } } }
+            let play = ui.Rect { x: 8.0, y: (h - 32.0) / 2.0, w: 32.0, h: 32.0 }
+            let round = v.style(ui.Style { radius: 16.0, bg: .Some(rgb(c.blue)) })
+            v.stack("play", around(play)) { mut v =>
+                v.stack("on", within(play, round)) { mut v =>
+                    if mine && d.playing {
+                        for x in [11.0f32, 18.0] { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y: 10.0, w: 4.0, h: 12.0 }, fill: rgb(c.on_blue) }) }
+                    } else {
+                        // A triangle out of thin lines.
+                        for i in 0..12 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 12.0 + i.to_f32(), y: 9.5 + i.to_f32() * 0.58, w: 1.1, h: 13.0 - i.to_f32() * 1.16 }, fill: rgb(c.on_blue) }) }
+                    }
+                    v.on_click(.Sound { act: .Turn { path: path.clone(), from } })
+                }
+            }
+            let left: f32 = 52.0
+            let wide = w - left - 12.0
+            let time = if mine && d.long > 0.0 { "${time_words(now)} / ${time_words(d.long)}" } else if from > 0.0 { "from ${time_words(from)}" } else { "" }
+            let tools: f32 = if mine { 44.0 + if s.pane.editing && s.may_edit { 124.0 } else { 0.0 } } else { 0.0 }
+            let time_wide = s.kind.kit.width(time, small.size, .Body) + 8.0
+            let name = ui.Rect { x: left, y: 6.0, w: wide, h: small.line }
+            v.stack("name", around(name)) { mut v =>
+                v.row("in", within(name, ui.StyleId.none())) { mut v =>
+                    let words = if mine && !d.why.is_empty() { "${std.path.file_name(path) ?? path}: ${d.why}." } else { std.path.file_name(path) ?? path.clone() }
+                    let rest = std.num.max(wide - tools - time_wide, 20.0)
+                    v.stack("words", ui.Box { w: .Fixed(rest), h: .Fixed(small.line) }) { mut v => let _ = v.paint_text(s.kind.kit.cut(words, small.size, .Body, rest - 6.0), mark_at(0.0, rest, small, rgb(if mine && !d.why.is_empty() { c.removed } else { c.text }), .Body)) }
+                    v.stack("time", ui.Box { w: .Fixed(time_wide), h: .Fixed(small.line) }) { mut v => let _ = v.paint_text(time, mark_to(0.0, time_wide - 4.0, small, rgb(c.muted), .Body, .Right)) }
+                    if mine {
+                        draw_tool("rate", "${rate_words(d.rate)}×", 44.0, false, look, mut v, .Sound { act: .Rate })
+                        if tools > 44.0 { draw_tool("mark", "Insert the time", 124.0, false, look, mut v, .Sound { act: .Time }) }
+                    }
+                }
+            }
+            let line = ui.Rect { x: left, y: small.line + 8.0, w: wide, h: h - small.line - 14.0 }
+            v.stack("line", around(line)) { mut v =>
+                v.stack("on", within(line, ui.StyleId.none())) { mut v =>
+                    let y = line.h / 2.0 - 2.0
+                    let part = if mine && d.long > 0.0 { (now / d.long).to_f32() } else { 0.0 }
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 0.0, y, w: line.w, h: 4.0 }, fill: rgb(c.strong_rule), radius: 2.0 })
+                    if part > 0.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 0.0, y, w: line.w * part, h: 4.0 }, fill: rgb(c.blue), radius: 2.0 }) }
+                    if mine { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: std.num.clamp(line.w * part - 5.0, 0.0, line.w - 10.0), y: y - 3.0, w: 10.0, h: 10.0 }, fill: rgb(c.blue), radius: 5.0 }) }
+                }
+                let drags = d.drag
+                let own = path.clone()
+                v.on_input() { move e =>
+                    let part = std.num.clamp(e.x / std.num.max(line.w, 1.0), 0.0, 1.0)
+                    match e.kind {
+                        .Down { button: .Left, .. } => .Send(.Sound { act: .Hold { path: own.clone(), from, part } })
+                        .Move if drags => .Send(.Sound { act: .Pull { part } })
+                        .Up { .. } if drags => .Send(.Sound { act: .Free })
+                        _ => .Pass
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn rate_words(r: f64) -> str {
+    let n = (r * 100.0).round().to_u64()
+    if n % 100 == 0 { "${n / 100}" } else if n % 10 == 0 { "${n / 100}.${n % 100 / 10}" } else { "${n / 100}.${n % 100}" }
+}
+
+/// A picture of the video. A click opens the player of the Mac.
+priv fn draw_clip(s: State, path: str, box: ui.Rect, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    let small = look.text.small
+    let foot = small.line + 2.0 * look.space.tight
+    let pic = ui.Rect { h: box.h - foot, ..box }
+    let clip = s.pics.sound.clips.find_index({ x => x.path == path && x.w > 0.0 })
+    let style = v.style(ui.Style { clip_children: true, radius: look.space.row_corner, bg: .Some(rgb(c.panel)), border_w: look.space.rule, border: .Some(rgb(c.rule)) })
+    v.stack("clip", around(pic)) { mut v =>
+        v.stack("on", within(pic, style)) { mut v =>
+            if clip is .Some(i) { v.image("p", ui.Size { w: pic.w, h: pic.h }, s.pics.sound.clips[i].image) }
+            let play = ui.Rect { x: pic.w / 2.0 - 26.0, y: pic.h / 2.0 - 26.0, w: 52.0, h: 52.0 }
+            let round = v.style(ui.Style { radius: 26.0, bg: .Some(ui.Color.from_rgb(0x000000, 0.6)) })
+            v.stack("play", around(play)) { mut v => v.stack("on", within(play, round)) { mut v => for i in 0..18 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 19.0 + i.to_f32(), y: 15.0 + i.to_f32() * 0.6, w: 1.1, h: 22.0 - i.to_f32() * 1.2 }, fill: rgb(0xffffff) }) } } }
+            v.on_click(.Sound { act: .Outside { path: path.clone() } })
+        }
+    }
+    let line = ui.Rect { x: box.x, y: pic.y + pic.h + look.space.tight, w: std.num.max(box.w, 200.0), h: small.line }
+    v.stack("clip-name", around(line)) { mut v =>
+        let long = if clip is .Some(i) && s.pics.sound.clips[i].seconds > 0.0 { ", ${time_words(s.pics.sound.clips[i].seconds)}" } else { "" }
+        let words = "${std.path.file_name(path) ?? path}$long. A click opens it in the player of the Mac."
+        v.stack("on", within(line, ui.StyleId.none())) { mut v => let _ = v.paint_text(s.kind.kit.cut(words, small.size, .Body, line.w), mark_at(0.0, line.w, small, rgb(c.muted), .Body)) }
+    }
+}
+
+fn State.sound_commands(s: State) -> Vec<Command> {
+    let d = s.pics.sound
+    if !d.on || d.path.is_empty() { return [] }
+    let out = [command("Sound: ${if d.playing { "pause" } else { "play" }}", "", .Sound { act: .Turn { path: d.path.clone(), from: d.at } }), command("Sound: 10 seconds back", "", .Sound { act: .Skip { by: -10.0 } }), command("Sound: 10 seconds on", "", .Sound { act: .Skip { by: 10.0 } }), command("Sound: change the speed", "", .Sound { act: .Rate })]
+    if s.may_edit { out.push(command("Sound: insert the time here", "", .Sound { act: .Time })) }
+    out
+}
+
+/// The word that makes this program play sound and nothing else.
+const PLAY_SOUND: str = "--play-sound"
+
+/// The line for the player. The file must be in the vault and begin as its name says.
+fn line_for(root: str, ask: SoundAsk) -> Result<str, str> needs { vault.Files } {
+    match ask.what {
+        .Open => match vault.for_outside(root, ask.path) { .Ok(real) => .Ok("o ${ask.of} $real"), .Err(why) => .Err(why) }
+        .Clip => match vault.for_outside(root, ask.path) { .Ok(real) => .Ok("v ${ask.of} $real"), .Err(why) => .Err(why) }
+        .Play => .Ok("p ${ask.of}")
+        .Stop => .Ok("s ${ask.of}")
+        .Go { at } => .Ok("t ${ask.of} ${(at * 100.0).round() / 100.0}")
+        .Rate { rate } => .Ok("r ${ask.of} $rate")
+    }
+}
+
+/// What the player was told: the sound that it has, 0 for none, whether that plays, and the videos whose pictures are to come.
+struct Score { of: u64 = 0, playing: bool = false, clips: Vec<u64> = [] }
+
+/// The line for the player, if it needs one, and what the app is told at once.
+fn Score.take(mut m: Score, ask: SoundAsk, root: str) -> (Option<str>, Option<SoundSaid>) needs { vault.Files } {
+    // A file that is refused does not take the place of the sound before it in the player, so what is meant for it goes nowhere.
+    if !(ask.what is .Open | .Clip) && ask.of != m.of { return (.None, .None) }
+    let line = match line_for(root, ask) {
+        .Ok(l) => l
+        .Err(why) => {
+            if ask.what is .Clip { return (.None, .Some(SoundSaid { of: ask.of, news: .NoPicture, why })) }
+            // The one before it falls silent all the same.
+            let stop: Option<str> = if m.of > 0 { .Some("s ${m.of}") } else { .None }
+            m.of = 0
+            m.playing = false
+            return (stop, .Some(SoundSaid { of: ask.of, news: .Bad, why }))
+        }
+    }
+    match ask.what {
+        .Open => {
+            m.of = ask.of
+            m.playing = false
+        }
+        .Clip => m.clips.push(ask.of)
+        .Play => { m.playing = true }
+        _ => ()
+    }
+    (.Some(line), .None)
+}
+
+/// Passes on what the player said, and leaves out what is about a sound that it no longer has.
+fn Score.pass(mut m: Score, move word: eyes.SoundWord) -> Vec<SoundSaid> {
+    let eyes.SoundWord { of, news } = move word
+    let out: Vec<SoundSaid> = []
+    match news {
+        .Picture { .. } | .NoPicture => m.clips.retain() { c => c != of }
+        .Gone => {
+            for c in m.clips { out.push(SoundSaid { of: c, news: .NoPicture }) }
+            if m.of > 0 { out.push(SoundSaid { of: m.of, news: .Gone }) }
+            m = Score {}
+            return out
+        }
+        _ if of != m.of => return out
+        .At { playing, .. } => { m.playing = playing }
+        .End | .Bad => { m.playing = false }
+        _ => ()
+    }
+    out.push(SoundSaid { of, news: move news })
+    out
+}
+
+/// The thread of the player. It sleeps until somebody asks for something, and listens while a sound plays.
+fn serve_sounds(asks: std.sync.Channel<SoundAsk>, ends: std.sync.Channel<u64>, said: std.sync.Channel<SoundSaid>, place: PaperPlace) needs { vault.Files, std.sys.Process, std.sys.Clock } {
+    let band = eyes.open_band(place.reader)
+    let m = Score {}
+    let quiet: u64 = 0
+    loop {
+        if ends.is_closed() { break }
+        let ask: Option<SoundAsk> = if m.playing || quiet > 0 { match asks.try_recv() { .Ok(a) => .Some(a), .Err(_) => .None } } else { .Some(asks.recv() ?? break) }
+        if ask is .Some(a) {
+            let (line, answer) = m.take(a, place.root)
+            if line is .Some(l) {
+                band.tell(l)
+                quiet = 100
+            }
+            if move answer is .Some(w) { let _ = said.send(move w) }
+            continue
+        }
+        let word = band.hear(50_000_000) ?? {
+            if !m.playing { quiet -= std.num.min(quiet, 1) }
+            continue
+        }
+        if word.news is .Gone { quiet = 0 }
+        for w in move m.pass(move word) { let _ = said.send(move w) }
+    }
+    (move band).close()
+}
+
+/// For pictures of the app: gets the pictures of videos at once.
+fn load_clips_now(mut s: State, mut sh: ui.Window) needs { ui.WindowHost, vault.Files, std.sys.Process, Native } {
+    s.want_clips()
+    if s.pics.sound.asks.is_empty() { return }
+    let band = eyes.open_band(eyes.Reader { program: program_path() ?? "", args: [PLAY_SOUND] })
+    for a in std.mem.take(mut s.pics.sound.asks) {
+        if !(a.what is .Clip) { continue }
+        match line_for(s.lib.root, a) { .Ok(line) => band.tell(line), .Err(_) => continue }
+        for _ in 0..100 {
+            let eyes.SoundWord { news, .. } = band.hear(100_000_000) ?? continue
+            s.hear_sound(SoundSaid { of: a.of, news: move news }, mut sh)
+            break
+        }
+    }
+    (move band).close()
+}

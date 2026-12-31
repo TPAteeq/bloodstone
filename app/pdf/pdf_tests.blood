@@ -1,0 +1,482 @@
+/// PDFs: in a tab and in a note, chosen words, quotes in notes and back, and the search. The reader is made up.
+namespace bloodsidian
+
+/// Five pages of 600 by 800 points, with letters 10 points wide from (50, 40) on.
+priv const LEAF: eyes.Leaf = eyes.Leaf { w: 600.0, h: 800.0 }
+priv fn page_text(page: u64) -> str { "Page ${page + 1} of the book\nSow the beans in May.\nGr\u{fc}n peas follow." }
+
+priv fn page_words(page: u64) -> eyes.Words {
+    let w = eyes.Words { text: page_text(page), links: if page == 0 { [eyes.PaperLink { x: 50.0, y: 400.0, w: 100.0, h: 20.0, page: 4, down: 40.0 }, eyes.PaperLink { x: 50.0, y: 500.0, w: 100.0, h: 20.0, url: "https://a.example/x" }, eyes.PaperLink { x: 50.0, y: 600.0, w: 100.0, h: 20.0, url: "file:///etc/passwd" }] } else { [] } }
+    let (x, y, at): (f32, f32, u64) = (50.0, 40.0, 0)
+    for c in w.text.chars() {
+        let line = c == '\n'
+        w.letters.push(eyes.Letter { at: at.to_u32(), x, y, w: if line { 0.0 } else { 10.0 }, h: if line { 0.0 } else { 12.0 } })
+        at += if c < 128 { 1 } else { 2 }
+        x = if line { 50.0 } else { x + 10.0 }
+        y = if line { y + 20.0 } else { y }
+    }
+    w
+}
+
+priv fn pages_at(path: str) -> u64 needs { std.sys.Fs } { if (on_disk("/e/$path") ?? "").contains("one page") { 1 } else { 5 } }
+
+/// Answers all that is asked, and tells what it was.
+priv fn read_all(mut s: State) -> Vec<str> needs { std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    let told: Vec<str> = []
+    let quiet: u64 = 0
+    for _ in 0..60 {
+        tell(mut s, .CopyDone)
+        s.now += 1_000_000_000
+        let _ = s.run_papers()
+        let asks = std.mem.take(mut s.pics.papers.asks)
+        if asks.is_empty() {
+            quiet += 1
+            if quiet == 3 { break }
+        }
+        for a in asks {
+            let news: PaperNews = match a.what {
+                .Open => if a.path.contains("locked") { .Bad { why: "it needs a password" } } else { .Opened { paper: eyes.Paper { leaves: [LEAF for _ in 0..pages_at(a.path)], chapters: [eyes.Chapter { title: "One" }, eyes.Chapter { title: "Two", page: 2, y: 100.0 }] } } }
+                .Draw { part, .. } => .Drawn { small: eyes.Small { w: part.w, h: part.h, full_w: part.w, full_h: part.h, pixels: [] } }
+                .Words { page } => .Words { words: page_words(page) }
+                .Texts { from } => .Texts { texts: [page_text(p) for p in from..std.num.min(from + 2, pages_at(a.path))] }
+                .Close => .Done
+            }
+            told.push(match a.what { .Open => "open", .Draw { slot, .. } => slot.clone(), .Words { page } => "words$page", .Texts { from } => "text$from", .Close => "close" })
+            let opened = a.what is .Open
+            if s.pics.papers.hear(PaperSaid { name: a.name, what: a.what.clone(), news: move news }) is .Some((want, _)) { s.pics.papers.put(want, ui.ImageId.none()) }
+            if opened { s.paper_came(a.path) }
+        }
+    }
+    told
+}
+
+priv fn book_desk(note: str) -> State needs { std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    put("/e/in/Book.pdf", "%PDF-1.4 made up")
+    let s = desk(note)
+    s.pics.papers.on = true
+    let _ = read_all(mut s)
+    s
+}
+
+/// Where a point of a page is in the view.
+priv fn on_page(s: State, page: u64, x: f32, y: f32) -> (f32, f32) {
+    let r = s.pane.paper.page_rect(s.pics.papers.files[s.paper_of(s.pane) ?? 0], page, s.canvas_room(s.right).0)
+    (r.x + x * s.pane.paper.scale, r.y + y * s.pane.paper.scale)
+}
+
+priv fn at_paper(mut s: State, page: u64, x: f32, y: f32, act: (f32, f32) -> PaperAct) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    let (a, b) = on_page(s, page, x, y)
+    tell(mut s, .Paper { act: act(a, b) })
+}
+
+/// Drags over the letters from one point of a page to another.
+priv fn choose(mut s: State, page: u64, from: (f32, f32), to: (f32, f32)) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    at_paper(mut s, page, from.0, from.1) { x, y => .Down { x, y, clicks: 1 } }
+    at_paper(mut s, page, to.0, to.1) { x, y => .Move { x, y } }
+    tell(mut s, .Paper { act: .Up {} })
+}
+
+test "a PDF opens in a tab at the page of the link, and only pages near the view are drawn" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } { provide { save.Notes.Disk("/e", "/b") } {
+        let s = book_desk("[[Book.pdf#page=3]]")
+        assert s.openable().contains("in/Book.pdf") && file_title("in/Book.pdf") == "Book" && sheet_sign("in/Book.pdf") == "PDF"
+        // A note without a PDF asks for nothing.
+        assert s.pics.papers.files.is_empty()
+        tell(mut s, .Follow { row: 0, cell: 0, mark: 0, tab: false })
+        let told = read_all(mut s)
+        assert s.path() == "in/Book.pdf" && told[0] == "open" && told[1] == "l2" && told.contains("words2") && !told.contains("l0")
+        assert s.pane.paper.page_now(s.pics.papers.files[0], 700.0) == 2 && s.pics.papers.tiles.len() <= 4
+        // Scrolled away: other pages come, and the pictures of the first ones are given back.
+        tell(mut s, .Bottom)
+        assert read_all(mut s).contains("l4") && !s.pics.papers.tiles.any({ t => t.page == 2 }) && !s.pics.papers.loose.is_empty()
+        // Reading goes on where it stopped, also after a start of the app.
+        s.open("n.md", "", false)
+        let _ = read_all(mut s)
+        s.open("in/Book.pdf", "", false)
+        let _ = read_all(mut s)
+        assert s.pane.paper.page_at_top(s) >= 3
+        let saved = s.to_save()
+        assert saved.readings.any({ r => r.path == "in/Book.pdf" && r.spot.block >= 3 })
+    } }
+}
+
+priv fn PaperView.page_at_top(d: PaperView, s: State) -> u64 { s.pics.papers.files[0].page_at(d.top, d.scale) }
+
+test "larger and smaller keep the place under the pointer, and close up only a part is drawn sharp" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } { provide { save.Notes.Disk("/e", "/b") } {
+        let s = book_desk("a")
+        s.open("in/Book.pdf", "page=2", false)
+        let _ = read_all(mut s)
+        s.pics.papers.sharp = 2.0
+        let f = s.pics.papers.files[0].clone()
+        let was = s.pane.paper.under(f, 300.0, 200.0, s.canvas_room(false).0)
+        tell(mut s, .Paper { act: .Wheel { x: 300.0, y: 200.0, dx: 0.0, dy: -600.0, zoom: true } })
+        let now = s.pane.paper.under(f, 300.0, 200.0, s.canvas_room(false).0)
+        assert s.pane.paper.scale > 4.0 && now.0 == was.0 && std.f32.abs(now.1 - was.1) < 1.0 && std.f32.abs(now.2 - was.2) < 1.0
+        let told = read_all(mut s)
+        assert told.contains("l1") && told.contains("l1+")
+        for t in s.pics.papers.tiles { assert t.part.w * t.part.h <= 24_000_000 }
+        // A small step needs no new picture.
+        tell(mut s, .Paper { act: .Scroll { by: 20.0 } })
+        assert !read_all(mut s).contains("l1+")
+        tell(mut s, .Paper { act: .Fit })
+        assert s.pane.paper.zoom == 0.0 && !read_all(mut s).contains("l1+") && !s.pics.papers.tiles.any({ t => t.slot.ends_with("+") })
+    } }
+}
+
+test "chosen words are copied, and a word and a line are chosen by clicks" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } { provide { save.Notes.Disk("/e", "/b") } {
+        let s = book_desk("a")
+        s.open("in/Book.pdf", "", false)
+        let _ = read_all(mut s)
+        choose(mut s, 0, (92.0, 66.0), (175.0, 66.0))
+        assert s.chosen_in_paper() == .Some("the beans")
+        tell(mut s, .Paper { act: .Copy })
+        assert s.errands.clip == .Some("the beans")
+        // Over two lines, and back.
+        choose(mut s, 0, (62.0, 86.0), (222.0, 66.0))
+        assert s.chosen_in_paper() == .Some("May.\nGr")
+        at_paper(mut s, 0, 62.0, 86.0) { x, y => .Down { x, y, clicks: 2 } }
+        assert s.chosen_in_paper() == .Some("Gr\u{fc}n")
+        at_paper(mut s, 0, 62.0, 86.0) { x, y => .Down { x, y, clicks: 3 } }
+        assert s.chosen_in_paper() == .Some("Gr\u{fc}n peas follow.")
+        tell(mut s, .Paper { act: .Up {} })
+        tell(mut s, .Paper { act: .LetGo })
+        assert s.pane.paper.chosen is .None
+        // Links of the PDF: to a page, to the web, and one that is refused.
+        choose(mut s, 0, (60.0, 510.0), (60.0, 510.0))
+        assert s.errands.url == "https://a.example/x"
+        s.errands.url = ""
+        choose(mut s, 0, (60.0, 610.0), (60.0, 610.0))
+        assert s.errands.url.is_empty() && s.notice.contains("cannot be followed")
+        choose(mut s, 0, (60.0, 410.0), (60.0, 410.0))
+        assert s.pane.paper.page_now(s.pics.papers.files[0], 700.0) == 3
+    } }
+}
+
+test "a quote goes into the note on the other side, comes back onto the page, and one undo takes it away" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } { provide { save.Notes.Disk("/e", "/b") } {
+        let s = book_desk("Mine\r\n\r\nLast\r\n")
+        s.split()
+        s.open("in/Book.pdf", "", false)
+        let _ = read_all(mut s)
+        assert s.other_path() == "n.md"
+        choose(mut s, 0, (52.0, 66.0), (222.0, 86.0))
+        tell(mut s, .Paper { act: .Quote { color: "red" } })
+        let _ = read_all(mut s)
+        let want = "Mine\r\n\r\nLast\r\n\r\n> Sow the beans in May. Gr\u{fc}n peas follow.\r\n>\r\n> [[Book.pdf#page=1&rect=50,708,260,740&color=red|Book, p. 1]]\r\n"
+        assert (on_disk("/e/n.md") ?? "") == want
+        assert on_disk("/e/in/Book.pdf") == .Some("%PDF-1.4 made up")
+        // It is read back out of the note, letter for letter.
+        assert s.pics.papers.quotes.marks[0].all.len() == 1 && s.pics.papers.quotes.marks[0].rooms_of(0) == [eyes.Room { x: 50.0, y: 60.0, w: 210.0, h: 12.0 }, eyes.Room { x: 50.0, y: 80.0, w: 170.0, h: 12.0 }]
+        // The next one comes behind it.
+        choose(mut s, 0, (52.0, 46.0), (92.0, 46.0))
+        tell(mut s, .Paper { act: .Quote {} })
+        let _ = read_all(mut s)
+        assert (on_disk("/e/n.md") ?? "") == ("$want\r\n> Page\r\n>\r\n> [[Book.pdf#page=1&rect=50,748,90,760|Book, p. 1]]\r\n")
+        // A click on the first leads to its note, which can be undone there.
+        choose(mut s, 0, (60.0, 66.0), (60.0, 66.0))
+        assert s.pane.sheet() is .Pdf && s.other_path() == "n.md"
+        s.turn_to(false)
+        tell(mut s, .Edit { op: .Undo })
+        tell(mut s, .Edit { op: .Undo })
+        tell(mut s, .Edit { op: .Save })
+        assert on_disk("/e/n.md") == .Some("Mine\r\n\r\nLast\r\n")
+        s.now += 1_000_000_000
+        s.turn_to(true)
+        let _ = read_all(mut s)
+        assert s.pics.papers.quotes.marks[0].all.is_empty()
+    } }
+}
+
+test "without a note beside it, the quote asks for one" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } { provide { save.Notes.Disk("/e", "/b") } {
+        put("/e/Book.pdf", "%PDF another")
+        let s = book_desk("a")
+        s.open("in/Book.pdf", "page=2", false)
+        let _ = read_all(mut s)
+        tell(mut s, .Paper { act: .Quote {} })
+        assert !s.quick.on && s.notice.contains("Choose some words")
+        choose(mut s, 1, (52.0, 46.0), (92.0, 46.0))
+        tell(mut s, .Paper { act: .Quote {} })
+        assert s.quick.on && s.quick.quote && !s.quick.hits.contains("in/Book.pdf")
+        tell(mut s, .QuickType { text: "other" })
+        tell(mut s, .QuickEnter)
+        let _ = read_all(mut s)
+        // Two files have this name, so the link says which.
+        assert on_disk("/e/other.md") is .Some(t) && t.starts_with("Other\n\n> Page\n>\n> [[in/Book.pdf#page=2&rect=")
+        assert s.pane.sheet() is .Pdf && s.other_path() == "other.md"
+        // Without the right to write, nothing is asked.
+        s.may_edit = false
+        choose(mut s, 1, (52.0, 46.0), (92.0, 46.0))
+        tell(mut s, .Paper { act: .Quote {} })
+        assert !s.quick.on && s.notice.contains("cannot be changed")
+    } }
+}
+
+test "a search goes through all pages from the one on show" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } { provide { save.Notes.Disk("/e", "/b") } {
+        let s = book_desk("a")
+        s.open("in/Book.pdf", "page=3", false)
+        assert !read_all(mut s).any({ t => t.starts_with("text") })
+        tell(mut s, .Here { act: .Open { replace: false } })
+        assert s.pane.paper.seek.on && !s.here.on
+        tell(mut s, .Paper { act: .SeekType { text: "BEANS  in" } })
+        assert read_all(mut s).contains("text4") && s.pane.paper.seek.hits.len() == 5 && s.pane.paper.seek.at == 2
+        tell(mut s, .Paper { act: .SeekStep { down: true } })
+        tell(mut s, .Paper { act: .SeekStep { down: true } })
+        let _ = read_all(mut s)
+        // The found line of the last page is in the view.
+        let (_, y) = on_page(s, 4, 90.0, 66.0)
+        assert s.pane.paper.seek.at == 4 && y > 0.0 && y < s.canvas_room(false).1
+        tell(mut s, .Paper { act: .SeekStep { down: true } })
+        assert s.pane.paper.seek.at == 0
+        tell(mut s, .Paper { act: .SeekType { text: "zebra" } })
+        let _ = read_all(mut s)
+        assert s.pane.paper.seek.hits.is_empty() && s.pane.paper.seek.done == 5
+    } }
+}
+
+test "a note shows a page, turns it, and opens it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } { provide { save.Notes.Disk("/e", "/b") } {
+        let s = book_desk("![[Book.pdf#page=1&rect=50,700,250,760]]\n\ntext\n\n![[Book.pdf#page=2]]\n\n![[none.pdf]]")
+        let told = read_all(mut s)
+        assert s.pics.papers.tiles.len() == 2
+        let full = s.pics.papers.tile("l#2", s.pics.papers.files[0].name, 1)
+        assert full is .Some((_, part)) && part.x == 0 && part.h > part.w
+        // Only the box, and larger than on paper.
+        assert s.pics.papers.tiles.any({ t => t.page == 0 && t.part.w > 3 * t.part.h && t.part.w < 4 * t.part.h && t.part.x > 50 })
+        assert s.pane.reader.rows[2].tall > 700.0 && s.pane.reader.rows[0].tall < 300.0
+        tell(mut s, .Paper { act: .Turn { key: paper_key("n.md", 2), page: 2 } })
+        assert read_all(mut s) == ["l#2"] && on_disk("/e/n.md") is .Some(t) && t.contains("![[Book.pdf#page=2]]")
+        tell(mut s, .Paper { act: .Open { path: "in/Book.pdf", page: 2, tab: true } })
+        let _ = read_all(mut s)
+        assert s.path() == "in/Book.pdf" && s.pane.tabs.len() == 2 && s.pane.paper.page_now(s.pics.papers.files[0], 700.0) == 2 && told.len() < 9
+    } }
+}
+
+test "a PDF that cannot be shown says why, and one that changed is read again" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } { provide { save.Notes.Disk("/e", "/b") } {
+        put("/e/locked.pdf", "%PDF-")
+        let s = book_desk("a")
+        s.open("locked.pdf", "", false)
+        let _ = read_all(mut s)
+        assert s.pics.papers.trouble("locked.pdf") == "Cannot show this PDF: it needs a password."
+        tell(mut s, .Paper { act: .Outside })
+        assert s.sight.opens == "locked.pdf"
+        s.open("in/Book.pdf", "page=4", false)
+        let _ = read_all(mut s)
+        s.pics.papers.forget("in/Book.pdf")
+        let told = read_all(mut s)
+        assert told.contains("open") && told.contains("close") && s.pane.paper.page_now(s.pics.papers.files[s.pics.papers.at("in/Book.pdf") ?? 0], 700.0) == 3
+        // Elsewhere it opens in its own app, as before.
+        s.pics.papers.on = false
+        tell(mut s, .Paper { act: .Open { path: "in/Book.pdf", page: 0, tab: false } })
+        assert s.sight.opens == "in/Book.pdf"
+    } }
+}
+
+test "pointer and keys work through the window" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } { provide { save.Notes.Disk("/e", "/b") } {
+        let s = book_desk("a")
+        s.sidebar = false
+        s.open("in/Book.pdf", "", false)
+        let _ = read_all(mut s)
+        let w = new_scene(1200.0, 800.0)
+        w.prefer(.Instant)
+        step_once(mut s, mut w, .Move { x: 600.0, y: 300.0 })
+        let (x, y) = on_page(s, 0, 92.0, 66.0)
+        let (to, _) = on_page(s, 0, 175.0, 66.0)
+        let top = s.look.space.tabs
+        step_once(mut s, mut w, .Down { x, y: y + top })
+        step_once(mut s, mut w, .Move { x: to, y: y + top })
+        step_once(mut s, mut w, .Up { x: to, y: y + top })
+        assert s.chosen_in_paper() == .Some("the beans")
+        step_once(mut s, mut w, .Key { key: .Char { ch: 'c' }, mods: ui.Mods { cmd: true } })
+        assert s.errands.clip == .Some("the beans")
+        step_once(mut s, mut w, .Key { key: .Escape })
+        assert s.pane.paper.chosen is .None
+        step_once(mut s, mut w, .Key { key: .Right })
+        assert s.pane.paper.page_at_top(s) == 1
+        step_once(mut s, mut w, .Wheel { x: 600.0, y: 300.0, dy: 500.0 })
+        assert s.pane.paper.top > 900.0
+        step_once(mut s, mut w, .Key { key: .Char { ch: 'f' }, mods: ui.Mods { cmd: true } })
+        step_once(mut s, mut w, .Commit { text: "peas" })
+        assert s.pane.paper.seek.text == "peas"
+        let _ = read_all(mut s)
+        step_once(mut s, mut w, .Key { key: .Enter })
+        assert s.pane.paper.seek.hits.len() == 5
+        step_once(mut s, mut w, .Key { key: .Escape })
+        assert !s.pane.paper.seek.on
+        // The keyboard is back with the pages.
+        step_once(mut s, mut w, .Key { key: .Home })
+        assert s.pane.paper.top == 0.0
+    } }
+}
+
+test "the page at a place is found in every place, also between two pages" {
+    for n in 1u64..6 {
+        let f = PaperFile { path: "a.pdf", name: 1 }
+        f.take(eyes.Paper { leaves: [LEAF for _ in 0..n] })
+        for scale in [0.05f32, 1.0, 7.3] {
+            let was: u64 = 0
+            for k in 0u64..200 {
+                let at = f.page_at(f.high(scale) * (k.to_f64() / 190.0) - 20.0, scale)
+                assert at < n && at >= was
+                was = at
+            }
+            assert was == n - 1
+        }
+    }
+}
+
+test "without its reader a PDF says so, and nothing is asked for again and again" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let ends: std.sync.Channel<u64> = std.sync.Channel.unbounded<u64>()
+        // One that ends at once, and one that is not there.
+        for program in ["/usr/bin/false", "/none/there"] {
+            let d = PaperDesk { eyes: eyes.open(eyes.Reader { program: program.clone(), args: [] }) }
+            provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } { provide { save.Notes.Disk("/e", "/b") } {
+                put("/e/in/Book.pdf", "%PDF-1.4 made up")
+                let s = desk("Words")
+                s.pics.papers.on = true
+                s.open("in/Book.pdf", "", false)
+                let asked: u64 = 0
+                for _ in 0..30 {
+                    s.now += 1_000_000_000
+                    let _ = s.run_papers()
+                    for a in std.mem.take(mut s.pics.papers.asks) {
+                        asked += 1
+                        let _ = s.pics.papers.hear(d.answer(a, "/e", ends))
+                    }
+                }
+                assert asked == 1 && !s.pics.papers.waits() && !s.pics.papers.files[0].why.is_empty()
+                // The reader goes away after the file was opened: each page is asked for once.
+                s.pics.papers.files[0].why = ""
+                s.pics.papers.files[0].take(eyes.Paper { leaves: [LEAF, LEAF] })
+                for _ in 0..30 {
+                    s.now += 1_000_000_000
+                    let _ = s.run_papers()
+                    for a in std.mem.take(mut s.pics.papers.asks) {
+                        asked += 1
+                        let _ = s.pics.papers.hear(d.answer(a, "/e", ends))
+                    }
+                }
+                assert asked > 1 && asked < 8 && !s.pics.papers.waits()
+            } }
+            let PaperDesk { eyes: e, .. } = move d
+            (move e).close()
+        }
+        ends.release()
+    }
+}
+
+test "a new version of a PDF takes nothing over from the one before" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } { provide { save.Notes.Disk("/e", "/b") } {
+        let s = book_desk("a")
+        s.open("in/Book.pdf", "", false)
+        let _ = read_all(mut s)
+        choose(mut s, 0, (92.0, 66.0), (175.0, 66.0))
+        tell(mut s, .Paper { act: .SeekOpen })
+        tell(mut s, .Paper { act: .SeekType { text: "page 3" } })
+        let _ = read_all(mut s)
+        assert s.pane.paper.seek.hits.len() == 1 && s.pane.paper.seek.hits[0].0 == 2 && s.chosen_in_paper() is .Some(_)
+        put("/e/in/Book.pdf", "%PDF one page")
+        s.pics.papers.forget("in/Book.pdf")
+        let _ = read_all(mut s)
+        assert s.pics.papers.files[0].paper.leaves.len() == 1
+        assert s.chosen_in_paper() is .None && s.pane.paper.seek.hits.is_empty() && s.pane.paper.seek.done == 1
+        for down in [true, false] { tell(mut s, .Paper { act: .SeekStep { down } }) }
+        tell(mut s, .Paper { act: .Go { page: 4, y: 0.0 } })
+        assert s.pane.paper.page_now(s.pics.papers.files[0], 700.0) == 0
+        // Words that wait for a note are not quoted from a version that is gone.
+        choose(mut s, 0, (92.0, 66.0), (175.0, 66.0))
+        tell(mut s, .Paper { act: .Quote {} })
+        s.pics.papers.forget("in/Book.pdf")
+        tell(mut s, .QuickType { text: "other" })
+        tell(mut s, .QuickEnter)
+        let _ = read_all(mut s)
+        assert !(on_disk("/e/other.md") ?? "").contains("[[") && s.notice.contains("has changed since")
+    } }
+}
+
+test "words of a PDF stay plain words in the note, and are found again" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } { provide { save.Notes.Disk("/e", "/b") } {
+        let k: u64 = 0
+        for said in ["literal %%", "<!-- not hidden", "- [ ] #tag [[n]] ^id", "1. Sow *now* `x`", "> ==a== $$b$$ c_d_e", "[!note] a | b"] {
+            k += 1
+            put("/e/note$k.md", "Intro\n\nKeep me")
+            let s = book_desk("a")
+            s.open("in/Book.pdf", "", false)
+            let _ = read_all(mut s)
+            let w = eyes.Words { text: said.clone() }
+            for i in 0..said.len() { w.letters.push(eyes.Letter { at: i.to_u32(), x: 50.0 + 10.0 * i.to_f32(), y: 40.0, w: 10.0, h: 12.0 }) }
+            s.pics.papers.files[0].words.insert(0, w)
+            s.pane.paper.chosen = .Some(PaperChoice { page: 0, from: 0, to: said.len() })
+            s.quote_paper("")
+            s.quick.asks_note = false
+            s.pics.papers.quotes.into = .Some("note$k.md")
+            tell(mut s, .Paper { act: .LetGo })
+            let _ = read_all(mut s)
+            let text = on_disk("/e/note$k.md") ?? ""
+            let n = note.read(text, true)
+            let shown = std.text.join([b.text.plain.clone() for b in n.blocks], "\n")
+            assert text.contains("page=1&rect=") && shown.contains("Keep me") && shown.contains(said) && shown.contains("Book, p. 1")
+            assert note.tasks_of(text).is_empty() && note.tags_of(text, 0).is_empty() && index.links_in(text).len() == 1
+            assert index.paper_quotes(text, "note$k.md", s.lib.index, "in/Book.pdf")[0].words == said
+        }
+    } }
+}
+
+priv fn many_books(n: u64, wide: u64) -> State needs { std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    for i in 0..n { put("/e/m$i.pdf", "%PDF one page") }
+    book_desk(std.text.join(["![[m$i.pdf|$wide]]" for i in 0..n], "\n\n"))
+}
+
+test "every PDF on show stays open, and what is too much says so and rests" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } { provide { save.Notes.Disk("/e", "/b") } {
+        let s = many_books(5, 40)
+        assert s.pics.papers.files.len() == 5 && s.pics.papers.tiles.len() == 5 && !s.pics.papers.waits()
+        assert read_all(mut s).is_empty()
+        // Out of sight, only a few stay open.
+        s.open("other.md", "", false)
+        let _ = read_all(mut s)
+        assert s.pics.papers.files.len() == 4
+        // More than the reader can hold: the first eight are shown, and the others have a line.
+        let t = many_books(11, 10)
+        assert t.pics.papers.tiles.len() == 8 && t.pics.papers.trouble("m7.pdf").is_empty() && t.pics.papers.trouble("m10.pdf").contains("Too many PDFs")
+        assert read_all(mut t).is_empty() && !t.pics.papers.waits() && !t.run_papers()
+        t.open("m10.pdf", "", false)
+        let _ = read_all(mut t)
+        assert t.pics.papers.trouble("m10.pdf").is_empty()
+    } }
+}
+
+test "a page that is far away on a small scale keeps its words, and two PDFs side by side both show their quotes" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } { provide { save.Notes.Disk("/e", "/b") } {
+        put("/e/m0.pdf", "%PDF one page")
+        put("/e/q.md", "> Sow the beans\n>\n> [[Book.pdf#page=1&rect=1,2,3,4]]\n\n> [[other]] peas [[m0.pdf#page=1&rect=1,2,3,4]]\n")
+        let s = book_desk("a")
+        s.open("in/Book.pdf", "", false)
+        s.split()
+        s.open("m0.pdf", "", false)
+        let _ = read_all(mut s)
+        assert !s.run_papers() && s.pics.papers.quotes.marks.len() == 2
+        for m in s.pics.papers.quotes.marks { assert m.all.len() == 1 && m.rooms_of(0).len() == 1 && m.rooms_of(0)[0].w > 30.0 }
+        // More pages on show than words are kept for.
+        let p = Papers { on: true }
+        p.want("a.pdf", 1)
+        p.tend([], [], .None)
+        let _ = p.hear(PaperSaid { name: 1, what: .Open, news: .Opened { paper: eyes.Paper { leaves: [LEAF for _ in 0..60] } } })
+        let asked: u64 = 0
+        for _ in 0..200 {
+            p.want("a.pdf", 1)
+            p.tend([], [(1u64, k) for k in 0u64..40], .None)
+            for a in std.mem.take(mut p.asks) {
+                asked += 1
+                let _ = p.hear(PaperSaid { name: a.name, what: a.what.clone(), news: .Words { words: eyes.Words {} } })
+            }
+        }
+        assert asked == 41 && p.files[0].words.len() == 40
+    } }
+}

@@ -90,9 +90,13 @@ fn State.act_on_calendar(mut s: State, act: CalendarAct) {
         }
         .Today => {
             s.calendar.first = 0
+            s.mac.events.day = 0
             s.calendar.stale = true
         }
-        .Day { day } => s.open_day(false, day)
+        .Day { day } => {
+            s.mac.events.day = if day == s.days.today { 0 } else { day }
+            s.open_day(false, day)
+        }
         .Week { day } => s.open_day(true, day)
     }
 }
@@ -117,7 +121,8 @@ priv fn State.week_line(s: State) -> f32 { if s.is_slim() { 38.0 } else { WEEK }
 fn State.calendar_high(s: State) -> f32 {
     if !s.wants_calendar() || s.calendar.weeks.is_empty() { return 0.0 }
     let h = MONTH_HEAD + MONTH_DAYS + s.calendar.weeks.len().to_f32() * s.week_line() + 2.0 * s.look.space.sidebar_pad
-    if s.height < h + 240.0 { 0.0 } else { h }
+    let more = s.events_high()
+    if s.height < h + 240.0 { 0.0 } else if s.height < h + more + 240.0 { h } else { h + more }
 }
 
 /// `width` is the room in the sidebar.
@@ -190,5 +195,6 @@ fn draw_calendar(s: State, width: f32, mut v: ui.View<Msg>) {
                 }
             }
         }
+        if s.mac.events.on && high > MONTH_HEAD + MONTH_DAYS + s.calendar.weeks.len().to_f32() * line + 2.0 * pad { draw_events(s, width, mut v) }
     }
 }

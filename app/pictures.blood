@@ -25,6 +25,8 @@ pub struct Pictures { items: std.Map<str, Picture> = std.Map.new(), jobs: Vec<st
     drawn: Vec<Drawn> = []
     asked: std.Map<str, bool> = std.Map.new()
     fonts: str = ""
+    papers: Papers = Papers {}
+    sound: Sounds = Sounds {}
     /// Nothing moves.
     still: bool = false
     /// Links on lines of their own are shown as cards.

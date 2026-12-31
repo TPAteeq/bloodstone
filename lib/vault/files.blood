@@ -11,6 +11,8 @@ pub shareable service Files {
     fn read(path: str) -> Vec<u8> fails { std.sys.IoError }
     /// Reads an ordinary file of at most `most` bytes.
     fn read_small(path: str, most: u64) -> std.bytes.Bytes fails { std.sys.IoError }
+    /// The first bytes of a file of any size.
+    fn read_head(path: str, most: u64) -> std.bytes.Bytes fails { std.sys.IoError }
     /// The real path, with every link followed.
     fn resolve(path: str) -> str fails { std.sys.IoError }
     /// When the file was changed last, in nanoseconds since 1970.
@@ -22,11 +24,22 @@ pub layer Files.Disk: Files needs { std.sys.Fs } {
     fn list(dir: str) -> Vec<std.sys.DirEntry> fails { std.sys.IoError } { std.sys.Fs.list(dir)? }
     fn read(path: str) -> Vec<u8> fails { std.sys.IoError } { std.sys.Fs.read(path)? }
     fn read_small(path: str, most: u64) -> std.bytes.Bytes fails { std.sys.IoError } { std.sys.Fs.read_regular_bounded(path, most)? }
+    fn read_head(path: str, most: u64) -> std.bytes.Bytes fails { std.sys.IoError } { head_of(path, most)? }
     fn resolve(path: str) -> str fails { std.sys.IoError } { std.sys.Fs.resolve(path)? }
     fn changed(path: str) -> i64 fails { std.sys.IoError } { std.sys.Fs.stat(path)?.modified.ns }
     fn about(path: str) -> About fails { std.sys.IoError } {
         about_of(std.sys.Fs.stat(path)?)
     }
+}
+
+/// Only an ordinary file: another kind could wait for ever.
+fn head_of(path: str, most: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !(std.sys.Fs.stat(path)?.kind is .File) { fail std.sys.io(.NotFound, path) }
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let out = std.bytes.Bytes.new()
+    let _ = std.sys.Fs.read_at(fd, 0, most, mut out)?
+    out
 }
 
 fn about_of(st: std.sys.Stat) -> About { About { size: st.len, changed: st.modified.ns / 1_000_000, file: st.inode, disk: st.dev } }

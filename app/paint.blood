@@ -300,6 +300,10 @@ fn draw_block(r: Reader, at: u64, row: Row, b: note.Block, s: State, p: Pane, lo
         draw_base_block(s, p, row.block, ui.Rect { x, y, w, h: row.tall }, mut v)
     } else if row.extra.sketch {
         draw_sketch_block(s, p, b, row.block, ui.Rect { x, y, w, h: row.tall }, std.num.max(w, 80.0), mut v)
+    } else if row.extra.media {
+        draw_media(s, b, ui.Rect { x, y, w, h: row.tall }, std.num.max(w, 80.0), mut v)
+    } else if row.extra.paper {
+        draw_paper_block(s, p, b, row.block, ui.Rect { x, y, w, h: row.tall }, std.num.max(w, 80.0), mut v)
     } else if row.extra.picture is .Some(d) {
         draw_glow(r, at, look, mut v)
         draw_picture(moving_picture(row, d, r.page, s), at, ui.Rect { x, y, w: d.w, h: d.h }, s, p, mut v)

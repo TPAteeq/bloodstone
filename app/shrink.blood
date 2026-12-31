@@ -11,7 +11,7 @@ const TOO_LARGE: str = "it is too large"
 fn is_avif(path: str) -> bool { std.text.lower(path).ends_with(".avif") }
 
 /// A picture of the vault, or a part of a drawing, decoded here or in that process.
-fn load_any_picture(root: str, path: str, mut e: eyes.Eyes, ends: std.sync.Channel<u64>) -> Decoded needs { vault.Files, std.sys.Process, std.sys.Clock } {
+fn load_any_picture(root: str, path: str, mut e: eyes.Eyes, ends: std.sync.Channel<u64>) -> Decoded needs { vault.Files, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     if path.starts_with("\n") { return load_picture(root, path) }
     let file = match vault.read_picture(root, path) { .Ok(b) => move b, .Err(why) => return Decoded { path: path.clone(), result: .Err(why) } }
     let first: Result<Raster, str> = if is_avif(path) { .Err("only a Mac can show AVIF pictures") } else { decode(path, file.view_of()) }
@@ -30,7 +30,7 @@ fn load_any_picture(root: str, path: str, mut e: eyes.Eyes, ends: std.sync.Chann
 }
 
 /// Runs on its own thread: decodes one picture after another until the channel closes.
-fn decode_pictures(jobs: std.sync.Channel<str>, done: std.sync.Channel<Decoded>, root: str, reader: eyes.Reader, ends: std.sync.Channel<u64>) needs { vault.Files, std.sys.Process, std.sys.Clock } {
+fn decode_pictures(jobs: std.sync.Channel<str>, done: std.sync.Channel<Decoded>, root: str, reader: eyes.Reader, ends: std.sync.Channel<u64>) needs { vault.Files, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     let e = eyes.open(reader)
     loop {
         match jobs.recv_timeout(SHRINK_REST_NS) {
@@ -43,7 +43,7 @@ fn decode_pictures(jobs: std.sync.Channel<str>, done: std.sync.Channel<Decoded>,
 }
 
 /// Decodes the wanted pictures at once. For pictures of the app and checks, which have no window loop.
-fn load_pictures_now(mut s: State, mut sh: ui.Window) needs { ui.WindowHost, vault.Files, std.sys.Clock, std.sys.Process, Native } {
+fn load_pictures_now(mut s: State, mut sh: ui.Window) needs { ui.WindowHost, vault.Files, std.sys.Clock, std.sys.Process, Native, std.tasks.Tasks } {
     let jobs = std.mem.take(mut s.pics.jobs)
     let e = eyes.open(eyes.Reader { program: program_path() ?? "", args: [READ_PICTURES] })
     let ends: std.sync.Channel<u64> = std.sync.Channel.unbounded<u64>()

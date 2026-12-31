@@ -1,0 +1,239 @@
+/// The letters of one page of a PDF: which one is under the pointer, what a choice of them says, and where words stand.
+namespace eyes
+
+@derive(Copy, Eq, Show)
+pub struct Room { x: f32, y: f32, w: f32, h: f32 }
+
+priv fn Letter.room(l: Letter) -> Room { Room { x: l.x, y: l.y, w: l.w, h: l.h } }
+
+/// The smallest box around both.
+pub fn Room.with(a: Room, b: Room) -> Room {
+    let (x, y) = (std.num.min(a.x, b.x), std.num.min(a.y, b.y))
+    Room { x, y, w: std.num.max(a.x + a.w, b.x + b.w) - x, h: std.num.max(a.y + a.h, b.y + b.h) - y }
+}
+
+/// The box around all of them.
+pub fn around_all(all: Vec<Room>) -> Option<Room> {
+    let out = all.get_cloned(0) ?? return .None
+    for r in all { out = out.with(r) }
+    .Some(out)
+}
+
+/// The box as links write it: the lower left and the upper right corner in the PDF's own points.
+pub fn Leaf.to_file(l: Leaf, r: Room) -> (f32, f32, f32, f32) {
+    let (a, b) = (l.own(r.x, r.y), l.own(r.x + r.w, r.y + r.h))
+    (std.num.min(a.0, b.0), std.num.min(a.1, b.1), std.num.max(a.0, b.0), std.num.max(a.1, b.1))
+}
+
+/// From a point of the page as it is shown to one of the PDF.
+priv fn Leaf.own(l: Leaf, x: f32, y: f32) -> (f32, f32) {
+    match l.turns {
+        1 => (l.x + y, l.y + x)
+        2 => (l.x + l.w - x, l.y + y)
+        3 => (l.x + l.h - y, l.y + l.w - x)
+        _ => (l.x + x, l.y + l.h - y)
+    }
+}
+
+/// The same the other way round.
+pub fn Leaf.from_file(l: Leaf, r: (f32, f32, f32, f32)) -> Room {
+    let (a, b) = (l.shown(r.0, r.1), l.shown(r.2, r.3))
+    let (x, y) = (std.num.min(a.0, b.0), std.num.min(a.1, b.1))
+    Room { x, y, w: std.num.max(a.0, b.0) - x, h: std.num.max(a.1, b.1) - y }
+}
+
+/// How far from the top of the page as it is shown a height of the PDF lies.
+pub fn Leaf.shown(l: Leaf, x: f32, y: f32) -> (f32, f32) {
+    match l.turns {
+        1 => (y - l.y, x - l.x)
+        2 => (l.x + l.w - x, y - l.y)
+        3 => (l.y + l.w - y, l.x + l.h - x)
+        _ => (x - l.x, l.y + l.h - y)
+    }
+}
+
+/// The letter at a point, or the nearest one. With `exact`, only one that the point is on.
+pub fn Words.letter_at(w: Words, x: f32, y: f32, exact: bool = false) -> Option<u64> {
+    let best: Option<u64> = .None
+    let near: f32 = 0.0
+    for i in 0..w.letters.len() {
+        let l = w.letters[i]
+        if l.w <= 0.0 && l.h <= 0.0 { continue }
+        let dx = std.num.max(std.num.max(l.x - x, x - l.x - l.w), 0.0)
+        let dy = std.num.max(std.num.max(l.y - y, y - l.y - l.h), 0.0)
+        if exact {
+            if dx <= 1.0 && dy <= 2.0 { return .Some(i) }
+            continue
+        }
+        // Beside a line, its last letter is meant and not one of the next line.
+        let far = dx + 8.0 * dy
+        if best is .None || far < near {
+            best = .Some(i)
+            near = far
+        }
+    }
+    best
+}
+
+priv fn Words.end_of(w: Words, i: u64) -> u64 { if i + 1 < w.letters.len() { w.letters[i + 1].at.to_u64() } else { w.text.len() } }
+priv fn Words.byte_at(w: Words, i: u64) -> u8 { w.text.byte(w.letters[i].at.to_u64()) }
+
+/// What the letters `from..to` say, as the PDF has it.
+pub fn Words.says(w: Words, from: u64, to: u64) -> str {
+    if from >= to || to > w.letters.len() { return "" }
+    w.text[w.letters[from].at.to_u64()..w.end_of(to - 1)].clone()
+}
+
+/// The same in one line. A word that was divided at the end of a line is put together again.
+pub fn one_line(text: str) -> str {
+    let out = ""
+    for part in text.split("\n") {
+        let line = part.trim()
+        if line.is_empty() { continue }
+        if out.is_empty() { out = line } else if out.ends_with("\u{ad}") { out = "${out[0..out.len() - 2]}$line" } else if out.len() > 1 && out.ends_with("-") && is_low(out.byte(out.len() - 2)) && is_low(line.byte(0)) { out = "${out[0..out.len() - 1]}$line" } else { out = "$out $line" }
+    }
+    std.text.join([p.clone() for p in out.replace("\t", " ").replace("\r", " ").split(" ") if !p.is_empty()], " ")
+}
+
+priv fn is_low(b: u8) -> bool { (b >= 'a' && b <= 'z') || b >= 128 }
+
+priv fn is_space(b: u8) -> bool { b <= 32 }
+priv fn is_wordy(b: u8) -> bool { b >= 128 || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '\'' }
+
+/// The word around a letter.
+pub fn Words.word_at(w: Words, i: u64) -> (u64, u64) {
+    if i >= w.letters.len() { return (0, 0) }
+    let (a, b) = (i, i + 1)
+    if !is_wordy(w.byte_at(i)) { return (a, b) }
+    while a > 0 && is_wordy(w.byte_at(a - 1)) { a -= 1 }
+    while b < w.letters.len() && is_wordy(w.byte_at(b)) { b += 1 }
+    (a, b)
+}
+
+/// The line around a letter.
+pub fn Words.line_at(w: Words, i: u64) -> (u64, u64) {
+    if i >= w.letters.len() { return (0, 0) }
+    let (a, b) = (i, i)
+    while a > 0 && w.byte_at(a - 1) != '\n' { a -= 1 }
+    while b < w.letters.len() && w.byte_at(b) != '\n' { b += 1 }
+    (a, b)
+}
+
+/// The boxes of the letters `from..to`, those that follow each other in one line as one.
+pub fn Words.rooms(w: Words, from: u64, to: u64) -> Vec<Room> {
+    let out: Vec<Room> = []
+    let open = false
+    for i in from..std.num.min(to, w.letters.len()) {
+        let r = w.letters[i].room()
+        if w.byte_at(i) == '\n' { open = false }
+        if r.w <= 0.0 || r.h <= 0.0 { continue }
+        if open {
+            let last = out[out.len() - 1]
+            let level = std.num.min(last.y + last.h, r.y + r.h) - std.num.max(last.y, r.y) > 0.0 && r.x + r.w >= last.x && r.x - last.x - last.w < 4.0 * std.num.max(r.h, 1.0)
+            let upright = std.num.min(last.x + last.w, r.x + r.w) - std.num.max(last.x, r.x) > 0.0 && r.y - last.y - last.h < 4.0 * std.num.max(r.w, 1.0) && last.y - r.y - r.h < 4.0 * std.num.max(r.w, 1.0)
+            if level || upright {
+                out[out.len() - 1] = last.with(r)
+                continue
+            }
+        }
+        out.push(r)
+        open = true
+    }
+    out
+}
+
+/// A text to look for words in: small letters, and for each byte where it stood. `tight` leaves out every space and hyphen,
+/// because a note writes a quote in one line.
+priv fn folded(text: str, tight: bool) -> (Vec<u8>, Vec<u32>) {
+    let (out, at): (Vec<u8>, Vec<u32>) = ([], [])
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b < 128 {
+            let gap = is_space(b)
+            if tight && (gap || b == '-') {
+                i += 1
+                continue
+            }
+            if gap {
+                if !out.is_empty() && out[out.len() - 1] != 32 {
+                    out.push(32)
+                    at.push(i.to_u32())
+                }
+            } else {
+                out.push(if b >= 'A' && b <= 'Z' { b + 32 } else { b })
+                at.push(i.to_u32())
+            }
+            i += 1
+            continue
+        }
+        let end = i + 1
+        while !text.is_char_boundary(end) { end += 1 }
+        let one = text[i..end].clone()
+        // The soft hyphen is only a place to divide a word.
+        if !(tight && one == "\u{ad}") {
+            let low = std.text.lower(one)
+            for k in 0..low.len() {
+                out.push(low.byte(k))
+                at.push(i.to_u32())
+            }
+        }
+        i = end
+    }
+    (out, at)
+}
+
+/// Every place where `text` says `what`, as bytes, whatever the size of the letters and the line breaks. No more than `most`.
+pub fn places_of(text: str, what: str, most: u64, tight: bool = false) -> Vec<(u64, u64)> {
+    let (want, _) = folded(what.trim(), tight)
+    let out: Vec<(u64, u64)> = []
+    if want.is_empty() { return out }
+    let (all, at) = folded(text, tight)
+    let i: u64 = 0
+    while i + want.len() <= all.len() && out.len() < most {
+        let k: u64 = 0
+        while k < want.len() && all[i + k] == want[k] { k += 1 }
+        if k < want.len() {
+            i += 1
+            continue
+        }
+        let end = at[i + k - 1].to_u64() + 1
+        while end < text.len() && !text.is_char_boundary(end) { end += 1 }
+        out.push((at[i].to_u64(), end))
+        i += k
+    }
+    out
+}
+
+/// The letters that hold these bytes.
+pub fn Words.letters_in(w: Words, from: u64, to: u64) -> (u64, u64) {
+    let (a, b) = (w.first_from(from), w.first_from(to))
+    (a, std.num.max(a, b))
+}
+
+/// The first letter that begins at this byte or behind it.
+priv fn Words.first_from(w: Words, at: u64) -> u64 {
+    let (a, b): (u64, u64) = (0, w.letters.len())
+    while a < b {
+        let m = (a + b) / 2
+        if w.letters[m].at.to_u64() < at { a = m + 1 } else { b = m }
+    }
+    a
+}
+
+/// The letters that a quote means: where the page has its words, and of several places the one nearest to `near`.
+pub fn Words.find_quote(w: Words, words: str, near: Option<Room>) -> Option<(u64, u64)> {
+    let best: Option<(u64, u64)> = .None
+    let least: f32 = 0.0
+    for (from, to) in places_of(w.text, words, 200, true) {
+        let one = w.letters_in(from, to)
+        let r = near ?? return .Some(one)
+        let here = around_all(w.rooms(one.0, one.1)) ?? continue
+        let far = std.f32.abs(here.x + here.w / 2.0 - r.x - r.w / 2.0) + std.f32.abs(here.y + here.h / 2.0 - r.y - r.h / 2.0)
+        if best is .None || far < least {
+            best = .Some(one)
+            least = far
+        }
+    }
+    best
+}

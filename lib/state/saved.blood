@@ -105,6 +105,10 @@ pub struct Saved {
     timer: Option<Timing> = .None
     round: u64 = 25
     graph: GraphKept = GraphKept {}
+    /// The Mac's calendar under the month, reminders at the time of a task, and tasks for the Reminders app.
+    events: bool = false
+    bells: bool = false
+    reminders: bool = false
 }
 
 /// The only code in the app that writes. It takes a name, not a path, so it cannot reach another folder.

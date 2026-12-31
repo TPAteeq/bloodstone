@@ -6,18 +6,20 @@ pub shareable service Outbox {
     fn put(name: str, page: str) -> Result<str, str>
     /// The same for a picture in SVG.
     fn put_picture(name: str, picture: str) -> Result<str, str>
+    fn put_pdf(name: str, file: Vec<u8>) -> Result<str, str>
 }
 
 pub layer Outbox.Disk(folder: str): Outbox needs { std.sys.Fs } {
-    fn put(name: str, page: str) -> Result<str, str> { put_in(folder, name, "html", page) }
-    fn put_picture(name: str, picture: str) -> Result<str, str> { put_in(folder, name, "svg", picture) }
+    fn put(name: str, page: str) -> Result<str, str> { put_numbered(folder, name, "html", std.bytes.of_str(page).view_of()) }
+    fn put_picture(name: str, picture: str) -> Result<str, str> { put_numbered(folder, name, "svg", std.bytes.of_str(picture).view_of()) }
+    fn put_pdf(name: str, file: Vec<u8>) -> Result<str, str> { put_numbered(folder, name, "pdf", file.view_of()) }
 }
 
-priv fn put_in(folder: str, name: str, ending: str, text: str) -> Result<str, str> needs { std.sys.Fs } {
+priv fn put_numbered(folder: str, name: str, ending: str, page: [u8]) -> Result<str, str> needs { std.sys.Fs } {
     let stem = safe_name(name)
     for n in 1..1000 {
         let file = if n == 1 { "$stem.$ending" } else { "$stem $n.$ending" }
-        match put_new("$folder/$file", text) {
+        match put_new("$folder/$file", page) {
             .Ok(_) => return .Ok("$folder/$file")
             .Err(.Exists) => continue
             .Err(.NotFound) => return .Err("there is no folder $folder")
@@ -32,6 +34,7 @@ priv fn put_in(folder: str, name: str, ending: str, text: str) -> Result<str, st
 pub layer Outbox.None: Outbox {
     fn put(_name: str, _page: str) -> Result<str, str> { .Err("there is no folder for downloads") }
     fn put_picture(_name: str, _picture: str) -> Result<str, str> { .Err("there is no folder for downloads") }
+    fn put_pdf(_name: str, _file: Vec<u8>) -> Result<str, str> { .Err("there is no folder for downloads") }
 }
 
 /// Letters that no system refuses in a file's name.
@@ -44,10 +47,10 @@ priv fn safe_name(name: str) -> str {
 }
 
 /// Makes the file, and fails when there is one. A page that could not be written in full is taken away again.
-priv fn put_new(at: str, page: str) -> Result<bool, std.sys.IoKind> needs { std.sys.Fs } {
+priv fn put_new(at: str, page: [u8]) -> Result<bool, std.sys.IoKind> needs { std.sys.Fs } {
     let fd = try { std.sys.Fs.open(at, .CreateNew)? } catch { std.sys.IoError { kind, .. } => return .Err(kind) }
     defer std.sys.Fs.close_quiet(move fd)
-    try { std.sys.Fs.write_all(fd, std.bytes.of_str(page).view_of())? } catch {
+    try { std.sys.Fs.write_all(fd, page)? } catch {
         std.sys.IoError { kind, .. } => {
             let _ = try { std.sys.Fs.remove(at)? } catch { std.sys.IoError { .. } => () }
             return .Err(kind)
@@ -62,6 +65,7 @@ test "a page never replaces a file" {
         std.sys.Fs.make_dir_all("/d")?
         assert Outbox.put("a/b", "one") == .Ok("/d/a-b.html")
         assert Outbox.put("a/b", "two") == .Ok("/d/a-b 2.html")
+        assert Outbox.put_pdf("a/b", [37, 80]) == .Ok("/d/a-b.pdf") && Outbox.put_pdf("a/b", [37]) == .Ok("/d/a-b 2.pdf") && std.sys.Fs.read("/d/a-b.pdf")? == [37, 80]
         assert std.sys.Fs.read_text("/d/a-b.html")? == "one" && std.sys.Fs.read_text("/d/a-b 2.html")? == "two"
         assert Outbox.put("../../x", "y") is .Ok(p) && p.starts_with("/d/-")
     }

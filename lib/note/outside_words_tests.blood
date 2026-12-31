@@ -1,0 +1,34 @@
+namespace note
+
+test "words from outside stay plain words" {
+    assert as_plain_words(" ![[secret]]\n# `= x` %%a%% \u{1f331} gr\u{fc}n ") == "!\\[\\[secret\\]\\] \\# \\`= x\\` \\%\\%a\\%\\% \u{1f331} gr\u{fc}n"
+    assert as_plain_words("") == "" && as_plain_words("50% at 9:05, 1.5 m") == "50% at 9:05, 1.5 m"
+}
+
+const FROM_OUTSIDE: [str; 40] = [
+    "%%", "%", "<!--", "-->", "`", "```", "~~~", "~", "$$", "$$$$", "[", "]", "[[a]]", "![", "](b)", "(", ")", "<b>", ">", "#tag", "# ", "\\", "|", "^id", "[!note] ", "- ", "- [ ] ", "+ ", "1. ", "2) "
+    "*", "**", "==", "===", "_", "key:: v", "https://a.b/c_d", "www.a.b ", "me@a.bc", "&lt;"
+]
+
+/// The words as they were, but in one line.
+priv fn in_a_line(text: str) -> str { std.text.join([w.clone() for w in text.split(" ") if !w.is_empty()], " ") }
+
+test "whatever the words from outside, a strict page shows just them, and all that follows" (seed: u64) {
+    let d = Dice { state: seed + 515 }
+    for _ in 0..2000 {
+        let s = ""
+        for _ in 0..1 + d.below(7) { s.push("${FROM_OUTSIDE[d.below(40)]}${wide(mut d)}${["", " ", "x"][d.below(3)]}") }
+        let want = in_a_line(s)
+        if want.is_empty() { continue }
+        let plain = as_plain_words(s)
+        assert as_said(plain) == want
+        for before in ["> ", "- 09:00 - 10:00 ", "- "] {
+            let src = "$before$plain\n\nKeep me\n"
+            let n = read(src, true)
+            assert n.blocks.len() == 2 && n.blocks[1].text.plain == "Keep me"
+            let b = n.blocks[0]
+            assert b.text.plain == "${if before.len() > 3 { "09:00 - 10:00 " } else { "" }}$want" && b.text.marks.is_empty()
+            assert tasks_of(src).is_empty() && tags_of(src, 0).is_empty()
+        }
+    }
+}

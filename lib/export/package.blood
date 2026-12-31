@@ -1,7 +1,7 @@
-/// Turns a note into one web page that needs nothing else, and puts that page in the folder for downloads.
+/// Turns a note into one web page that needs nothing else, or a PDF, and puts it in the folder for downloads.
 Package {
     name: "export"
-    deps: [Dep { name: "note" }, Dep { name: "draw" }, Dep { name: "rich" }, Dep { name: "theme" }]
-    caps: [.Fs]
-    test_caps: [.Fs]
+    deps: [Dep { name: "eyes", caps: [.Clock, .Process] }, Dep { name: "note" }, Dep { name: "draw" }, Dep { name: "rich" }, Dep { name: "theme" }]
+    caps: [.Clock, .Fs, .Process]
+    test_caps: [.Clock, .Fs, .Process, .Scheduler]
 }

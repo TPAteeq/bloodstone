@@ -220,7 +220,7 @@ fn State.more_commands(s: State, mut out: Vec<Command>) {
     out.push(command(if s.pics.cards { "Show links on lines of their own as links" } else { "Show links on lines of their own as cards" }, "", .More { act: .LinkCards }))
     if s.may_edit { out.push(command(if s.more.bar.off { "Show the bar over chosen words" } else { "Hide the bar over chosen words" }, "", .More { act: .Bar { act: .Turn } })) }
     if s.has_past() {
-        if !s.path().is_empty() && !(s.pane.sheet() is .Base) { out.push(command("Versions of this note", "Ctrl+Shift+Y", .More { act: .Past { act: .Open } })) }
+        if !s.path().is_empty() && !(s.pane.sheet() is .Base | .Pdf) { out.push(command("Versions of this note", "Ctrl+Shift+Y", .More { act: .Past { act: .Open } })) }
         out.push(command("Bring back a deleted note", "", .More { act: .Past { act: .Deleted } }))
     }
     s.plug_commands(mut out)
@@ -243,6 +243,7 @@ fn State.more_commands(s: State, mut out: Vec<Command>) {
     out.push(command("Show this note as a mind map", "", .More { act: .Mind { act: .Open } }))
     if !s.in_page && s.pane.reader.page.has_slides() { out.push(command("Export the slides as one web page", "", .More { act: .Slides { act: .Export } })) }
     if !s.in_page { out.push(command("Export this note as a web page", "", .More { act: .Export })) }
+    if on_mac() && s.pane.sheet() is .Note { out.append_move(press_commands()) }
     if !s.may_edit { return }
     s.table_commands(mut out)
     s.moving_commands(mut out)
@@ -324,6 +325,25 @@ fn State.show_more(mut s: State, name: str) -> bool {
             s.act_on_mind(.Open)
             s.act_on_mind(.Save)
         }
+        // Made-up events, never those of this Mac.
+        "events" => {
+            s.mac.may = true
+            s.calendar.wish = .Some(true)
+            s.mac.events = DayEvents { on: true, got: .Some(s.days.today), looked: .Some((s.days.today, s.now)), list: [DayEvent { title: "Market day", whole: 1 }, DayEvent { title: "Water the beds", from: 540, to: 600 }, DayEvent { title: "Call the seed shop about the beans", from: 690, to: 705 }] }
+            s.fit_tree()
+        }
+        "sound" => {
+            // As if the first sound of the note plays.
+            for b in s.pane.reader.page.note.blocks {
+                let path = index.split_target(b.target).name
+                if is_media(b) && vault.is_heard(path) && s.pics.sound.path.is_empty() { s.pics.sound.path = path }
+            }
+            s.pics.sound.long = 754.0
+            s.pics.sound.at = 65.0
+            s.pics.sound.playing = true
+        }
+        "pdf-save" => s.act_on_press(.Open { print: false })
+        "pdf-made" => s.act_on_press(.Go { print: false })
         "focus" => { s.more.focus = true }
         "embed" => s.show_embed()
         "viewer" => s.act_on_viewer(.Open { path: "" })

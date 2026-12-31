@@ -1,0 +1,196 @@
+/// What only a Mac has. macOS is made up here: questions are looked at, and answers are written by hand.
+namespace bloodsidian
+
+priv fn mac_desk(text: str) -> State needs { std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    let s = desk(text)
+    s.mac.may = true
+    s.days.today = 20823
+    turn(mut s)
+    s
+}
+
+priv fn mac_asked(mut s: State) -> str { std.text.join([std.json.encode(a) for a in std.mem.take(mut s.mac.asks)], "\n") }
+
+/// What the window does before a frame, with the lists that all windows share.
+priv fn goes(mut s: State) -> bool needs { std.sys.Fs, vault.Files, std.sys.Clock } { provide { state.Shelf.Disk("/lists"), FakeTurns } { s.run_mac("e") } }
+priv fn bells_go(mut s: State, minute: i64) -> bool needs { std.sys.Fs, vault.Files, std.sys.Clock } { provide { state.Shelf.Disk("/lists"), FakeTurns } { s.run_bells("e", minute) } }
+
+/// The answer as macOS sends it, with only the fields that it has.
+priv fn mac_says(mut s: State, json: str) {
+    let said = try { std.json.decode<MacSaid>(json)? } catch { std.json.Bad { .. } => MacSaid { kind: "damaged" } }
+    s.hear_mac(said)
+}
+
+test "events are off until they are turned on, macOS is asked only then, and they go into the note as a list" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } { provide { save.Notes.Disk("/e", "/b") } {
+        let s = mac_desk("# Day\r\n\r\nText\r\n")
+        assert !goes(mut s) && s.mac.asks.is_empty() && s.events_high() == 0.0
+        tell(mut s, .Mac { act: .Events })
+        let ask = mac_asked(mut s)
+        assert ask.contains("\"kind\":\"events\"") && ask.contains("\"may_ask\":1") && ask.contains("\"y\":2027,\"m\":1,\"d\":5")
+        assert s.to_save().events && s.events_high() > 0.0
+        mac_says(mut s, "{\"kind\":\"events\",\"day\":20823,\"why\":\"\",\"events\":[{\"title\":\"Fair [[x]]\",\"place\":\"\",\"from\":0,\"to\":1440,\"whole\":1},{\"title\":\"Water\\n# the beds\",\"place\":\"Yard\",\"from\":545,\"to\":600,\"whole\":0}]}")
+        assert !goes(mut s) && s.mac.events.list.len() == 2
+        tell(mut s, .Mac { act: .PutEvents { today: true } })
+        let before = draft_text(s)
+        assert goes(mut s) && s.mac.asks.is_empty()
+        assert draft_text(s) == "# Day\r\n\r\nText\r\n\r\n- All day: Fair \\[\\[x\\]\\]\r\n- 09:05 - 10:00 Water \\# the beds (Yard)\r\n"
+        tell(mut s, .Edit { op: .Undo })
+        turn(mut s)
+        assert draft_text(s) == before
+        // Another day is asked for without a window of macOS, and a late answer for the first one is not taken.
+        s.act_on_calendar(.Day { day: 20824 })
+        let _ = goes(mut s)
+        assert mac_asked(mut s).contains("\"d\":6,\"at\":-1,\"may_ask\":0")
+        mac_says(mut s, "{\"kind\":\"events\",\"day\":20823,\"why\":\"\",\"events\":[]}")
+        assert s.mac.events.list.len() == 2
+        // After an update macOS wants to be asked again: only a click does that.
+        mac_says(mut s, "{\"kind\":\"events\",\"day\":20824,\"why\":\"ask\"}")
+        assert s.mac.events.on && s.mac.events.why == "ask" && s.mac.asks.is_empty()
+        tell(mut s, .Mac { act: .AskAgain })
+        assert mac_asked(mut s).contains("\"may_ask\":1")
+        mac_says(mut s, "{\"kind\":\"events\",\"day\":20824,\"why\":\"no\"}")
+        assert !s.mac.events.on && s.notice.contains("System Settings") && s.events_high() == 0.0
+    } }
+}
+
+test "a task rings once at its time, not when it is done, and a click opens it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } { provide { save.Notes.Disk("/e", "/b") } {
+        put("/e/in/Beds.md", "Words\n- [ ] Water ⏰ 2027-01-05 09:30\n- [ ] Call (@2027-01-05 09:31)\n")
+        let s = mac_desk("- [ ] Late ⏰ 2027-01-05 08:00\n")
+        let nine: i64 = 20823 * 1440 + 560
+        tell(mut s, .Mac { act: .Bells })
+        assert mac_asked(mut s).contains("\"kind\":\"bells\"") && s.to_save().bells
+        mac_says(mut s, "{\"kind\":\"bells\",\"why\":\"\"}")
+        // What was due before the app looked stays quiet.
+        assert !bells_go(mut s, nine) && !bells_go(mut s, nine + 9) && s.mac.asks.is_empty()
+        assert bells_go(mut s, nine + 10)
+        let ring = std.mem.take(mut s.mac.asks)
+        assert ring.len() == 1 && ring[0].kind == "ring" && ring[0].title == "Water" && ring[0].text == "Beds"
+        assert !bells_go(mut s, nine + 10)
+        // Done in the meantime, and nobody has said so yet.
+        put("/e/in/Beds.md", "Words\n- [ ] Water ⏰ 2027-01-05 09:30\n- [x] Call (@2027-01-05 09:31)\n")
+        assert !bells_go(mut s, nine + 11) && s.mac.asks.is_empty()
+        // A new time rings again, also when the Mac slept over it.
+        put("/e/in/Beds.md", "- [ ] Water ⏰ 2027-01-05 10:00\n")
+        s.bells_heard(["in/Beds.md"])
+        assert bells_go(mut s, nine + 500)
+        let again = std.mem.take(mut s.mac.asks)
+        s.hear_mac(MacSaid { kind: "click", id: ring[0].id.clone() })
+        turn(mut s)
+        assert s.path() == "in/Beds.md"
+        // Notifications are refused: it is said in the window, and the Dock is asked to show it.
+        s.hear_mac(MacSaid { kind: "ring", why: "no", id: again[0].id.clone() })
+        assert s.notice == "It is time: Water" && s.mac.asks[0].kind == "nudge" && s.mac.bells.inside
+        s.hear_mac(MacSaid { kind: "click", id: "other-1\nin/Beds.md\nx" })
+        assert s.notice.contains("not in this vault")
+        s.hear_mac(MacSaid { kind: "click", id: "nonsense" })
+    } }
+}
+
+test "a task goes to Reminders with its time or its day" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } { provide { save.Notes.Disk("/e", "/b") } {
+        let s = mac_desk("- [ ] Water 📅 2027-01-06\n- [ ] Call ⏰ 2027-01-05 09:05\n")
+        s.pane.editing = true
+        tell(mut s, .Mac { act: .Send })
+        assert s.mac.asks.is_empty()
+        tell(mut s, .Mac { act: .Sends })
+        assert mac_asked(mut s).contains("\"may_ask\":1")
+        act(mut s, .Go { way: .Top, extend: false, word: false })
+        turn(mut s)
+        tell(mut s, .Mac { act: .Send })
+        let one = mac_asked(mut s)
+        assert one.contains("\"title\":\"Water\"") && one.contains("\"d\":6,\"at\":-1,\"may_ask\":0")
+        act(mut s, .Go { way: .Down, extend: false, word: false })
+        turn(mut s)
+        tell(mut s, .Mac { act: .Send })
+        let two = mac_asked(mut s)
+        assert two.contains("\"title\":\"Call\"") && two.contains("\"d\":5,\"at\":545")
+        mac_says(mut s, "{\"kind\":\"remind\",\"why\":\"no\",\"title\":\"Call\"}")
+        assert !s.mac.sends && s.notice.contains("does not allow")
+    } }
+}
+
+test "a file from the Finder opens in its vault, and an unknown folder is asked about" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } { provide { save.Notes.Disk("/e", "/b") } {
+        put("/e/in/Beds.md", "x")
+        put("/other/v/.obsidian/app.json", "{}")
+        put("/other/v/a/b.md", "x")
+        put("/Users/me/Loose/c.md", "x")
+        put("/Users/me/d.md", "x")
+        let s = mac_desk("Text")
+        s.hear_mac(MacSaid { kind: "open", text: "/e/in/Beds.md" })
+        assert goes(mut s) && s.path() == "in/Beds.md" && s.mac.window is .None
+        s.hear_mac(MacSaid { kind: "open", text: "/other/v/a/b.md" })
+        assert goes(mut s) && s.mac.window == .Some(("/other/v", "a/b.md"))
+        s.mac.window = .None
+        s.hear_mac(MacSaid { kind: "open", text: "/Users/me/Loose/c.md" })
+        assert goes(mut s) && s.mac.window is .None && s.ask.on is .Some(.OpenFolder { .. })
+        s.ask = Ask {}
+        for bad in ["/Users/me/d.md", "/Users/me", "/", "/gone.md"] {
+            s.notice = ""
+            s.hear_mac(MacSaid { kind: "open", text: bad.clone() })
+            assert goes(mut s) && s.mac.window is .None && !s.notice.is_empty()
+        }
+        s.hear_mac(MacSaid { kind: "open", text: "/other/v" })
+        assert goes(mut s) && s.mac.window == .Some(("/other/v", ""))
+        // Text from other apps goes the way of quick capture.
+        s.jobs = []
+        s.hear_mac(MacSaid { kind: "text", text: "- [ ] A [[line]]\n%%b%%" })
+        assert s.jobs.len() == 1 && s.jobs[0] is .Vault { job: .Capture { text, .. } } && text == "\\- \\[ \\] A \\[\\[line\\]\\] \\%\\%b\\%\\%"
+        s.may_edit = false
+        s.hear_mac(MacSaid { kind: "text", text: "A line" })
+        assert s.jobs.len() == 1 && s.notice.contains("reading only")
+    } }
+}
+
+test "the dictionary gets the word at the cursor, and the voice words without signs" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } { provide { save.Notes.Disk("/e", "/b") } {
+        let s = mac_desk("# Beds\n\nSome **grüne** beans.\n\n```\ncode\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n")
+        tell(mut s, .Mac { act: .LookUp })
+        assert s.mac.asks.is_empty() && s.notice.contains("Choose a word")
+        tap(mut s, "beans", 1)
+        turn(mut s)
+        tell(mut s, .Mac { act: .LookUp })
+        assert s.mac.asks.len() == 1 && s.mac.asks[0].text == "beans" && s.mac.asks[0].down > 0.0
+        s.mac.asks = []
+        tell(mut s, .Mac { act: .Speak })
+        assert s.mac.asks[0].text == "Beds\n\nSome grüne beans.\n\na, b, 1, 2" && s.mac.speaks
+        s.hear_mac(MacSaid { kind: "silent" })
+        assert !s.mac.speaks
+    } }
+}
+
+test "two windows of one vault ring once for a task" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } { provide { save.Notes.Disk("/e", "/b") } {
+        let src = "- [ ] Water ⏰ 2027-01-05 09:00\n- [ ] Call ⏰ 2027-01-05 09:05\n"
+        let nine: i64 = 20823 * 1440 + 540
+        let (a, b) = (mac_desk(src), mac_desk(src))
+        for on in [true, false] {
+            let _ = if on { bells_on(mut a, nine) } else { bells_on(mut b, nine) }
+        }
+        assert bells_go(mut a, nine) && a.mac.asks.len() == 1
+        assert !bells_go(mut b, nine) && b.mac.asks.is_empty()
+        // While the other window has the list nothing rings, and nothing is lost.
+        put("/held", "x")
+        assert !bells_go(mut b, nine + 5) && b.mac.asks.is_empty()
+        try { std.sys.Fs.remove("/held")? } catch { std.sys.IoError { .. } => () }
+        assert !bells_go(mut b, nine + 5)
+        b.now += 1_000_000_000
+        assert bells_go(mut b, nine + 5) && b.mac.asks.len() == 1 && b.mac.asks[0].title == "Call"
+        assert !bells_go(mut a, nine + 5) && a.mac.asks.len() == 1 && a.mac.asks[0].id != b.mac.asks[0].id
+        // Without any list both ask, and the name is the same, so macOS shows one.
+        let (c, d) = (mac_desk(src), mac_desk(src))
+        let _ = (bells_on(mut c, nine), bells_on(mut d, nine))
+        provide { state.Shelf.None, Turns.None } { assert c.run_bells("e", nine) && d.run_bells("e", nine) }
+        assert c.mac.asks[0].id == d.mac.asks[0].id && c.mac.asks[0].id.contains("09:00")
+    } }
+}
+
+/// Turns the bells on just before a minute, and forgets what was asked.
+priv fn bells_on(mut s: State, minute: i64) -> bool needs { std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    tell(mut s, .Mac { act: .Bells })
+    let rang = bells_go(mut s, minute - 1)
+    s.mac.asks = []
+    rang
+}

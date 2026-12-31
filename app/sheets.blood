@@ -2,15 +2,15 @@
 namespace bloodsidian
 
 @derive(Copy, Eq, Show)
-pub enum TabKind { Note, Canvas, Base, Sketch }
+pub enum TabKind { Note, Canvas, Base, Sketch, Pdf }
 
 pub fn sheet_of(path: str) -> TabKind {
     let low = std.text.lower(path)
-    if low.ends_with(".canvas") { .Canvas } else if sketch.is_sketch(low) { .Sketch } else if low.ends_with(".base") { .Base } else { .Note }
+    if low.ends_with(".canvas") { .Canvas } else if sketch.is_sketch(low) { .Sketch } else if low.ends_with(".base") { .Base } else if vault.is_pdf(low) { .Pdf } else { .Note }
 }
 
 /// The ending of a file that can be written, or that of a note.
-fn ending_of(path: str) -> str { if is_drawn_note(path) { path[path.len() - DRAWN_NOTE.len()..].clone() } else { save.ending(path) ?? if sheet_of(path) is .Base { ".base" } else { ".md" } } }
+fn ending_of(path: str) -> str { if is_drawn_note(path) { path[path.len() - DRAWN_NOTE.len()..].clone() } else { save.ending(path) ?? match sheet_of(path) { .Base => ".base", .Pdf => path[path.len() - 4..].clone(), _ => ".md" } } }
 
 /// How the drawings of the Excalidraw plugin end, which are notes as well.
 const DRAWN_NOTE: str = ".excalidraw.md"
@@ -20,7 +20,7 @@ fn is_drawn_note(path: str) -> bool { std.text.lower(path).ends_with(DRAWN_NOTE)
 fn link_name(path: str) -> str { if is_drawn_note(path) { path[0..path.len() - 3].clone() } else { without_ending(path) } }
 
 /// A path without `.md` or another ending that the app knows.
-fn without_ending(path: str) -> str { path[0..path.len() - (if is_drawn_note(path) { DRAWN_NOTE } else { save.ending(path) ?? if sheet_of(path) is .Base { ".base" } else { "" } }).len()].clone() }
+fn without_ending(path: str) -> str { path[0..path.len() - (if is_drawn_note(path) { DRAWN_NOTE } else { save.ending(path) ?? match sheet_of(path) { .Base => ".base", .Pdf => ".pdf", _ => "" } }).len()].clone() }
 
 /// Everything a tab can show: the notes, and then the others.
 fn State.openable(s: State) -> Vec<str> {
@@ -30,10 +30,12 @@ fn State.openable(s: State) -> Vec<str> {
 }
 
 /// What the small sign beside a name says. A note has none.
-fn sheet_sign(path: str) -> str { match sheet_of(path) { .Canvas => "canvas", .Base => "base", .Sketch => "drawing", .Note => "" } }
+fn sheet_sign(path: str) -> str { match sheet_of(path) { .Canvas => "canvas", .Base => "base", .Pdf => "PDF", .Sketch => "drawing", .Note => "" } }
 
 /// Things that only a note can do. True when the message ends here, because the open tab shows something else.
 fn State.is_for_notes(mut s: State, msg: Msg) -> bool {
+    // A PDF has its own search.
+    if s.pane.sheet() is .Pdf && msg is .Here { act: .Open { .. } } { return false }
     if s.pane.sheet() is .Note || s.pane.canvas.writing is .Some(_) { return false }
     let what = match msg {
         // A base has a search of its own.

@@ -1,0 +1,43 @@
+/// The panel for PDFs and printing, and what becomes of the finished file.
+namespace bloodsidian
+
+priv layer NoPrinter: Printer { fn print(file: Vec<u8>) -> Result<bool, str> { if file.len() == 2 { .Ok(true) } else { .Err("no paper") } } }
+
+test "a note goes to the press as the panel says, and the file goes to the folder" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } { provide { save.Notes.Disk("/e", "/b"), export.Outbox.Disk("/d"), NoPrinter } {
+        std.sys.Fs.make_dir_all("/d")?
+        let s = desk("---\nwho: me\n---\n# One\n\ntext %%secret%%")
+        let w = new_scene(1200.0, 800.0)
+        w.prefer(.Instant)
+        tell(mut s, .Press { act: .Open { print: false } })
+        assert s.press.on && s.has_panel()
+        step_once(mut s, mut w, .Move { x: 1.0, y: 1.0 })
+        // Paper to Letter, numbers off, properties on.
+        step_once(mut s, mut w, .Key { key: .Right })
+        step_once(mut s, mut w, .Key { key: .Down })
+        step_once(mut s, mut w, .Key { key: .Down })
+        step_once(mut s, mut w, .Key { key: .Left })
+        step_once(mut s, mut w, .Key { key: .Down })
+        step_once(mut s, mut w, .Key { key: .Space })
+        assert s.press.wish == export.PaperWish { paper: .Letter, margin: .Normal, numbers: false, props: true }
+        step_once(mut s, mut w, .Key { key: .Enter })
+        assert !s.press.on && s.press.wants == .Some(false)
+        assert s.run_press() && !s.run_press() && s.press.busy && s.press.asks.len() == 1
+        let ask = s.press.asks[0].clone()
+        assert ask.name == "n" && !ask.print && ask.sheet.job.wide == 612.0 && ask.sheet.html.contains(">who<") && !ask.sheet.html.contains("secret")
+        // One at a time.
+        tell(mut s, .Press { act: .Go { print: true } })
+        assert s.press.wants is .None && s.notice.contains("still being made")
+        s.hear_press(PressSaid { ask: ask.clone(), made: .Ok([37, 80]) })
+        assert !s.press.busy && s.notice == "Saved as n.pdf in d." && std.sys.Fs.read("/d/n.pdf")? == [37, 80]
+        s.hear_press(PressSaid { ask: ask.clone(), made: .Err("it took too long") })
+        assert s.notice == "Cannot make a PDF of n: it took too long."
+        s.hear_press(PressSaid { ask: PressAsk { print: true, ..ask.clone() }, made: .Ok([1]) })
+        assert s.notice == "Cannot print n: no paper."
+        // Escape leaves everything as it is.
+        tell(mut s, .Press { act: .Open { print: true } })
+        step_once(mut s, mut w, .Move { x: 2.0, y: 2.0 })
+        step_once(mut s, mut w, .Key { key: .Escape })
+        assert !s.press.on && s.press.wants is .None && on_disk("/e/n.md") is .Some(t) && t.contains("secret")
+    } }
+}

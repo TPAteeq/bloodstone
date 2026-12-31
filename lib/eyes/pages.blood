@@ -1,0 +1,148 @@
+/// PDFs that are looked at page by page (`app/native/pages_mac.m`). The reader keeps the files, and gives pictures and words of single pages.
+namespace eyes
+
+/// How large a PDF may be, and the longest side of one picture of it.
+pub const MOST_PAPER: u64 = 512 * 1024 * 1024
+pub const PAPER_SIDE: u64 = 6000
+/// The reader never holds more files at the same time.
+pub const MOST_OPEN: u64 = 8
+
+/// A page as it is shown: its size, and what is needed to go back to the PDF's own points: the corner of its visible box, and its quarter turns.
+@derive(Copy, Eq, Show)
+pub struct Leaf { w: f32, h: f32, x: f32 = 0.0, y: f32 = 0.0, turns: u8 = 0 }
+
+/// A line of the outline. `y` is the height on the page, from its top.
+@derive(Eq, Show, std.Json)
+pub struct Chapter { title: str, depth: u64 = 0, page: u64 = 0, y: f64 = 0.0 }
+
+@derive(Eq, Show)
+pub struct Paper { leaves: Vec<Leaf> = [], chapters: Vec<Chapter> = [] }
+
+/// A letter of a page: the byte of the text where it begins, and its box. Line breaks have an empty one.
+@derive(Copy, Eq, Show)
+pub struct Letter { at: u32, x: f32, y: f32, w: f32, h: f32 }
+
+/// A link on a page: to a web address, or to `page`, counted from 1, `down` points from its top.
+@derive(Eq, Show, std.Json)
+pub struct PaperLink { x: f64, y: f64, w: f64, h: f64, url: str = "", page: u64 = 0, down: f64 = 0.0 }
+
+@derive(Eq, Show)
+pub struct Words { text: str = "", letters: Vec<Letter> = [], links: Vec<PaperLink> = [] }
+
+/// A part of a page to draw: how many points of the screen 1000 points of the page get, and the part, in those.
+@derive(Copy, Eq, Show)
+pub struct Part { milli: u64, x: u64, y: u64, w: u64, h: u64 }
+
+/// What the reader says of a PDF. After `Lost` it may have forgotten all files, so they have to be opened again.
+pub enum Said<T> { Fine { it: T }, Locked, Unreadable, Lost, NoReader, Stopped }
+
+@derive(std.Json)
+priv struct RawPaper { locked: bool = false, sizes: Vec<f64> = [], marks: Vec<Chapter> = [] }
+
+/// The first byte of the answer to a question about a PDF, and how long it may be.
+fn paper_sign(kind: u8) -> Option<(u8, u64)> {
+    match kind {
+        'o' => .Some(('o', 32 * 1024 * 1024))
+        'r' => .Some(('s', 16 + 24_000_000 * 4))
+        'w' => .Some(('w', 16 * 1024 * 1024))
+        't' => .Some(('t', 16 * 1024 * 1024))
+        'c' => .Some(('c', 0))
+        _ => .None
+    }
+}
+
+priv fn asked(numbers: Vec<u64>) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    for n in numbers { b.push_u32_le(n.to_u32()) }
+    b
+}
+
+priv fn Eyes.about(mut e: Eyes, kind: u8, what: std.bytes.Bytes, ends: std.sync.Channel<u64>, most_ms: u64, file: [u8]) -> Said<Vec<u8>> needs { std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let used = e.child is .Some(_)
+    match e.tell_once(file, kind, ends, most_ms, what.view_of().to_vec()) {
+        .Data { bytes } => .Fine { it: bytes }
+        // A reader that is still there refused only this. One that is gone took all files with it.
+        .Unreadable => if e.child is .Some(_) { .Unreadable } else if used { .Lost } else { .Unreadable }
+        .Late => .Lost
+        .NoReader => .NoReader
+        .Stopped => .Stopped
+    }
+}
+
+/// Opens a PDF under the number `name`.
+pub fn Eyes.open_paper(mut e: Eyes, name: u64, file: [u8], ends: std.sync.Channel<u64>, most_ms: u64 = MOST_MS) -> Said<Paper> needs { std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let bytes: Vec<u8> = match e.about('o', asked([name]), ends, most_ms, file) { .Fine { it } => it, .Lost => return .Lost, .NoReader => return .NoReader, .Stopped => return .Stopped, _ => return .Unreadable }
+    let raw = try { std.json.decode<RawPaper>(std.text.from_utf8_lossy(bytes.view_of()))? } catch { std.json.Bad { .. } => return .Unreadable }
+    if raw.locked { return .Locked }
+    if raw.sizes.is_empty() || raw.sizes.len() % 5 != 0 { return .Unreadable }
+    let out = Paper {}
+    for i in 0..raw.sizes.len() / 5 {
+        let n = [raw.sizes[i * 5 + k].to_f32() for k in 0..5]
+        if !(n[0] >= 1.0 && n[1] >= 1.0 && n[0] <= 20000.0 && n[1] <= 20000.0 && n[4] >= 0.0 && n[4] < 4.0) { return .Unreadable }
+        out.leaves.push(Leaf { w: n[0], h: n[1], x: n[2], y: n[3], turns: n[4].to_u8() })
+    }
+    for c in raw.marks { if c.page < out.leaves.len() { out.chapters.push(c.clone()) } }
+    .Fine { it: out }
+}
+
+pub fn Eyes.close_paper(mut e: Eyes, name: u64, ends: std.sync.Channel<u64>) needs { std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    if e.child is .Some(_) { let _ = e.about('c', asked([name]), ends, MOST_MS, std.bytes.of_str("").view_of()) }
+}
+
+/// A picture of a part of a page. Pages count from 0 here.
+pub fn Eyes.draw_paper(mut e: Eyes, name: u64, page: u64, part: Part, ends: std.sync.Channel<u64>, most_ms: u64 = MOST_MS) -> Said<Small> needs { std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    match e.about('r', asked([name, page, part.milli, part.x, part.y, part.w, part.h]), ends, most_ms, std.bytes.of_str("").view_of()) {
+        .Fine { it } => match small_of(it, PAPER_SIDE) { .Some(small) if small.w == part.w && small.h == part.h => .Fine { it: small }, _ => .Unreadable }
+        .Lost => .Lost
+        .NoReader => .NoReader
+        .Stopped => .Stopped
+        _ => .Unreadable
+    }
+}
+
+/// The words of a page, with the place of each letter.
+pub fn Eyes.read_paper(mut e: Eyes, name: u64, page: u64, ends: std.sync.Channel<u64>, most_ms: u64 = MOST_MS) -> Said<Words> needs { std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    match e.about('w', asked([name, page]), ends, most_ms, std.bytes.of_str("").view_of()) {
+        .Fine { it } => match words_from(it) { .Some(w) => .Fine { it: w }, .None => .Unreadable }
+        .Lost => .Lost
+        .NoReader => .NoReader
+        .Stopped => .Stopped
+        _ => .Unreadable
+    }
+}
+
+/// The text of `many` pages from `page` on, fewer at the end. It is the same text as `read_paper` has.
+pub fn Eyes.tell_paper(mut e: Eyes, name: u64, page: u64, many: u64, ends: std.sync.Channel<u64>, most_ms: u64 = MOST_MS) -> Said<Vec<str>> needs { std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    match e.about('t', asked([name, page, many]), ends, most_ms, std.bytes.of_str("").view_of()) {
+        .Fine { it } => try { .Fine { it: std.json.decode<Vec<str>>(std.text.from_utf8_lossy(it.view_of()))? } } catch { std.json.Bad { .. } => .Unreadable }
+        .Lost => .Lost
+        .NoReader => .NoReader
+        .Stopped => .Stopped
+        _ => .Unreadable
+    }
+}
+
+priv fn float_at(b: [u8], from: u64) -> f32 {
+    let x = std.f32.from_bits(number(b, from, 4).to_u32())
+    if x > -1_000_000.0 && x < 1_000_000.0 { x } else { 0.0 }
+}
+
+/// Nothing of it is believed before it fits.
+priv fn words_from(all: Vec<u8>) -> Option<Words> {
+    let b = all.view_of()
+    if b.len < 8 { return .None }
+    let (count, long) = (number(b, 0, 4), number(b, 4, 4))
+    if count > 100_000 || long > b.len || 8 + count * 20 + long > b.len { return .None }
+    let from = 8 + count * 20
+    let text = try { std.text.from_utf8_slice(b[from..from + long])? } catch { std.Malformed { .. } => return .None }
+    let out = Words { text }
+    let last: u64 = 0
+    for i in 0..count {
+        let at = number(b, 8 + i * 20, 4)
+        if at < last || at >= long || (at < long && b[from + at] & 192 == 128) { return .None }
+        last = at
+        out.letters.push(Letter { at: at.to_u32(), x: float_at(b, 12 + i * 20), y: float_at(b, 16 + i * 20), w: float_at(b, 20 + i * 20), h: float_at(b, 24 + i * 20) })
+    }
+    out.links = try { std.json.decode<Vec<PaperLink>>(std.text.from_utf8_lossy(b[from + long..b.len]))? } catch { std.json.Bad { .. } => [] }
+    .Some(out)
+}

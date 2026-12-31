@@ -40,6 +40,8 @@ pub enum Question {
     /// Whether to put the notes into Spotlight.
     Spotlight
     Way { ask: WayAsk }
+    /// Whether to open the folder of a note from the Finder as a vault.
+    OpenFolder { folder: str, note: str }
     /// A name for a lane of a board or for a new one, or with `cards` whether to delete it.
     Lane { path: str, lane: Option<u64>, was: str, cards: Option<u64> }
     /// A name for a macro.
@@ -52,7 +54,7 @@ pub enum Question {
 }
 
 /// Whether the question has no field, only yes and no.
-fn Question.is_still(q: Question) -> bool { q is .Delete { .. } || q is .Folder { ask: .Delete { .. } | .DeleteAll { .. } } || q is .Run { .. } || q is .MergeInto { .. } || q is .Throw { .. } || q is .Spotlight || q is .Press { .. } || q is .Lane { cards: .Some(_), .. } || (q is .Way { ask } && ask.is_still()) }
+fn Question.is_still(q: Question) -> bool { q is .Delete { .. } || q is .Folder { ask: .Delete { .. } | .DeleteAll { .. } } || q is .Run { .. } || q is .MergeInto { .. } || q is .Throw { .. } || q is .Spotlight || q is .Press { .. } || q is .OpenFolder { .. } || q is .Lane { cards: .Some(_), .. } || (q is .Way { ask } && ask.is_still()) }
 
 /// The box that asks. `trouble` says why the last answer did not work.
 pub struct Ask {
@@ -139,7 +141,7 @@ fn State.ask(mut s: State, q: Question) {
             .Folder { ask } => ask.first_text()
             .Way { .. } => ""
             .Extract { .. } => s.extract_name()
-            .Delete { .. } | .NewProperty | .Spotlight | .FreshRow | .LaneLimit { .. } | .Press { .. } => ""
+            .Delete { .. } | .NewProperty | .Spotlight | .FreshRow | .LaneLimit { .. } | .Press { .. } | .OpenFolder { .. } => ""
             .Comment { was, .. } => match was { .Some(c) => c.text.replace("\n", " "), .None => "" }
             .Number { .. } | .Run { .. } | .Cell { .. } | .Capture | .MergeInto { .. } | .Throw { .. } | .DrawWords { .. } => ""
             .MacroName { was, .. } => was.clone()
@@ -219,6 +221,10 @@ fn State.answer(mut s: State) -> bool {
     if q is .FreshTemplate { return s.keep_fresh_rule() }
     if q is .TemplateWords { .. } {
         s.answer_template()
+        return true
+    }
+    if q is .OpenFolder { folder, note: name } {
+        s.mac.window = .Some((folder.clone(), name.clone()))
         return true
     }
     if q is .Spotlight {
@@ -729,6 +735,7 @@ pub fn draw_ask(s: State, q: Question, mut v: ui.View<Msg>) {
         .Spotlight => ("Show the notes of this vault in Spotlight?", "Enter copies their names and text into this Mac's own search. They stay on this Mac.")
         .Press { command } => ("Do “$command”?", "A button in this note asks for it. Enter does it.")
         .MacroName { was, .. } => (if was.is_empty() { "New macro" } else { "Another name for the macro" }, "Enter takes the name.")
+        .OpenFolder { folder, note: name } => ("Open ${file_title(name)} and its folder?", "Enter opens $folder as a vault, in a new window. Nothing in it is changed by that.")
         .Lane { lane, was, cards, .. } => lane_words(lane, was, cards)
         .Cell { path, name } => ("Change $name", s.cell_hint(path, name))
         .Run { .. } => ("Run this code?", "Enter runs it, Escape does not. This note asks again only for new or changed code.")

@@ -1,0 +1,361 @@
+/// PDFs on show. The process that reads pictures keeps the files and draws their pages (`lib/eyes/pages.blood`); here are the sizes,
+/// the words of the pages near the view, and pictures of the pages that can be seen. One thing is asked for at a time, always the
+/// one that is needed most, so nothing waits behind a page that was already scrolled away.
+namespace bloodsidian
+
+pub struct PaperFile {
+    path: str
+    /// Another number each time it is opened, so a new version of the file has a new one. All that was found or chosen in it goes with that.
+    name: u64
+    /// Why it cannot be shown.
+    why: str = ""
+    ready: bool = false
+    asked: bool = false
+    paper: eyes.Paper = eyes.Paper {}
+    /// Where each page begins when all are put below each other, and the end of the last.
+    tops: Vec<f64> = []
+    /// The widest page.
+    wide: f32 = 0.0
+    words: std.Map<u64, eyes.Words> = std.Map.new()
+    /// Pages that could not be drawn or read. They are not asked for again.
+    bad: std.Map<str, bool> = std.Map.new()
+    /// The text of the pages from the first on, once something was searched.
+    texts: Vec<str> = []
+    used: u64 = 0
+    /// The last look at the window in which it was on show.
+    pass: u64 = 0
+}
+
+/// A picture of a part of a page. `slot` is the place on the screen that it was made for.
+pub struct Tile { slot: str, name: u64, page: u64, part: eyes.Part, image: ui.ImageId }
+
+/// What a place on the screen needs.
+@derive(Eq)
+pub struct PaperWant { slot: str, name: u64, page: u64, part: eyes.Part }
+
+pub struct Papers {
+    /// This system can draw PDFs.
+    on: bool = false
+    files: Vec<PaperFile> = []
+    next: u64 = 1
+    pass: u64 = 1
+    /// The reader can hold no more files.
+    full: bool = false
+    /// What the thread works on, and what it is to do.
+    busy: Option<PaperWhat> = .None
+    asks: Vec<PaperAsk> = []
+    tiles: Vec<Tile> = []
+    /// Pictures that nothing shows any more, for the window loop.
+    loose: Vec<ui.ImageId> = []
+    /// How many points of the screen one point of the window has.
+    sharp: f32 = 1.0
+    /// The page that each PDF in a note was turned to, by the note's path and the block.
+    turned: std.Map<str, u64> = std.Map.new()
+    quotes: PaperQuotes = PaperQuotes {}
+    /// A size that changed a moment ago waits before pages are drawn anew.
+    settling: bool = false
+}
+
+pub struct PaperAsk { path: str, name: u64, what: PaperWhat }
+@derive(Eq)
+pub enum PaperWhat { Open, Draw { slot: str, page: u64, part: eyes.Part }, Words { page: u64 }, Texts { from: u64 }, Close }
+
+pub struct PaperSaid { name: u64, what: PaperWhat, news: PaperNews }
+pub enum PaperNews { Opened { paper: eyes.Paper }, Drawn { small: eyes.Small }, Words { words: eyes.Words }, Texts { texts: Vec<str> }, Bad { why: str }, Done }
+
+/// Pages whose words are kept, how many files stay open when they are out of sight, and how much text is asked for at once.
+const PAPER_WORDS: u64 = 24
+const PAPERS_KEPT: u64 = 4
+const PAPER_TEXTS: u64 = 10
+/// One picture of a page has no more points than this. Closer up, the part on show gets a picture of its own.
+const PAPER_POINTS: f64 = 6_000_000.0
+
+fn is_paper(b: note.Block) -> bool { b.kind is .Embed && !b.target.is_empty() && vault.is_pdf(index.split_target(b.target).name) }
+
+fn Papers.at(p: Papers, path: str) -> Option<u64> { p.files.find_index() { f => f.path == path } }
+fn Papers.named(p: Papers, name: u64) -> Option<u64> { p.files.find_index() { f => f.name == name } }
+
+/// Asks for a PDF, unless it is there or on its way.
+fn Papers.want(mut p: Papers, path: str, now: u64) {
+    if !p.on { return }
+    if p.at(path) is .Some(i) {
+        p.files[i].used = now
+        p.files[i].pass = p.pass
+        return
+    }
+    p.files.push(PaperFile { path: path.clone(), name: p.next, used: now, pass: p.pass })
+    p.next += 1
+}
+
+/// Why nothing of a PDF can be shown, or nothing.
+fn Papers.trouble(p: Papers, path: str) -> str {
+    if !p.on { return "PDFs are shown on a Mac only. A click opens it in its own app." }
+    let i = p.at(path) ?? return "Loading ${file_title(path)}…"
+    if !p.files[i].why.is_empty() { return "Cannot show this PDF: ${p.files[i].why}." }
+    if p.full && !p.files[i].asked { return "Too many PDFs are on show at once. A click opens this one." }
+    if p.files[i].ready { "" } else { "Loading ${file_title(path)}…" }
+}
+
+fn PaperFile.take(mut f: PaperFile, paper: eyes.Paper) {
+    f.tops = [0.0]
+    f.wide = 1.0
+    let at: f64 = 0.0
+    for l in paper.leaves {
+        at += l.h.to_f64()
+        f.tops.push(at)
+        f.wide = std.num.max(f.wide, l.w)
+    }
+    f.paper = paper.clone()
+    f.ready = true
+}
+
+/// Takes in an answer. A picture still has to go to the graphics card.
+fn Papers.hear(mut p: Papers, move said: PaperSaid) -> Option<(PaperWant, eyes.Small)> {
+    let PaperSaid { name, what, news } = move said
+    // A closed file is no answer to what is waited for.
+    if !(what is .Close) { p.busy = .None }
+    let i = p.named(name) ?? return .None
+    match move news {
+        .Opened { paper } => p.files[i].take(paper)
+        .Words { words } => { if what is .Words { page } { p.files[i].words.insert(page, words) } }
+        .Texts { texts } => { if what is .Texts { from } && from == p.files[i].texts.len() { for t in texts { p.files[i].texts.push(t.clone()) } } }
+        .Drawn { small } => { if what is .Draw { slot, page, part } { return .Some((PaperWant { slot: slot.clone(), name, page, part }, small)) } }
+        .Bad { why } => match what {
+            .Open => { p.files[i].why = why }
+            .Draw { page, .. } => { p.files[i].bad.insert("d$page", true) }
+            .Words { page } => { p.files[i].bad.insert("w$page", true) }
+            // Without its text the rest of the search still works.
+            .Texts { .. } => { p.files[i].texts.push("") }
+            .Close => ()
+        }
+        .Done => ()
+    }
+    .None
+}
+
+/// Keeps a picture in place of the one that its place had.
+fn Papers.put(mut p: Papers, want: PaperWant, image: ui.ImageId) {
+    p.drop_tiles() { t => t.slot == want.slot }
+    p.tiles.push(Tile { slot: want.slot.clone(), name: want.name, page: want.page, part: want.part, image })
+}
+
+priv fn Papers.drop_tiles(mut p: Papers, which: (Tile) -> bool) {
+    let kept: Vec<Tile> = []
+    let all: Vec<Tile> = []
+    std.mem.swap(mut all, mut p.tiles)
+    for t in move all { if which(t) { p.loose.push(t.image) } else { kept.push(move t) } }
+    p.tiles = move kept
+}
+
+fn Papers.tile(p: Papers, slot: str, name: u64, page: u64) -> Option<(ui.ImageId, eyes.Part)> {
+    for t in p.tiles { if t.slot == slot && t.name == name && t.page == page { return .Some((t.image, t.part)) } }
+    .None
+}
+
+/// Closes a PDF. One that is still on show is opened again, as it is on disk now.
+fn Papers.forget(mut p: Papers, path: str) {
+    let i = p.at(path) ?? return
+    let f = p.files[i].name
+    let known = p.files[i].asked
+    let _ = try { p.files.remove(i)? } catch { std.NotFound { .. } => return }
+    if known { p.asks.push(PaperAsk { path: path.clone(), name: f, what: .Close }) }
+}
+
+/// Decides what to ask for next. `wants` names pictures and `words` pages, those needed most first.
+fn Papers.tend(mut p: Papers, wants: Vec<PaperWant>, words: Vec<(u64, u64)>, seek: Option<u64>) {
+    // Files that nobody looks at any more are closed, the oldest first. One on show never is: it would be opened again at once.
+    let pass = p.pass
+    p.pass += 1
+    while p.files.len() > PAPERS_KEPT {
+        let old: Option<u64> = .None
+        for i in 0..p.files.len() { if p.files[i].pass != pass && (old is .None || p.files[i].used < p.files[old ?? 0].used) { old = .Some(i) } }
+        let gone = old ?? break
+        let path = p.files[gone].path.clone()
+        p.forget(path)
+    }
+    p.full = p.files.count({ f => f.asked && f.why.is_empty() }) >= eyes.MOST_OPEN
+    p.drop_tiles() { t => !wants.any({ w => w.slot == t.slot }) }
+    if p.busy is .Some(_) || !p.asks.is_empty() { return }
+    let what: Option<(u64, PaperWhat)> = .None
+    for i in 0..p.files.len() {
+        if p.files[i].asked || p.full { continue }
+        p.files[i].asked = true
+        what = .Some((i, .Open))
+        break
+    }
+    if what is .None && !p.settling {
+        for w in wants {
+            let i = p.named(w.name) ?? continue
+            if p.files[i].bad.contains("d${w.page}") || p.tiles.any({ t => t.slot == w.slot && t.name == w.name && t.page == w.page && t.part == w.part }) { continue }
+            what = .Some((i, .Draw { slot: w.slot.clone(), page: w.page, part: w.part }))
+            break
+        }
+    }
+    if what is .None {
+        for (name, page) in words {
+            let i = p.named(name) ?? continue
+            if !p.files[i].ready || p.files[i].words.contains(page) || p.files[i].bad.contains("w$page") { continue }
+            // Those of pages on show stay, however many there are.
+            if p.files[i].words.len() >= PAPER_WORDS { for k in p.files[i].words.keys() { if !words.any({ w => w.0 == name && w.1 == k }) { let _ = p.files[i].words.remove(k) } } }
+            what = .Some((i, .Words { page }))
+            break
+        }
+    }
+    if what is .None && seek is .Some(name) && p.named(name) is .Some(i) && p.files[i].ready && p.files[i].texts.len() < p.files[i].paper.leaves.len() { what = .Some((i, .Texts { from: p.files[i].texts.len() })) }
+    let .Some((i, it)) = what else { return }
+    p.busy = .Some(it.clone())
+    p.asks.push(PaperAsk { path: p.files[i].path.clone(), name: p.files[i].name, what: it })
+}
+
+/// Whether something is on its way, so that the window loop should not sleep long.
+fn Papers.waits(p: Papers) -> bool { p.busy is .Some(_) || p.settling }
+
+// The pictures of pages.
+
+/// What a page of this size needs at `scale` points of the window for one of its own. `seen` is the part on show, in points of the
+/// window. The first picture has all of the page; close up it is not sharp enough, and a second one has what is on show.
+fn Papers.pictures_of(p: Papers, slot: str, name: u64, page: u64, leaf: eyes.Leaf, scale: f32, seen: eyes.Room) -> Vec<PaperWant> {
+    let fine = (scale * p.sharp).to_f64()
+    let area = leaf.w.to_f64() * leaf.h.to_f64()
+    let long = std.num.max(leaf.w, leaf.h).to_f64()
+    let most = std.num.min(std.f64.sqrt(PAPER_POINTS / area), eyes.PAPER_SIDE.to_f64() / long)
+    let out: Vec<PaperWant> = [PaperWant { slot: slot.clone(), name, page, part: sheet_part(leaf, std.num.min(fine, most), .None) }]
+    if fine <= most * 1.05 { return out }
+    let close = "$slot+"
+    let whole = sheet_part(leaf, fine, .None)
+    let s = p.sharp
+    let see = eyes.Part { milli: whole.milli, x: (seen.x * s).to_u64(), y: (seen.y * s).to_u64(), w: std.num.min((seen.w * s).ceil().to_u64() + 1, whole.w), h: std.num.min((seen.h * s).ceil().to_u64() + 1, whole.h) }
+    // The picture that is there may still have all that is seen.
+    if p.tile(close, name, page) is .Some((_, had)) && had.milli == see.milli && had.x <= see.x && had.y <= see.y && had.x + had.w >= std.num.min(see.x + see.w, whole.w) && had.y + had.h >= std.num.min(see.y + see.h, whole.h) {
+        out.push(PaperWant { slot: close, name, page, part: had })
+        return out
+    }
+    // A little more than is seen, so that not every step of a scroll needs a new one.
+    let (mx, my) = (see.w / 5, see.h / 5)
+    let (x, y) = (see.x - std.num.min(see.x, mx), see.y - std.num.min(see.y, my))
+    if x >= whole.w || y >= whole.h { return out }
+    out.push(PaperWant { slot: close, name, page, part: eyes.Part { milli: see.milli, x, y, w: std.num.min(see.w + 2 * mx, whole.w - x), h: std.num.min(see.h + 2 * my, whole.h - y) } })
+    out
+}
+
+/// A page, or `cut` of it in its own points, at a scale.
+fn sheet_part(leaf: eyes.Leaf, scale: f64, cut: Option<eyes.Room>) -> eyes.Part {
+    let milli = std.num.clamp((scale * 1000.0).round(), 1.0, 40_000.0)
+    let z = milli / 1000.0
+    let r = cut ?? eyes.Room { x: 0.0, y: 0.0, w: leaf.w, h: leaf.h }
+    eyes.Part { milli: milli.to_u64(), x: (std.num.max(r.x, 0.0).to_f64() * z).to_u64(), y: (std.num.max(r.y, 0.0).to_f64() * z).to_u64(), w: paper_side(r.w, z), h: paper_side(r.h, z) }
+}
+
+priv fn paper_side(n: f32, z: f64) -> u64 { std.num.clamp((n.to_f64() * z).round(), 1.0, eyes.PAPER_SIDE.to_f64()).to_u64() }
+
+// The thread.
+
+/// What the thread needs: the vault and this program.
+pub struct PaperPlace { root: str, reader: eyes.Reader }
+
+/// The files that the reader has open.
+struct PaperDesk { eyes: eyes.Eyes, open: Vec<(u64, str)> = [] }
+
+priv fn PaperDesk.open_file(mut d: PaperDesk, name: u64, path: str, root: str, ends: std.sync.Channel<u64>) -> Result<eyes.Paper, str> needs { vault.Files, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let file = match vault.read_paper(root, path, eyes.MOST_PAPER) { .Ok(b) => move b, .Err(why) => return .Err(why) }
+    match d.eyes.open_paper(name, file.view_of(), ends) {
+        .Fine { it } => {
+            d.open.push((name, path.clone()))
+            .Ok(it)
+        }
+        .Locked => .Err("it needs a password")
+        .Unreadable => .Err("the file is damaged")
+        .Lost => .Err("the file is damaged or takes too long to read")
+        .NoReader => .Err("only a Mac can show PDFs")
+        .Stopped => .Err("the app is closing")
+    }
+}
+
+/// Does one thing. When the reader ended, it lost all its files, and the one that is needed is opened once more.
+fn PaperDesk.answer(mut d: PaperDesk, ask: PaperAsk, root: str, ends: std.sync.Channel<u64>) -> PaperSaid needs { vault.Files, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let bad: PaperNews = .Bad { why: "this page cannot be read" }
+    for _ in 0..2 {
+        if ask.what is .Open {
+            return PaperSaid { name: ask.name, what: ask.what.clone(), news: match d.open_file(ask.name, ask.path, root, ends) { .Ok(paper) => .Opened { paper }, .Err(why) => .Bad { why } } }
+        }
+        if ask.what is .Close {
+            if d.open.any({ o => o.0 == ask.name }) { d.eyes.close_paper(ask.name, ends) }
+            d.open.retain() { o => o.0 != ask.name }
+            if d.open.is_empty() { d.eyes.rest() }
+            return PaperSaid { name: ask.name, what: .Close, news: .Done }
+        }
+        if !d.open.any({ o => o.0 == ask.name }) && d.open_file(ask.name, ask.path, root, ends) is .Err(_) { break }
+        let lost = false
+        match ask.what {
+            .Draw { page, part, .. } => match d.eyes.draw_paper(ask.name, page, part, ends) { .Fine { it } => { bad = .Drawn { small: it } }, .Lost => { lost = true }, _ => () }
+            .Words { page } => match d.eyes.read_paper(ask.name, page, ends) { .Fine { it } => { bad = .Words { words: it } }, .Lost => { lost = true }, _ => () }
+            .Texts { from } => match d.eyes.tell_paper(ask.name, from, PAPER_TEXTS, ends) { .Fine { it } => { bad = .Texts { texts: it } }, .Lost => { lost = true }, _ => () }
+            _ => ()
+        }
+        if !lost { break }
+        d.open = []
+    }
+    PaperSaid { name: ask.name, what: ask.what.clone(), news: move bad }
+}
+
+/// Runs on its own thread until the channel closes, and stops at once when `ends` closes.
+pub fn serve_papers(asks: std.sync.Channel<PaperAsk>, ends: std.sync.Channel<u64>, said: std.sync.Channel<PaperSaid>, place: PaperPlace) needs { vault.Files, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let d = PaperDesk { eyes: eyes.open(place.reader) }
+    while !ends.is_closed() {
+        let ask = try { asks.recv()? } catch { std.sync.ChannelClosed { .. } => break }
+        if said.send(d.answer(ask, place.root, ends)) is .Err(_) { break }
+    }
+    let PaperDesk { eyes: e, .. } = move d
+    (move e).close()
+}
+
+/// Hands a page to the graphics card.
+fn State.hear_paper(mut s: State, move said: PaperSaid, mut sh: ui.Window) needs { ui.WindowHost } {
+    let opened = said.news is .Opened { .. } | .Bad { .. } && said.what is .Open
+    let name = said.name
+    if s.pics.papers.hear(move said) is .Some((want, small)) {
+        let id = sh.upload_image(small.pixels, small.w, small.h)
+        // Without room on the graphics card there is no use in asking again.
+        if !id.is_none() { s.pics.papers.put(want, id) } else if s.pics.papers.named(want.name) is .Some(i) { s.pics.papers.files[i].bad.insert("d${want.page}", true) }
+    }
+    if opened && s.pics.papers.named(name) is .Some(i) { s.paper_came(s.pics.papers.files[i].path.clone()) }
+}
+
+/// Frees the pictures that nothing shows any more.
+fn Papers.tidy(mut p: Papers, mut sh: ui.Window) needs { ui.WindowHost } {
+    for id in p.loose { sh.release_image(id) }
+    p.loose = []
+}
+
+/// Draws all pages on show at once. For pictures of the app, which have no window loop.
+fn load_papers_now(mut s: State, mut sh: ui.Window) needs { ui.WindowHost, vault.Files, std.sys.Clock, std.sys.Process, Native, std.tasks.Tasks } {
+    if s.pics.papers.asks.is_empty() { return }
+    let d = PaperDesk { eyes: eyes.open(eyes.Reader { program: program_path() ?? "", args: [READ_PICTURES] }) }
+    let ends: std.sync.Channel<u64> = std.sync.Channel.unbounded<u64>()
+    for _ in 0..400 {
+        // Time stands still in a picture, and nothing has to settle.
+        for a in std.mem.take(mut s.pics.papers.asks) { s.hear_paper(d.answer(a, s.lib.root, ends), mut sh) }
+        // Bounded, so that a mistake makes a picture that is not finished, and not one that never comes.
+        for _ in 0..400 { if !ready(mut s, sh) { break } }
+        if s.pics.papers.asks.is_empty() { break }
+    }
+    let PaperDesk { eyes: e, .. } = move d
+    (move e).close()
+    ends.release()
+}
+
+/// Draws the parts of a PDF for a picture: `--show NAME`. False when the name is not known here.
+fn State.show_paper(mut s: State, name: str) -> bool {
+    if !(s.pane.sheet() is .Pdf) { return false }
+    match name {
+        "pdf-find" => {
+            s.act_on_paper(.SeekOpen)
+            s.act_on_paper(.SeekType { text: "beans" })
+        }
+        "pdf-contents" => s.act_on_paper(.Contents)
+        "pdf-chosen" => { s.pane.paper.chosen = .Some(PaperChoice { page: s.pane.paper.page_now(s.pics.papers.files[0], 100.0), from: 30, to: 130 }) }
+        "pdf-close" => s.act_on_paper(.Grow { by: 5.0 })
+        _ => return false
+    }
+    true
+}

@@ -1,0 +1,227 @@
+/// Draws a PDF in a tab: the pages, what is chosen and quoted on them, and the small bars.
+namespace bloodsidian
+
+const CHAPTER_LINE: f32 = 26.0
+const CONTENTS_WIDE: f32 = 250.0
+
+/// Where the keyboard goes when the search in a PDF opens.
+fn State.paper_field(s: State) -> ui.Id { s.note_field().child("pdf").child("seek").child("box").child("in").child("input").child("field") }
+
+fn draw_paper(s: State, p: Pane, right: bool, mut v: ui.View<Msg>) {
+    let (w, h) = s.canvas_room(right)
+    let look = s.look
+    let whole = v.style(ui.Style { clip_children: true })
+    v.stack("pdf", ui.Box { w: .Fixed(w), h: .Fixed(h), style: whole }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 0.0, y: 0.0, w, h }, fill: rgb(look.color.panel) })
+        let path = p.path()
+        let trouble = s.pics.papers.trouble(path)
+        if !trouble.is_empty() {
+            draw_canvas_words(trouble, if s.pics.papers.at(path) is .Some(i) && s.pics.papers.files[i].why.is_empty() { "" } else { "A click on “Open” shows it in its own app." }, w, h, look, mut v)
+            if s.pics.papers.at(path) is .Some(i) && s.pics.papers.files[i].why.is_empty() { return }
+            let at = ui.Rect { x: w / 2.0 - 40.0, y: h - 60.0, w: 80.0, h: look.text.small.line + 8.0 }
+            v.stack("open", around(at)) { mut v => draw_tool("on", "Open", at.w, true, look, mut v, .Paper { act: .Outside }) }
+            return
+        }
+        let i = s.paper_of(p) ?? return
+        let f = s.pics.papers.files.get_view(i) ?? return
+        if p.paper.placed != path || p.paper.of != f.name { return }
+        let slot = if right { "r" } else { "l" }
+        let (from, to) = p.paper.shown(f, h)
+        for page in from..to { draw_paper_page(s, p, f, page, "$slot$page", (w, h), mut v) }
+        draw_paper_bar(s, p, f, w, h, mut v)
+        if p.paper.contents { draw_paper_contents(s, p, f, h, mut v) }
+        if p.paper.seek.on { draw_paper_seek(s, p, f, w, mut v) }
+        if p.paper.chosen is .Some(c) && p.paper.held is .None { draw_paper_offers(s, p, f, c, w, h, mut v) }
+    }
+}
+
+/// A picture of a part of a page in its place, cut to `seen`. Blood gives no node a negative place, but keeps a large one in the
+/// middle of a small one, so the picture stands in an even larger box.
+priv fn put_cut(key: str, whole: ui.Rect, seen: ui.Rect, image: ui.ImageId, mut v: ui.View<Msg>) {
+    let (left, up) = (seen.x - whole.x, seen.y - whole.y)
+    let (side, over) = (std.num.max(left, whole.x + whole.w - seen.x - seen.w), std.num.max(up, whole.y + whole.h - seen.y - seen.h))
+    let style = v.style(ui.Style { clip_children: true })
+    v.stack(key, around(seen)) { mut v =>
+        v.col("on", ui.Box { w: .Fixed(seen.w), h: .Fixed(seen.h), align: .Center, justify: .Center, style }) { mut v =>
+            v.stack("in", ui.Box { w: .Fixed(seen.w + 2.0 * side), h: .Fixed(seen.h + 2.0 * over), pad: ui.Insets { left: side - left, top: over - up } }) { mut v => v.image("p", ui.Size { w: whole.w, h: whole.h }, image) }
+        }
+    }
+}
+
+/// The part of `a` that is inside `b`.
+priv fn shared(a: ui.Rect, b: ui.Rect) -> Option<ui.Rect> {
+    let (x, y) = (std.num.max(a.x, b.x), std.num.max(a.y, b.y))
+    let (w, h) = (std.num.min(a.x + a.w, b.x + b.w) - x, std.num.min(a.y + a.h, b.y + b.h) - y)
+    if w < 0.5 || h < 0.5 { .None } else { .Some(ui.Rect { x, y, w, h }) }
+}
+
+priv fn draw_paper_page(s: State, p: Pane, f: PaperFile, page: u64, slot: str, room: (f32, f32), mut v: ui.View<Msg>) {
+    let all = p.paper.page_rect(f, page, room.0)
+    let view = ui.Rect { x: 0.0, y: 0.0, w: room.0, h: room.1 }
+    let seen = shared(all, view) ?? return
+    let z = p.paper.scale
+    v.stack("sheet$page", around(seen)) { mut v => v.stack("on", within(seen, ui.StyleId.none())) { mut v => let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 0.0, y: 0.0, w: seen.w, h: seen.h }, fill: rgb(0xffffff) }) } }
+    for key in [slot.clone(), "$slot+"] {
+        let (image, part) = s.pics.papers.tile(key, f.name, page) ?? continue
+        // It was drawn for another size when the page just grew: then it is stretched for a moment.
+        let k = z * 1000.0 / part.milli.to_f32()
+        let whole = ui.Rect { x: all.x + part.x.to_f32() * k, y: all.y + part.y.to_f32() * k, w: part.w.to_f32() * k, h: part.h.to_f32() * k }
+        if shared(whole, seen) is .Some(on) { put_cut("tile$key", whole, on, image, mut v) }
+    }
+    let marks: Vec<(eyes.Room, ui.Color)> = []
+    if s.pics.papers.quotes.of(f) is .Some(k) {
+        for q in 0..s.pics.papers.quotes.marks[k].all.len() {
+            if s.pics.papers.quotes.marks[k].all[q].part.page != page + 1 { continue }
+            for r in s.pics.papers.quotes.marks[k].rooms_of(q) { marks.push((r, ui.Color.from_rgb(quote_ink(s.pics.papers.quotes.marks[k].all[q].part.color), 0.34))) }
+        }
+    }
+    let words = f.words.get_view(page)
+    if p.paper.seek.on && words is .Some(w) {
+        for k in 0..p.paper.seek.hits.len() {
+            let (on, a, b) = p.paper.seek.hits[k]
+            if on != page { continue }
+            let (c, d) = w.letters_in(a, b)
+            for r in w.rooms(c, d) { marks.push((r, ui.Color.from_rgb(if k == p.paper.seek.at { 0xff7a00 } else { 0xffd000 }, 0.45))) }
+        }
+    }
+    if p.paper.chosen is .Some(c) && c.page == page && words is .Some(w) { for r in w.rooms(c.from, c.to) { marks.push((r, ui.Color.from_rgb(0x2f7bf6, 0.32))) } }
+    if marks.is_empty() { return }
+    let clip = v.style(ui.Style { clip_children: true })
+    v.stack("marks$page", around(seen)) { mut v =>
+        v.stack("on", within(seen, clip)) { mut v =>
+            for (r, ink) in marks {
+                let at = ui.Rect { x: all.x + r.x * z - seen.x, y: all.y + r.y * z - seen.y, w: r.w * z, h: r.h * z }
+                if shared(at, ui.Rect { x: 0.0, y: 0.0, w: seen.w, h: seen.h }) is .Some(on) { let _ = v.paint_rect(ui.PaintRect { at: on, fill: ink, radius: 2.0 }) }
+            }
+        }
+    }
+}
+
+/// A box of buttons. A click between them is not one on the page.
+priv fn paper_box(key: str, at: ui.Rect, look: theme.Theme, mut v: ui.View<Msg>, body: (mut ui.View<Msg>) -> ()) {
+    let style = v.style(ui.Style { radius: look.space.corner, bg: .Some(rgb(look.color.panel)), border_w: look.space.rule, border: .Some(rgb(look.color.strong_rule)), pad: ui.Insets.all(6.0) })
+    v.stack(key, around(at)) { mut v =>
+        v.stack("box", ui.Box { w: .Fixed(at.w), h: .Fixed(at.h), style }) { mut v =>
+            v.row("in", ui.Box { h: .Fixed(at.h - 12.0) }) { mut v => body(mut v) }
+            v.on_input() { move e => match e.kind { .Down { .. } | .Up { .. } | .Move => .Take, _ => .Pass } }
+        }
+    }
+}
+
+priv fn draw_paper_bar(s: State, p: Pane, f: PaperFile, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let look = s.look
+    let line = look.text.small.line
+    let slim = w < 460.0
+    let now = p.paper.page_now(f, h) + 1
+    let of = "$now of ${f.paper.leaves.len()}"
+    let room = s.kind.kit.width(of, look.text.small.size, .Body) + 18.0
+    let tools: Vec<(str, f32, PaperAct)> = [("‹", 26.0, .Step { down: false }), (of, room, .Go { page: now - 1, y: 0.0 }), ("›", 26.0, .Step { down: true }), ("–", 28.0, .Grow { by: 0.8 }), ("${(p.paper.scale * 100.0).round().to_u64()}%", 50.0, .Fit), ("+", 28.0, .Grow { by: 1.25 })]
+    if !f.paper.chapters.is_empty() { tools.push(("Contents", 74.0, .Contents)) }
+    if !slim { tools.push(("Find", 46.0, .SeekOpen)) }
+    let all: f32 = 0.0
+    for (_, wide, _) in tools { all += wide }
+    let high = line + 12.0
+    let words = match p.paper.over {
+        .Quote { at } => if s.pics.papers.quotes.of(f) is .Some(k) && s.pics.papers.quotes.marks[k].all.get_cloned(at) is .Some(q) { "Quoted in ${file_title(q.path)}. A click shows it." } else { "" }
+        .Link { page, at } => if f.words.get_view(page) is .Some(t) && at < t.links.len() { if t.links[at].page > 0 { "Leads to page ${t.links[at].page}" } else { "Opens ${t.links[at].url}" } } else { "" }
+        _ => ""
+    }
+    let y = h - high - look.space.sidebar_pad
+    if !words.is_empty() {
+        let size = look.text.small.size
+        let wide = std.num.min(s.kind.kit.width(words, size, .Body) + 24.0, w - 16.0)
+        let at = ui.Rect { x: (w - wide) / 2.0, y: y - line - 14.0, w: wide, h: line + 6.0 }
+        v.stack("words", around(at)) { mut v =>
+            v.stack("on", within(at, ui.StyleId.none())) { mut v =>
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 0.0, y: 0.0, w: at.w, h: at.h }, fill: rgb(look.color.panel), radius: look.space.row_corner, border_w: look.space.rule, border_color: rgb(look.color.rule) })
+                let _ = v.paint_text(s.kind.kit.cut(words, size, .Body, wide - 12.0), mark_to(4.0, at.w - 8.0, theme.TextSize { size, line: at.h }, rgb(look.color.text), .Body, .Center))
+            }
+        }
+    }
+    paper_box("bar", ui.Rect { x: std.num.max((w - all) / 2.0 - 6.0, 0.0), y, w: all + 12.0, h: high }, look, mut v) { mut v =>
+        for i in 0..tools.len() {
+            let (label, wide, act) = tools[i].clone()
+            draw_tool("b$i", label, wide, act is .Contents && p.paper.contents, look, mut v, .Paper { act })
+        }
+    }
+}
+
+/// The outline at the left. The chapter of the page on show stands out.
+priv fn draw_paper_contents(s: State, p: Pane, f: PaperFile, h: f32, mut v: ui.View<Msg>) {
+    let look = s.look
+    let at = ui.Rect { x: 8.0, y: 8.0, w: CONTENTS_WIDE, h: std.num.min(h - 80.0, f.paper.chapters.len().to_f32() * CHAPTER_LINE + 12.0) }
+    let style = v.style(ui.Style { clip_children: true, radius: look.space.corner, bg: .Some(rgb(look.color.panel)), border_w: look.space.rule, border: .Some(rgb(look.color.strong_rule)), pad: ui.Insets.all(6.0) })
+    let now = p.paper.page_now(f, h)
+    let here: u64 = 0
+    for i in 0..f.paper.chapters.len() { if f.paper.chapters[i].page <= now { here = i } }
+    v.stack("contents", around(at)) { mut v =>
+        v.col("box", within(at, style)) { mut v =>
+            let first = (p.paper.contents_top / CHAPTER_LINE).to_u64()
+            for i in first..std.num.min(first + (at.h / CHAPTER_LINE).to_u64(), f.paper.chapters.len()) {
+                let c = f.paper.chapters[i]
+                let row = v.style(ui.Style { radius: look.space.row_corner, hover_bg: .Some(rgb(look.color.chosen)), bg: if i == here { .Some(rgb(look.color.chosen)) } else { .None } })
+                let left = 8.0 + 12.0 * std.num.min(c.depth, 6).to_f32()
+                let size = theme.TextSize { size: look.text.small.size, line: CHAPTER_LINE }
+                v.stack("c$i", ui.Box { h: .Fixed(CHAPTER_LINE), style: row }) { mut v =>
+                    let _ = v.paint_text(s.kind.kit.cut(c.title, size.size, .Body, at.w - left - 24.0), mark_at(left, at.w - left - 16.0, size, rgb(look.color.text), .Body))
+                    v.on_click(.Paper { act: .Go { page: c.page, y: c.y.to_f32() } })
+                }
+            }
+        }
+        v.on_input() { move e => match e.kind { .Wheel { dy, .. } => .Send(.Paper { act: .RollContents { dy } }), .Down { .. } | .Up { .. } | .Move => .Take, _ => .Pass } }
+    }
+}
+
+priv fn draw_paper_seek(s: State, p: Pane, f: PaperFile, w: f32, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    let size = look.text.small
+    let q = p.paper.seek
+    let said = if q.text.trim_view().is_empty() { "" } else if !q.hits.is_empty() { "${q.at + 1} of ${q.hits.len()}${if q.done < f.paper.leaves.len() { "…" } else { "" }}" } else if q.done < f.paper.leaves.len() { "Page ${q.done}…" } else { "Nothing found" }
+    let wide = std.num.min(w - 16.0, 340.0)
+    let at = ui.Rect { x: w - wide - 8.0, y: 8.0, w: wide, h: size.line + 16.0 }
+    paper_box("seek", at, look, mut v) { mut v =>
+        let ink = v.style(ui.Style { bg: .Some(rgb(c.panel)), color: .Some(rgb(c.text)), caret_ink: .Some(rgb(c.blue)), pad: ui.Insets { left: 8.0, right: 8.0 } })
+        let h = size.size * 1.5
+        v.stack("input", ui.Box { w: .Fixed(wide - 12.0 - 90.0 - 82.0), h: .Fixed(at.h - 12.0), pad: ui.Insets { top: (at.h - 12.0 - h) / 2.0 } }) { mut v =>
+            v.field("field", "Find in this PDF", q.text, ui.FieldSpec { h: .Fixed { pt: h }, font: .Some(font(.Body, size.size)), style: ink }) { move text => .Paper { act: .SeekType { text } } }
+            v.on_key(.Enter, ui.Mods {}, .Paper { act: .SeekStep { down: true } })
+            v.on_key(.Enter, ui.Mods { shift: true }, .Paper { act: .SeekStep { down: false } })
+            v.on_key(.Down, ui.Mods {}, .Paper { act: .SeekStep { down: true } })
+            v.on_key(.Up, ui.Mods {}, .Paper { act: .SeekStep { down: false } })
+            v.on_key(.Escape, ui.Mods {}, .Paper { act: .SeekClose })
+        }
+        v.stack("said", ui.Box { w: .Fixed(90.0), h: .Fixed(size.line) }) { mut v => let _ = v.paint_text(said, mark_to(0.0, 86.0, size, rgb(c.muted), .Body, .Right)) }
+        draw_tool("up", "‹", 26.0, false, look, mut v, .Paper { act: .SeekStep { down: false } })
+        draw_tool("down", "›", 26.0, false, look, mut v, .Paper { act: .SeekStep { down: true } })
+        draw_tool("shut", "×", 26.0, false, look, mut v, .Paper { act: .SeekClose })
+    }
+}
+
+/// The buttons over chosen words.
+priv fn draw_paper_offers(s: State, p: Pane, f: PaperFile, c: PaperChoice, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let look = s.look
+    let words = f.words.get_view(c.page) ?? return
+    let r = words.rooms(c.from, c.to).get_cloned(0) ?? return
+    let page = p.paper.page_rect(f, c.page, w)
+    let dots = if s.may_edit { QUOTE_COLORS.len().to_f32() * 24.0 + 96.0 } else { 0.0 }
+    let wide = 52.0 + dots + 12.0
+    let high = look.text.small.line + 12.0
+    let (x, top) = (page.x + (r.x + r.w / 2.0) * p.paper.scale - wide / 2.0, page.y + r.y * p.paper.scale)
+    if top > h || page.y + (r.y + r.h) * p.paper.scale < 0.0 { return }
+    let y = if top > high + 14.0 { top - high - 8.0 } else { top + r.h * p.paper.scale + 8.0 }
+    paper_box("offers", ui.Rect { x: std.num.clamp(x, 4.0, std.num.max(w - wide - 4.0, 4.0)), y, w: wide, h: high }, look, mut v) { mut v =>
+        if s.may_edit {
+            draw_tool("quote", "Quote in note", 96.0, true, look, mut v, .Paper { act: .Quote { color: "" } })
+            for i in 0..QUOTE_COLORS.len() {
+                let name: str = QUOTE_COLORS[i].clone()
+                let style = v.style(ui.Style { radius: look.space.row_corner, hover_bg: .Some(rgb(look.color.chosen)) })
+                v.stack("q$i", ui.Box { w: .Fixed(24.0), h: .Fixed(high - 12.0), style }) { mut v =>
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 6.0, y: (high - 24.0) / 2.0, w: 12.0, h: 12.0 }, fill: rgb(quote_ink(name)), radius: 6.0 })
+                    v.on_click(.Paper { act: .Quote { color: name } })
+                }
+            }
+        }
+        draw_tool("copy", "Copy", 52.0, true, look, mut v, .Paper { act: .Copy })
+    }
+}

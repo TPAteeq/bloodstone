@@ -9,6 +9,9 @@ pub extern service Native {
     /// 1 when the Mac is dark now, 0 when it is light, and -1 when nobody knows.
     fn is_dark() -> i64 = "bloodstone_is_dark";
     fn read_pictures() -> i64 = "bloodstone_read_pictures";
+    fn play_sound() -> i64 = "bloodstone_play_sound";
+    fn make_pdf() -> i64 = "bloodstone_make_pdf";
+    fn print_pdf(file: [u8]) -> i64 = "bloodstone_print_pdf";
     fn end_letters() -> i64 = "bloodstone_end_letters";
     fn first_weekday() -> i64 = "bloodstone_first_weekday";
     fn copied_html(mut into: [u8]) -> i64 = "bloodstone_copied_html";

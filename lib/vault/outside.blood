@@ -6,7 +6,19 @@ pub fn is_inside(path: str) -> bool { !path.is_empty() && !path.contains("\u{0}"
 
 pub fn is_pdf(path: str) -> bool { std.text.lower(path).ends_with(".pdf") }
 
+/// A PDF for a tab. It may be larger than a picture, up to `most` bytes.
+pub fn read_paper(root: str, path: str, most: u64) -> Result<std.bytes.Bytes, str> needs { Files } {
+    if !is_pdf(path) { return .Err("it is not a PDF") }
+    try { .Ok(Files.read_small(real_inside(root, path)?, most)?) } catch {
+        std.sys.IoError { kind, .. } => .Err(if kind is .NotFound { "it no longer exists" } else if kind is .Denied { "you do not have permission" } else { "the file is too large or cannot be read" })
+    }
+}
+
 priv fn begins(b: [u8], what: str) -> bool { b.len >= what.len() && std.bytes.of_str(what).view_of() == b[0..what.len()] }
+
+/// Whether this is sound, or video.
+pub fn is_heard(path: str) -> bool { ends_with_one_of(std.text.lower(path), HEARD) }
+pub fn is_seen(path: str) -> bool { !is_heard(path) && ends_with_one_of(std.text.lower(path), PLAYED) }
 
 const PLAYED: [str; 12] = [".mp3", ".wav", ".m4a", ".mp4", ".mov", ".m4v", ".3gp", ".ogg", ".oga", ".ogv", ".flac", ".webm"]
 
@@ -47,8 +59,9 @@ fn is_what_it_says(path: str, b: [u8]) -> bool {
 pub fn for_outside(root: str, path: str) -> Result<str, str> needs { Files } {
     let low = std.text.lower(path)
     if !is_picture(low) && !is_pdf(low) && !ends_with_one_of(low, PLAYED) { return .Err("only pictures, PDFs, sound and video are opened in other apps") }
-    let bytes = match read_picture(root, path) { .Ok(b) => b, .Err(why) => return .Err(why) }
+    // How it begins is enough. A video may be larger than all memory.
     let real = try { real_inside(root, path)? } catch { std.sys.IoError { .. } => return .Err("it no longer exists") }
+    let bytes = try { Files.read_head(real, 64)? } catch { std.sys.IoError { .. } => return .Err("it cannot be read") }
     // A link in the vault may have another ending than the file it leads to.
     if is_what_it_says(path, bytes.view_of()) && is_what_it_says(real, bytes.view_of()) { .Ok(real) } else { .Err("it is not what its name says") }
 }

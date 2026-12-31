@@ -5,7 +5,9 @@ namespace bloodsidian
 pub struct Library { root: str = "", index: index.Index = index.Index {}, notes: u64 = 0, others: Vec<str> = [], answers: std.Map<str, dataview.Answer> = std.Map.new(), look: dataview.Look = dataview.Look {}
     /// Whether a single line break is read as a space.
     joins: bool = false
-    /// Files that neither the tree nor a tab shows, such as PDFs. Links to them must follow when something moves.
+    /// Whether sound and video are shown in notes.
+    plays: bool = false
+    /// Files that neither the tree nor a tab shows, such as sound. Links to them must follow when something moves.
     hidden: Vec<str> = []
     /// The same files as links find them. They are apart from `index`, so that no list of notes has them.
     rest: index.Index = index.Index {}
@@ -32,7 +34,7 @@ pub fn Library.path_for(lib: Library, name: str, from: str) -> Option<str> {
     .Some(lib.index.paths[i].clone())
 }
 
-/// The file that no tab shows, such as a PDF, that a link leads to. What a tab can show comes first, and a file without an
+/// The file that no tab shows, such as a sound, that a link leads to. What a tab can show comes first, and a file without an
 /// ending is none: such a name asks for a note.
 pub fn Library.outside_for(lib: Library, name: str, from: str) -> Option<str> {
     if name.is_empty() || !(std.path.file_name(name) ?? "").contains(".") || lib.index.find(name, from) is .Some(_) { return .None }
@@ -100,13 +102,20 @@ fn find_embed(target: str, from: str, lib: Library) -> Found {
             .Some(path) => if vault.is_picture(path) { .Picture { path } } else {
                 match sheet_of(path) {
                     .Note => .Note { path, part: t.part }
-                    .Base | .Sketch => .Other { path, part: t.part }
+                    .Base | .Sketch | .Pdf => .Other { path, part: t.part }
                     .Canvas => .Canvas { path }
                 }
             }
             .None => if lib.outside_for(t.name, from) is .Some(path) { .Outside { path } } else { .Nothing { why: "There is no file called ${t.name} in this vault." } }
         }
     }
+}
+
+priv fn is_media_file(path: str) -> bool { vault.is_heard(path) || vault.is_seen(path) }
+
+priv fn with_part(path: str, target: str) -> str {
+    let part = index.split_target(target).part
+    if part.is_empty() { path.clone() } else { "$path#$part" }
 }
 
 /// Replaces an embed of a file that is not shown here by its name, which opens it in its own app.
@@ -253,10 +262,11 @@ priv fn put_note(mut page: Page, host: note.Block, path: str, part: str, lib: Li
         if b.kind is .Embed {
             match find_embed(b.target, path, lib) {
                 .Picture { path: p } => { b.target = p }
+                .Other { path: p, .. } if strict && vault.is_pdf(p) => name_instead(mut b, p)
                 .Other { path: p, part } => { b.target = if part.is_empty() { p } else { "$p#$part" } }
                 .Note { path: p, .. } => name_only(mut b, p)
                 .Canvas { path: p } => name_canvas(mut b, p)
-                .Outside { path: p } => name_instead(mut b, p)
+                .Outside { path: p } => { if lib.plays && !strict && is_media_file(p) { b.target = with_part(p, b.target) } else { name_instead(mut b, p) } }
                 .Nothing { why } => say_instead(mut b, why)
             }
         }
@@ -392,6 +402,10 @@ pub fn make_page(n: note.Note, path: str, lib: Library, raw: Option<RawPart>, mu
                 page.note.blocks.push(move b)
             }
             // The row that shows it finds the file by its path.
+            .Other { path: p, .. } if strict && vault.is_pdf(p) => {
+                name_instead(mut b, p)
+                page.note.blocks.push(move b)
+            }
             .Other { path: p, part } => {
                 b.target = if part.is_empty() { p } else { "$p#$part" }
                 page.note.blocks.push(move b)
@@ -403,7 +417,7 @@ pub fn make_page(n: note.Note, path: str, lib: Library, raw: Option<RawPart>, mu
             .Note { path: p, part } => if inner is .Some(v) && v.nth == page.sources.len() && v.path == p && v.part == part { put_written(mut page, b, v, lib, mut inside) } else { put_note(mut page, b, p, part, lib, mut inside, strict) }
             .Canvas { path: p } => put_board(mut page, b, p, lib, mut inside, strict)
             .Outside { path: p } => {
-                name_instead(mut b, p)
+                if lib.plays && !strict && is_media_file(p) { b.target = with_part(p, b.target) } else { name_instead(mut b, p) }
                 page.note.blocks.push(move b)
             }
             .Nothing { why } => {

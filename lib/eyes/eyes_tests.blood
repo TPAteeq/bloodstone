@@ -29,12 +29,12 @@ priv fn fake() -> Reader { Reader { program: "/usr/bin/env", args: ["python3", "
 
 priv fn words(a: Answer) -> str { match a { .Text { text } => text.clone(), .Unreadable => "unreadable", .Late => "late", .NoReader => "no reader", .Stopped => "stopped" } }
 
-priv fn ask(mut e: Eyes, what: str, ends: std.sync.Channel<u64>, most_ms: u64 = 10_000) -> str needs { std.sys.Process, std.sys.Clock } {
+priv fn ask(mut e: Eyes, what: str, ends: std.sync.Channel<u64>, most_ms: u64 = 10_000) -> str needs { std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     words(e.read(std.bytes.of_str(what).view_of(), false, false, ends, most_ms))
 }
 
 test "one reader answers one file after another" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
         let ends: std.sync.Channel<u64> = std.sync.Channel.unbounded<u64>()
         let e = open(fake())
         assert ask(mut e, "bean", ends) == "I BEAN" && ask(mut e, "", ends) == "I "
@@ -54,7 +54,7 @@ test "one reader answers one file after another" {
 }
 
 test "a file that breaks or holds up the reader costs only itself" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
         let ends: std.sync.Channel<u64> = std.sync.Channel.unbounded<u64>()
         let e = open(fake())
         for bad in ["die", "half", "lie", "more"] {
@@ -77,7 +77,7 @@ priv fn sizes(all: Vec<u32>) -> std.bytes.Bytes {
 }
 
 test "a smaller picture comes back whole, and nothing else is taken for one" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
         let ends: std.sync.Channel<u64> = std.sync.Channel.unbounded<u64>()
         let e = open(fake())
         // As large as a screen: more than any text may be.
@@ -99,7 +99,7 @@ test "a smaller picture comes back whole, and nothing else is taken for one" {
 }
 
 test "without a reader there is a plain answer" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
         let ends: std.sync.Channel<u64> = std.sync.Channel.unbounded<u64>()
         let e = open(Reader { program: "/no/such/program", args: [] })
         assert ask(mut e, "bean", ends) == "no reader"

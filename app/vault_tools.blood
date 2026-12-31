@@ -60,6 +60,7 @@ fn State.act_on_vault(mut s: State, act: VaultAct) -> Option<ui.Id> {
             s.quick.commands = false
             s.quick.tab = false
             s.quick.card = false
+            s.quick.quote = false
             s.tools.merge = from
             s.search("")
             return .Some(quick_field())

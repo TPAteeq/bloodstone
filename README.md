@@ -19,6 +19,8 @@ in this repository. This port adds:
 
 - the Mac app: vault picker, reopening the last vault, room for the window buttons, Cmd keys, and packaging
 - pasted pictures, opening links, and the agent socket on macOS
+- PDFs in tabs and notes, with quotes that go into your notes, and notes saved as PDFs or printed (Mac)
+- sound in notes, and if you turn them on, the events of your calendar and reminders at a time (Mac)
 - search in the text of pictures and PDFs, copying text out of a picture, and notes in Spotlight if you want them there
 - tasks from all notes, a calendar with daily and weekly notes, and boards you can drag cards on
 - Obsidian's bases as tables, cards, lists, boards and calendars, and canvases you can edit
@@ -92,6 +94,10 @@ On one Apple silicon laptop, with the 39 demo notes:
 - AVIF pictures, and pictures of more than 50 megapixels, are shown on a Mac only, and not when a drawing turns or cuts them. More than 250 megapixels, or files over 64 MB, are too large there as well.
 - Text in pictures is read on a Mac only. SVG drawings, scanned PDFs without text of their own, locked PDFs, and files over 64 MB are not read, and small or careless handwriting can be misread. On a canvas, **Copy text** shows only in a card that is being written in.
 - Spelling is checked on a Mac only, and not in properties or in a paragraph of more than 20,000 bytes. It does not check grammar.
+- PDFs are shown on a Mac only, up to the size and number of pages that fit in memory, and no more than eight at once: others in the same view have a line, and a click opens them. Words are chosen on one page at a time, and forms and notes inside a PDF are not changed. In a saved PDF a table row can go on on the next page, and the head of a table is not repeated.
+- Video plays in the player of the Mac, not in the note. Sound in Ogg may not play.
+- Reminders ring only while Bloodstone runs, up to a minute late, and not for a time that passed while it was closed.
+- Bloodstone has no signature from Apple, so macOS can forget what you allowed (calendar, Reminders, notifications) after an update. Then turn it off and on again in the settings.
 - Spotlight follows changes only while Bloodstone runs. To take a vault out of Spotlight, do it in the app before deleting the app.
 - Drawings use this app's fonts and not Excalidraw's hand-written one. Pictures and pages from the web are not loaded. Words that are
   there cannot be rewritten, new arrows do not tie to shapes, and drawings over 1 MB or 2,000 elements can only be looked at.
@@ -271,9 +277,16 @@ text("In", years, "years")
   **Keep the search in the sidebar** (command palette) puts one above the tree.
   The empty search lists them, and says what is wrong with one that cannot be read.
   Large and small letters and accents do not matter, so `santier` finds `ȘANTIER`. Replacing words ignores case, but never accents.
-- On a Mac the search also finds words in pictures and PDFs, with the page. A picture opens in the note that shows it, and a PDF in its own app. The Mac reads
+- On a Mac the search also finds words in pictures and PDFs, with the page. A picture opens in the note that shows it, and a PDF in a tab at its page. The Mac reads
   them by itself, in the background from the first search on, and what it read stays in `~/.local/state/bloodstone/`.
 - **Copy text** shows on a picture under the pointer, and is in the command palette too.
+- **PDFs** open in a tab, and `![[file.pdf#page=3]]` shows a page in a note. `⌘F` finds, `+`, `-` and `0` change the size, and **Contents** shows the outline. Choose words
+  and click **Quote in note** or a colour: the quote goes into the note on the other side, or into one you choose, with a link to its place in the form of PDF++. Quotes are drawn on the page, and a click on one opens its note. The PDF is never changed.
+- **Sound**: `![[talk.m4a]]` is a small player with a line of time and a speed. `[[talk.m4a#t=65]]` plays from there, and **Insert the time** writes such a link at the cursor. A video shows a picture, and a click opens it in the player of the Mac.
+- **Events of this Mac's calendar** (settings, off until you turn it on) stand under the month, for today or the day you clicked. **Put today's events into the note** writes them as a list that Day Planner reads. The calendar itself is never changed.
+- **Reminders at a time** (settings, off): a task with `⏰ 2027-01-05 09:00` or `(@2027-01-05 09:00)` gives a notification, and a click on it opens the task. **Tasks to Reminders** (off) adds the command **Send this task to Reminders**.
+- **Add to Bloodstone** in the Services menu of other apps puts the chosen text into today's note as plain words. **Open With** in the Finder opens a folder or an .md file. A folder that is no vault yet is asked about first.
+- **Look up this word in the dictionary** and **Read this note aloud** are in the command palette.
 - **Show my notes in Spotlight** (command palette, off until you turn it on) puts one vault's notes into this Mac's own search. A click there
   opens the note. **Take my notes out of Spotlight** removes them.
 - `Cmd+O` opens a note by part of its name, or of another name from its `aliases`.
@@ -344,7 +357,7 @@ These are in the command palette (`Cmd+P`).
 - `Alt+arrows` walk from card to card, and `Cmd+arrows` put a new card on that side of the chosen one, joined to it. The palette lines up chosen cards or makes their gaps equal.
 - A group folds to its name with `F`, or with its button. The file gets `"collapsed": true` for that, as the plugin Advanced Canvas has it; Obsidian alone shows the group as before. A card that is dropped into a folded group opens it.
 - `![[plan.canvas]]` shows a picture of the canvas in a note, with the words of its cards. The name above it opens it.
-- Links in cards open, and tasks in them can be ticked. A click on the name of a PDF, sound or video opens it in its own app. Search in all notes and the links to a note find canvases as well.
+- Links in cards open, and tasks in them can be ticked. A click on the name of a PDF opens it in a tab, and a sound or video in its own app. Search in all notes and the links to a note find canvases as well.
 - Only what you change is written: fields that Bloodstone does not know, and the order of the file, stay as they are.
 
 ![A canvas](docs/images/canvas.png)
@@ -370,7 +383,7 @@ These are in the command palette (`Cmd+P`).
 - Stars keep notes above the file tree, beside Obsidian's own bookmarks, which are only read.
 - Chosen text can move to a new note that leaves a link or shows itself in place (command palette).
 - A word count with reading time, and a view with only the note.
-- Any note becomes one web page with its pictures, diagrams and formulas inside, as a new file in `~/Downloads`. Print it or save a PDF from the browser.
+- Any note becomes one web page with its pictures, diagrams and formulas inside, as a new file in `~/Downloads`. On a Mac **Save this note as a PDF** and **Print this note** (command palette) need no browser: links inside the note work, the headings are the outline, and you choose paper, margins, page numbers and properties.
 - Saves by itself after a short pause, with `Cmd+S` to save now. A dot on the tab means something is not saved yet.
 - If another program changed the same note, the app shows both versions and asks before replacing anything. Every
   replaced version goes to `~/.local/state/bloodstone/backup/`; a deleted note goes to `.trash/` in the vault.

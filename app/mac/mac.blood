@@ -1,0 +1,593 @@
+/// What only a Mac has: the events of its calendar, reminders at the time of a task, its Reminders app, text from the Services menu, files from
+/// the Finder, the dictionary and a voice. `asks` go to macOS and `MacSaid` comes back, both as JSON, so tests need no Mac at all.
+/// Everything that macOS asks the user about is off until the user turns it on, and is asked for only then.
+namespace bloodsidian
+
+/// `native/day_mac.m` and `native/desk_mac.m`. Main thread only.
+pub extern service MacCalls {
+    fn ask(json: [u8]) -> () = "bloodstone_mac_ask";
+    /// The oldest answer. Without room it only tells the length.
+    fn take(mut into: [u8]) -> i64 = "bloodstone_mac_take";
+    /// Before the first window: hears files from the Finder.
+    fn listen() -> () = "bloodstone_desk_listen";
+    /// Once the window is there: hears text from the Services menu.
+    fn serve() -> () = "bloodstone_desk_serve";
+}
+
+@derive(std.Json)
+pub struct MacAsk { kind: str, title: str = "", text: str = "", id: str = "", day: i64 = 0, y: i64 = 0, m: i64 = 0, d: i64 = 0, at: i64 = -1, may_ask: i64 = 0, x: f64 = 0.0, down: f64 = 0.0 }
+
+/// `from` and `to` are minutes of the day. `whole` is 1 for an event of the whole day.
+@derive(std.Json)
+pub struct DayEvent { title: str = "", place: str = "", from: i64 = 0, to: i64 = 0, whole: i64 = 0 }
+
+/// `why` is empty when it worked. `ask` means that macOS was not asked yet, `no` that the user refused, and `none` that this program is no app.
+@derive(std.Json)
+pub struct MacSaid { kind: str, why: str = "", day: i64 = 0, id: str = "", title: str = "", text: str = "", events: Vec<DayEvent> = [] }
+
+pub struct DayEvents {
+    on: bool = false
+    /// The day that was clicked last, or 0 for today.
+    day: i64 = 0
+    /// The day of `list`, and when it was asked for.
+    got: Option<i64> = .None
+    looked: Option<(i64, u64)> = .None
+    list: Vec<DayEvent> = []
+    /// What macOS says against it: `ask` when a click asks again.
+    why: str = ""
+    /// The note that waits for the events, and their day.
+    into: Option<(str, i64)> = .None
+}
+
+pub struct Bells {
+    on: bool = false
+    /// Notifications of macOS do not work, so it is said in the window.
+    inside: bool = false
+    asked: bool = false
+    /// Notes to read, and what was found in those read before.
+    look: Vec<str> = []
+    fresh: bool = true
+    known: std.Map<str, Vec<note.Bell>> = std.Map.new()
+    seen: std.Set<str> = std.Set.new()
+    /// Up to which minute everything rang.
+    since: i64 = 0
+}
+
+pub struct MacDesk {
+    /// This is the Mac app, in a window.
+    may: bool = false
+    asks: Vec<MacAsk> = []
+    events: DayEvents = DayEvents {}
+    bells: Bells = Bells {}
+    /// Tasks may go to the Reminders app.
+    sends: bool = false
+    speaks: bool = false
+    /// Files from the Finder that were not looked at yet, and the vault to open in another window, with a note or without.
+    opens: Vec<str> = []
+    window: Option<(str, str)> = .None
+}
+
+@derive(Eq)
+pub enum MacAct {
+    /// Turns the events, the reminders, or the way to the Reminders app on or off.
+    Events
+    /// Asks macOS once more.
+    AskAgain
+    PutEvents { today: bool }
+    Bells
+    Sends
+    Send
+    LookUp
+    Speak
+    Hush
+}
+
+const EVENTS_EVERY_NS: u64 = 300_000_000_000
+const EVENTS_SHOWN: u64 = 5
+const EVENT_LINE: f32 = 22.0
+const BELL_NOTES: u64 = 60
+const SPOKEN_MOST: u64 = 200_000
+
+priv fn MacDesk.ask(mut m: MacDesk, move a: MacAsk) { m.asks.push(move a) }
+
+priv fn day_ask(kind: str, day: i64) -> MacAsk {
+    let (y, m, d) = note.day_parts(day)
+    MacAsk { kind: kind.clone(), day, y, m, d }
+}
+
+priv fn DayEvents.shown(e: DayEvents, today: i64) -> i64 { if e.day == 0 { today } else { e.day } }
+
+fn State.act_on_mac(mut s: State, act: MacAct) {
+    if !s.mac.may { return }
+    match act {
+        .Events => {
+            let on = !s.mac.events.on
+            s.mac.events = DayEvents { on }
+            s.touched = true
+            if on { s.ask_events(true) }
+            s.fit_tree()
+        }
+        .AskAgain => s.ask_events(true)
+        .PutEvents { today } => {
+            if !s.may_edit || !(s.pane.sheet() is .Note) || s.path().is_empty() {
+                s.notice = "Open the note for the events first."
+                return
+            }
+            let day = if today { s.days.today } else { s.mac.events.shown(s.days.today) }
+            s.mac.events.into = .Some((s.path(), day))
+            if s.mac.events.got != .Some(day) {
+                s.mac.events.day = if day == s.days.today { 0 } else { day }
+                s.ask_events(false)
+            }
+        }
+        .Bells => {
+            let on = !s.mac.bells.on
+            s.mac.bells = Bells { on, asked: true }
+            s.touched = true
+            if on { s.mac.ask(MacAsk { kind: "bells", may_ask: 1 }) }
+        }
+        .Sends => {
+            s.mac.sends = !s.mac.sends
+            s.touched = true
+            if s.mac.sends { s.mac.ask(MacAsk { kind: "remind", may_ask: 1 }) }
+        }
+        .Send => s.send_task()
+        .LookUp => s.look_up()
+        .Speak => s.read_aloud()
+        .Hush => {
+            s.mac.speaks = false
+            s.mac.ask(MacAsk { kind: "hush" })
+        }
+    }
+}
+
+priv fn State.ask_events(mut s: State, may_ask: bool) {
+    let day = s.mac.events.shown(s.days.today)
+    s.mac.events.looked = .Some((day, s.now))
+    s.mac.ask(MacAsk { may_ask: if may_ask { 1 } else { 0 }, ..day_ask("events", day) })
+}
+
+/// The task in the line of the cursor goes to the Reminders app.
+priv fn State.send_task(mut s: State) {
+    if !s.mac.sends { return }
+    let found: Option<note.Task> = .None
+    if s.open_draft() is .Some(i) && s.pane.editing {
+        let src = s.drafts[i].doc.text()
+        let from = s.drafts[i].sel.caret
+        while from > 0 && src.byte(from - 1) != '\n' { from -= 1 }
+        found = note.task_at(src, from)
+    }
+    let .Some(t) = found else {
+        s.notice = "Put the cursor into a task first."
+        return
+    }
+    let a = MacAsk { kind: "remind" }
+    let words = t.signs.text.clone()
+    if t.bell() is .Some(b) {
+        a = MacAsk { at: b.at % 1440, ..day_ask("remind", b.at / 1440) }
+        words = b.words.clone()
+    } else if t.signs.due is .Some(day) { a = day_ask("remind", day) }
+    if words.is_empty() { return }
+    a.title = words
+    a.text = "From the note ${file_title(s.path())}."
+    s.mac.ask(move a)
+}
+
+/// The words that are chosen, in a note or in a PDF.
+priv fn State.chosen_anywhere(s: State) -> str { if s.pane.sheet() is .Pdf { s.chosen_in_paper() ?? "" } else { s.chosen_text() ?? "" } }
+
+/// What a voice should say of a note: its words, without signs and code.
+fn spoken(src: str) -> str {
+    let out: Vec<str> = []
+    for b in note.read(src).blocks {
+        if b.kind is .Code | .Html | .Rule | .Embed { continue }
+        let words = if b.cells.is_empty() { b.text.plain.trim() } else { std.text.join([c.plain.trim() for c in b.cells if !c.plain.trim().is_empty()], ", ") }
+        if !words.is_empty() { out.push(words) }
+    }
+    std.text.join(out, "\n\n")
+}
+
+priv fn State.read_aloud(mut s: State) {
+    let text = s.chosen_anywhere()
+    if text.is_empty() && s.pane.sheet() is .Note && s.open_draft() is .Some(i) { text = s.drafts[i].doc.text().to_owned() }
+    if !(s.pane.sheet() is .Pdf) { text = spoken(text) }
+    if text.is_empty() {
+        s.notice = "There are no words to read aloud."
+        return
+    }
+    if text.len() > SPOKEN_MOST {
+        let end = SPOKEN_MOST
+        while !text.is_char_boundary(end) { end -= 1 }
+        text = text[0..end].clone()
+    }
+    s.mac.speaks = true
+    s.mac.ask(MacAsk { kind: "speak", text })
+}
+
+/// The Mac shows what its dictionaries say, beside the word.
+priv fn State.look_up(mut s: State) {
+    let words = s.chosen_anywhere()
+    if words.is_empty() && s.pane.editing && s.open_draft() is .Some(i) {
+        let (from, to) = s.drafts[i].word_at(s.drafts[i].sel.caret)
+        words = s.drafts[i].doc.text()[from..to].clone()
+    }
+    words = eyes.one_line(words)
+    if words.is_empty() || words.len() > 400 {
+        s.notice = "Choose a word first, or put the cursor into it."
+        return
+    }
+    let (x, y) = if s.pane.editing && s.caret_place() is .Some(r) { (r.x, r.y + r.h) } else { (s.width / 2.0, s.height / 3.0) }
+    s.mac.ask(MacAsk { kind: "look", text: words, x: x.to_f64(), down: y.to_f64() })
+}
+
+fn State.hear_mac(mut s: State, a: MacSaid) {
+    match a.kind {
+        "text" => if s.may_edit { s.hear_captured(note.as_plain_words(a.text)) } else { s.notice = "This vault is open for reading only, so the text was not added." }
+        "open" => { s.mac.opens.push(a.text.clone()) }
+        "silent" => {
+            s.mac.speaks = false
+            if !a.why.is_empty() { s.notice = "This Mac has no voice that can read this." }
+        }
+        "events" => s.hear_events(a)
+        "bells" => {
+            if !s.mac.bells.on { return }
+            s.mac.bells.inside = !a.why.is_empty()
+            if a.why == "ask" { s.notice = "macOS wants to be asked again for reminders. Turn them off and on in the settings." }
+            if a.why == "no" { s.notice = "macOS does not allow notifications, so reminders show only in this window. System Settings, Notifications changes that." }
+            if a.why == "none" { s.notice = "Notifications work only in the installed app, so reminders show only in this window." }
+        }
+        "ring" => {
+            s.mac.bells.inside = true
+            let (_, _, raw) = read_bell_id(a.id) ?? return
+            s.ring_inside(raw)
+        }
+        "click" => {
+            let (vault_name, path, raw) = read_bell_id(a.id) ?? return
+            if vault_name != state.name_for(s.lib.root) || !vault.is_inside(path) || s.tree.find(path) is .None {
+                s.notice = "The note of this reminder is not in this vault."
+                return
+            }
+            s.close_panels()
+            s.large = .None
+            if s.path() != path { s.open(path, "", !s.pane.tabs.is_empty()) }
+            let found = s.mac.bells.place_of(path, raw)
+            s.pane.wanted = .Some(Goal { path, found })
+        }
+        "remind" => {
+            if a.why.is_empty() {
+                if !a.title.is_empty() { s.notice = "Sent to Reminders: ${a.title}" }
+                return
+            }
+            if a.why == "no" || a.why == "none" {
+                s.mac.sends = false
+                s.touched = true
+            }
+            s.notice = match a.why {
+                "ask" => "macOS wants to be asked again. Turn this off and on in the settings."
+                "no" => "macOS does not allow Bloodstone to use Reminders. System Settings, Privacy & Security, Reminders changes that."
+                "none" => "This works only in the installed app."
+                _ => "Reminders did not take the task."
+            }
+        }
+        _ => ()
+    }
+}
+
+priv fn State.hear_events(mut s: State, a: MacSaid) {
+    if !s.mac.events.on { return }
+    if a.why == "no" || a.why == "none" {
+        s.mac.events = DayEvents {}
+        s.touched = true
+        s.notice = if a.why == "no" { "macOS does not let Bloodstone read the calendar. System Settings, Privacy & Security, Calendars changes that." } else { "The calendar can be read only by the installed app." }
+        s.fit_tree()
+        return
+    }
+    s.mac.events.why = a.why.clone()
+    if !a.why.is_empty() { s.mac.events.into = .None }
+    // An answer for a day that is no longer on show is late.
+    if a.day != s.mac.events.shown(s.days.today) { return }
+    s.mac.events.got = if a.why.is_empty() { .Some(a.day) } else { .None }
+    s.mac.events.list = a.events.clone()
+    s.fit_tree()
+}
+
+/// Before a frame. `name` is that of the vault's own lists. True when something changed.
+fn State.run_mac(mut s: State, name: str) -> bool needs { vault.Files, state.Shelf, Turns, std.sys.Clock } {
+    if !s.mac.may || s.days.today == 0 { return false }
+    let news = s.run_events()
+    if s.mac.bells.on && s.run_bells(name, local_seconds() / 60) { news = true }
+    for path in std.mem.take(mut s.mac.opens) {
+        s.open_from_finder(path)
+        news = true
+    }
+    news
+}
+
+priv fn State.run_events(mut s: State) -> bool needs { vault.Files } {
+    if !s.mac.events.on { return false }
+    let day = s.mac.events.shown(s.days.today)
+    let due = match s.mac.events.looked { .Some((d, at)) => d != day || s.now >= at + EVENTS_EVERY_NS, .None => true }
+    if due { s.ask_events(false) }
+    let (path, wanted) = s.mac.events.into.clone() ?? return due
+    if s.mac.events.got != .Some(wanted) { return due }
+    s.mac.events.into = .None
+    if s.mac.events.list.is_empty() {
+        s.notice = "The calendar has no events on ${note.date_text(wanted * 86400, "D MMMM")}."
+        return true
+    }
+    let i = s.fresh_draft(path) ?? {
+        s.notice = "${file_title(path)} cannot be changed now. Open it to see why."
+        return true
+    }
+    let near = if s.drafts[i].sel.caret > 0 { s.drafts[i].raw_range().1 } else { s.drafts[i].doc.len() }
+    let (from, whole) = s.drafts[i].block_at(near, events_text(s.mac.events.list))
+    s.drafts[i].swap(from, from, whole)
+    s.drafts[i].go(from + whole.trim_end_view().len(), false)
+    s.changed_draft(i)
+    true
+}
+
+priv fn clock_words(minutes: i64) -> str {
+    let m = std.num.clamp(minutes, 0, 1439)
+    "${two_digits((m / 60).to_u64())}:${two_digits((m % 60).to_u64())}"
+}
+
+/// A list as Day Planner reads it.
+fn events_text(all: Vec<DayEvent>) -> str {
+    let lines: Vec<str> = []
+    for e in all {
+        let title = note.as_plain_words(if e.title.trim_view().is_empty() { "Event" } else { e.title })
+        let place = if e.place.trim_view().is_empty() { "" } else { " (${note.as_plain_words(e.place)})" }
+        let time = if e.whole != 0 { "All day:" } else { "${clock_words(e.from)} - ${clock_words(e.to)}" }
+        lines.push("- $time $title$place")
+    }
+    std.text.join(lines, "\n")
+}
+
+/// Notes that changed are read again.
+fn State.bells_heard(mut s: State, paths: Vec<str>) {
+    if !s.mac.bells.on { return }
+    for p in paths { if p.ends_with(".md") { s.mac.bells.look.push(p.clone()) } }
+    s.mac.bells.fresh = true
+}
+
+priv fn Bells.place_of(b: Bells, path: str, raw: str) -> Option<(u64, u64)> {
+    for k in b.known.get_cloned(path) ?? [] { if k.raw == raw { return .Some((k.start, k.start + raw.len())) } }
+    .None
+}
+
+/// What rang in some window of this vault in the last two days.
+@derive(std.Json)
+priv struct RangList { all: Vec<Rang> = [] }
+@derive(std.Json)
+priv struct Rang { id: str, at: i64 }
+const RANG_KEPT: i64 = 2880
+
+priv fn read_rang(file: str) -> RangList needs { state.Shelf } {
+    let text = list_text(file) ?? return RangList {}
+    try { std.json.decode<RangList>(text)? } catch { std.json.Bad { .. } => RangList {} }
+}
+
+/// Reads a few notes, and rings for what is due by `minute`.
+fn State.run_bells(mut s: State, name: str, minute: i64) -> bool needs { vault.Files, state.Shelf, Turns, std.sys.Clock } {
+    if s.mac.bells.since == 0 { s.mac.bells.since = minute }
+    if !s.mac.bells.asked {
+        s.mac.bells.asked = true
+        s.mac.ask(MacAsk { kind: "bells" })
+    }
+    if s.mac.bells.fresh {
+        s.mac.bells.fresh = false
+        for i in 0..s.lib.notes {
+            let p = s.lib.index.paths[i].clone()
+            if !s.mac.bells.seen.contains(p) {
+                s.mac.bells.seen.insert(p.clone())
+                s.mac.bells.look.push(p)
+            }
+        }
+    }
+    for _ in 0..BELL_NOTES {
+        let path = s.mac.bells.look.pop() ?? break
+        s.mac.bells.read(s.lib.root, path)
+    }
+    if !s.mac.bells.look.is_empty() || minute <= s.mac.bells.since { return false }
+    let since = s.mac.bells.since
+    let due: Vec<(str, note.Bell)> = []
+    for path in s.mac.bells.known.keys() {
+        for b in s.mac.bells.known.get_cloned(path) ?? [] { if b.at > since && b.at <= minute { due.push((path.clone(), b.clone())) } }
+    }
+    if due.is_empty() {
+        s.mac.bells.since = minute
+        return false
+    }
+    // Every window of this vault finds the same tasks. The first that has the turn rings, and the others see that on the list.
+    let key: i64 = if s.mac.bells.inside { TURN_BROKEN } else { s.take_turn(name, false) }
+    if key == TURN_TAKEN { return false }
+    s.mac.bells.since = minute
+    let file = "rang-$name"
+    let list = if key < 0 { RangList {} } else { read_rang(file) }
+    list.all.retain() { r => r.at > minute - RANG_KEPT }
+    let rang = false
+    for (path, b) in due {
+        // It may be done by now, or the note may have moved.
+        s.mac.bells.read(s.lib.root, path)
+        if s.mac.bells.place_of(path, b.raw) is .None { continue }
+        // The line has the time in it, so another time is another name.
+        let id = "${state.name_for(s.lib.root)}\n$path\n${b.raw}"
+        if list.all.any({ r => r.id == id && r.at == b.at }) { continue }
+        list.all.push(Rang { id: id.clone(), at: b.at })
+        rang = true
+        if s.mac.bells.inside { s.ring_inside(b.raw) } else {
+            s.mac.ask(MacAsk { kind: "ring", title: if b.words.is_empty() { "A task" } else { b.words.clone() }, text: file_title(path), id })
+        }
+    }
+    if key >= 0 {
+        // Without the list macOS still shows one, because both have the same name.
+        if rang { let _ = save_list(file, std.json.encode(list)) }
+        let _ = Turns.give(key)
+    }
+    rang
+}
+
+priv fn Bells.read(mut b: Bells, root: str, path: str) needs { vault.Files } {
+    let all = match vault.read_note(root, path) { .Ok(text) => note.bells_of(text), .Err(_) => [] }
+    if all.is_empty() { let _ = b.known.remove(path) } else { b.known.insert(path.clone(), move all) }
+}
+
+priv fn State.ring_inside(mut s: State, raw: str) {
+    let words = if note.task_at(raw, 0) is .Some(t) && t.bell() is .Some(b) { b.words } else { raw.trim() }
+    s.notice = "It is time: $words"
+    s.mac.ask(MacAsk { kind: "nudge" })
+}
+
+/// The vault, the note and the line of a reminder.
+priv fn read_bell_id(id: str) -> Option<(str, str, str)> {
+    let parts = id.split("\n")
+    if parts.len() == 3 { .Some((parts[0].clone(), parts[1].clone(), parts[2].clone())) } else { .None }
+}
+
+/// A folder is opened as a vault, and a note in the vault that it is in.
+priv fn State.open_from_finder(mut s: State, path: str) needs { vault.Files } {
+    let real = try { vault.Files.resolve(path)? } catch { std.sys.IoError { .. } => {
+        s.notice = "This file cannot be opened."
+        return
+    } }
+    let root = try { vault.Files.resolve(s.lib.root)? } catch { std.sys.IoError { .. } => s.lib.root.clone() }
+    if real == root { return }
+    if is_folder_there(real) {
+        if is_too_much(real) {
+            s.notice = "This folder is too large to be a vault. Choose one inside it."
+            return
+        }
+        s.mac.window = .Some((real, ""))
+        return
+    }
+    if !std.text.lower(real).ends_with(".md") {
+        s.notice = "Bloodstone opens folders and .md files."
+        return
+    }
+    if real.starts_with("$root/") {
+        let inside = real[root.len() + 1..].clone()
+        if vault.is_inside(inside) && s.tree.find(inside) is .Some(_) {
+            s.close_panels()
+            s.large = .None
+            if s.path() != inside { s.open(inside, "", !s.pane.tabs.is_empty()) }
+            return
+        }
+    }
+    let home = std.path.parent(real) ?? return
+    let at = home.clone()
+    while at.len() > 1 {
+        if is_there("$at/.obsidian") {
+            s.mac.window = .Some((at.clone(), real[at.len() + 1..].clone()))
+            return
+        }
+        at = std.path.parent(at) ?? break
+    }
+    if is_too_much(home) {
+        s.notice = "This note is in no vault, and its folder is too large to be one."
+        return
+    }
+    s.close_panels()
+    s.ask(.OpenFolder { folder: home.clone(), note: real[home.len() + 1..].clone() })
+}
+
+priv fn is_there(path: str) -> bool needs { vault.Files } {
+    try {
+        let _ = vault.Files.about(path)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn is_folder_there(path: str) -> bool needs { vault.Files } {
+    try {
+        let _ = vault.Files.list(path)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// The disk itself, a home folder, and the folders of the system.
+fn is_too_much(folder: str) -> bool {
+    let parts = [p.clone() for p in folder.split("/") if !p.is_empty()]
+    parts.len() < 2 || (parts.len() == 2 && (parts[0] == "Users" || parts[0] == "Volumes")) || parts[0] == "System" || parts[0] == "Library"
+}
+
+fn State.day_commands(s: State, mut out: Vec<Command>) {
+    if !s.mac.may { return }
+    let e = s.mac.events
+    out.push(command(if e.on { "Hide the events of this Mac's calendar" } else { "Show the events of this Mac's calendar" }, "", .Mac { act: .Events }))
+    if e.on && s.may_edit && s.pane.sheet() is .Note && !s.path().is_empty() { out.push(command("Put today's events into the note", "", .Mac { act: .PutEvents { today: true } })) }
+    out.push(command(if s.mac.bells.on { "Stop reminding me of tasks with a time" } else { "Remind me of tasks with a time" }, "", .Mac { act: .Bells }))
+    if s.mac.sends && s.pane.editing { out.push(command("Send this task to Reminders", "", .Mac { act: .Send })) }
+    let chosen = !s.chosen_anywhere().is_empty()
+    if chosen || s.pane.editing { out.push(command("Look up this word in the dictionary", "", .Mac { act: .LookUp })) }
+    if s.mac.speaks { out.push(command("Stop reading aloud", "", .Mac { act: .Hush })) }
+    if chosen || (s.pane.sheet() is .Note && !s.path().is_empty()) { out.push(command(if chosen { "Read the chosen words aloud" } else { "Read this note aloud" }, "", .Mac { act: .Speak })) }
+}
+
+fn State.mac_rows(s: State, mut out: Vec<SetRow>) {
+    if !s.mac.may { return }
+    out.push(turned(.Events, "Events of the calendar", s.mac.events.on, "Under the month in the sidebar, only to read. macOS asks once."))
+    out.push(turned(.Bells, "Reminders at a time", s.mac.bells.on, "For tasks with ⏰ 2027-01-05 09:00, while the app runs. macOS asks once."))
+    out.push(turned(.Sends, "Tasks to Reminders", s.mac.sends, "A command sends the task at the cursor to that app. macOS asks once."))
+}
+
+/// How much room the events take under the month.
+fn State.events_high(s: State) -> f32 {
+    let e = s.mac.events
+    if !e.on { return 0.0 }
+    let n = if !e.why.is_empty() || e.list.is_empty() { 1 } else if e.list.len() > EVENTS_SHOWN { EVENTS_SHOWN + 1 } else { e.list.len() }
+    EVENT_LINE * (n + 1).to_f32() + 12.0
+}
+
+fn draw_events(s: State, width: f32, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    let e = s.mac.events
+    let size = theme.TextSize { size: look.text.small.size, line: EVENT_LINE }
+    let left = look.space.row_corner * 2.0
+    let day = e.shown(s.days.today)
+    v.stack("gap", ui.Box { h: .Fixed(12.0) }) { mut v => let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 0.0, y: 5.0, w: width, h: look.space.rule }, fill: rgb(c.rule) }) }
+    let button: f32 = if s.may_edit && e.got is .Some(_) && !e.list.is_empty() && s.pane.sheet() is .Note && !s.path().is_empty() { 96.0 } else { 0.0 }
+    v.row("events", ui.Box { h: .Fixed(EVENT_LINE) }) { mut v =>
+        let name = if day == s.days.today { "Today" } else { note.date_text(day * 86400, "ddd D MMM") }
+        v.stack("day", ui.Box { w: .Fixed(width - button), h: .Fixed(EVENT_LINE) }) { mut v => let _ = v.paint_text(name, mark_at(left, width - button - left, size, rgb(c.text), .Bold)) }
+        if button > 0.0 { draw_tool("put", "Into the note", button, false, look, mut v, .Mac { act: .PutEvents { today: false } }) }
+    }
+    if !e.why.is_empty() {
+        draw_tool("again", "Click to ask macOS again", width, false, look, mut v, .Mac { act: .AskAgain })
+        return
+    }
+    let lines: Vec<(str, str)> = []
+    for i in 0..std.num.min(e.list.len(), EVENTS_SHOWN) {
+        let x = e.list[i]
+        lines.push((if x.whole != 0 { "" } else { clock_words(x.from) }, if x.title.trim_view().is_empty() { "Event" } else { eyes.one_line(x.title) }))
+    }
+    if e.list.len() > EVENTS_SHOWN { lines.push(("", "and ${e.list.len() - EVENTS_SHOWN} more")) }
+    if lines.is_empty() { lines.push(("", if e.got is .Some(_) { "No events" } else { "" })) }
+    for i in 0..lines.len() {
+        v.stack("e$i", ui.Box { h: .Fixed(EVENT_LINE) }) { mut v =>
+            let (time, title) = lines[i]
+            let at = if time.is_empty() { left } else { left + 44.0 }
+            if !time.is_empty() { let _ = v.paint_text(time, mark_at(left, 44.0, size, rgb(c.muted), .Body)) }
+            let _ = v.paint_text(s.kind.kit.cut(title, size.size, .Body, width - at), mark_at(at, width - at, size, rgb(if time.is_empty() && e.list.is_empty() { c.muted } else { c.text }), .Body))
+        }
+    }
+}
+
+/// Hands questions to macOS and takes in what it says. True when something came.
+fn State.tend_mac(mut s: State) -> bool needs { MacCalls } {
+    if !s.mac.may { return false }
+    for a in std.mem.take(mut s.mac.asks) { MacCalls.ask(std.bytes.of_str(std.json.encode(a)).view_of()) }
+    let new = false
+    loop {
+        let none: Vec<u8> = []
+        let size = MacCalls.take(mut none)
+        if size <= 0 { return new }
+        let buf = std.Vec.zeroed_u8(size.to_u64())
+        if text_of_native(buf, MacCalls.take(mut buf)) is .Some(text) {
+            let said = try { std.json.decode<MacSaid>(text)? } catch { std.json.Bad { .. } => continue }
+            s.hear_mac(said)
+            new = true
+        }
+    }
+}

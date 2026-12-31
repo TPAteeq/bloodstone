@@ -3,7 +3,8 @@
 # lib/save/save.blood and disk.blood beside it change notes, lib/state/saved.blood writes the app's own state, outside the vault, lib/state/look_file.blood
 # writes the one file with the look, lib/save/sidebar.blood the one small file with the order of the sidebar, lib/save/trash.blood takes things out of the vault's .trash, lib/export/outbox.blood puts new web pages in the folder for downloads and never replaces a file, and
 # app/browser.blood starts the web browser and wl-paste, and lib/bridge/bridge.blood makes and takes away its own socket. lib/repo starts
-# git, lib/graphify the program that maps the vault, lib/eyes this program once more to read pictures, and lib/runner the code blocks that the user clicked.
+# git, lib/graphify the program that maps the vault, lib/eyes this program once more to read pictures, lib/export/press the same to make a PDF, and lib/runner the code blocks that the user clicked.
+# lib/eyes/hand_over ends such a second process when it no longer listens. lib/vault/files opens a file only to read how it begins.
 # lib/plugin/home.blood copies plugins into the app's folder for settings and keeps there what the user allowed, and own keys and macros.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -11,8 +12,8 @@ pattern='\.(write[a-z_]*|remove[a-z_]*|rename[a-z_]*|exchange|truncate|open|open
 writes="(Fs|std\.sys|std\.os)$pattern"
 starts='std\.sys\.(Process\.|Command|command\(|spawn|run_|exec)'
 found=$(
-    grep -rnE "$writes" app lib mcp --include='*.blood' --exclude='*_tests.blood' | grep -vE '^lib/(plugin/home|state/saved|state/look_file|save/save|save/disk|save/sidebar|save/trash|export/outbox|bridge/bridge)\.blood:' || true
-    grep -rnE "$starts" app lib mcp --include='*.blood' --exclude='*_tests.blood' | grep -v -E '^(app/browser|lib/repo/repo|lib/runner/runner|lib/graphify/graphify|lib/eyes/eyes)\.blood:' || true
+    grep -rnE "$writes" app lib mcp --include='*.blood' --exclude='*_tests.blood' | grep -vE '^lib/(plugin/home|state/saved|state/look_file|save/save|save/disk|save/sidebar|save/trash|export/outbox|bridge/bridge)\.blood:' | grep -vE '^lib/vault/files\.blood:[0-9]+: +let fd = std\.sys\.Fs\.open\(path, \.Read\)\?$' || true
+    grep -rnE "$starts" app lib mcp --include='*.blood' --exclude='*_tests.blood' | grep -v -E '^(app/browser|lib/repo/repo|lib/runner/runner|lib/graphify/graphify|lib/eyes/eyes|lib/eyes/hand_over|lib/export/press)\.blood:' || true
 )
 if [ -n "$found" ]; then
     echo "$found" >&2
