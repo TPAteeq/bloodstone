@@ -20,6 +20,9 @@ pub enum Ask {
     In { place: Where, one: Vec<Ask> }
     /// A property, and what is asked of its value, or nothing.
     Has { name: Vec<Ask>, value: Vec<Ask> }
+    /// What only the vault can say, and the paths that it named.
+    Outer { sign: Outer, text: str }
+    Among { paths: Vec<str> }
     /// A value of a property that is empty.
     Empty
     /// A value that is less than this, or more.
@@ -164,6 +167,17 @@ priv fn Asker.part(mut a: Asker, within: Within, value: bool) -> Option<Ask> {
         a.wrong("match-case: is not known here. Large and small letters always count as the same.")
         return .None
     }
+    if outer_called(sign) is .Some(o) {
+        let at = a.i
+        a.i += long
+        if a.outer(o, within) is .Some(k) { return .Some(k) }
+        if o is .LinksTo | .LinkedFrom {
+            a.unready("$sign: needs the name of a note behind it.")
+            return .None
+        }
+        // Without a day they are words like others.
+        a.i = at
+    }
     let place = place_called(sign)
     if place is .Some(_) || sign == "ignore-case" {
         a.i += long
@@ -219,6 +233,26 @@ priv fn Asker.part(mut a: Asker, within: Within, value: bool) -> Option<Ask> {
         }
     }
     .Some(.Word { word: plain(word) })
+}
+
+/// What stands behind a sign that only the vault can answer.
+priv fn Asker.outer(mut a: Asker, sign: Outer, within: Within) -> Option<Ask> {
+    if a.stops(a.i, within) { return .None }
+    let text = ""
+    if a.s.byte(a.i) == '"' { text = a.quoted() } else {
+        let from = a.i
+        let link = a.s[a.i..].starts_with("[[")
+        while a.i < a.s.len() && (link || !a.stops(a.i, within)) {
+            if link && a.s[..a.i].ends_with("]]") { break }
+            a.i += 1
+        }
+        text = a.s[from..a.i].clone()
+    }
+    if sign is .Created | .Modified { return if days_meant(text, 0) is .Some(_) { .Some(.Outer { sign, text }) } else { .None } }
+    if text.starts_with("[[") { text = text[2..if text.ends_with("]]") && text.len() > 3 { text.len() - 2 } else { text.len() }].clone() }
+    for mark in ["|", "#"] { text = text[0..text.find(mark) ?? text.len()].clone() }
+    text = text.trim()
+    if text.is_empty() { .None } else { .Some(.Outer { sign, text }) }
 }
 
 /// `/…/`. The one that ends it has nothing but a space or a bracket behind it.

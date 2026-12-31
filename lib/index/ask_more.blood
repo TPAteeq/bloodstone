@@ -1,0 +1,103 @@
+/// Signs that the text of a note does not answer: when its file was made or changed, and what links where. `read_query` names them
+/// in `Ask.Outer`, and whoever knows the vault puts the notes in their place with `Query.fill` before the search begins.
+namespace index
+
+@derive(Copy, Eq, Show)
+pub enum Outer { Created, Modified, LinksTo, LinkedFrom }
+
+fn outer_called(sign: str) -> Option<Outer> {
+    match sign {
+        "created" => .Some(.Created)
+        "modified" => .Some(.Modified)
+        "links-to" => .Some(.LinksTo)
+        "linked-from" => .Some(.LinkedFrom)
+        _ => .None
+    }
+}
+
+/// What such signs are asked for, each once.
+pub fn Query.outers(q: Query) -> Vec<(Outer, str)> {
+    let out: Vec<(Outer, str)> = []
+    for k in q.ask { k.outers(mut out) }
+    out
+}
+
+priv fn Ask.outers(k: Ask, mut out: Vec<(Outer, str)>) {
+    match k {
+        .Outer { sign, text } => { if !out.any({ o => o.0 == sign && o.1 == text }) { out.push((sign, text.clone())) } }
+        .All { of } | .Any { of } | .Not { one: of } | .In { one: of, .. } => { for p in of { p.outers(mut out) } }
+        _ => ()
+    }
+}
+
+/// Puts the paths that a sign stands for in its place.
+pub fn Query.fill(mut q: Query, sign: Outer, text: str, paths: Vec<str>) {
+    let all = [p.clone() for p in paths]
+    all.sort()
+    q.ask = [k.filled(sign, text, all) for k in q.ask]
+}
+
+priv fn Ask.filled(k: Ask, sign: Outer, text: str, paths: Vec<str>) -> Ask {
+    match k {
+        .Outer { sign: own, text: t } => if own == sign && t == text { .Among { paths: paths.clone() } } else { k.clone() }
+        .All { of } => .All { of: [p.filled(sign, text, paths) for p in of] }
+        .Any { of } => .Any { of: [p.filled(sign, text, paths) for p in of] }
+        .Not { one } => .Not { one: [p.filled(sign, text, paths) for p in one] }
+        .In { place, one } => .In { place, one: [p.filled(sign, text, paths) for p in one] }
+        _ => k.clone()
+    }
+}
+
+/// Whether a sorted list has this path.
+fn among(paths: Vec<str>, path: str) -> bool {
+    let (from, to) = (0u64, paths.len())
+    while from < to {
+        let mid = (from + to) / 2
+        match std.Ord.cmp(paths[mid], path) {
+            .Equal => return true
+            .Less => { from = mid + 1 }
+            .Greater => { to = mid }
+        }
+    }
+    false
+}
+
+/// The first and the last day of `today`, `yesterday`, `7d` (the last seven days), `2026-12-31`, `2026-12`, `2026`, `2026-12-01..2026-12-24`,
+/// `>2026-12-01` (later), `>=`, `<` and `<=`, as days since 1970. Nothing when it is none of them.
+pub fn days_meant(text: str, today: i64) -> Option<(i64, i64)> {
+    let t = std.text.ascii_lower_str(text.trim())
+    let far: i64 = 10_000_000
+    let i = t.find("..") ?? t.len()
+    if i < t.len() {
+        let from = if i == 0 { -far } else { days_meant(t[0..i].clone(), today)?.0 }
+        let to = if i + 2 == t.len() { far } else { days_meant(t[i + 2..].clone(), today)?.1 }
+        return if i == 0 && i + 2 == t.len() { .None } else { .Some((from, to)) }
+    }
+    if t.starts_with(">=") { return .Some((days_meant(t[2..].clone(), today)?.0, far)) }
+    if t.starts_with("<=") { return .Some((-far, days_meant(t[2..].clone(), today)?.1)) }
+    if t.starts_with(">") { return .Some((days_meant(t[1..].clone(), today)?.1 + 1, far)) }
+    if t.starts_with("<") { return .Some((-far, days_meant(t[1..].clone(), today)?.0 - 1)) }
+    if t == "today" { return .Some((today, today)) }
+    if t == "yesterday" { return .Some((today - 1, today - 1)) }
+    if t.ends_with("d") && t.len() > 1 && t.len() < 7 {
+        let n: i64 = 0
+        for i in 0..t.len() - 1 {
+            if !std.text.is_ascii_digit(t.byte(i)) { return .None }
+            n = n * 10 + (t.byte(i) - '0').to_i64()
+        }
+        return if n == 0 { .None } else { .Some((today - n + 1, today)) }
+    }
+    for i in 0..t.len() { if (if i == 4 || i == 7 { t.byte(i) != '-' } else { !std.text.is_ascii_digit(t.byte(i)) }) { return .None } }
+    let (first, last): (str, str) = match t.len() {
+        10 => (t.clone(), t.clone())
+        7 => ("$t-01", "")
+        4 => ("$t-01-01", "$t-12-31")
+        _ => return .None
+    }
+    let from = note.read_day(first)?
+    if !last.is_empty() { return .Some((from, note.read_day(last)?)) }
+    // The last day of a month is the one before the next month's first.
+    let end = from + 27
+    while note.day_text(end + 1).starts_with(t) { end += 1 }
+    .Some((from, end))
+}

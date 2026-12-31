@@ -1,0 +1,43 @@
+/// Answers the signs of a search that the text of a note cannot: days of files, and links.
+namespace bloodsidian
+
+/// Puts the notes in the place of `created:`, `modified:`, `links-to:` and `linked-from:`.
+fn State.fill_outers(mut s: State, mut q: index.Query) needs { vault.Files } {
+    for (sign, text) in q.outers() {
+        let paths: Vec<str> = []
+        if sign is .Created | .Modified {
+            let .Some((from, to)) = index.days_meant(text, s.days.today) else { continue }
+            for p in s.openable() {
+                let (made, changed) = s.times_of(p)
+                let ms = if sign is .Created { made } else { changed }
+                if ms <= 0 { continue }
+                let day = (ms + s.bases.world.zones.at(ms)) / DAY_MS
+                if day >= from && day <= to { paths.push(p.clone()) }
+            }
+        } else if s.lib.path_for(text, "") is .Some(path) {
+            if sign is .LinksTo { for h in s.books.links_to(s.lib.index, path) { paths.push(h.path.clone()) } }
+            else { for w in s.books.ways_from(s.lib.index, s.lib.notes, path) { if w.path is .Some(p) { paths.push(p.clone()) } } }
+        } else { q.hint = "There is no note called $text." }
+        q.fill(sign, text, paths)
+    }
+}
+
+/// When a file was made and changed, asked once until something changes.
+priv fn State.times_of(mut s: State, path: str) -> (i64, i64) needs { vault.Files } {
+    if s.way.times.get_cloned(path) is .Some(t) { return t }
+    let t: (i64, i64) = try {
+        let a = vault.Files.about("${s.lib.root}/$path")?
+        (a.made, a.changed)
+    } catch { std.sys.IoError { .. } => (0, 0) }
+    s.way.times.insert(path.clone(), t)
+    t
+}
+
+/// Opens the search in all notes with these words.
+fn State.seek_for(mut s: State, text: str) {
+    s.close_panels()
+    s.find.on = true
+    s.find.check = true
+    s.find.text = text.clone()
+    s.find.stale = true
+}

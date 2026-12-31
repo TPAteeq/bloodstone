@@ -5,7 +5,7 @@ namespace bloodsidian
 const SEARCH_NS: u64 = 10_000_000
 
 /// What the list shows while nothing is typed.
-const SIGNS: [(str, str); 9] = [
+const SIGNS: [(str, str); 11] = [
     ("-word", "leaves out notes with this word")
     ("one OR two", "one of them is enough, and ( ) keeps parts together")
     ("\"two words\"", "just these words together")
@@ -14,14 +14,18 @@ const SIGNS: [(str, str); 9] = [
     ("task: task-todo: task-done:", "in tasks, or only in open or done ones")
     ("[status]", "notes with this property")
     ("[status:done]", "and with this value, also [size:>5]")
+    ("modified:7d created:2026-12", "by day: today, 2026-12-01..2026-12-24, >2026-12-01")
+    ("links-to: linked-from:", "notes with a link to this note, or that it links to")
     ("/\\d{4}-\\d{2}/", "a regular expression")
 ]
 
 fn left_out(n: u64) -> str { if n == 1 { "One long note was left out, because the expression takes too long in it." } else { "$n long notes were left out, because the expression takes too long in them." } }
 
 /// Begins to look for what is typed now.
-fn State.begin_find(mut s: State) {
-    s.find.q = index.read_query(s.find.text)
+fn State.begin_find(mut s: State) needs { vault.Files } {
+    let q = index.read_query(s.find.text)
+    s.fill_outers(mut q)
+    s.find.q = q
     s.find.work = .Some(s.books.begin_without(s.find.q, s.aside.out))
 }
 
