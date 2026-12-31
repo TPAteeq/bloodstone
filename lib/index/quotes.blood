@@ -1,0 +1,103 @@
+/// Quotes from PDFs in notes: `> words` with a link to the page and the place, as Obsidian and PDF++ write them.
+namespace index
+
+/// The part of a link to a PDF, `page=3&rect=1,2,3,4&color=red`. Pages count from 1; 0 says none. `chosen` is set when Obsidian
+/// wrote which letters are meant: how it counts them is its own affair, so the words of the quote have to say it.
+@derive(Eq, Show)
+pub struct PaperPart { page: u64 = 0, rect: Option<(f32, f32, f32, f32)> = .None, chosen: bool = false, color: str = "", down: Option<f32> = .None }
+
+priv fn numbers(text: str) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for p in text.split(",") {
+        let t = p.trim()
+        // `page=3&offset=0,712,null` leaves a place open.
+        let n = try { std.num.parse_f64(t)? } catch { std.Malformed { .. } => -1_000_000.0 }
+        out.push(if n > -900_000.0 && n < 1_000_000.0 { n } else { -1_000_000.0 })
+    }
+    out
+}
+
+/// Reads the part of a link behind `#`.
+pub fn paper_part(part: str) -> PaperPart {
+    let out = PaperPart {}
+    for one in part.split("&") {
+        let cut = one.find("=") ?? continue
+        let (name, value) = (std.text.lower(one[0..cut].trim()), one[cut + 1..].trim())
+        match name {
+            "page" => { out.page = try { std.num.parse_u64(value)? } catch { std.Malformed { .. } | std.Overflow { .. } => 0 } }
+            "rect" => {
+                let n = numbers(value)
+                if n.len() == 4 && !n.any({ x => x < -900_000.0 }) { out.rect = .Some((std.num.min(n[0], n[2]).to_f32(), std.num.min(n[1], n[3]).to_f32(), std.num.max(n[0], n[2]).to_f32(), std.num.max(n[1], n[3]).to_f32())) }
+            }
+            "selection" | "annotation" => { out.chosen = true }
+            "color" => { if value.len() < 40 { out.color = std.text.lower(value) } }
+            "offset" => {
+                let n = numbers(value)
+                if n.len() > 1 && n[1] > -900_000.0 { out.down = .Some(n[1].to_f32()) }
+            }
+            _ => ()
+        }
+    }
+    out
+}
+
+/// A quote in the note at `path`: where its link stands, what the link says, and the words that are quoted.
+@derive(Eq, Show)
+pub struct PaperQuote { path: str, at: u64, end: u64, part: PaperPart, words: str }
+
+/// The quotes in one text whose link leads to `want`.
+pub fn paper_quotes(text: str, from: str, x: Index, want: str) -> Vec<PaperQuote> {
+    let out: Vec<PaperQuote> = []
+    let last = key_of(last_part(want))
+    for l in links_at(text) {
+        if key_of(last_part(l.name)) != last || !(x.find(l.name, from) is .Some(i) && x.paths[i] == want) { continue }
+        let rest = text[l.to..l.end]
+        let hash = rest.find("#") ?? continue
+        let stop = rest.find("|") ?? rest.find(if l.how is .Wiki { "]]" } else { ")" }) ?? continue
+        if hash > stop { continue }
+        let part = paper_part(rest[hash + 1..stop].clone().replace("%20", " ").replace("\\", ""))
+        if part.page == 0 || (part.rect is .None && !part.chosen) { continue }
+        out.push(PaperQuote { path: from.clone(), at: l.start, end: l.end, part, words: words_beside(text, l) })
+    }
+    out
+}
+
+/// What is quoted beside a link: the words of the quote it stands in, without links, or those the link shows.
+priv fn words_beside(text: str, l: LinkAt) -> str {
+    let (a, b) = (start_of(text, l.start), line_end(text, l.end))
+    if text[a..b].trim_start_view().starts_with(">") {
+        while a > 0 && text[start_of(text, a - 1)..a].trim_start_view().starts_with(">") { a = start_of(text, a - 1) }
+        while b < text.len() && text[b + 1..line_end(text, b + 1)].trim_start_view().starts_with(">") { b = line_end(text, b + 1) }
+        let words = ""
+        for line in text[a..b].clone().split("\n") {
+            let bare = line.trim()
+            while bare.starts_with(">") { bare = bare[1..].trim() }
+            if bare.starts_with("[!") { continue }
+            for k in links_at(bare) { if k.start < k.end { bare = bare.replace(bare[k.start..k.end], "") } }
+            bare = bare.replace("()", "").trim()
+            if bare.is_empty() { continue }
+            words = if words.is_empty() { bare } else { "$words $bare" }
+        }
+        if !words.is_empty() { return words }
+    }
+    let shown = text[l.to..l.end]
+    let bar = shown.find("|") ?? return ""
+    if l.how is .Wiki { shown[bar + 1..std.num.max(shown.len() - 2, bar + 1)].trim() } else { "" }
+}
+
+priv fn start_of(text: str, at: u64) -> u64 {
+    let i = at
+    while i > 0 && text.byte(i - 1) != '\n' { i -= 1 }
+    i
+}
+
+/// All quotes from the PDF at `path`, in all notes.
+pub fn Books.quotes_from(l: Books, x: Index, path: str) -> Vec<PaperQuote> {
+    let want = key_of(last_part(path))
+    let out: Vec<PaperQuote> = []
+    for d in l.docs {
+        if !d.links.any({ n => key_of(last_part(n)) == want }) { continue }
+        out.append_move(paper_quotes(d.text(), d.path, x, path))
+    }
+    out
+}

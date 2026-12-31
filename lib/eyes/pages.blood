@@ -45,6 +45,7 @@ fn paper_sign(kind: u8) -> Option<(u8, u64)> {
         'o' => .Some(('o', 32 * 1024 * 1024))
         'r' => .Some(('s', 16 + 24_000_000 * 4))
         'w' => .Some(('w', 16 * 1024 * 1024))
+        't' => .Some(('t', 16 * 1024 * 1024))
         'c' => .Some(('c', 0))
         _ => .None
     }
@@ -103,6 +104,17 @@ pub fn Eyes.draw_paper(mut e: Eyes, name: u64, page: u64, part: Part, ends: std.
 pub fn Eyes.read_paper(mut e: Eyes, name: u64, page: u64, ends: std.sync.Channel<u64>, most_ms: u64 = MOST_MS) -> Said<Words> needs { std.sys.Process, std.sys.Clock } {
     match e.about('w', asked([name, page]), ends, most_ms, std.bytes.of_str("").view_of()) {
         .Fine { it } => match words_from(it) { .Some(w) => .Fine { it: w }, .None => .Unreadable }
+        .Lost => .Lost
+        .NoReader => .NoReader
+        .Stopped => .Stopped
+        _ => .Unreadable
+    }
+}
+
+/// The text of `many` pages from `page` on, fewer at the end. It is the same text as `read_paper` has.
+pub fn Eyes.tell_paper(mut e: Eyes, name: u64, page: u64, many: u64, ends: std.sync.Channel<u64>, most_ms: u64 = MOST_MS) -> Said<Vec<str>> needs { std.sys.Process, std.sys.Clock } {
+    match e.about('t', asked([name, page, many]), ends, most_ms, std.bytes.of_str("").view_of()) {
+        .Fine { it } => try { .Fine { it: std.json.decode<Vec<str>>(std.text.from_utf8_lossy(it.view_of()))? } } catch { std.json.Bad { .. } => .Unreadable }
         .Lost => .Lost
         .NoReader => .NoReader
         .Stopped => .Stopped

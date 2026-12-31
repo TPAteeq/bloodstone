@@ -6,16 +6,17 @@
 // 'r' draws: the file, the page, how many points of the screen 1000 points of the page get, and x, y, width and height of the wanted part. The answer 's' is a picture as in reading_mac.m.
 // 'w' tells the words of a page: the file and the page. The answer 'w': how many letters, how many bytes of text; for each letter the byte where it begins and
 //     its x, y, width and height as 4 bytes each; the text; and JSON with the links of the page.
+// 't' tells only the text of pages: the file, the first page and how many. The answer 't' is JSON, one text for each page, the same as 'w' has.
 // 'c' closes a file. Everything is measured from the top left corner of the page as it is shown.
 #import <PDFKit/PDFKit.h>
 #include <dlfcn.h>
 #include "reading.h"
 
-enum { MOST_OPEN = 8, MOST_SIDE = 6000, MOST_LETTERS = 60000, MOST_MARKS = 5000, MOST_DEEP = 12, MOST_LINKS = 2000 };
+enum { MOST_OPEN = 8, MOST_SIDE = 6000, MOST_LETTERS = 60000, MOST_MARKS = 5000, MOST_DEEP = 12, MOST_LINKS = 2000, MOST_AT_ONCE = 50 };
 
 static NSMutableDictionary<NSNumber *, PDFDocument *> *open_ones;
 
-bool bloodstone_is_about_pages(uint8_t kind) { return kind == 'o' || kind == 'r' || kind == 'w' || kind == 'c'; }
+bool bloodstone_is_about_pages(uint8_t kind) { return kind == 'o' || kind == 'r' || kind == 'w' || kind == 't' || kind == 'c'; }
 
 // A place without a height has a number that is far too large.
 static bool is_set(double y) { return isfinite(y) && fabs(y) < 1e7; }
@@ -145,45 +146,60 @@ static NSArray *links_of(PDFDocument *doc, PDFPage *page, CGAffineTransform turn
     return out;
 }
 
-static NSData *words_of(PDFDocument *doc, PDFPage *page) {
+// The letters of a page. With `boxes`, also where each of them stands.
+static NSString *letters_of(PDFPage *page, NSMutableData *boxes, uint32_t *count) {
     NSString *text = page.string ?: @"";
     CGAffineTransform turn = to_shown(page);
     NSUInteger n = MIN(text.length, page.numberOfCharacters);
-    NSMutableData *boxes = [NSMutableData data];
     NSMutableString *kept = [NSMutableString string];
-    uint32_t count = 0;
     size_t bytes = 0;
-    for (NSUInteger i = 0; i < n && count < MOST_LETTERS;) @autoreleasepool {
+    *count = 0;
+    if (boxes == nil && n == text.length && n <= MOST_LETTERS && [text canBeConvertedToEncoding:NSUTF8StringEncoding]) return text;
+    for (NSUInteger i = 0; i < n && *count < MOST_LETTERS;) @autoreleasepool {
         NSRange one = [text rangeOfComposedCharacterSequenceAtIndex:i];
         if (one.location != i) { i = NSMaxRange(one); continue; }
-        NSString *letter = [text substringWithRange:one];
-        CGRect r = CGRectNull;
-        for (NSUInteger k = i; k < NSMaxRange(one) && k < n; k++) {
-            CGRect b = [page characterBoundsAtIndex:k];
-            if (b.size.width > 0 || b.size.height > 0) r = CGRectUnion(r, b);
-        }
-        r = CGRectIsNull(r) ? CGRectZero : CGRectApplyAffineTransform(r, turn);
-        uint8_t item[20];
-        bloodstone_number(item, bytes);
-        put_float(item + 4, r.origin.x); put_float(item + 8, r.origin.y); put_float(item + 12, r.size.width); put_float(item + 16, r.size.height);
-        // Half a letter, as damaged files have, has no bytes of its own.
-        NSData *as_bytes = [letter dataUsingEncoding:NSUTF8StringEncoding];
-        if (as_bytes.length > 0) {
-            [boxes appendBytes:item length:20];
-            [kept appendString:letter];
-            bytes += as_bytes.length;
-            count++;
-        }
         i = NSMaxRange(one);
+        NSString *letter = [text substringWithRange:one];
+        // Half a letter, as damaged files have, has no bytes of its own.
+        NSUInteger size = [letter dataUsingEncoding:NSUTF8StringEncoding].length;
+        if (size == 0) continue;
+        if (boxes != nil) {
+            CGRect r = CGRectNull;
+            for (NSUInteger k = one.location; k < i && k < n; k++) {
+                CGRect b = [page characterBoundsAtIndex:k];
+                if (b.size.width > 0 || b.size.height > 0) r = CGRectUnion(r, b);
+            }
+            r = CGRectIsNull(r) ? CGRectZero : CGRectApplyAffineTransform(r, turn);
+            uint8_t item[20];
+            bloodstone_number(item, bytes);
+            put_float(item + 4, r.origin.x); put_float(item + 8, r.origin.y); put_float(item + 12, r.size.width); put_float(item + 16, r.size.height);
+            [boxes appendBytes:item length:20];
+        }
+        [kept appendString:letter];
+        bytes += size;
+        *count += 1;
     }
-    NSData *said = [kept dataUsingEncoding:NSUTF8StringEncoding];
+    return kept;
+}
+
+static NSData *words_of(PDFDocument *doc, PDFPage *page) {
+    NSMutableData *boxes = [NSMutableData data];
+    uint32_t count;
+    NSData *said = [letters_of(page, boxes, &count) dataUsingEncoding:NSUTF8StringEncoding];
     uint8_t head[8];
     bloodstone_number(head, count); bloodstone_number(head + 4, said.length);
     NSMutableData *out = [NSMutableData dataWithBytes:head length:8];
     [out appendData:boxes];
     [out appendData:said];
-    [out appendData:json(links_of(doc, page, turn)) ?: [NSData data]];
+    [out appendData:json(links_of(doc, page, to_shown(page))) ?: [NSData data]];
     return out;
+}
+
+static NSData *texts_of(PDFDocument *doc, uint32_t from, uint32_t many) {
+    NSMutableArray *out = [NSMutableArray array];
+    uint32_t count;
+    for (NSUInteger i = from; i < doc.pageCount && out.count < MIN(many, MOST_AT_ONCE); i++) @autoreleasepool { [out addObject:letters_of([doc pageAtIndex:i], nil, &count)]; }
+    return json(out);
 }
 
 NSData *bloodstone_answer_pages(uint8_t kind, NSData *asked, uint8_t *sign) {
@@ -205,6 +221,11 @@ NSData *bloodstone_answer_pages(uint8_t kind, NSData *asked, uint8_t *sign) {
     }
     PDFDocument *doc = open_ones[name];
     if (doc == nil || asked.length < 8) return nil;
+    if (kind == 't') {
+        if (asked.length == 12) out = texts_of(doc, bloodstone_number_at(at + 4), bloodstone_number_at(at + 8));
+        if (out != nil) *sign = 't';
+        return out;
+    }
     PDFPage *page = bloodstone_number_at(at + 4) < doc.pageCount ? [doc pageAtIndex:bloodstone_number_at(at + 4)] : nil;
     if (page == nil) return nil;
     if (kind == 'r' && asked.length == 28) { out = draw_part(page, at + 8); if (out != nil) *sign = 's'; }

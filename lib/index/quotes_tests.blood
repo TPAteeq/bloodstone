@@ -1,0 +1,25 @@
+namespace index
+
+test "the part of a link to a PDF is read as Obsidian and PDF++ write it" {
+    assert paper_part("page=3") == PaperPart { page: 3 }
+    assert paper_part("page=2&rect=10,20.5,5,40&color=Red") == PaperPart { page: 2, rect: .Some((5.0, 20.5, 10.0, 40.0)), color: "red" }
+    assert paper_part("page=1&selection=4,0,5,20") == PaperPart { page: 1, chosen: true }
+    assert paper_part("page=1&offset=0,712,null").down == .Some(712.0)
+    for bad in ["", "Beds", "page=", "page=x&rect=1,2,3", "page=-1", "rect=a,b,c,d", "page=99999999999999999999"] { assert paper_part(bad).page == 0 && paper_part(bad).rect is .None }
+}
+
+test "quotes from a PDF are found in notes with their words" {
+    let x = Index.new(["in/Book.pdf", "a.md", "Other.pdf"])
+    let src = "# T\n\n> Sow the beans\r\n> in May.\r\n>\r\n> [[Book.pdf#page=3&rect=1,2,3,4|Book, p. 3]]\r\n\n[[Book.pdf#page=4]] [[Other.pdf#page=1&rect=1,2,3,4]] [x](in/Book.pdf#page=5&selection=1,2,3,4)\n\n`[[Book.pdf#page=9&rect=1,2,3,4]]` [[Book.pdf#page=6&selection=0,1,0,9&color=yellow|grün beans]]"
+    let all = paper_quotes(src, "a.md", x, "in/Book.pdf")
+    assert [(q.part.page, q.words.clone()) for q in all] == [(3, "Sow the beans in May."), (5, ""), (6, "grün beans")]
+    assert src[all[0].at..all[0].end] == "[[Book.pdf#page=3&rect=1,2,3,4|Book, p. 3]]"
+    // As PDF++ writes it: a callout with the link in front.
+    let call = "> [!PDF|yellow] [[Book.pdf#page=1&selection=1,0,2,3&color=yellow|Book, p.1]]\n> > Peas climb\n"
+    assert paper_quotes(call, "a.md", x, "in/Book.pdf")[0].words == "Peas climb"
+    assert paper_quotes("> ([[Book.pdf#page=1&selection=1,0,2,3|Book]])\n> Peas", "a.md", x, "in/Book.pdf")[0].words == "Peas"
+    let b = Books {}
+    b.put("a.md", src, [])
+    b.put("b.md", call, [])
+    assert b.quotes_from(x, "in/Book.pdf").len() == 4 && b.quotes_from(x, "Other.pdf").len() == 1
+}

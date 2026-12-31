@@ -32,6 +32,9 @@ while True:
         if files[n] == "dies": os._exit(9)
         if files[n] == "small": wide -= 1
         say(b"s", struct.pack("<4I", wide, high, wide, high) + bytes([page]) * (wide * high * 4))
+    elif h[:1] == b"t":
+        _, page, many = struct.unpack("<3I", b)
+        say(b"t", json.dumps(["grün %d" % (page + i) for i in range(min(many, 2))]).encode())
     elif h[:1] == b"w":
         page = struct.unpack("<I", b[4:8])[0]
         if files[n] == "skew": say(b"w", letters("grün", 1)); continue
@@ -56,6 +59,7 @@ test "a PDF stays open, and its pages are drawn and read one by one" {
         assert e.draw_paper(7, 2, Part { milli: 2000, x: 0, y: 0, w: 30, h: 20 }, ends) is .Fine { it: s } && s.w == 30 && s.pixels.len() == 2400 && s.pixels[0] == 2
         assert e.read_paper(7, 1, ends) is .Fine { it: w } && w.text == "grün 1" && [l.at.to_u64() for l in w.letters] == [0, 1, 2, 4, 5, 6] && w.letters[1].x == 60.0 && w.links.len() == 2 && w.links[0].page == 2 && w.links[1].url == "https://a.example"
         assert e.read_paper(8, 0, ends) is .Fine { it: w } && w.links.is_empty()
+        assert e.tell_paper(7, 1, 9, ends) is .Fine { it: t } && t == ["grün 1", "grün 2"]
         e.close_paper(7, ends)
         assert said(e.read_paper(7, 1, ends)) == "unreadable" && said(e.read_paper(8, 1, ends)) == "fine"
         (move e).close()

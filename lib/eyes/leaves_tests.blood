@@ -1,0 +1,53 @@
+namespace eyes
+
+/// A page with lines 20 points apart and letters 10 points wide.
+fn page_of(text: str) -> Words {
+    let w = Words { text: text.clone() }
+    let (x, y, at): (f32, f32, u64) = (0.0, 0.0, 0)
+    for c in text.chars() {
+        let line = c == '\n'
+        w.letters.push(Letter { at: at.to_u32(), x, y, w: if line { 0.0 } else { 10.0 }, h: if line { 0.0 } else { 12.0 } })
+        at += if c < 128 { 1 } else if c < 2048 { 2 } else if c < 65536 { 3 } else { 4 }
+        x = if line { 0.0 } else { x + 10.0 }
+        y = if line { y + 20.0 } else { y }
+    }
+    w
+}
+
+test "the pointer finds the letter, the word and the line" {
+    let w = page_of("Sow beans\ngrün 🌱 too")
+    assert w.letter_at(12.0, 5.0) == .Some(1) && w.letter_at(500.0, 6.0) == .Some(8) && w.letter_at(500.0, 5.0, true) is .None
+    assert w.says(10, 14) == "grün" && w.word_at(11) == (10, 14) && w.word_at(15) == (15, 16) || w.word_at(15).0 == 15
+    assert w.line_at(3) == (0, 9) && w.line_at(12) == (10, 20) && w.says(15, 16) == "🌱"
+    assert w.word_at(99) == (0, 0) && w.says(3, 3).is_empty() && Words {}.letter_at(1.0, 1.0) is .None
+}
+
+test "chosen letters are one box in each line" {
+    let w = page_of("Sow beans\ngrün too")
+    assert w.rooms(4, 14) == [Room { x: 40.0, y: 0.0, w: 50.0, h: 12.0 }, Room { x: 0.0, y: 20.0, w: 40.0, h: 12.0 }]
+    assert around_all(w.rooms(4, 14)) == .Some(Room { x: 0.0, y: 0.0, w: 90.0, h: 32.0 }) && around_all([]) is .None
+}
+
+test "a quote is one line, and divided words are whole again" {
+    assert one_line("Sow the gar-\nden  beds\r\nin\tMay.\n\n") == "Sow the garden beds in May."
+    assert one_line("a well-\nKnown X-\n1 so\u{ad}\nup") == "a well- Known X- 1 soup"
+}
+
+test "words are found whatever their size and the breaks between them" {
+    let w = page_of("Sow Beans\nnow. sow beans later. GRÜN gar-\nden")
+    assert places_of(w.text, " sow  beans ", 9) == [(0, 9), (15, 24)] && places_of(w.text, "grün", 9).len() == 1 && places_of(w.text, "beans now", 9).len() == 1
+    assert places_of(w.text, "", 9).is_empty() && places_of(w.text, "sow", 1).len() == 1 && places_of("", "a", 9).is_empty()
+    // The quote in the note has no hyphen any more.
+    assert w.find_quote("GRÜN garden", .None) is .Some((a, b)) && w.says(a, b) == "GRÜN gar-\nden"
+    assert w.find_quote("sow beans", .Some(Room { x: 50.0, y: 20.0, w: 90.0, h: 12.0 })) is .Some((a, _)) && a == 15
+    assert w.find_quote("peas", .None) is .None
+}
+
+test "boxes keep their place through links, however the page is turned" {
+    for turns in 0u8..4 {
+        let l = Leaf { w: 600.0, h: 800.0, x: 5.0, y: 7.0, turns }
+        let r = Room { x: 10.0, y: 20.0, w: 100.0, h: 30.0 }
+        assert l.from_file(l.to_file(r)) == r
+    }
+    assert Leaf { w: 600.0, h: 800.0 }.to_file(Room { x: 10.0, y: 20.0, w: 100.0, h: 30.0 }) == (10.0, 750.0, 110.0, 780.0)
+}
