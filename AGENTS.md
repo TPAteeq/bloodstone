@@ -96,7 +96,7 @@
   after the last search. The window loop waits 250 ms at a time once nothing was drawn for two seconds. `index.Doc` keeps
   a note once, in small letters without accents; `Doc.text()` puts back what was changed.
 - **Search operators:** `lib/index/ask.blood` reads what was typed, `answer.blood` finds it, and `pattern.blood` says how large a regular expression may be, also
-  for queries. Plain words still go the short way through `Books.find`. `app/search_signs.blood` answers in slices of 10 ms and draws the list of operators.
+  for queries. Plain words still go the short way through `Books.best`. `app/search_signs.blood` answers in slices of 10 ms and draws the list of operators.
 - **Same letters:** `lib/index/letters.blood` says which letters count as the same. The search uses `plain`, which drops accents; whatever changes
   text or names a note uses `CASE`, which only joins the two ways of writing a letter. Places in a plain text are not those of the note: `Walk` turns
   one into the other. `letters_table.blood` comes from Unicode's list.
