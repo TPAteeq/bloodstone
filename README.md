@@ -210,13 +210,13 @@ text("In", years, "years")
 
 - **An order of your own:** drag a note or folder between two others. It stays there, also after a rename, and `Cmd+Z` takes it back. New notes stand
   behind their neighbour by name. Right-click a folder to sort it by name or date, and choose in the settings whether folders come first.
-  The order is in one small text file, `.bloodstone-sidebar`, at the top of the vault. Nothing goes into `.obsidian`.
+  The order is in one small text file, `.bloodstone-sidebar`, at the top of the vault. Nothing goes into `.obsidian`. A change from another window or Mac shows at once.
 - **Titles for file names** (settings): the tree, tabs, quick open, links and graph show the property `title`, or else the first heading. Files keep their names.
 - **Icons and colours:** right-click a note or folder. A note keeps them in its properties `icon` and `color`; a folder in the file above. An emoji, or one of 33 drawn icons.
 - **Folder notes:** a click on a folder opens the note with its name inside it; the arrow still opens the folder. `[[Folder/]]` opens that note, or lists the folder.
 - **Other views** (command palette, or a row of names from the settings): all tags as a tree, where several narrow the notes; a folder as a list with
   the first words, date and picture; and the notes opened last. In lists, notes with a star stand on top.
-- **Trash:** **Look into the trash** shows what is in `.trash`, brings it back to its place, and deletes for good after a question.
+- **Trash:** **Look into the trash** shows what is in `.trash`, brings it back to its place, and deletes for good after a question. What another program changed since you looked is left alone.
 - **Workspaces:** **Keep these tabs as a workspace** gives the tabs, both sides and the sidebar a name to come back to.
 - Tabs can be pinned. The settings have a home note for the start, links in new tabs, one tab for each note, the folders above a note, and numbers beside folders.
 
