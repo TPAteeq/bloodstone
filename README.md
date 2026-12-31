@@ -87,7 +87,9 @@ On one Apple silicon laptop, with the 39 demo notes:
 - A heading cannot get the words of another one when links could not tell the two apart. Links to it inside drawings and bases keep the old words.
 - Of Mermaid, `gitGraph`, `journey`, `C4`, `sankey` and other rare kinds are not drawn, and neither is a diagram with a line that is not understood: the number of that line is shown.
 - A map of a note stops at 3,000 headings and list items. Its picture is an SVG file. Slides have no second window for the speaker and do not follow the layout comments of Advanced Slides.
-- There are no columns side by side, and a caption is plain words.
+- Columns come only from `[!multi-column]` callouts. A caption is plain words, and pictures stand in a row only when nothing else is in their paragraph.
+- A comment has no author and no answers, and one inside a note that is shown in another is only seen in its own note. Numbers of formulas count within one note.
+- Boxes in table cells are no tasks: the list of all tasks does not have them.
 - In the light look, letters on a half-transparent dark box in a Mermaid diagram can be hard to read.
 - The browser version uses the keys of the Linux app, also on a Mac.
 - While writing, formulas, diagrams, queries and the lines around code open as plain Markdown, and the page can shift there.
@@ -150,7 +152,16 @@ On one Apple silicon laptop, with the 39 demo notes:
   `F5` shows them; **Export the slides as one web page** writes a page without a script and without the speaker's words.
 - Boxes of the Admonition plugin (` ```ad-note `, with `title:` and `collapse:`) are drawn like callouts.
 - A ` ```toc ` block lists the headings (`style: number`, `min_depth:`, `max_depth:`, `title:`).
-- Links to headings also work in GitHub's form, such as `#whats-new` for "What's new?".
+- Links to headings also work in GitHub's form, such as `#whats-new` for "What's new?", and follow when the heading is renamed.
+
+- Columns: put callouts into a callout called `[!multi-column]`, the form of the Multi-Column Markdown plugin. In a narrow window they stand below each other,
+  and in Obsidian they are callouts.
+- Pictures of one paragraph stand in a row. **Enlarge** on a picture, or **Show the pictures of this note large**, fills the window with it; the arrow keys go to the next one.
+- A table that is too wide scrolls sideways. `[ ]` and `[x]` in its cells, and tasks in `ad-` boxes, are ticked with a click, and only that sign changes in the file.
+- A line that begins with `: ` below a term is its definition.
+- **Add a comment here** (command palette, while writing) keeps a comment as `%%words%%` behind the word at the cursor. A sign at the margin opens it, and
+  **Comments in this note** lists all, to go there, change or remove. They never show in exported pages.
+- **Links as cards** in the settings shows a web link on a line of its own with its words and its address. Nothing is fetched. It is off at first.
 
 ### Diagrams, charts and math
 
@@ -159,6 +170,7 @@ On one Apple silicon laptop, with the 39 demo notes:
 - A `chart` block draws the table just above it as a `bar`, `line`, `area`, `points` or `pie` chart. Change a cell and
   the chart follows.
 - `$a^2$` in text and `$$ ... $$` display formulas are typeset in TeX. Prices such as `$5` stay text.
+  `\label{name}` in a `$$` formula gives it a number, and `$\eqref{name}$` or `$\ref{name}$` shows the number and leads there; `\tag{A}` gives one of your own.
 - Pictures can be PNG, JPEG, GIF, WebP, BMP, SVG and, on a Mac, AVIF. Large scans and plans are made smaller for the screen, and their files stay as they are.
 - `![[boat.png|The boat in May|center|300]]` puts words under a picture, and the picture in the middle or on the `right`.
 - **Show this note as a mind map** (command palette) draws the headings and lists as a tree. Drag to move it, scroll to zoom, click a

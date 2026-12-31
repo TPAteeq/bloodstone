@@ -41,7 +41,13 @@
 - **Slides and the map:** `lib/note/slides.blood` says where slides end, `app/slides.blood` and `app/mind.blood` draw over the whole window.
   `--show slides|slides-next|speech|mind|mind-folded|export-slides|save-mind`; the last two write a file, so set `BLOODSTONE_EXPORTS`.
 - **Stand-ins:** `app/blocks/given_blocks.blood` puts blocks in the place of `ad-` and `toc` code, in a group `Found` like a query's answer,
-  so that they take no cursor and no ticks. `app/blocks/captions.blood` reads what stands behind the `|` of a picture.
+  so that they take no cursor; `Page.boxed` says where their tasks are written. `app/blocks/captions.blood` reads what stands behind the `|` of a picture.
+- **Columns, rows of pictures, wide tables:** `app/blocks/strips.blood` lays rows of a strip beside each other: the first row (`Strip.head`) has the height of all, so ask `Reader.top_of`,
+  `high_of` and `on_show`, never the list. `gallery.blood` groups pictures (`GroupKind.Beside`, `Cell`), `wide_tables.blood` slides tables. A new feature that maps points must go through `row_at`.
+- **After the page is made:** definitions behind an empty line (`Page.join_definitions`) and numbers of formulas (`Note.number_formulas`, `Block.tag`, `Inline.shown`) need more than one paragraph, so they are worked out in
+  `make_page`, never in `note.read`, which reads only what changed. What such a pass shows must not move letters: `Inline.shown` is drawn, the text stays.
+- **Boxes that are no tasks:** `app/blocks/box_clicks.blood` ticks boxes in cells (`Style.box`) and in `ad-` code (`Page.boxed`); it looks at the file again and changes one byte.
+- **Comments:** `lib/note/comments.blood` says which `%%remarks%%` are for people (`Block.said`) and tries a new one on a copy; `app/comments.blood` draws and changes them. `--show comments|comment|viewer|linkcards`.
 - **Script blocks:** `lib/script` alone runs scripts, with Psychoscript, under limits, on a thread of its own. The prelude is
   one line, so that line numbers hold. Moving a control never changes the file; "Save as default" writes `//=` lines.
 - **Agents:** a request goes from `mcp/` over the socket in `lib/bridge` to `app/agent.blood`, which answers between frames.
