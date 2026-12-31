@@ -1,0 +1,82 @@
+/// The goal for the day, the middle of the screen, and dim paragraphs.
+namespace bloodsidian
+
+test "a goal counts what is written today, in all notes, and starts anew the next day" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = desk("One two three\n\nFour")
+        turn(mut s)
+        s.days.today = 100
+        s.count_note()
+        assert s.goal_text().is_empty()
+        assert by_name(mut s, "Words a day: a goal of 100")
+        act(mut s, .Go { way: .Bottom, extend: false, word: false })
+        s.pane.editing = true
+        s.count_note()
+        act(mut s, .Type { text: " five six" })
+        s.count_note()
+        assert s.goal_text() == "2 of 100 today"
+        // Choosing and opening another note writes nothing.
+        act(mut s, .All)
+        s.count_note()
+        assert s.more.count.text() == "6 of 6 words · 26 letters" && s.goal_text() == "2 of 100 today"
+        s.open("other.md", "", false)
+        turn(mut s)
+        s.count_note()
+        assert s.goal_text() == "2 of 100 today"
+        s.open("n.md", "", false)
+        turn(mut s)
+        s.pane.editing = true
+        s.count_note()
+        act(mut s, .Undo)
+        s.count_note()
+        assert s.goal_text() == "0 of 100 today"
+        act(mut s, .Type { text: std.text.repeat(" word word", 60) })
+        s.count_note()
+        assert s.notice == "100 words today. Well done."
+        s.days.today = 101
+        assert s.goal_text() == "0 of 100 today"
+        let saved = state.Saved {}
+        s.more.assist.to_save(mut saved)
+        let back = Assist {}
+        back.restore(saved)
+        assert back.daily.goal == 100 && back.daily.words == 120
+    }
+}
+
+test "the cursor stays in the middle, also on the last line, and the pointer moves nothing" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = desk(std.text.repeat("A line of words.\n\n", 80))
+        turn(mut s)
+        assert by_name(mut s, "Keep the cursor in the middle: turn on")
+        s.pane.editing = true
+        act(mut s, .Go { way: .Bottom, extend: false, word: false })
+        for _ in 0..3 {
+            act(mut s, .Type { text: "x" })
+            let r = s.pane.reader
+            let m = r.caret ?? Mark { row: 0, at: ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+            let y = ui.engine.points(r.list.rows.top(m.row) - r.list.offset()) + m.at.y
+            assert std.f32.abs(y - s.note_view() * 0.45) < 40.0
+            act(mut s, .Enter)
+        }
+        let was = s.pane.reader.list.offset()
+        s.pane.press.held = true
+        act(mut s, .Press { x: 20.0, y: 200.0, clicks: 1, extend: false })
+        assert s.pane.reader.list.offset() == was
+    }
+}
+
+test "only the paragraph with the cursor is bright" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = desk("One\n\nTwo\n")
+        turn(mut s)
+        assert s.dim_look(s.pane, s.look) is .None
+        assert by_name(mut s, "Dim the other paragraphs: turn on")
+        // Nothing is dim while nobody writes.
+        assert s.dim_look(s.pane, s.look) is .None
+        s.pane.editing = true
+        act(mut s, .Go { way: .Bottom, extend: false, word: false })
+        let d = s.dim_look(s.pane, s.look) ?? s.look.clone()
+        assert d.color.text != s.look.color.text && d.color.ground == s.look.color.ground
+        assert s.pane.reader.writes_block() == .Some(1)
+    }
+}

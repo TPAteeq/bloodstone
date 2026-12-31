@@ -2,7 +2,7 @@
 namespace bloodsidian
 
 /// The last count, and what it was made for.
-pub struct Count { path: str = "", rev: Option<u64> = .None, size: u64 = 0, from: u64 = 0, to: u64 = 0, words: u64 = 0 }
+pub struct Count { path: str = "", rev: Option<u64> = .None, size: u64 = 0, from: u64 = 0, to: u64 = 0, words: u64 = 0, all: u64 = 0, letters: u64 = 0 }
 
 /// How many words most people read in a minute.
 const WORDS_A_MINUTE: u64 = 230
@@ -38,7 +38,7 @@ priv fn note_words(n: note.Note) -> u64 {
 
 /// Counts again when the note or the choice changed.
 fn State.count_note(mut s: State) {
-    if s.more.uncounted { return }
+    if s.more.uncounted && s.more.assist.daily.goal == 0 { return }
     let r = s.pane.reader
     let blocks = r.page.note.blocks.len()
     let now = Count { path: r.page.path.clone(), size: if blocks == 0 { 0 } else { r.page.note.blocks[blocks - 1].end } }
@@ -50,9 +50,18 @@ fn State.count_note(mut s: State) {
             now.to = s.drafts[i].high()
         }
     }
-    let was = s.more.count
+    let was = s.more.count.clone()
     if was.path == now.path && was.rev == now.rev && was.size == now.size && was.from == now.from && was.to == now.to { return }
-    now.words = if draft is .Some(i) && now.to > now.from { count_words(s.drafts[i].selected()) } else if draft is .Some(i) { note_words(s.drafts[i].note) } else { note_words(r.page.note) }
+    // Choosing words changes none.
+    let same = was.path == now.path && was.rev == now.rev && was.size == now.size
+    now.all = if same { was.all } else if draft is .Some(i) { note_words(s.drafts[i].note) } else { note_words(r.page.note) }
+    now.words = now.all
+    if draft is .Some(i) && now.to > now.from {
+        let chosen = s.drafts[i].selected()
+        now.words = count_words(chosen)
+        for c in chosen.chars() { if c != '\n' && c != '\r' { now.letters += 1 } }
+    }
+    if s.pane.editing && was.path == now.path && was.rev is .Some(_) && now.rev is .Some(_) { s.count_today(was.all, now.all) }
     s.more.count = move now
 }
 
@@ -69,7 +78,7 @@ priv fn grouped(n: u64) -> str {
 
 fn Count.text(c: Count) -> str {
     let words = "${grouped(c.words)} ${if c.words == 1 { "word" } else { "words" }}"
-    if c.to > c.from { return "$words chosen" }
+    if c.to > c.from { return "${grouped(c.words)} of ${grouped(c.all)} ${if c.all == 1 { "word" } else { "words" }} · ${grouped(c.letters)} ${if c.letters == 1 { "letter" } else { "letters" }}" }
     if c.words == 0 { return words }
     "$words · ${std.num.max((c.words + WORDS_A_MINUTE / 2) / WORDS_A_MINUTE, 1)} min"
 }
@@ -77,10 +86,12 @@ fn Count.text(c: Count) -> str {
 /// The count, small in the corner under the note.
 fn draw_count(s: State, mut v: ui.View<Msg>) {
     let sign = s.vim_sign()
-    if sign.is_empty() && (s.more.uncounted || s.more.focus || s.is_slim()) || !s.pane.reader.message.is_empty() || !s.message().is_empty() || s.path().is_empty() || !(s.pane.sheet() is .Note) || s.on_board(s.pane) { return }
+    if sign.is_empty() && (s.more.uncounted && s.more.assist.daily.goal == 0 || s.more.focus || s.is_slim()) || !s.pane.reader.message.is_empty() || !s.message().is_empty() || s.path().is_empty() || !(s.pane.sheet() is .Note) || s.on_board(s.pane) { return }
     let look = s.look
     let size = look.text.small
-    let text = if s.more.uncounted || s.is_slim() { sign } else if sign.is_empty() { s.more.count.text() } else { "$sign    ${s.more.count.text()}" }
+    let goal = s.goal_text()
+    let parts = [sign, if s.more.uncounted || s.is_slim() { "" } else { s.more.count.text() }, if s.is_slim() { "" } else { goal.clone() }]
+    let text = std.text.join([p.clone() for p in parts if !p.is_empty()], "   ·   ")
     let w = rich.plain_width(text, .Body, s.kind.kit.adv) * size.size + 20.0
     let (left, room) = s.pane_box(s.right)
     let line: f32 = 24.0

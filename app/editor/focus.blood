@@ -1,0 +1,76 @@
+/// Writing without distraction: the line with the cursor stays in the middle, all but one paragraph is dim, and a goal of words for the day.
+namespace bloodsidian
+
+/// The words written today, in all notes together. What is deleted counts down again. It is kept in the app, never in a note.
+pub struct Daily { goal: u64 = 0, day: i64 = 0, words: i64 = 0 }
+
+const GOALS: [u64; 6] = [0, 100, 250, 500, 1000, 2000]
+
+fn goal_name(n: u64) -> str { if n == 0 { "Off" } else { "$n" } }
+
+/// The open note has `words` now, and had `was` before this change.
+fn State.count_today(mut s: State, was: u64, words: u64) {
+    if s.more.assist.daily.goal == 0 || s.days.today <= 0 || was == words { return }
+    if s.more.assist.daily.day != s.days.today { s.more.assist.daily = Daily { goal: s.more.assist.daily.goal, day: s.days.today } }
+    let before = s.more.assist.daily.words
+    s.more.assist.daily.words = before + words.to_i64() - was.to_i64()
+    let goal = s.more.assist.daily.goal.to_i64()
+    if before < goal && s.more.assist.daily.words >= goal { s.notice = "$goal words today. Well done." }
+    s.touched = true
+}
+
+fn State.set_goal(mut s: State, goal: u64) {
+    s.more.assist.daily.goal = goal
+    s.touched = true
+}
+
+/// What the corner says of the goal.
+fn State.goal_text(s: State) -> str {
+    let d = s.more.assist.daily
+    if d.goal == 0 { return "" }
+    let done: i64 = if d.day == s.days.today { std.num.max(d.words, 0) } else { 0 }
+    "$done of ${d.goal} today"
+}
+
+fn State.goal_commands(s: State, mut out: Vec<Command>) {
+    for g in GOALS { if g != s.more.assist.daily.goal { out.push(command(if g == 0 { "Words a day: no goal" } else { "Words a day: a goal of $g" }, "", assist(.Goal { words: g }))) } }
+}
+
+/// Keeps the line with the cursor in the middle. False when that is off, or the pointer put the cursor there: the text would jump away from it.
+fn State.keep_middle(mut s: State, y: f32, view: f32) -> bool {
+    if !s.more.assist.typewriter || s.pane.press.held || !(s.pane.sheet() is .Note) { return false }
+    let _ = s.pane.reader.list.resize(s.pane.reader.rows.len(), std.num.max(s.look.space.note_bottom, view * 0.55))
+    let _ = s.pane.reader.list.scroll_by(y - (view * 0.45).floor())
+    true
+}
+
+/// The look of the paragraphs that nobody writes in. Nothing when they are not dim.
+fn State.dim_look(s: State, p: Pane, look: theme.Theme) -> Option<theme.Theme> {
+    if !s.more.assist.dim || !p.editing || p.reader.caret is .None { return .None }
+    let out = look.clone()
+    let to = look.color.ground
+    out.color.text = toward(look.color.text, to)
+    out.color.heading = toward(look.color.heading, to)
+    out.color.muted = toward(look.color.muted, to)
+    out.color.link = toward(look.color.link, to)
+    out.color.blue = toward(look.color.blue, to)
+    out.color.code_type = toward(look.color.code_type, to)
+    out.color.code_keyword = toward(look.color.code_keyword, to)
+    out.color.code_quoted = toward(look.color.code_quoted, to)
+    out.color.code_comment = toward(look.color.code_comment, to)
+    .Some(out)
+}
+
+/// The block with the cursor.
+fn Reader.writes_block(r: Reader) -> Option<u64> { let m = r.caret?; .Some(r.rows.get_view(m.row)?.block) }
+
+/// `ink` with two thirds of `ground` in it.
+priv fn toward(ink: u32, ground: u32) -> u32 {
+    let out: u32 = 0
+    for k in 0..3u32 {
+        let by = k * 8
+        let (a, b) = ((ink >> by) & 255, (ground >> by) & 255)
+        out = out | (((a * 35 + b * 65) / 100) << by)
+    }
+    out
+}

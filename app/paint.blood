@@ -422,12 +422,14 @@ pub fn draw_reader(s: State, p: Pane, mut v: ui.View<Msg>, worn: Option<theme.Th
         return
     }
     let at = r.list.shown()
+    let dim = s.dim_look(p, look)
+    let own: Option<u64> = if dim is .Some(_) { r.writes_block() } else { .None }
     v.list("note", ui.Box { h: .Fill }, at) { mut v =>
         for i in at.first..at.end {
             let see = seen_in_steps(p, i, s)
             let style = if see > 0.0 && see < 1.0 { v.style(ui.Style { opacity: see }) } else { ui.StyleId.none() }
             v.stack("b$i", ui.Box { h: .Fixed(ui.engine.points(r.list.rows.height(i))), style }) { mut v =>
-                if see > 0.0 && i < r.rows.len() && r.rows[i].laid { draw_block(r, i, r.rows[i], r.page.note.blocks[r.rows[i].block], s, p, look, mut v) }
+                if see > 0.0 && i < r.rows.len() && r.rows[i].laid { draw_block(r, i, r.rows[i], r.page.note.blocks[r.rows[i].block], s, p, if dim is .Some(d) && own != .Some(r.rows[i].block) { d } else { look }, mut v) }
                 if i == 0 && r.snug is .None { draw_props(s, r, 0.0, mut v) }
             }
         }

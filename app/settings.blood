@@ -3,7 +3,7 @@
 namespace bloodsidian
 
 @derive(Copy, Eq, Show)
-pub enum SetKey { Colors, TextSize, NoteWidth, Side, Week, Motion, Sidebar, Calendar, Props, Counts, Bar, Order, Spelling, Capture, Spotlight, Assist { key: AssistKey }, Obsidian }
+pub enum SetKey { Colors, TextSize, NoteWidth, Side, Week, Motion, Sidebar, Calendar, Props, Counts, Bar, Order, Spelling, Capture, Spotlight, Assist { key: AssistKey }, Goal, Obsidian }
 
 @derive(Copy, Eq, Show)
 pub enum SettingsAct {
@@ -84,6 +84,9 @@ fn State.setting_rows(s: State) -> Vec<SetRow> {
     if s.may_edit {
         out.push(heading("While writing"))
         for r in s.assist_rows() { out.push(turned(.Assist { key: r.key }, r.name, r.on, r.about)) }
+        let goal: Option<u64> = .None
+        for i in 0..GOALS.len() { if GOALS[i] == s.more.assist.daily.goal { goal = .Some(i) } }
+        out.push(one_of(.Goal, "Words a day", [goal_name(g) for g in GOALS], goal, "A goal. The corner counts what you write today in all notes."))
     }
     let v = s.vault
     out.push(heading("From Obsidian, to read only"))
@@ -234,6 +237,7 @@ priv fn State.put_setting(mut s: State, key: SetKey, to: u64) -> Option<Msg> {
         .Capture => return .Some(.More { act: .QuickCapture })
         .Spotlight => return .Some(.Spot { act: if to == 1 { .Ask } else { .Stop } })
         .Assist { key } => return .Some(assist(.Turn { key }))
+        .Goal => return .Some(assist(.Goal { words: GOALS[to] }))
         .Obsidian => ()
     }
     .None

@@ -17,7 +17,7 @@ test "the count follows the note and the choice" {
         s.add_op(.Select { from: 2, to: 5 })
         turn(mut s)
         s.count_note()
-        assert s.more.count.text() == "1 word chosen"
+        assert s.more.count.text() == "1 of 6 words · 3 letters"
         s.add_op(.Type { text: "Ten of" })
         turn(mut s)
         s.count_note()
