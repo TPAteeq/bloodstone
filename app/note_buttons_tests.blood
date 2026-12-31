@@ -4,7 +4,7 @@ namespace bloodsidian
 priv fn button_of(kind: str, action: str, name: str = "Go") -> str { "```button\nname $name\ntype $kind\naction $action\n```" }
 
 /// What a click may change.
-priv fn seen_of(s: State) -> str { "${s.notice}|${s.ask.on is .Some(_)}|${s.path()}|${s.jobs.len()}|${s.errands.url}|${s.graph.on}|${s.pane.wanted is .Some(_)}" }
+priv fn seen_of(s: State) -> str { "${s.notice}|${s.ask.on is .Some(_)}|${s.path()}|${s.jobs.len()}|${s.errands.url}|${s.tasks.on}|${s.pane.wanted is .Some(_)}" }
 
 /// Clicks the first button of the note.
 priv fn press_it(mut s: State) needs { Ruler, vault.Files, Board } {
@@ -32,10 +32,10 @@ priv fn agreed(mut s: State) needs { Ruler, vault.Files, Board } {
 
 test "a button does harmless commands at once and asks before all others" {
     provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
-        let s = desk(button_of("command", "graph of all notes"))
+        let s = desk(button_of("command", "tasks of all notes"))
         s.may_edit = false
         press_it(mut s)
-        assert s.graph.on && s.ask.on is .None
+        assert s.tasks.on && s.ask.on is .None
         s = desk(button_of("command", "Delete this note", "Open my garden"))
         press_it(mut s)
         // The question has the real name.
@@ -60,7 +60,7 @@ test "every command that needs no question exists, and none of them deletes, ren
         let all = [c.lasting() for c in s.commands()]
         for name in HARMLESS {
             // Some are only there when there is something to go back to or to look at.
-            if !["Go back", "Go forward", "Unfold all", "Versions of this note"].any({ n => n == name }) { assert all.contains(name) || name == "is a command" }
+            if !["Go back", "Go forward", "Unfold all"].any({ n => n == name }) { assert all.contains(name) || name == "is a command" }
             for bad in ["Delete", "Rename", "Replace", "Merge", "Git", "Macro", "Plugin", "Move"] { assert !name.contains(bad) }
         }
     }
@@ -113,5 +113,47 @@ test "with the cursor in it, a button is text like any code" {
         let at = t.find("type") ?? 0
         act(mut s, .Select { from: at, to: at })
         assert !s.pane.reader.rows.any({ r => r.extra.button is .Some(_) }) && draft_text(s) == t
+    }
+}
+
+test "a button that was agreed to does its command where every window and web page does its jobs" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = desk(button_of("command", "Delete this note", "Delete"))
+            press_it(mut s)
+            assert s.ask.on is .Some(.Press { .. })
+            let _ = update(mut s, .AskEnter, ui.Cmds.new<Msg>())
+            let _ = s.run_jobs()
+            assert s.ask.on == .Some(.Delete { path: "n.md" }) && s.more.press.is_empty()
+        }
+    }
+}
+
+test "a button that makes a note asks first, whatever it calls itself" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        for name in ["Today's note", "This week's note", "New note", "Add a line to today's note", "New task in today's note"] {
+            let s = desk(button_of("command", name, "Show help"))
+            press_it(mut s)
+            assert s.ask.on == .Some(.Press { command: name.clone() }) && s.jobs.is_empty()
+        }
+    }
+}
+
+test "a harmless command writes nothing and starts nothing, also when words are not saved yet" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        for name in HARMLESS {
+            let s = desk("# One\n\ntext")
+            turn(mut s)
+            act(mut s, .Begin)
+            act(mut s, .Type { text: "x" })
+            let was = draft_text(s)
+            s.sight.on = true
+            let c = s.command_named(name) ?? continue
+            let _ = update(mut s, c.msg.clone(), ui.Cmds.new<Msg>())
+            turn(mut s)
+            let starts = s.jobs.len() + s.ops.len() + s.git.jobs.len() + s.more.past.jobs.len() + s.graph.jobs.len() + s.graph.maps.jobs.len() + s.sight.asks.len() + s.spot.asks.len() + s.more.plug.jobs.len() + s.tasks.jobs.len()
+            assert "$name $starts ${s.errands.url.is_empty()} ${s.graph.on}" == "$name 0 true false"
+            assert s.drafts[0].doc.to_str() == was && s.ask.on is .None
+        }
     }
 }

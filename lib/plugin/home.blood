@@ -226,11 +226,11 @@ priv fn rows_in(root: str) -> Vec<Row> needs { std.sys.Fs } {
 }
 
 /// Reads a plugin that is to run, if it is still what `print` says.
-priv fn read_same(root: str, id: str, print: str) -> Result<Read, str> needs { std.sys.Fs } {
+priv fn read_same(root: str, id: str, print: str, kept: bool) -> Result<Read, str> needs { std.sys.Fs } {
     if !is_id(id) { return .Err(NO_SUCH) }
     let at = match real_folder(root, id) { .Ok(at) => at, .Err(why) => return .Err(why) }
     let r = match read_folder(at) { .Ok(r) => r, .Err(why) => return .Err(why) }
-    if r.print != print || r.m.id != id { return .Err("Its files have changed since you looked at them.") }
+    if r.print != print || r.m.id != id { return .Err("Its files have changed since you ${if kept { "allowed it" } else { "read this. Look again" }}.") }
     .Ok(r)
 }
 
@@ -248,10 +248,10 @@ pub layer Home.Disk(root: str): Home needs { std.sys.Fs } {
     fn list() -> Vec<Row> { rows_in(root) }
 
     // What is compared is what runs: the file is not read a second time.
-    fn look(id: str, print: str) -> Result<str, str> { match read_same(root, id, print) { .Ok(r) => .Ok(r.code), .Err(why) => .Err(why) } }
+    fn look(id: str, print: str) -> Result<str, str> { match read_same(root, id, print, false) { .Ok(r) => .Ok(r.code), .Err(why) => .Err(why) } }
 
     fn code(id: str, print: str) -> Result<str, str> {
-        let r = match read_same(root, id, print) { .Ok(r) => r, .Err(why) => return .Err(why) }
+        let r = match read_same(root, id, print, true) { .Ok(r) => r, .Err(why) => return .Err(why) }
         let kept = match read_kept(root) { .Ok(k) => k, .Err(why) => return .Err(why) }
         let k = kept.plugins.find({ k => k.id == id }) ?? return .Err("It is not allowed any more.")
         if !is_allowed(k, r) { return .Err("It is not allowed any more.") }
@@ -259,7 +259,7 @@ pub layer Home.Disk(root: str): Home needs { std.sys.Fs } {
     }
 
     fn allow(id: str, print: str, made: Made) -> Result<(), str> {
-        let r = match read_same(root, id, print) { .Ok(r) => r, .Err(why) => return .Err(why) }
+        let r = match read_same(root, id, print, false) { .Ok(r) => r, .Err(why) => return .Err(why) }
         let now = Kept { id: id.clone(), print: print.clone(), may: [m.word() for m in r.m.may], on: true, made: made.clone() }
         done(change_kept(root, id) { _old => .Some(now.clone()) })
     }

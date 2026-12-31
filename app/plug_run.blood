@@ -2,7 +2,8 @@
 namespace bloodsidian
 
 /// One run. The window says what the plugin may see; `paths` and `typed` are empty unless it may read all notes or change them.
-pub struct PlugRun { id: str, print: str, may: Vec<plugin.May>, what: plugin.What, values: Vec<script.Setting>, pressed: str, open: Option<plugin.Open>, today: str, paths: Vec<str>, typed: Vec<(str, str)> }
+/// `shown` is the open note when it has no draft, as in a vault for reading only: then it is read from disk.
+pub struct PlugRun { id: str, print: str, may: Vec<plugin.May>, what: plugin.What, values: Vec<script.Setting>, pressed: str, open: Option<plugin.Open>, shown: str = "", today: str, paths: Vec<str>, typed: Vec<(str, str)> }
 
 pub enum PlugJob {
     List
@@ -18,9 +19,11 @@ pub enum PlugJob {
 
 pub enum PlugSaid {
     /// All plugins as they are now. `show` is one to look at next, `said` what to tell.
-    List { rows: Vec<plugin.Row>, commands: str, show: str, said: str }
+    List { rows: Vec<plugin.Row>, commands: Result<str, str>, show: str, said: str }
     /// `was` has the text of each note that a change is suggested for. `fails` counts those in a row.
     Ran { run: PlugRun, result: Result<plugin.Answer, str>, was: Vec<str>, fails: u64 }
+    /// It did not run, or was turned off or changed while it did: nothing of it counts, and it is no failure.
+    Stopped { id: str, why: str }
     NotKept { why: str }
     /// A folder to show.
     Folder { path: str }
@@ -51,7 +54,9 @@ priv fn run_plug(run: PlugRun, code: str, root: str) -> Result<(plugin.Answer, V
     for p in run.paths { known.insert(p.clone(), true) }
     let seen: std.sync.Channel<(str, NoteLook)> = std.sync.Channel.unbounded<(str, NoteLook)>()
     defer seen.release()
-    let job = plugin.Job { code: code.clone(), may: run.may.clone(), what: run.what.clone(), values: run.values.clone(), pressed: run.pressed.clone(), open: run.open.clone(), today: run.today.clone() }
+    let open = run.open.clone()
+    if open is .None && !run.shown.is_empty() && vault.read_note(root, run.shown) is .Ok(text) { open = .Some(plugin.Open { path: run.shown.clone(), text, from: 0, to: 0 }) }
+    let job = plugin.Job { code: code.clone(), may: run.may.clone(), what: run.what.clone(), values: run.values.clone(), pressed: run.pressed.clone(), open, today: run.today.clone() }
     let got = provide { VaultNotes(root, real, run.paths, known, run.typed, seen) } { plugin.run(job) }
     let a = match move got { .Ok(a) => a, .Err(t) => return .Err(t.text()) }
     let reads: std.Map<str, NoteLook> = std.Map.new()
@@ -77,8 +82,11 @@ fn do_plug(move job: PlugJob, root: str) -> PlugSaid needs { plugin.Home, std.sy
     let (show, said) = ("", "")
     match move job {
         .Start { run } => {
-            let code = match plugin.Home.code(run.id, run.print) { .Ok(c) => c, .Err(why) => return all_plugs("", "$why Nothing of it ran.") }
-            return match run_plug(run, code, root) {
+            let code = match plugin.Home.code(run.id, run.print) { .Ok(c) => c, .Err(why) => return .Stopped { id: run.id.clone(), why: "$why Nothing of it ran." } }
+            let got = run_plug(run, code, root)
+            // It may have been turned off while it ran, here or in another window.
+            if plugin.Home.code(run.id, run.print) is .Err(why) { return .Stopped { id: run.id.clone(), why: "$why Nothing was done." } }
+            return match move got {
                 .Ok((a, was)) => {
                     let _ = plugin.Home.went(run.id, .None)
                     .Ran { run, result: .Ok(a), was, fails: 0 }
@@ -98,7 +106,7 @@ fn do_plug(move job: PlugJob, root: str) -> PlugSaid needs { plugin.Home, std.sy
         .Allow { id, print, may } => {
             show = id.clone()
             // Its first run only tells what it has to offer.
-            let code = match plugin.Home.code(id, print) { .Ok(c) => c, .Err(why) => return all_plugs(id, why) }
+            let code = match plugin.Home.look(id, print) { .Ok(c) => c, .Err(why) => return all_plugs(id, why) }
             let first = provide { plugin.Notes.None } { plugin.run(plugin.Job { code, may, what: .Start }) }
             match move first {
                 .Ok(a) => { if plugin.Home.allow(id, print, a.made) is .Err(why) { said = why } }

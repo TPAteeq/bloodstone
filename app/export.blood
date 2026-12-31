@@ -149,7 +149,10 @@ pub fn State.run_export(mut s: State) -> bool needs { vault.Files, export.Outbox
     if page.late { less.push(" A query took too long, and the page says so in the place of its answer.") }
     s.notice = match export.Outbox.put(file_title(path), page.html) {
         .Ok(at) => "Saved as ${std.path.file_name(at) ?? at} in ${std.path.file_name(std.path.parent(at) ?? "") ?? "the folder for downloads"}. A browser opens it, and prints it or makes a PDF.$less"
-        .Err(why) => "Cannot export this note: $why."
+        .Err(why) => {
+            s.fail_step()
+            "Cannot export this note: $why."
+        }
     }
     true
 }

@@ -144,7 +144,7 @@ fn State.plug_rows(s: State) -> Vec<PlugRow> {
 }
 
 /// A step as people know it. A plugin's command is kept by the plugin's id.
-priv fn step_words(s: State, step: str) -> str {
+fn step_words(s: State, step: str) -> str {
     if !step.starts_with("plugin ") { return step.clone() }
     for c in s.plain_commands() { if c.lasting() == step { return c.name.clone() } }
     "$step (not there now)"

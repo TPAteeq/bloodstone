@@ -1,0 +1,249 @@
+/// Plugins, macros and their panel when something goes wrong: another window turns one off, a file is damaged, a step fails.
+namespace bloodsidian
+
+/// Another window changed what is in the app's folder.
+priv fn elsewhere(id: str, on: bool) needs { plugin.Home } { assert plugin.Home.turn(id, on) == .Ok(()) }
+
+test "a plugin that another window turned off does not run, and can run again later" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, plugin.Home.Disk("/c") } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            plant("aa", "\"events\",\"commands\",\"change-note\"", "plugin.on('open', () => app.edit(0, 0, 'X')); plugin.command('Go', () => app.edit(0, 0, 'Y'))")
+            let s = plug_desk("One", ["aa"])
+            answer_plugs(mut s)
+            let was = all_of(s)
+            elsewhere("aa", false)
+            // This window still shows it as on.
+            s.more.plug.opened = ""
+            s.now += 1_000_000_000
+            answer_plugs(mut s)
+            assert all_of(s) == was && s.notice.contains("turned off") && s.more.plug.busy.is_empty()
+            assert s.more.plug.row("aa") is .Some(r) && !r.runs()
+            s.act_on_plug(.Turn { id: "aa", on: true })
+            answer_plugs(mut s)
+            go(mut s, "aa")
+            assert all_of(s) == "Y$was"
+        }
+    }
+}
+
+test "nothing is done for a plugin that was turned off or removed while it ran" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, plugin.Home.Disk("/c") } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            for act in [PlugAct.Turn { id: "aa", on: false }, .Remove { id: "aa" }] {
+                plant("aa", "\"commands\",\"change-note\"", "plugin.command('Go', () => app.edit(0, 0, 'Y'))")
+                let s = plug_desk("One", ["aa"])
+                s.act_on_plug(.Run { id: "aa", name: "Go" })
+                // It ran, and before the window hears that, the user presses.
+                for job in move std.mem.take(mut s.more.plug.jobs) { s.more.plug.heard.push(do_plug(move job, s.lib.root)) }
+                s.act_on_plug(act)
+                answer_plugs(mut s)
+                assert all_of(s) == "One" && s.more.plug.busy.is_empty()
+            }
+        }
+    }
+}
+
+test "after every way a run can end, the plugin is free to run again" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, plugin.Home.Disk("/c") } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let good = "plugin.command('Go', () => app.edit(0, 0, 'Y')); plugin.panel('Box', () => text('hi'))"
+            let may = "\"commands\",\"change-note\",\"panel\",\"change-notes\""
+            for how in ["files", "gone", "off", "list", "throws", "unknown", "row", "same words"] {
+                let code = match how {
+                    "throws" => good.replace("app.edit(0, 0, 'Y')", "{ throw new Error('no') }")
+                    "unknown" => good.replace("app.edit(0, 0, 'Y')", "app.suggest('no.md', 'x')")
+                    "same words" => good.replace("app.edit(0, 0, 'Y')", "{ app.edit(0, 2, 'x'); app.edit(1, 3, 'y') }")
+                    _ => good.clone()
+                }
+                plant("aa", may, code)
+                let s = plug_desk("One", ["aa"])
+                match how {
+                    "files" => plant("aa", may, "$good // changed")
+                    "gone" => { try { std.sys.Fs.rename("/c/plugins/aa", "/c/away-$how")? } catch { std.sys.IoError { .. } => assert false } }
+                    "off" => elsewhere("aa", false)
+                    "list" => put("/c/plugins.json", "{\"plugins\":[")
+                    _ => ()
+                }
+                s.act_on_plug(.Run { id: "aa", name: "Go" })
+                if how == "row" { s.more.plug.rows = [] }
+                answer_plugs(mut s)
+                assert "$how ${s.more.plug.busy.len()}" == "$how 0"
+                assert all_of(s) == "One" || how == "row"
+                // The user looks at it, allows it, and it runs.
+                if how == "list" { put("/c/plugins.json", "{\"plugins\":[]}") }
+                plant("aa", may, good)
+                s = plug_desk("One", ["aa"])
+                go(mut s, "aa")
+                assert all_of(s) == "YOne"
+            }
+        }
+    }
+}
+
+test "the changed files of a plugin are told, and once allowed its commands, panel and macros work" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, plugin.Home.Disk("/c") } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let may = "\"commands\",\"change-note\",\"panel\""
+            let code = "plugin.command('Go', () => app.edit(0, 0, 'Y')); plugin.panel('Box', () => text('hi'))"
+            plant("aa", may, code)
+            let s = plug_desk("One", ["aa"])
+            plant("aa", may, "$code // new")
+            go(mut s, "aa")
+            assert all_of(s) == "One" && s.notice.contains("have changed") && s.more.plug.row("aa") is .Some(r) && !r.allowed
+            s.act_on_plug(.Allow { id: "aa", print: (s.more.plug.row("aa") ?? plugin.Row { id: "" }).print })
+            answer_plugs(mut s)
+            go(mut s, "aa")
+            assert all_of(s) == "YOne"
+            // The same while its panel is open.
+            s.act_on_plug(.Panel { id: "aa" })
+            plant("aa", may, "$code // newer")
+            answer_plugs(mut s)
+            assert s.more.plug.busy.is_empty() && s.pics.live_at(plug_live("aa"), 0) is .Some(at) && !s.pics.lives[at].sent && s.pics.lives[at].trouble.contains("have changed")
+        }
+    }
+}
+
+test "the chosen row stays in the list when steps are taken out" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, plugin.Home.Disk("/c") } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = plug_desk("One", [])
+            s.more.plug.own.macros = [Macro { name: "Two", steps: ["Hide the word count", "Show only the note"] }]
+            s.act_on_plug(.Open { page: .Macro { at: 0 } })
+            for _ in 0..9 { s.act_on_plug(.Step { down: true }) }
+            assert s.more.plug.chosen == 6
+            s.act_on_plug(.DropStep { at: 0, step: 0 })
+            s.act_on_plug(.DropStep { at: 0, step: 0 })
+            let rows = s.plug_rows()
+            assert rows.len() == 5 && s.more.plug.chosen < 5 && rows[s.more.plug.chosen].act is .Some(_)
+            s.act_on_plug(.Step { down: false })
+            s.act_on_plug(.Step { down: true })
+            // However the list became short, the keys do no harm.
+            for key in [PlugAct.Step { down: false }, .Step { down: true }, .Enter] {
+                s.act_on_plug(.Open { page: .Macros })
+                s.more.plug.chosen = 60
+                s.act_on_plug(key)
+                assert s.more.plug.chosen < std.num.max(s.plug_rows().len(), 1)
+                s.ask.on = .None
+            }
+        }
+    }
+}
+
+/// Runs a macro of these steps to its end, or until it waits for the user.
+priv fn play(mut s: State, steps: Vec<str>) needs { plugin.Home, std.sys.Clock, vault.Files, Ruler, Board, save.Notes } {
+    s.more.plug.own.macros = [Macro { name: "Do it", steps: steps.clone() }]
+    s.act_on_plug(.RunMacro { name: "Do it" })
+    settle_macro(mut s)
+}
+
+priv fn settle_macro(mut s: State) needs { plugin.Home, std.sys.Clock, vault.Files, Ruler, Board, save.Notes } {
+    for _ in 0..8 {
+        let _ = s.run_jobs()
+        turn(mut s)
+        answer_plugs(mut s)
+    }
+}
+
+test "a macro ends at the step that did not do what it says" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, plugin.Home.Disk("/c") } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            plant("aa", "\"commands\",\"change-note\"", "plugin.command('Go', () => app.edit(0, 4, ''))")
+            // There is a file where the folder for daily notes should be.
+            put("/e/daily", "a file")
+            let s = plug_desk("KEEP", ["aa"])
+            s.vault.day.folder = "daily"
+            play(mut s, ["Today's note", "plugin aa: Go"])
+            assert all_of(s) == "KEEP" && s.more.plug.going is .None && s.notice.contains("“Today's note”") && s.notice.contains("step 1 of 2")
+            // It works, so the next step is done in the new note.
+            s.vault.day.folder = "days"
+            put("/e/t.md", "TEXT and more")
+            s.vault.day.template = "t"
+            play(mut s, ["Today's note", "plugin aa: Go"])
+            assert "${s.path().starts_with("days/")} ${all_of(s)} ${s.more.plug.going is .None} ${s.notice}" == "true  and more true "
+            s.open("n.md", "", false)
+            turn(mut s)
+            assert all_of(s) == "KEEP"
+        }
+    }
+}
+
+test "steps that find nothing to do, or whose question gets no, end a macro too" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, plugin.Home.Disk("/c") } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            plant("aa", "\"commands\",\"change-note\"", "plugin.command('Go', () => app.edit(0, 4, ''))")
+            for step in ["Go forward", "Open the closed tab again", "Insert a template"] {
+                let s = plug_desk("KEEP", ["aa"])
+                play(mut s, [step.clone(), "plugin aa: Go"])
+                s.quick.on = false
+                settle_macro(mut s)
+                assert "$step ${all_of(s)} ${s.more.plug.going is .None}" == "$step KEEP true"
+                assert s.notice.contains("“$step”")
+            }
+            // A new note that cannot be made, as a file stands where its folder would be, one whose name is taken, and one that can.
+            put("/e/daily", "a file")
+            let s = plug_desk("KEEP", ["aa"])
+            for (name, made) in [("daily/x", false), ("other", false), ("fresh", true)] {
+                play(mut s, ["New note", "plugin aa: Go"])
+                assert s.ask.on is .Some(.New) && s.more.plug.going is .Some(_)
+                s.ask.text = name.clone()
+                tell(mut s, .AskEnter)
+                settle_macro(mut s)
+                if s.ask.on is .Some(_) { tell(mut s, .AskClose) }
+                settle_macro(mut s)
+                assert "$name ${s.more.plug.going is .None} ${s.notice.contains("“New note”")} ${on_disk("/e/n.md") ?? ""} ${s.path()}" == "$name true ${!made} KEEP ${if made { "fresh.md" } else { "n.md" }}"
+            }
+        }
+    }
+}
+
+test "too many suggestions leave the open note and the list as they were" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, plugin.Home.Disk("/c") } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            plant("aa", "\"commands\",\"change-note\",\"change-notes\"", "plugin.command('Go', () => { app.edit(0, 3, 'new'); for (let i = 0; i < 51; i++) app.suggest('other.md', 'new' + i) })")
+            plant("bb", "\"commands\",\"change-note\",\"change-notes\"", "plugin.command('Go', () => { app.edit(0, 3, 'new'); for (let i = 0; i < 50; i++) app.suggest('other.md', 'new' + i) })")
+            let s = plug_desk("old", ["aa", "bb"])
+            go(mut s, "aa")
+            assert all_of(s) == "old" && s.inbox.all.is_empty() && s.notice.contains("Too many changes")
+            // As many as fit are taken, and the same again takes no more room.
+            go(mut s, "bb")
+            assert all_of(s) == "new" && s.inbox.waiting() == 50 && !s.notice.contains("Too many")
+            go(mut s, "bb")
+            assert s.inbox.waiting() == 50 && !s.notice.contains("Too many")
+            go(mut s, "aa")
+            assert s.inbox.waiting() == 50 && s.notice.contains("Too many")
+        }
+    }
+}
+
+test "a plugin sees the open note of a vault that is open for reading only, and cannot change it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, plugin.Home.Disk("/c") } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            plant("aa", "\"commands\",\"read-note\",\"change-note\"", "plugin.command('Go', () => { const n = app.note(); app.say(n ? n.path + '=' + n.text + app.cursor().from : 'none') })")
+            plant("bb", "\"commands\",\"change-note\"", "plugin.command('Go', () => app.edit(0, 0, 'x'))")
+            let s = plug_desk("One 😀", ["aa", "bb"])
+            s.may_edit = false
+            s.drafts = []
+            turn(mut s)
+            assert s.draft_at("n.md") is .None
+            go(mut s, "aa")
+            assert s.notice == "Plugin Test aa: n.md=One 😀0"
+            go(mut s, "bb")
+            assert s.notice.contains("cannot be changed") && on_disk("/e/n.md") == .Some("One 😀")
+        }
+    }
+}
+
+test "a file of keys that is too large is told, and no key writes over it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, plugin.Home.Disk("/c") } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let long = "{\"version\":1,\"keys\":[{\"name\":\"Graph of all notes\",\"key\":\"Ctrl+J\"}],\"macros\":[]}"
+            let large = "$long${" ".repeat(1048577 - long.len())}"
+            put("/c/commands.json", large)
+            let s = plug_desk("One", [])
+            s.act_on_plug(.Open { page: .Key { name: "Graph of all notes" } })
+            s.act_on_plug(.Take { name: "Graph of all notes", key: "Ctrl+U" })
+            answer_plugs(mut s)
+            assert s.notice.contains("commands.json") && on_disk("/c/commands.json") == .Some(large)
+        }
+    }
+}

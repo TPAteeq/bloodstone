@@ -2,7 +2,7 @@
 namespace bloodsidian
 
 /// Puts a plugin into the app's folder.
-priv fn plant(id: str, may: str, code: str) needs { std.sys.Fs } {
+fn plant(id: str, may: str, code: str) needs { std.sys.Fs } {
     try {
         std.sys.Fs.make_dir_all("/c/plugins/$id")?
         std.sys.Fs.write_atomic("/c/plugins/$id/manifest.json", "{\"id\":\"$id\",\"name\":\"Test $id\",\"version\":\"1.0\",\"api\":1,\"permissions\":[$may]}")?
@@ -11,7 +11,7 @@ priv fn plant(id: str, may: str, code: str) needs { std.sys.Fs } {
 }
 
 /// What the thread of the plugins does, and the frame after it.
-priv fn answer_plugs(mut s: State) needs { plugin.Home, std.sys.Clock, vault.Files, Ruler, Board } {
+fn answer_plugs(mut s: State) needs { plugin.Home, std.sys.Clock, vault.Files, Ruler, Board } {
     for _ in 0..4 {
         for job in move std.mem.take(mut s.more.plug.jobs) { s.more.plug.heard.push(do_plug(move job, s.lib.root)) }
         let _ = s.tend_plugs()
@@ -19,7 +19,7 @@ priv fn answer_plugs(mut s: State) needs { plugin.Home, std.sys.Clock, vault.Fil
 }
 
 /// A window with a note and these plugins, which the user allowed.
-priv fn plug_desk(text: str, ids: Vec<str>) -> State needs { std.sys.Fs, plugin.Home, std.sys.Clock, vault.Files, Ruler, Board, save.Notes } {
+fn plug_desk(text: str, ids: Vec<str>) -> State needs { std.sys.Fs, plugin.Home, std.sys.Clock, vault.Files, Ruler, Board, save.Notes } {
     let s = desk(text)
     s.more.plug.may = true
     turn(mut s)
@@ -36,9 +36,9 @@ priv fn plug_desk(text: str, ids: Vec<str>) -> State needs { std.sys.Fs, plugin.
     s
 }
 
-priv fn all_of(s: State) -> str { match s.draft_at(s.path()) { .Some(i) => s.drafts[i].doc.to_str(), .None => "" } }
+fn all_of(s: State) -> str { match s.draft_at(s.path()) { .Some(i) => s.drafts[i].doc.to_str(), .None => "" } }
 
-priv fn go(mut s: State, id: str) needs { plugin.Home, std.sys.Clock, vault.Files, Ruler, Board } {
+fn go(mut s: State, id: str) needs { plugin.Home, std.sys.Clock, vault.Files, Ruler, Board } {
     s.act_on_plug(.Run { id: id.clone(), name: "Go" })
     answer_plugs(mut s)
 }
@@ -301,7 +301,7 @@ test "a macro does its steps in order, waits for a question, and stops when it i
                 answer_plugs(mut s)
                 turn(mut s)
             }
-            assert all_of(s) == "xOne" && s.more.plug.going is .None && s.notice.contains("stopped before step 4 of 4")
+            assert all_of(s) == "xOne" && s.more.plug.going is .None && s.notice.contains("stopped at step 3 of 4, “Add a property”")
             // A step that is not there names itself, and a macro is never a step.
             s.more.plug.own.macros[0].steps = ["Hide the word count", "Macro: Do it", "plugin aa: Go"]
             s.act_on_plug(.RunMacro { name: "Do it" })

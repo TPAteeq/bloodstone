@@ -201,6 +201,21 @@ fn Inbox.add(mut b: Inbox, move c: AgentChange) -> Result<u64, str> {
     .Ok(id)
 }
 
+/// Whether all of these can wait. Then `add` takes every one of them.
+fn Inbox.has_room(b: Inbox, more: Vec<AgentChange>) -> bool {
+    let (n, bytes) = (b.waiting(), 0u64)
+    for old in b.all { if old.waits() { bytes += old.bytes() } }
+    let new: Vec<AgentChange> = []
+    for c in more {
+        if b.all.any({ old => old.waits() && old.is_same(c) }) || new.any({ o => o.is_same(c) }) { continue }
+        new.push(c.clone())
+        n += 1
+        bytes += c.bytes()
+        if n > MOST_WAITING || bytes > WAITING_BYTES { return false }
+    }
+    true
+}
+
 /// A note got another name.
 fn Inbox.moved(mut b: Inbox, from: str, to: str) {
     // It is done to the file as well, which may name the note where the list here does not.
