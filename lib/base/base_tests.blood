@@ -126,7 +126,7 @@ test "every summary" {
 
 test "a base names what it does not know" {
     for (src, want) in [
-        ("views:\n  - type: kanban\n    name: Plan\n", "view: Line 2: views of the type kanban are not shown here. table, cards, list are")
+        ("views:\n  - type: map\n    name: Plan\n", "view: Line 2: views of the type map are not shown here. table, cards, list, kanban are")
         ("filter: x\n", "Line 1: filter is not a part of a base")
         ("filters:\n  - a\n", "Line 2: a list of filters needs and:, or: or not: above it")
         ("filters:\n  and:\n    - 'price = 3'\n", "Line 3: in the filter price = 3: = is not expected here")

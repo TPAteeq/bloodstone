@@ -18,7 +18,7 @@ pub struct Column {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Look { Table, Cards, List }
+pub enum Look { Table, Cards, List, Board }
 
 @derive(Copy, Eq, Show)
 pub enum Markers { Dots, Numbers, None }
@@ -42,6 +42,8 @@ pub struct View {
     whole: bool = false
     aspect: f64 = 0.62
     card: f64 = 0.0
+    /// For a board: how wide a lane is. 0 when the view does not say.
+    lane: f64 = 0.0
     markers: Markers = .Dots
     /// Whether a list shows each property on a line of its own, and otherwise what stands between them.
     indent: bool = false
@@ -63,11 +65,11 @@ pub struct Base {
 /// The summaries that every base has.
 pub const SUMS: [str; 15] = ["Average", "Min", "Max", "Sum", "Range", "Median", "Stddev", "Earliest", "Latest", "Checked", "Unchecked", "Empty", "Filled", "Unique", "Count"]
 
-const LOOKS: [str; 3] = ["table", "cards", "list"]
+const LOOKS: [str; 4] = ["table", "cards", "list", "kanban"]
 
 /// The settings of a view that are used, or that change nothing about what is shown.
-const SETTINGS: [str; 22] = [
-    "type", "name", "filters", "order", "sort", "groupBy", "groupOrder", "limit", "summaries", "columnSize", "rowHeight", "image", "imageFit", "imageAspectRatio", "cardSize", "markers", "indentProperties", "separator"
+const SETTINGS: [str; 23] = [
+    "type", "name", "filters", "order", "sort", "groupBy", "groupOrder", "limit", "summaries", "columnSize", "rowHeight", "image", "imageFit", "imageAspectRatio", "cardSize", "columnWidth", "markers", "indentProperties", "separator"
     "id", "icon", "description", "displayName"
 ]
 
@@ -198,7 +200,7 @@ priv fn number_in(n: Option<Node>) -> Option<f64> { if n is .Some(node) && node.
 priv fn Base.read_view(b: Base, node: Node) -> View {
     let v = View { name: "" }
     if b.fill_view(mut v, node) is .Some(t) { v.trouble = .Some(t) }
-    if v.name.is_empty() { v.name = match v.look { .Table => "Table", .Cards => "Cards", .List => "List" } }
+    if v.name.is_empty() { v.name = match v.look { .Table => "Table", .Cards => "Cards", .List => "List", .Board => "Board" } }
     v
 }
 
@@ -210,6 +212,7 @@ priv fn Base.fill_view(b: Base, mut v: View, node: Node) -> Option<Trouble> {
         "table" => .Table
         "cards" => .Cards
         "list" => .List
+        "kanban" => .Board
         _ => return .Some(at_line(node.line, "views of the type $kind are not shown here. ${std.text.join([l.clone() for l in LOOKS], ", ")} are"))
     }
     for k in keys {
@@ -261,6 +264,7 @@ priv fn Base.fill_view(b: Base, mut v: View, node: Node) -> Option<Trouble> {
     if node.at("imageFit") is .Some(n) { v.whole = n.word() == .Some("contain") }
     if number_in(node.at("imageAspectRatio")) is .Some(a) { v.aspect = std.f64.clamp(a, 0.2, 3.0) }
     if number_in(node.at("cardSize")) is .Some(a) { v.card = std.f64.clamp(a, 80.0, 1200.0) }
+    if number_in(node.at("columnWidth")) is .Some(a) && a > 0.0 { v.lane = std.f64.clamp(a, 160.0, 800.0) }
     if node.at("markers") is .Some(n) && n.word() is .Some(text) {
         v.markers = match text { "number" | "numbers" => .Numbers, "none" => .None, _ => .Dots }
     }

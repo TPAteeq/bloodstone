@@ -1,0 +1,35 @@
+/// Writes one simple value into the properties of a note, whatever kind the old one was: for a card that goes to another lane.
+namespace note
+
+/// `src` with the property `name` saying `text`. `bare` is for what is no text: a number, a date, true or false. Only the bytes of that value change.
+/// Lists and what is written in an unusual way are refused.
+pub fn put_prop(src: str, name: str, text: str, bare: bool) -> Result<str, str> {
+    let front = front_end(src)
+    let all = read_props(src, front)
+    for i in 0..text.len() { if text.byte(i) < 32 { return .Err("a property has one line") } }
+    let low = std.text.lower(name)
+    let at = all.find_index({ p => p.name == name })
+    if at is .None { at = all.find_index({ p => std.text.lower(p.name) == low }) }
+    let .Some(k) = at else {
+        if text.is_empty() { return .Ok(src.clone()) }
+        if is_list_name(name) { return .Err("$name is always a list") }
+        let p = match add_prop(src, front, name, "") { .Ok(p) => p, .Err(why) => return .Err(why) }
+        let colon = p.text.rfind(":") ?? return .Err("this property cannot be added")
+        return .Ok("${src[0..p.from]}${p.text[0..colon + 1]} ${put_word(text, "", bare)}${p.text[colon + 1..]}${src[p.to..]}")
+    }
+    let p = all.get_view(k) ?? return .Ok(src.clone())
+    if p.value is .List { .. } { return .Err("$name is a list there") }
+    if p.value is .Raw { .. } { return .Err("$name is written in an unusual way there") }
+    let was = src[p.start..p.end]
+    // A colon wants a space behind it, and so does a value before a comment.
+    let gap: str = if p.start > 0 && src.byte(p.start - 1) == ':' && !text.is_empty() { " " } else { "" }
+    let behind: str = if was.is_empty() && p.end < src.len() && src.byte(p.end) == '#' && !text.is_empty() { " " } else { "" }
+    .Ok("${src[0..p.start]}$gap${put_word(text, was, bare)}$behind${src[p.end..]}")
+}
+
+priv fn put_word(text: str, was: view str, bare: bool) -> str {
+    if bare || text.is_empty() { return text.clone() }
+    // Text such as "12" or "true" would be something else without quotes.
+    if is_loaded(text) && !is_quoted(was) { return written(text, "\"", false) }
+    written(text, was, false)
+}
