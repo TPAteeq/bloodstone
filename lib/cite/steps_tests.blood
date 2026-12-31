@@ -1,0 +1,43 @@
+/// Lists of any shape take work in proportion to their length. Steps of the processor are counted, not time.
+namespace cite
+
+/// Where nothing counts, all of it only has to end.
+priv fn steps_of(src: str) -> u64 {
+    let c = std.perf.HwCounters.open()
+    let before = c.read().instructions ?? 0
+    let _ = read_bib(src)
+    let _ = read_csl(src)
+    let after = c.read().instructions ?? 0
+    c.close()
+    after - before
+}
+
+/// Each often after the other, or all of them again and again.
+priv fn heap(parts: Vec<str>, size: u64, mixed: bool) -> str {
+    let n = size / std.text.join(parts, "").len()
+    if mixed { std.text.join(parts, "").repeat(n) } else { std.text.join([p.repeat(n) for p in parts], "") }
+}
+
+const BIB: [str; 16] = ["@book{k,", "@string{a=", "@", "{", "}", "\"", "a#", "=", ",", "\\", "title={", "author={A and ", " and ", "\\'{", "@comment{", "x "]
+const CSL: [str; 12] = ["[", "]", "{\"id\":\"a\",\"type\":\"b\"},", "{\"author\":", "{", "}", "\"", "\\", ",", "1,", "\"id\":", "[{\"id\":\"a\",\"type\":\"b\",\"author\":["]
+
+/// Four times as long may take little more than four times the work.
+priv fn grows(lead: str, parts: Vec<str>) -> str {
+    let out = ""
+    for mixed in [false, true] {
+        let (a, b) = (steps_of("$lead${heap(parts, 10000, mixed)}"), steps_of("$lead${heap(parts, 40000, mixed)}"))
+        if b > 6 * a + 1_000_000 || b > 240_000_000 { out.push("$lead ${std.text.join(parts, " ")} $mixed: $a $b\n") }
+    }
+    out
+}
+
+test "any two parts of a list take work by their length" {
+    let out = ""
+    for lead in ["", "@string{a={x}}@book{k,title=", "@string{a={${"long ".repeat(1000)}}}@book{k,title="] { for a in BIB { for b in BIB { out.push(grows(lead, [a.clone(), b.clone()])) } } }
+    for lead in ["[", "[{\"id\":\"a\",\"type\":\"b\",\"author\":["] { for a in CSL { for b in CSL { out.push(grows(lead, [a.clone(), b.clone()])) } } }
+    assert out == ""
+}
+
+test "a list of 3 MB that uses one long word again and again ends soon" {
+    assert steps_of("@string{a={${"x".repeat(1_500_000)}}}@book{k,title=${"a#".repeat(750_000)}a}") < 8_000_000_000
+}

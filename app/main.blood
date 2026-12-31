@@ -396,7 +396,7 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
         sights: std.sync.Channel.unbounded<SightAsk>(), sight_ends: std.sync.Channel.unbounded<u64>(), sighted: std.sync.Channel.unbounded<SightSaid>()
         spots: std.sync.Channel.unbounded<SpotAsk>(), spotted: std.sync.Channel.unbounded<SpotSaid>()
         brings: std.sync.Channel.unbounded<str>(), brought: std.sync.Channel.unbounded<ImportSaid>()
-        cite_jobs: std.sync.Channel.unbounded<CiteJob>(), cited: std.sync.Channel.unbounded<Vec<cite.Source>>()
+        cite_jobs: std.sync.Channel.unbounded<CiteJob>(), cited: std.sync.Channel.unbounded<CitesSaid>()
         asks: std.sync.Channel.unbounded<AskJob>(), ask_ends: std.sync.Channel.unbounded<u64>(), asked: std.sync.Channel.unbounded<AskSaid>()
         ask_runs: std.sync.Channel.unbounded<runner.Job>(), ask_news: std.sync.Channel.unbounded<runner.News>()
         ask_calls: std.sync.Channel.unbounded<bridge.Call>(), ask_replies: std.sync.Channel.unbounded<bridge.Reply>()
@@ -528,7 +528,7 @@ priv struct Workers {
     brings: std.sync.Channel<str>
     brought: std.sync.Channel<ImportSaid>
     cite_jobs: std.sync.Channel<CiteJob>
-    cited: std.sync.Channel<Vec<cite.Source>>
+    cited: std.sync.Channel<CitesSaid>
     asks: std.sync.Channel<AskJob>
     ask_ends: std.sync.Channel<u64>
     asked: std.sync.Channel<AskSaid>

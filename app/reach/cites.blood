@@ -4,7 +4,11 @@ namespace bloodsidian
 @derive(Eq, Show)
 pub enum CiteAct { Show { key: str }, Here, Note, Web, No }
 
-pub struct CiteJob { root: str, files: Vec<str> }
+/// `more` are lists that nobody reads, because there are too many.
+pub struct CiteJob { root: str, files: Vec<str>, more: u64 = 0 }
+
+/// `trouble` has a line for each list that was left out as a whole, and why.
+pub struct CitesSaid { all: Vec<cite.Source> = [], trouble: Vec<str> = [] }
 
 pub struct Citing {
     /// The files are to be looked for again, or read again.
@@ -42,21 +46,34 @@ fn Library.path_or_source(l: Library, name: str, from: str) -> Option<str> {
 
 // Reading the lists, on a thread of its own.
 
-fn serve_cites(jobs: std.sync.Channel<CiteJob>, said: std.sync.Channel<Vec<cite.Source>>) needs { std.sys.Fs } {
+fn serve_cites(jobs: std.sync.Channel<CiteJob>, said: std.sync.Channel<CitesSaid>) needs { std.sys.Fs } {
     loop {
         let job = try { jobs.recv()? } catch { std.sync.ChannelClosed { .. } => return }
         let _ = said.send(read_sources(job))
     }
 }
 
-fn read_sources(job: CiteJob) -> Vec<cite.Source> needs { std.sys.Fs } {
-    let out: Vec<cite.Source> = []
+fn read_sources(job: CiteJob) -> CitesSaid needs { std.sys.Fs } {
+    let out = CitesSaid {}
     let room = MOST_LIST
     for f in job.files {
-        let text = match read_whole("${job.root}/$f", room) { .Ok(t) => t, .Err(_) => continue }
+        let text = match read_whole("${job.root}/$f", MOST_LIST) {
+            .Ok(t) => t
+            .Err(why) => {
+                out.trouble.push("The list of sources $f is not used: $why")
+                continue
+            }
+        }
+        if text.len() > room {
+            out.trouble.push("The list of sources $f is not used: all lists together are larger than ${MOST_LIST / 1000000} MB.")
+            continue
+        }
         room -= text.len()
-        for s in if std.text.lower(f).ends_with(".bib") { cite.read_bib(text) } else { cite.read_csl(text) } { out.push(s.clone()) }
+        let read = if std.text.lower(f).ends_with(".bib") { cite.read_bib(text) } else { cite.read_csl(text) }
+        if !read.trouble.is_empty() { out.trouble.push("The list of sources $f is not used, ${read.trouble}.") }
+        for s in read.all { out.all.push(s.clone()) }
     }
+    if job.more > 0 { out.trouble.push("Only $MOST_LISTS lists of sources are read, and ${job.more} more are here.") }
     out
 }
 
@@ -81,11 +98,12 @@ fn State.cite_job(mut s: State) -> Option<CiteJob> {
     }
     s.more.reach.cites.check = false
     let files = [p.clone() for p in s.lib.hidden if is_source_list(p)]
+    let more = files.len() - std.num.min(files.len(), MOST_LISTS)
     files.truncate(MOST_LISTS)
     let again = std.mem.replace(mut s.more.reach.cites.again, false)
     if files == s.more.reach.cites.files && !again { return .None }
     s.more.reach.cites.files = files.clone()
-    .Some(CiteJob { root: s.lib.root.clone(), files: move files })
+    .Some(CiteJob { root: s.lib.root.clone(), files: move files, more })
 }
 
 /// A list changed on disk.
@@ -96,9 +114,10 @@ fn State.cites_heard(mut s: State, paths: Vec<str>) {
     }
 }
 
-fn State.hear_cites(mut s: State, move all: Vec<cite.Source>) needs { vault.Files } {
+fn State.hear_cites(mut s: State, move said: CitesSaid) needs { vault.Files } {
     let map: std.Map<str, cite.Source> = std.Map.new()
-    for one in all {
+    if !said.trouble.is_empty() { s.notice = "${said.trouble[0]}${if said.trouble.len() > 1 { " There is more: ${count_of(said.trouble.len() - 1, "other list")} cannot be used." } else { "" }}" }
+    for one in said.all {
         let name = cite_name(one.key)
         if !map.contains(name) { map.insert(name, one.clone()) }
     }
@@ -259,10 +278,9 @@ fn State.act_on_cite(mut s: State, act: CiteAct) {
         }
         .Note => {
             let name = s.more.reach.cites.on.clone() ?? return
-            if !s.tell_read() { return }
+            if !s.may_edit || !s.tell_read() { return }
             s.more.reach.cites.on = .None
             let one = s.lib.source(name) ?? return
-            if !s.may_edit { return }
             let home = s.new_place()
             let path = "${if home.is_empty() { "" } else { "$home/" }}$name.md"
             s.jobs.push(.Vault { job: .FromLink { what: LinkWrite { path, text: source_note(one), add: false, only: true } } })

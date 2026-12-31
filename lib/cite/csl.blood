@@ -24,20 +24,29 @@ priv fn items_of(raw: str) -> Vec<str> {
     let bytes = std.bytes.of_str(raw)
     let c = std.json.Cursor.new(bytes.view_of())
     try {
-        while out.len() < MOST_SOURCES && c.next_elem()? is .Some(v) { out.push(std.text.from_utf8_slice(v.raw()?) ?? "") }
+        while c.next_elem()? is .Some(v) { out.push(std.text.from_utf8_slice(v.raw()?) ?? "") }
     } catch { std.json.Bad { .. } => return out }
     out
 }
 
 /// Nothing when it is other JSON.
-pub fn read_csl(src: str) -> Vec<Source> {
+pub fn read_csl(src: str) -> Sources {
     let out: Vec<Source> = []
-    if !src.trim_view().starts_with("[") { return out }
-    for raw in items_of(src) {
+    if !src.trim_view().starts_with("[") { return Sources {} }
+    let bytes = std.bytes.of_str(src)
+    let c = std.json.Cursor.new(bytes.view_of())
+    // Where the last one ended.
+    let at: u64 = 0
+    loop {
+        let raw = try { match c.next_elem()? { .Some(v) => std.text.from_utf8_slice(v.raw()?) ?? "", .None => break } } catch { std.json.Bad { .. } => return refused(src, at, "what comes here is not JSON") }
+        let start = at + (src[at..].find(raw) ?? 0)
+        at = start + raw.len()
         let b = Bits { raw: raw.clone() }
         let key = b.words("citation-key")
         if key.is_empty() { key = b.words("id") }
-        if !is_key(key) || b.words("type").is_empty() { continue }
+        if key.is_empty() || b.words("type").is_empty() { continue }
+        if key.len() > MOST_KEY { return refused(src, start, TOO_LONG) }
+        if !is_key(key) { continue }
         let s = Source { key, kind: b.words("type"), title: b.words("title"), within: b.words("container-title"), publisher: b.words("publisher"), volume: b.words("volume"), issue: b.words("issue"), pages: b.words("page").replace("-", "–"), doi: b.words("DOI"), url: b.words("URL"), about: b.words("abstract") }
         let people = b.field("author")
         if people.is_empty() { people = b.field("editor") }
@@ -53,7 +62,8 @@ pub fn read_csl(src: str) -> Vec<Source> {
             let first = items_of(parts[0])
             if !first.is_empty() { s.year = first[0].replace("\"", "") }
         }
+        if out.len() >= MOST_SOURCES { return refused(src, start, TOO_MANY) }
         out.push(s)
     }
-    out
+    Sources { all: out }
 }

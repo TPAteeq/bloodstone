@@ -133,3 +133,17 @@ test "a list is read only when a text names a source, and the names that were wa
         }
     }
 }
+
+test "a list that is too much is named, with its line, and the others are used" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        put("/e/bad.bib", "@book{a,title={A}}\n@string{x={${"x".repeat(15000)}}}\n@book{b,title=x # x}\n")
+        put("/e/good.bib", "@book{g,title={G}}\n")
+        put("/e/library.json", "[{\"id\":\"c\",\"type\":\"book\"},\n nonsense")
+        let s = desk("[@g]\n")
+        s.hear_cites(read_sources(CiteJob { root: "/e", files: ["bad.bib", "good.bib", "library.json"] }))
+        assert s.lib.cites.len() == 1 && s.lib.source("@g") is .Some(_)
+        assert s.notice.starts_with("The list of sources bad.bib is not used, line 3: ") && s.notice.contains("1 other list ")
+        let more = read_sources(CiteJob { root: "/e", files: ["good.bib", "gone.bib"], more: 2 })
+        assert more.all.len() == 1 && more.trouble.len() == 2 && more.trouble[0].contains("gone.bib") && more.trouble[1].contains("2 more")
+    }
+}

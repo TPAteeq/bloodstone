@@ -7,7 +7,20 @@ pub struct Source { key: str, kind: str = "", title: str = "", authors: Vec<Name
 @derive(Eq, Show)
 pub struct Name { family: str, given: str = "" }
 
+/// What a list says. When something in it passes a limit, `trouble` names the line and there are no sources: a list with gaps would look whole.
+@derive(Eq, Show)
+pub struct Sources { all: Vec<Source> = [], trouble: str = "" }
+
 pub const MOST_SOURCES: u64 = 50000
+
+const TOO_MANY: str = "there are more than $MOST_SOURCES sources"
+
+/// The list is left out because of what stands at `at`.
+fn refused(src: str, at: u64, why: str) -> Sources {
+    let n: u64 = 1
+    for i in 0..std.num.min(at, src.len()) { if src.byte(i) == '\n' { n += 1 } }
+    Sources { trouble: "line $n: $why" }
+}
 
 /// Field, Field and Moss, or Field et al., and the year.
 pub fn Source.short(s: Source) -> str {
