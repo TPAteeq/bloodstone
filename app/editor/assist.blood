@@ -17,11 +17,13 @@ pub enum AssistAct {
     Grip { act: GripAct }
     /// Opens the note with the user's own short words.
     ShortWords
+    Tidy { act: TidyAct }
+    Goal { words: u64 }
 }
 
 /// The switches of these helpers.
 @derive(Copy, Eq, Show)
-pub enum AssistKey { ShortWords, MathWords, Days, Emoji, Pages, Grip, Vim }
+pub enum AssistKey { ShortWords, MathWords, Days, Emoji, Pages, Grip, Vim, Typewriter, Dim, Words }
 
 /// What they do to a note, at the cursor.
 @derive(Eq, Show)
@@ -35,6 +37,7 @@ pub enum WriteAct {
     /// Letters and keys while Vim's keys are on.
     VimText { text: str }
     VimKey { key: str }
+    Tidy { rules: Vec<note.TidyRule> }
     Carry { from: u64, to: u64, goal: u64, rev: u64 }
 }
 
@@ -50,6 +53,11 @@ pub struct Assist {
     widths: Widths = Widths {}
     grip: LineGrip = LineGrip {}
     vim: Vim = Vim {}
+    tidy: TidyDesk = TidyDesk {}
+    daily: Daily = Daily {}
+    words: WholeWords = WholeWords {}
+    typewriter: bool = false
+    dim: bool = false
 }
 
 fn State.assist(mut s: State, act: AssistAct, mut cmds: ui.Cmds<Msg>) {
@@ -57,6 +65,8 @@ fn State.assist(mut s: State, act: AssistAct, mut cmds: ui.Cmds<Msg>) {
         .FreshTemplate => { if s.ask_fresh_rule() { cmds.focus(ask_field()) } }
         .Turn { key } => s.turn_assist(key)
         .ShortWords => s.open_short_words()
+        .Tidy { act } => s.tidy_act(act, mut cmds)
+        .Goal { words } => s.set_goal(words)
         .Write { act } => {
             s.add_op(.Begin)
             s.add_op(.Write { act: act.clone() })
@@ -84,6 +94,7 @@ fn State.write_act(mut s: State, i: u64, act: WriteAct) needs { vault.Files, Rul
             if !s.drafts[i].type_in_cell(text, true) { s.drafts[i].paste(text) }
         }
         .Line { act } => s.line_act(i, act)
+        .Tidy { rules } => { if s.drafts[i].tidy(rules) { s.notice = "Tidied. ${keys("Ctrl+Z")} takes it back." } }
         // `vim_op` has done these.
         .VimText { .. } | .VimKey { .. } => {}
         .Carry { from, to, goal, rev } => {
@@ -120,9 +131,12 @@ fn State.assist_rows(s: State) -> Vec<AssistRow> {
         assist_row(.MathWords, "Short words in formulas", a.short.math, "Between dollar signs, // becomes a fraction, @a an alpha, and so on. Tab goes to the next place.")
         assist_row(.Days, "Days after @", !a.no_days, "Words like @tomorrow or @in 3 days offer the date, a link to that day's note, or the due day of a task.")
         assist_row(.Emoji, "Emoji after :", !a.no_emoji, "A colon and two letters, such as :ro, offer emoji by name.")
+        assist_row(.Words, "Offer whole words", a.words.on, "From this note and the vault, while you type. Down goes into the list, and only then Enter takes a word.")
         assist_row(.Pages, "Paste web pages as Markdown", !a.no_pages, "Headings, lists, links and tables stay. ${keys("Ctrl+Shift+V")} pastes plain text.")
         assist_row(.Grip, "Handle for dragging", !a.grip.off, "Beside the line under the pointer. Drag it to move a paragraph, a list item or a section. A click shows only that.")
         assist_row(.Vim, "Vim keys", a.vim.on, "Normal, insert and visual mode, as in Vim. The corner says which one is on.")
+        assist_row(.Typewriter, "Keep the cursor in the middle", a.typewriter, "The text moves while you write, and the line you write stays.")
+        assist_row(.Dim, "Dim the other paragraphs", a.dim, "Only the one with the cursor is bright.")
     ]
 }
 
@@ -145,6 +159,9 @@ fn State.turn_assist(mut s: State, key: AssistKey) {
             s.more.assist.vim.on = !s.more.assist.vim.on
             s.more.assist.vim.rest()
         }
+        .Words => { s.more.assist.words = WholeWords { on: !s.more.assist.words.on } }
+        .Typewriter => { s.more.assist.typewriter = !s.more.assist.typewriter }
+        .Dim => { s.more.assist.dim = !s.more.assist.dim }
     }
     s.touched = true
 }
@@ -154,7 +171,9 @@ fn assist(move act: AssistAct) -> Msg { .More { act: .Assist { act } } }
 fn State.assist_commands(s: State, mut out: Vec<Command>) {
     if !s.may_edit { return }
     out.push(command("Choose the template for new notes", "", assist(.FreshTemplate)))
+    out.push(command("Tidy this note", "", tidy_msg(.Open)))
     out.push(command("Edit my short words", "", assist(.ShortWords)))
+    s.goal_commands(mut out)
     for r in s.assist_rows() { out.push(command("${r.name}: turn ${if r.on { "off" } else { "on" }}", "", assist(.Turn { key: r.key }))) }
 }
 
@@ -176,6 +195,13 @@ fn Assist.to_save(a: Assist, mut saved: state.Saved) {
     saved.no_pages = a.no_pages
     saved.no_grip = a.grip.off
     saved.vim = a.vim.on
+    saved.tidy = a.tidy.rules.clone()
+    saved.typewriter = a.typewriter
+    saved.dim = a.dim
+    saved.whole_words = a.words.on
+    saved.goal = a.daily.goal
+    saved.goal_day = a.daily.day
+    saved.goal_words = a.daily.words
 }
 
 fn Assist.restore(mut a: Assist, saved: state.Saved) {
@@ -187,6 +213,11 @@ fn Assist.restore(mut a: Assist, saved: state.Saved) {
     a.no_pages = saved.no_pages
     a.grip.off = saved.no_grip
     a.vim.on = saved.vim
+    a.typewriter = saved.typewriter
+    a.dim = saved.dim
+    a.words.on = saved.whole_words
+    a.daily = Daily { goal: saved.goal, day: saved.goal_day, words: saved.goal_words }
+    if saved.tidy.len() == a.tidy.rules.len() { a.tidy.rules = saved.tidy.clone() }
 }
 
 fn State.show_assist(mut s: State, name: str) -> bool {
@@ -195,6 +226,15 @@ fn State.show_assist(mut s: State, name: str) -> bool {
         "template-asks" => s.ask(.TemplateWords { ask: note.TemplateAsk { words: "Which boat is it about?", first: "Swallow" } })
         "days" => s.add_op(.Type { text: " @tomorrow" })
         "emoji" => s.add_op(.Type { text: " :hea" })
+        "tidy" => { let _ = update(mut s, tidy_msg(.Open), ui.Cmds.new<Msg>()) }
+        "words" => {
+            s.more.assist.words.on = true
+            s.add_op(.Type { text: " bea" })
+        }
+        "dim" => { s.more.assist.dim = true }
+        "goal" => {
+            s.more.assist.daily = Daily { goal: 500, day: s.days.today, words: 340 }
+        }
         "vim" => { s.more.assist.vim.on = true }
         _ => return false
     }

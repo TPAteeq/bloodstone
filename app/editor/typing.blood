@@ -149,7 +149,7 @@ fn key_op(s: State, key: ui.KeyIn, m: ui.Mods) -> Option<Op> {
 
 /// The keys that names on offer take for themselves.
 priv fn name_op(s: State, key: ui.KeyIn, m: ui.Mods) -> Option<Op> {
-    if !s.names_fit() || m.cmd || m.opt || m.shift { return .None }
+    if !s.names_fit() || m.cmd || m.opt || m.shift || s.only_offers() && !(key is .Down | .Escape) { return .None }
     match key {
         .Up => .Some(.StepName { down: false })
         .Down => .Some(.StepName { down: true })
@@ -437,7 +437,8 @@ priv fn State.follow_caret(mut s: State, i: u64) needs { Ruler } {
     let view = s.note_view()
     let y = s.caret_height(i) ?? return
     let line = s.look.text.body.line
-    if y < line { let _ = s.pane.reader.list.scroll_by(y - line) }
+    if s.keep_middle(y, view) {}
+    else if y < line { let _ = s.pane.reader.list.scroll_by(y - line) }
     else if y > view - 2.0 * line { let _ = s.pane.reader.list.scroll_by(y - view + 2.0 * line) }
     let width = s.note_width()
     s.pane.reader.prepare(width, view, s.pics, s.kind, s.look)
@@ -484,7 +485,7 @@ fn State.run_op(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, Board 
     if !offers && !(op is .PutName { .. } || op is .StepName { .. } || op is .Save || op is .Release) { s.names.on = false }
     match op {
         .PutName { hit } => s.put_name(i, hit)
-        .StepName { down } => s.names.list.step(down)
+        .StepName { down } => s.step_name(down)
         .NoNames => { s.names.quiet = .Some(s.names.from) }
         .Templates => s.offer_templates(i)
         .Fill { .. } if s.drafts[i].grid() is .Some(_) => { s.notice = "A template does not fit into a table. Choose a place outside of it." }

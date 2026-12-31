@@ -2,7 +2,7 @@
 namespace bloodsidian
 
 @derive(Copy, Eq, Show)
-pub enum Offer { Note, Slash, Tag, Template, Part, Spelling, Day, Emoji }
+pub enum Offer { Note, Slash, Tag, Template, Part, Spelling, Day, Emoji, Word }
 
 /// What an entry of the menu does with the line. `^` stands where the cursor goes.
 priv enum Piece {
@@ -94,7 +94,7 @@ fn State.offer_more(mut s: State, i: u64) {
         s.offer(i, .Slash, from, [e.name.clone() for e in entries() if fits(e, want) && !(table && e.piece is .Sign { .. } | .Block { .. } | .Templates)])
         return
     }
-    let (from, typed) = s.drafts[i].typed_after('#', false) ?? return
+    let (from, typed) = s.drafts[i].typed_after('#', false) ?? return s.offer_whole_words(i)
     // A sign alone at the start of a line is on its way to become a heading.
     let (line, _) = note.line_around(s.drafts[i].text(), from)
     if typed.contains("#") || (typed.is_empty() && from == line + 1) { return }
@@ -135,6 +135,7 @@ priv fn State.tags_like(s: State, want: str) -> Vec<str> {
 pub fn State.run_offers(mut s: State) -> bool needs { vault.Files } {
     let read = s.run_parts()
     if s.run_aliases() || read { return true }
+    if s.run_whole_words() { return true }
     if s.more.wants_tags == 0 { return false }
     s.find.used = s.now
     if s.read_books() { return true }
@@ -172,6 +173,7 @@ fn State.put_offer(mut s: State, i: u64, hit: u64) {
         .Note | .Part => ()
         .Spelling => s.put_word(i, hit)
         .Day => s.put_day(i, from, at, name)
+        .Word => s.put_whole_word(i, from, at, name)
         .Emoji => {
             s.drafts[i].go(from - 1, false)
             s.drafts[i].go(at, true)

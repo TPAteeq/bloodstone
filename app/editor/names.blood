@@ -104,7 +104,7 @@ pub fn draw_names(s: State, n: Names, mut v: ui.View<Msg>) {
     let first = std.num.min(n.list.chosen - std.num.min(n.list.chosen, count / 2), n.list.hits.len() - count)
     let signs = if n.kind is .Slash { entries() } else { [] }
     let h = line * count.to_f32() + 2.0 * look.space.quick_pad
-    let w = std.num.min(look.space.quick * if n.kind is .Slash | .Tag | .Emoji { 0.45 } else { 0.66 }, s.note_width())
+    let w = std.num.min(look.space.quick * if n.kind is .Slash | .Tag | .Emoji | .Word { 0.45 } else { 0.66 }, s.note_width())
     let top = ui.engine.points(s.pane.reader.list.rows.top(m.row) - s.pane.reader.list.offset()) + m.at.y
     let y = if top + m.at.h + h > s.note_view() && top > h { top - h } else { top + m.at.h }
     let x = std.num.min(m.at.x, s.note_width() - w)

@@ -68,6 +68,15 @@ pub struct Saved {
     /// There is no handle beside lines.
     no_grip: bool = false
     vim: bool = false
+    /// Which rules for tidying a note are chosen.
+    tidy: Vec<bool> = []
+    typewriter: bool = false
+    dim: bool = false
+    whole_words: bool = false
+    /// The goal of words for a day, the day that was counted last, and its words.
+    goal: u64 = 0
+    goal_day: i64 = 0
+    goal_words: i64 = 0
 }
 
 /// The only code in the app that writes. It takes a name, not a path, so it cannot reach another folder.
