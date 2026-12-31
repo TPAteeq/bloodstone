@@ -184,8 +184,8 @@ priv fn Draft.back_to(mut d: Draft, steps: u64) {
 /// Does `op` in the embed with the cursor. What would change text that is not on show, or the heading that the embed is found by,
 /// is taken back.
 fn State.run_inner(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, Board } {
-    let n = s.pane.inner.clone() ?? return s.run_guarded(i, op)
-    if n.path != s.drafts[i].path || s.drafts[i].span is .None { return s.run_guarded(i, op) }
+    let n = s.pane.inner.clone() ?? return s.run_wish(i, op)
+    if n.path != s.drafts[i].path || s.drafts[i].span is .None { return s.run_wish(i, op) }
     s.run_within(i, n.part, op)
 }
 
@@ -196,7 +196,7 @@ fn State.run_within(mut s: State, i: u64, part: str, op: Op) needs { vault.Files
     if op is .Erase { back, .. } && !s.drafts[i].has_selection() && (if back { at <= from } else { at >= to }) { return }
     let (rev, steps, was) = (s.drafts[i].doc.rev(), s.drafts[i].trail.len(), (from, to))
     s.drafts[i].strayed = false
-    s.run_guarded(i, op)
+    s.run_wish(i, op)
     if s.drafts[i].doc.rev() != rev && !(op is .Undo | .Redo) {
         let kept = part.is_empty() || s.drafts[i].part_stands(part)
         if s.drafts[i].strayed || !kept {

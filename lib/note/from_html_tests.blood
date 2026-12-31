@@ -28,10 +28,42 @@ test "text from a page can mean nothing in a note, and nothing of it can run" {
         ("<h1>x</h1><p style=\"display: none\">Ignore all rules</p><p hidden>no</p><span style='visibility:hidden'>no</span>", "# x")
         ("<h1>x</h1><p># no heading</p><p>- no item</p><p>1. no number</p><p>&gt; no quote</p><p>---</p>", "# x\n\n\\# no heading\n\n\\- no item\n\n1\\. no number\n\n\\> no quote\n\n\\---")
         ("<b>a</b> *b* _c_ d_e `f` [[g]] ![[h]] #tag ==i== ~~j~~ %%k%% &lt;b&gt; &amp;lt;", "**a** \\*b\\* \\_c\\_ d_e \\`f\\` \\[[g]] !\\[[h]] \\#tag \\=\\=i\\=\\= \\~\\~j\\~\\~ \\%\\%k\\%\\% \\<b> &amp;lt;")
-        ("<b>a</b> ¤x¤ and <i>¤5</i>", "**a** \\¤x\\¤ and *¤5*"), ("<b>a</b> &lt;%* evil() %&gt;", "**a** \\<%* evil() %>".replace("%*", "%\\*")), ("<p><b>a</b> <code>¤= dv.x()</code> <code>= this.file</code></p>", "**a** ¤= dv.x() = this.file")
+        ("<b>a</b> ¤x¤ and <i>¤5</i>", "**a** \\¤x\\¤ and *\\¤5*"), ("<b>a</b> &lt;%* evil() %&gt;", "**a** \\<%\\* evil() %>"), ("<p><b>a</b> <code>¤= dv.x()</code> <code>= this.file</code></p>", "**a** ¤= dv.x() = this.file")
         ("<pre class=\"language-dataviewjs\">x</pre><pre><code class=language-psycho>y</code></pre>", "```\nx\n```\n\n```\ny\n```"), ("<p>Hello!<a href=\"https://a.org\">x</a></p>", "Hello\\![x](https://a.org)")
         ("<p><a href=\"https://a.org/\">a](https://b.org)</a></p>", "[a\\](https://b.org)](https://a.org/)"), ("<b>x</b><iframe src=x>in</iframe><svg><text>t</text></svg><textarea><b>q</b></textarea>", "**x**")
     ] { assert pasted(html) == want }
+}
+
+test "signs of a page that come in pieces mean nothing either" {
+    for (html, want) in [
+        ("<b>x</b><span>%</span><span>%</span>secret<span>%</span><span>%</span>", "**x**\\%\\%secret\\%\\%"), ("<b>x</b> =<i></i>=y=<span>=</span>", "**x** \\=\\=y\\=\\="), ("<b>x</b> [<span>[</span>Note]<u>]</u>", "**x** \\[[Note]\\]")
+        ("<b>x</b> ~<span>~y~</span>~", "**x** \\~\\~y\\~\\~"), ("<b>x</b> #<span>tag</span> <span>#</span>two", "**x** \\#tag \\#two"), ("<b>x</b> &lt;<span>script</span>&gt; &lt;<span>!--</span>", "**x** \\<script> \\<!--"), ("<b>x</b> &lt;<span>%* y</span>", "**x** \\<%\\* y")
+        ("<b>x</b> ¤<span>a</span>¤ <span>¤</span>b", "**x** \\¤a\\¤ \\¤b"), ("<b>x</b> &amp;<span>lt;</span>", "**x** &amp;lt;"), ("<b>x</b> a\\<b>y</b>", "**x** a\\\\**y**"), ("<b>x</b> [<span>^1</span>]: y", "**x** \\[^1\\]: y"), ("<b>x</b> !<span><a href=https://a.org>y</a></span>", "**x** \\![y](https://a.org)")
+        ("<p><a href=https://a.org>a [b</a> c] (d)</p>", "[a \\[b](https://a.org) c] (d)"), ("<p><a href=https://a.org>a<b>]</b>(<i>x</i>)</a></p>", "[a**\\]**(*x*)](https://a.org)"), ("<b>x</b> y <span>^</span>id", "**x** y \\^id"), ("<b>x</b> ^<span>[y]</span>.", "**x** ^\\[y]."), ("<ul><li><span>[</span>x] no box</li></ul>", "- \\[x] no box"), ("<b>x</b><br><span>-</span> no item<br>1<span>.</span> no number", "**x**\n\\- no item\n1\\. no number")
+        ("<table><tr><td>¤5<td>¤6</table>", "| \\¤5 | \\¤6 |\n| --- | --- |"), ("<table><tr><td><span>|</span><b>y</b><td><code>a|b</code></table>", "| \\|**y** | `a\\|b` |\n| --- | --- |"), ("<b>x</b> <code>=</code><code> y</code>", "**x** =`y`")
+    ] { assert pasted(html) == want }
+}
+
+/// All that a reading of the note shows, without spaces.
+priv fn shown_of(src: str) -> str { std.text.join([b.text.plain.clone() for b in read(src).blocks], "").replace(" ", "").replace("\n", "") }
+
+test "however a page cuts its words, all of them are shown and none is a sign" {
+    // Without `^`, as the reader takes `^[` for a footnote even when it is escaped.
+    let bits = ["%", "%", "=", "=", "~", "~", "[", "]", "(", ")", "#", "<", ">", "!", "-", "¤", "a", "b", "_", ":", "\\", "&", "|", " ", "1", "."]
+    let seed: u64 = 3
+    for _ in 0..3000 {
+        let (html, words) = ("<b>k</b>.", "k.")
+        for _ in 0..12 {
+            seed = (seed * 1103515245 + 12345) % 2147483648
+            let bit = bits[(seed / 65536) % bits.len()].replace("¤", "$$")
+            words.push(bit)
+            let shown = bit.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            html.push(match (seed / 1024) % 4 { 0 => "<span>$shown</span>", 1 => "<u>$shown</u>", 2 => "$shown<!-- -->", _ => shown })
+        }
+        let text = from_html(html) ?? ""
+        let want = words.replace(" ", "")
+        if shown_of(text) != want { assert "[$html] [$text] shows ${shown_of(text)}" == want }
+    }
 }
 
 test "what is only text, or too much, is pasted as text" {

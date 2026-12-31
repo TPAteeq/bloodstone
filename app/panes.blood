@@ -82,7 +82,7 @@ fn State.close_side(mut s: State) {
     if s.other is .None { return }
     let _ = s.keep_reading()
     s.stop_writing()
-    // Of what was still to be done there, only what was typed counts.
+    // Of what was still to be done there, only what was typed counts, and that it ended.
     let gone = s.right
     s.bases.close_side(gone)
     s.leave_ops(gone)

@@ -37,7 +37,8 @@ pub enum WriteAct {
     /// Letters and keys while Vim's keys are on.
     VimText { text: str }
     VimKey { key: str }
-    Tidy { rules: Vec<note.TidyRule> }
+    /// `rev` is the version of the text that the changes were shown for.
+    Tidy { rules: Vec<note.TidyRule>, rev: u64 }
     Carry { from: u64, to: u64, goal: u64, rev: u64 }
 }
 
@@ -82,6 +83,24 @@ fn State.assist(mut s: State, act: AssistAct, mut cmds: ui.Cmds<Msg>) {
     }
 }
 
+/// The user turns to another note, tab or side: what was held or offered here is no more.
+fn State.let_go(mut s: State) {
+    s.names.on = false
+    s.names.quiet = .None
+    s.more.assist.grip = LineGrip { off: s.more.assist.grip.off }
+    if s.more.assist.tidy.on { s.more.assist.tidy.shut() }
+    if s.ask.on is .Some(.TemplateWords { .. }) && s.more.assist.fresh.waiting is .Some(.Fill { .. }) {
+        s.ask.on = .None
+        s.more.assist.fresh.give_up()
+    }
+}
+
+/// The same for what goes by keys. It ends behind the keys that were pressed before.
+fn State.end_writing(mut s: State, path: str) {
+    if s.more.assist.vim.path == path { s.more.assist.vim.rest() }
+    if s.draft_at(path) is .Some(i) { s.drafts[i].hop = .None }
+}
+
 fn State.write_act(mut s: State, i: u64, act: WriteAct) needs { vault.Files, Ruler, Board } {
     match act {
         .Hop { at } => {
@@ -94,7 +113,7 @@ fn State.write_act(mut s: State, i: u64, act: WriteAct) needs { vault.Files, Rul
             if !s.drafts[i].type_in_cell(text, true) { s.drafts[i].paste(text) }
         }
         .Line { act } => s.line_act(i, act)
-        .Tidy { rules } => { if s.drafts[i].tidy(rules) { s.notice = "Tidied. ${keys("Ctrl+Z")} takes it back." } }
+        .Tidy { rules, rev } => { if rev != s.drafts[i].version() { s.notice = "The note changed in the meantime, so it was not tidied. Look at it again." } else if s.drafts[i].tidy(rules) { s.notice = "Tidied. ${keys("Ctrl+Z")} takes it back." } }
         // `vim_op` has done these.
         .VimText { .. } | .VimKey { .. } => {}
         .Carry { from, to, goal, rev } => {

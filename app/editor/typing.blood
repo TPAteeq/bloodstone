@@ -233,7 +233,7 @@ fn State.stop_writing(mut s: State) {
     if s.pane.editing { s.add_op(.Leave) }
     s.pane.editing = false
     s.pane.press = Press {}
-    s.names.on = false
+    s.let_go()
     if s.pen_draft() is .Some(i) { s.drafts[i].due_ns = 1 }
 }
 
@@ -429,10 +429,12 @@ priv fn State.run_side(mut s: State, move ops: Vec<Wish>, first: u64) needs { va
         let held = s.pane.press.held
         // Its place is known, whichever note is open by now.
         if op is .Late { .. } && s.late_draft() is .Some(at) {
-            s.run_guarded(at, op)
+            s.run_wish(at, op)
             if s.drafts[at].path == s.pane.reader.page.path || s.pen_draft() == .Some(at) { done = true } else { s.drafts[at].due_ns = 1 }
             continue
         }
+        // Its note may be out of sight by now.
+        if op is .Leave { s.end_writing(w.path) }
         let on_page = s.pane.reader.page.path == w.host
         if !on_page && w.host == here && w.pen is .None && s.pane.wanted is .Some(_) { s.ops.push(move w); continue }
         if op is .Tick { .. } {
@@ -465,7 +467,7 @@ priv fn State.run_side(mut s: State, move ops: Vec<Wish>, first: u64) needs { va
         if on_page && to is .Some(at) && (op.is_for_host() || is_same_pen(w.pen, s.pane.inner)) {
             // Saving, copying and letting go leave the view where it is.
             if !(op is .Save || op is .Copy || op is .Release || op.is_for_host() && !(op is .AddBlock { .. })) { follow = true }
-            if op.is_for_host() { s.run_guarded(at, op) } else { s.run_inner(at, op) }
+            if op.is_for_host() { s.run_wish(at, op) } else { s.run_inner(at, op) }
             s.pane.press.held = held
             if op is .Leave && !s.pane.editing { s.drop_inner() }
             done = true

@@ -132,3 +132,37 @@ test "the field of a question that a template asks has the keyboard" {
         }
     }
 }
+
+test "the question of a template goes with the note it was asked for, and one for a new note stays" {
+    for side in [false, true] {
+        provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+            provide { save.Notes.Disk("/e", "/b") } {
+                let s = fresh_desk()
+                put("/e/n.md", "a\n")
+                put("/e/b.md", "b\n")
+                put("/e/forms/Line.md", "<% tp.system.prompt(\"Q\") %>.")
+                s.refresh(vault.list_all("/e"))
+                s.open("b.md", "", false)
+                round(mut s, .Noted)
+                s.open("n.md", "", true)
+                round(mut s, .Noted)
+                s.jobs.push(.Fill { path: "n.md", right: false, what: .Template { path: "forms/Line.md" } })
+                round(mut s, .Noted)
+                assert s.ask.on is .Some(.TemplateWords { .. })
+                round(mut s, if side { .Split } else { .NextTab { back: true } })
+                assert s.ask.on is .None && s.more.assist.fresh.waiting is .None
+                round(mut s, .AskType { text: "x" })
+                round(mut s, .AskEnter)
+                assert s.drafts.all({ d => !d.text().contains("x") })
+                // This one makes a note of its own, wherever the user looks meanwhile.
+                s.jobs.push(.Create { path: "new.md", template: "forms/Line.md" })
+                round(mut s, .Noted)
+                round(mut s, .NextTab { back: true })
+                assert s.ask.on is .Some(.TemplateWords { .. })
+                round(mut s, .AskType { text: "x" })
+                round(mut s, .AskEnter)
+                assert s.path() == "new.md" && draft_text(s) == "x."
+            }
+        }
+    }
+}

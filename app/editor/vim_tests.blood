@@ -46,13 +46,14 @@ priv fn VimDesk.press(mut d: VimDesk, k: str) {
                 d.at = at
                 changed = true
             }
-            .Undo => { if d.past.len() > 0 { let p = d.past[d.past.len() - 1].clone(); d.past.truncate(d.past.len() - 1); d.undone.push((d.s.clone(), p.1)); d.s = p.0.clone(); d.at = on_letter(d.s, p.1) } }
-            .Redo => { if d.undone.len() > 0 { let p = d.undone[d.undone.len() - 1].clone(); d.undone.truncate(d.undone.len() - 1); d.past.push((d.s.clone(), p.1)); d.s = p.0.clone(); d.at = on_letter(d.s, p.1) } }
+            .Undo { times } => { for _ in 0..times { if d.past.len() > 0 { let p = d.past[d.past.len() - 1].clone(); d.past.truncate(d.past.len() - 1); d.undone.push((d.s.clone(), p.1)); d.s = p.0.clone(); d.at = on_letter(d.s, p.1) } } }
+            .Redo { times } => { for _ in 0..times { if d.undone.len() > 0 { let p = d.undone[d.undone.len() - 1].clone(); d.undone.truncate(d.undone.len() - 1); d.past.push((d.s.clone(), p.1)); d.s = p.0.clone(); d.at = on_letter(d.s, p.1) } } }
             .Save => { d.said.push("w") }
             .Close => { d.said.push("q") }
             .Say { .. } => { d.said.push("?") }
-            .Indent { from, to, back, at } => {
-                let lines = [if back { if l.starts_with("    ") { l[4..].clone() } else { l.trim_start() } } else { "    $l" } for l in d.s[from..to].clone().split("\n")]
+            .Indent { from, to, back, at, times } => {
+                let lines = [l.clone() for l in d.s[from..to].clone().split("\n")]
+                for _ in 0..times { lines = [if back { if l.starts_with("    ") { l[4..].clone() } else { l.trim_start() } } else if l.is_empty() { "" } else { "    $l" } for l in lines] }
                 d.s = "${d.s[0..from]}${std.text.join(lines, "\n")}${d.s[to..]}"
                 d.at = first_letter(d.s, at)
                 changed = true
@@ -74,92 +75,348 @@ priv fn vimmed(given: str, keys: str) -> str {
     "$text${if d.said.is_empty() { "" } else { " :${d.said}" }}"
 }
 
-priv fn check_vim(all: Vec<(str, str, str)>) {
+/// The rows that come out otherwise.
+priv fn wrong_in(all: Vec<(str, str, str)>) -> str {
     let wrong: Vec<str> = []
     for (text, keys, want) in all {
         let got = vimmed(text, keys)
         if got != want { wrong.push("[$text] $keys gives [$got] and not [$want]") }
     }
-    assert std.text.join(wrong, "\n") == ""
+    std.text.join(wrong, "\n")
 }
 
 test "vim: motions" {
-    check_vim([
+    assert wrong_in([
         ("^one two", "w", "one ^two"), ("^one, two", "w", "one^, two"), ("^one, two", "W", "one, ^two"), ("^one two three", "2w", "one two ^three"), ("one ^two\n\nthree", "w", "one two\n^\nthree"), ("^one\n  two", "w", "one\n  ^two"), ("one tw^o", "w", "one tw^o")
         ("one two^", "b", "one ^two"), ("one, ^two", "b", "one^, two"), ("one, ^two", "2B", "^one, two"), ("one\n\n^two", "b", "one\n^\ntwo"), ("one t^wo", "b", "one ^two"), ("^one two", "e", "on^e two"), ("on^e two", "e", "one tw^o"), ("^a-b c", "E", "a-^b c"), ("one ^two", "ge", "on^e two")
-        ("  one t^wo", "0", "^  one two"), ("  one t^wo", "^".replace("^", "\u{5e}"), "  ^one two"), ("^one two\nx", "$$", "one tw^o\nx"), ("^one\ntwo\nx", "2$$", "one\ntw^o\nx"), ("o^ne", "h", "^one"), ("^one", "h", "^one"), ("^one", "9l", "on^e"), ("^one\ntwo", "l", "o^ne\ntwo")
+        ("  one t^wo", "0", "^  one two"), ("  one t^wo", "^", "  ^one two"), ("^one two\nx", "$$", "one tw^o\nx"), ("^one\ntwo\nx", "2$$", "one\ntw^o\nx"), ("o^ne", "h", "^one"), ("^one", "h", "^one"), ("^one", "9l", "on^e"), ("^one\ntwo", "l", "o^ne\ntwo")
         ("a^bc\nd\nefg", "j", "abc\n^d\nefg"), ("a^bc\nd\nefg", "jj", "abc\nd\ne^fg"), ("^abc\nd\nefg", "$$jj", "abc\nd\nef^g"), ("abc\nd\nef^g", "2k", "ab^c\nd\nefg"), ("^a\nb", "5j", "a\n^b"), ("a\n^b", "j", "a\n^b"), ("^a\n  b\nc", "+", "a\n  ^b\nc"), ("a\nb\n^c", "-", "a\n^b\nc")
         ("a\nb\n^c", "gg", "^a\nb\nc"), ("^a\nb\n  c", "G", "a\nb\n  ^c"), ("^a\nb\nc", "2G", "a\n^b\nc"), ("^a\nb\nc\n", "G", "a\nb\n^c\n"), ("^a\nb\nc", "3gg", "a\nb\n^c"), ("^a b c b", "fb", "a ^b c b"), ("^a b c b", "2fb", "a b c ^b"), ("^a b c b", "fb;", "a b c ^b"), ("^a b c b", "2fb,", "a ^b c b")
         ("^a b c b", "tb", "a^ b c b"), ("^a b c b", "tb;", "a b c^ b"), ("a b c ^b", "Fa", "^a b c b"), ("a b c ^b", "Ta", "a^ b c b"), ("^a", "fx", "^a"), ("x^ (a [b] c)", "%", "x (a [b] c^)"), ("x (a [b] c^)", "%", "x ^(a [b] c)"), ("x (a ^[b] c)", "%", "x (a [b^] c)"), ("^x", "%", "^x")
         ("^a\nb\n\nc\nd", "}", "a\nb\n^\nc\nd"), ("^a\n\nb\n\nc", "2}", "a\n\nb\n^\nc"), ("^a\nb", "}", "a\n^b"), ("a\n\nb\n^c", "{", "a\n^\nb\nc"), ("a\n^b", "{", "^a\nb"), ("^ü🌱é", "l", "ü^🌱é"), ("üb🌱^é", "2h", "ü^b🌱é"), ("^one 🌱 two", "2w", "one 🌱 ^two"), ("^", "wbjk$$0", "^"), ("a^b", "3 ", "a^b"), ("^ab\ncd", "3<CR>", "ab\n^cd")
-    ])
+    ]) == ""
 }
 
 test "vim: deleting, changing and yanking" {
-    check_vim([
+    assert wrong_in([
         ("^one two three", "dw", "^two three"), ("^one two three", "d2w", "^three"), ("^one two three", "2dw", "^three"), ("one ^two\nthree", "dw", "one^ \nthree"), ("^one\ntwo", "dw", "^\ntwo"), ("one ^two", "db", "^two"), ("^one two", "de", "^ two"), ("o^ne two", "d$$", "^o"), ("one ^two", "d0", "^two")
         ("o^ne", "D", "^o"), ("a\n^b\nc", "dd", "a\n^c"), ("a\nb\n^c", "dd", "a\n^b"), ("^a\nb\nc", "2dd", "^c"), ("a\n^b\nc", "d9d", "^a"), ("^a", "dd", "^"), ("^a\nb\nc\nd", "dj", "^c\nd"), ("a\nb\n^c\nd", "dk", "a\n^d"), ("a\n^b\nc", "dG", "^a"), ("a\nb\n^c", "dgg", "^"), ("^a b c", "dfb", "^ c"), ("^a b c", "dtb", "^b c"), ("a b ^c", "dFb", "a ^c")
         ("^(a b) c", "d%", "^ c"), ("^a\nb\n\nc", "d}", "^\nc"), ("x ^a\nb\n\nc", "d}", "x^ \n\nc"), ("^abc", "x", "^bc"), ("^abc", "2x", "^c"), ("ab^c", "x", "a^b"), ("ab^c", "X", "a^c"), ("^", "x", "^"), ("^a🌱b", "2x", "^b"), ("one ^two three", "cwx<Esc>", "one ^x three"), ("^one two three", "c2wx<Esc>", "^x three"), ("one^ two", "cwx<Esc>", "one^xtwo")
         ("a ^b", "cwxy<Esc>", "a x^y"), ("one ^two", "ccx<Esc>", "^x"), ("a\n^b\nc", "ccx<Esc>", "a\n^x\nc"), ("a\n^b\nc", "Sx<Esc>", "a\n^x\nc"), ("o^ne two", "Cx<Esc>", "o^x"), ("^abc", "sxy<Esc>", "x^ybc"), ("^abc", "2sx<Esc>", "^xc"), ("^a\nb\nc", "cjx<Esc>", "^x\nc"), ("^", "Cx<Esc>", "^x"), ("^", "sx<Esc>", "^x")
         ("^one two", "ywP", "one^ one two"), ("^one two", "yw$$p", "one twoone^ "), ("^a\nb", "yyp", "a\n^a\nb"), ("^a\nb", "yyP", "^a\na\nb"), ("^a\nb", "yyjp", "a\nb\n^a"), ("^a\nb", "Y2p", "a\n^a\na\nb"), ("^a\nb\nc", "yjGp", "a\nb\nc\n^a\nb"), ("^ab", "xp", "b^a"), ("^a\nb", "ddp", "b\n^a"), ("a\n^b", "ddP", "^b\na"), ("one ^two", "yb", "^one two"), ("one two^", "yy", "one two^")
         ("^x", "p", "^x"), ("^a b", "yl3p", "aaa^a b"), ("a\n^b\nc", "yk", "^a\nb\nc"), ("^a\r\nb", "dd", "^b"), ("^a\r\nb", "yyp", "a\r\n^a\r\nb"), ("a^b\r\nc", "$$x", "^a\r\nc"), ("^a\r\nb", "J", "a^ b")
-    ])
+    ]) == ""
 }
 
 test "vim: text objects" {
-    check_vim([
+    assert wrong_in([
         ("one t^wo three", "diw", "one ^ three"), ("one t^wo three", "daw", "one ^three"), ("one t^wo", "daw", "on^e"), ("one^  two", "diw", "one^two"), ("on^e two three", "d2aw", "^three"), ("a^-b c", "diW", "^ c"), ("one t^wo", "ciwx<Esc>", "one ^x"), ("say \"o^ne two\" x", "di\"", "say \"^\" x"), ("say \"o^ne two\" x", "da\"", "say ^x"), ("^say 'one'", "ci'x<Esc>", "say '^x'"), ("`a^b`", "di`", "`^`")
         ("f(a, (b^), c)", "di(", "f(a, (^), c)"), ("f(a, (b^), c)", "2di(", "f(^)"), ("f(a^, (b), c)", "da)", "^f"), ("f(a^)", "dib", "f(^)"), ("x[^a]", "di[", "x[^]"), ("a ^b", "di(", "a ^b"), ("a\n\nb\n^c\n\n\nd", "dip", "a\n\n^\n\nd"), ("a\n\nb\n^c\n\n\nd", "dap", "a\n\n^d"), ("a\n\n^b", "dap", "^a"), ("^a\n\nb", "yipP", "^a\na\n\nb"), ("a\n^\n\nb", "dip", "a\n^b")
-    ])
+    ]) == ""
 }
 
 test "vim: inserting, joining, replacing and undo" {
-    check_vim([
-        ("a^b", "ix<Esc>", "a^xb"), ("a^b", "ax<Esc>", "ab^x"), ("  a^b", "Ix<Esc>", "  ^xab"), ("^ab", "Ax<Esc>", "ab^x"), ("^a\nb", "ox<Esc>", "a\n^x\nb"), ("a\n^b", "Ox<Esc>", "a\n^x\nb"), ("^  a", "ox<Esc>", "  a\n  ^x"), ("^- a", "ox<Esc>", "- a\n- ^x"), ("^a", "3ix<Esc>", "xx^xa"), ("^a", "2oz<Esc>".replace("2o", "o"), "a\n^z"), ("^", "ix<Esc>", "^x"), ("^ab", "i<Esc>", "^ab"), ("a^b", "i<Esc>", "^ab")
+    assert wrong_in([
+        ("a^b", "ix<Esc>", "a^xb"), ("a^b", "ax<Esc>", "ab^x"), ("  a^b", "Ix<Esc>", "  ^xab"), ("^ab", "Ax<Esc>", "ab^x"), ("^a\nb", "ox<Esc>", "a\n^x\nb"), ("a\n^b", "Ox<Esc>", "a\n^x\nb"), ("^  a", "ox<Esc>", "  a\n  ^x"), ("^- a", "ox<Esc>", "- a\n- ^x"), ("^a", "3ix<Esc>", "xx^xa"), ("^a", "oz<Esc>", "a\n^z"), ("^a", "2oz<Esc>", "a\nz\n^z"), ("^", "ix<Esc>", "^x"), ("^ab", "i<Esc>", "^ab"), ("a^b", "i<Esc>", "^ab")
         ("^a\n  b\nc", "J", "a^ b\nc"), ("^a\nb\nc", "3J", "a b^ c"), ("^a \nb", "J", "a ^b"), ("^a\n)b", "J", "a^)b"), ("^a\n\nb", "J", "^a\nb"), ("a\n^b", "J", "a\n^b"), ("^abc", "rx", "^xbc"), ("^abc", "2rx", "x^xc"), ("^abc", "4rx", "^abc"), ("a^bc", "r<CR>", "a\n^c"), ("^abc", "~", "A^bc"), ("a^Bc", "5~", "ab^C"), ("^äb", "~", "Ä^b")
         ("^abc", "xu", "^abc"), ("^abc", "xxu", "^bc"), ("^abc", "xx2u", "^abc"), ("^abc", "xu<C-r>", "^bc"), ("^a b", "cwxyz<Esc>u", "^a b"), ("^a\nb", "ddu", "^a\nb"), ("^a", "ixy<BS>z<Esc>", "x^za"), ("^a", ">>", "    ^a"), ("    ^a", "<<", "^a"), ("^a\nb\nc", ">j", "    ^a\n    b\nc"), ("^a\nb", "2>>", "    ^a\n    b")
-    ])
+    ]) == ""
 }
 
 test "vim: the last change again" {
-    check_vim([
+    assert wrong_in([
         ("^one two three", "dw.", "^three"), ("^a b c d", "dw2.", "^d"), ("^one two", "cwx<Esc>w.", "x ^x"), ("^a\nb\nc\nd", "dd.", "^c\nd"), ("^ab", "ix<Esc>.", "^xxab"), ("^a\nb", "Ax<Esc>j.", "ax\nb^x"), ("^a", "ox<Esc>.", "a\nx\n^x"), ("^abcd", "x3.", "^"), ("^a b", "rxw.", "x ^x"), ("^abcdef", "vld.", "^ef"), ("^a", ">>.", "        ^a"), ("^a", ".", "^a")
         ("(a^)(b)", "ci(x<Esc>f(l.", "(x)(^x)"), ("^aXbX", "dfX.", "^"), ("^ab", "xp.", "ba^a")
-    ])
+    ]) == ""
 }
 
 test "vim: visual mode" {
-    check_vim([
+    assert wrong_in([
         ("^one two", "v", "[o]ne two"), ("^one two", "vw", "[one t]wo"), ("one t^wo", "vb", "one [tw]o"), ("^one two", "ved", "^ two"), ("^one two", "v$$y$$p", "one twoone tw^o"), ("one ^two x", "viwcz<Esc>", "one ^z x"), ("^a\nb\nc", "Vjd", "^c"), ("a\n^b\nc", "Vkd", "^c"), ("^a\nb", "V", "[a]\nb"), ("^a\nb", "vj", "[a\nb]"), ("^one two", "vllohd", "^ two"), ("^one", "v<Esc>", "^one"), ("^one", "vl<Esc>", "o^ne"), ("^one", "vv", "^one")
-        ("^one", "vV", "[one]"), ("^one two", "vllrx", "^xxx two"), ("^one two", "vllU", "^ONE two"), ("^ONE", "vllu", "^one"), ("^oNe", "vll~", "^OnE"), ("^a\nb\nc", "VjJ", "a^ b\nc"), ("^a\nb", "Vj>", "    ^a\n    b"), ("^one two", "ywwviwp", "one one^ "), ("^a b\nc", "Vyjp", "a b\nc\n^a b"), ("^one two", "vfty", "^one two"), ("f(^a b)", "vi(d", "f(^)"), ("a\n^b", "Vp", "a\n^b"), ("^a\nb", "yyjVp", "a\n^a"), ("^a b c", "v2ld", "^b c".replace("b c", " c")), ("^ab\ncd", "vjld", "^")
+        ("^one", "vV", "[one]"), ("^one two", "vllrx", "^xxx two"), ("^one two", "vllU", "^ONE two"), ("^ONE", "vllu", "^one"), ("^oNe", "vll~", "^OnE"), ("^a\nb\nc", "VjJ", "a^ b\nc"), ("^a\nb", "Vj>", "    ^a\n    b"), ("^one two", "ywwviwp", "one one^ "), ("^a b\nc", "Vyjp", "a b\nc\n^a b"), ("^one two", "vfty", "^one two"), ("f(^a b)", "vi(d", "f(^)"), ("a\n^b", "Vp", "a\n^b"), ("^a\nb", "yyjVp", "a\n^a"), ("^a b c", "v2ld", "^ c"), ("^ab\ncd", "vjld", "^")
         ("a\n\nb^\nc\n\nd", "vipd", "a\n\n^\nd"), ("^a🌱b", "vld", "^b"), ("^abc", "vlcx<Esc>", "^xc"), ("^a\nb\nc", "Vjcx<Esc>", "^x\nc")
-    ])
+    ]) == ""
 }
 
 test "vim: searching and the line below" {
-    check_vim([
+    assert wrong_in([
         ("^one two one two", "/two<CR>", "one ^two one two"), ("^one two one two", "/two<CR>n", "one two one ^two"), ("^one two one two", "/two<CR>nn", "one ^two one two"), ("^one two one two", "/two<CR>N", "one two one ^two"), ("one two one ^x", "?one<CR>", "one two ^one x"), ("one two one ^x", "?one<CR>n", "^one two one x"), ("one two one ^x", "?one<CR>nN", "one two ^one x")
         ("^one ones one", "*", "one ones ^one"), ("one ones ^one", "#", "^one ones one"), ("^one ones one", "*n", "^one ones one"), ("^a B b", "/b<CR>", "a ^B b"), ("^a b B", "/B<CR>", "a b ^B"), ("^a", "/x<CR>", "^a :?"), ("^a b", "/x<BS><BS>w", "a ^b"), ("^a b", "/x<Esc>w", "a ^b")
         ("^a", ":w<CR>", "^a :w"), ("^a", ":q<CR>", "^a :q"), ("^a", ":wq<CR>", "^a :wq"), ("^a", ":x<CR>", "^a :wq"), ("^a\nb\nc", ":2<CR>", "a\n^b\nc"), ("^a\nb\nc", ":$$<CR>", "a\nb\n^c"), ("^a", ":!rm<CR>", "^a :?"), ("^a", ":<BS>x", "^"), ("^a b", "3<Esc>w", "a ^b"), ("^a b", "gxw", "a ^b"), ("^a b", "d<Esc>w", "a ^b")
-    ])
+    ]) == ""
+}
+
+/// Asked of Vim 9.1 itself, with a number before each command. `⏎` is a line break, and an indented line goes on as with `autoindent`.
+test "vim: every command with a number does what Vim does" {
+    let all = [
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2l\ton^e two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2j\tone two, three⏎four five⏎^⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2w\tone two^, three⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t3w\tone two, ^three⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2W\tone two, ^three⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2B\t^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2e\tone tw^o, three⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2E\tone two^, three⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2$$\tone two, three⏎four fiv^e⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2_\tone two, three⏎^four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2+\tone two, three⏎four five⏎^⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2gg\tone two, three⏎^four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2G\tone two, three⏎^four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2{\t^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2}\tone two, three⏎four five⏎⏎  (six \"se ven\") x⏎last on^e"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2fe\tone two, thr^ee⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2te\tone two, th^ree⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2x\t^e two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t3x\t^ two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2X\t^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2D\t^⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2C-<Esc>\t^-⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2s-<Esc>\t^-e two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2S-<Esc>\t^-⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2J\tone two, three^ four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t3J\tone two, three four fiv^e⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2~\tON^e two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2rq\tq^qe two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2iz<Esc>\tz^zone two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t3iz<Esc>\tzz^zone two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2az<Esc>\toz^zne two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t3az<Esc>\tozz^zne two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2Iz<Esc>\tz^zone two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t3Iz<Esc>\tzz^zone two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2Az<Esc>\tone two, threez^z⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t3Az<Esc>\tone two, threezz^z⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2oz<Esc>\tone two, three⏎z⏎^z⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t3oz<Esc>\tone two, three⏎z⏎z⏎^z⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2Oz<Esc>\tz⏎^z⏎one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t3Oz<Esc>\tz⏎z⏎^z⏎one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2o<Esc>\tone two, three⏎⏎^⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t3o<Esc>\tone two, three⏎⏎⏎^⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2O<Esc>\t⏎^⏎one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t3O<Esc>\t⏎⏎^⏎one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2iz<CR>y<Esc>\tz⏎yz⏎^yone two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t3iz<CR>y<Esc>\tz⏎yz⏎yz⏎^yone two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2oz<CR>y<Esc>\tone two, three⏎z⏎y⏎z⏎^y⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t3oz<CR>y<Esc>\tone two, three⏎z⏎y⏎z⏎y⏎z⏎^y⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2Oz<CR>y<Esc>\tz⏎y⏎z⏎^y⏎one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t3Oz<CR>y<Esc>\tz⏎y⏎z⏎y⏎z⏎^y⏎one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2dd\t^⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t3dd\t  ^(six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2cc-<Esc>\t^-⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2yyp\tone two, three⏎^one two, three⏎four five⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t3yyp\tone two, three⏎^one two, three⏎four five⏎⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2yyP\t^one two, three⏎four five⏎one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2Yp\tone two, three⏎^one two, three⏎four five⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2ylp\too^nne two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2dw\t^, three⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t3dw\t^three⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2de\t^, three⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2d$$\t^⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2dj\t  ^(six \"se ven\") x⏎last one", "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2d}\t^"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2dG\t^⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2d%\t^four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2cw-<Esc>\t^-, three⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2cj-<Esc>\t^-⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2>>\t    ^one two, three⏎    four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t3>>\t    ^one two, three⏎    four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2<<\t^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2diw\t^two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t3diw\t^, three⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2daw\t^, three⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t3daw\t^three⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2dip\t  ^(six \"se ven\") x⏎last one", "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2dap\t^"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2da(\t^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2dfe\t^e⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2oz<Esc>.\tone two, three⏎z⏎z⏎z⏎^z⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t3oz<Esc>.\tone two, three⏎z⏎z⏎z⏎z⏎z⏎^z⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2iz<Esc>.\tzz^zzone two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t3iz<Esc>.\tzzzz^zzone two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2oz<Esc>3.\tone two, three⏎z⏎z⏎z⏎z⏎^z⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t3oz<Esc>3.\tone two, three⏎z⏎z⏎z⏎z⏎z⏎^z⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2Oz<Esc>3.\tz⏎z⏎z⏎^z⏎z⏎one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t3Oz<Esc>3.\tz⏎z⏎z⏎z⏎^z⏎z⏎one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2Az<Esc>2.\tone two, threezzz^z⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t3Az<Esc>2.\tone two, threezzzz^z⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2dw.\t^⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t3dw.\t^⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t2x3.\t^wo, three⏎four five⏎⏎  (six \"se ven\") x⏎last one"
+        "^one two, three⏎four five⏎⏎  (six \"se ven\") x⏎last one\t3x3.\t^o, three⏎four five⏎⏎  (six \"se ven\") x⏎last one", "one two⏎thr^ee four⏎five⏎six\t2h\tone two⏎t^hree four⏎five⏎six"
+        "one two⏎thr^ee four⏎five⏎six\t2l\tone two⏎three^ four⏎five⏎six", "one two⏎thr^ee four⏎five⏎six\t2j\tone two⏎three four⏎five⏎si^x"
+        "one two⏎thr^ee four⏎five⏎six\t2k\tone^ two⏎three four⏎five⏎six", "one two⏎thr^ee four⏎five⏎six\t2w\tone two⏎three four⏎^five⏎six"
+        "one two⏎thr^ee four⏎five⏎six\t3w\tone two⏎three four⏎five⏎^six", "one two⏎thr^ee four⏎five⏎six\t2W\tone two⏎three four⏎^five⏎six"
+        "one two⏎thr^ee four⏎five⏎six\t2b\tone ^two⏎three four⏎five⏎six", "one two⏎thr^ee four⏎five⏎six\t2B\tone ^two⏎three four⏎five⏎six"
+        "one two⏎thr^ee four⏎five⏎six\t2e\tone two⏎three fou^r⏎five⏎six", "one two⏎thr^ee four⏎five⏎six\t2E\tone two⏎three fou^r⏎five⏎six"
+        "one two⏎thr^ee four⏎five⏎six\t2ge\ton^e two⏎three four⏎five⏎six", "one two⏎thr^ee four⏎five⏎six\t2gE\ton^e two⏎three four⏎five⏎six"
+        "one two⏎thr^ee four⏎five⏎six\t2$$\tone two⏎three four⏎fiv^e⏎six", "one two⏎thr^ee four⏎five⏎six\t2_\tone two⏎three four⏎^five⏎six"
+        "one two⏎thr^ee four⏎five⏎six\t2+\tone two⏎three four⏎five⏎^six", "one two⏎thr^ee four⏎five⏎six\t2-\t^one two⏎three four⏎five⏎six"
+        "one two⏎thr^ee four⏎five⏎six\t2gg\tone two⏎^three four⏎five⏎six", "one two⏎thr^ee four⏎five⏎six\t2G\tone two⏎^three four⏎five⏎six"
+        "one two⏎thr^ee four⏎five⏎six\t2%\t^one two⏎three four⏎five⏎six", "one two⏎thr^ee four⏎five⏎six\t2fe\tone two⏎thr^ee four⏎five⏎six"
+        "one two⏎thr^ee four⏎five⏎six\t2x\tone two⏎thr^ four⏎five⏎six", "one two⏎thr^ee four⏎five⏎six\t3x\tone two⏎thr^four⏎five⏎six", "one two⏎thr^ee four⏎five⏎six\t2X\tone two⏎t^ee four⏎five⏎six"
+        "one two⏎thr^ee four⏎five⏎six\t2D\tone two⏎th^r⏎six", "one two⏎thr^ee four⏎five⏎six\t2C-<Esc>\tone two⏎thr^-⏎six", "one two⏎thr^ee four⏎five⏎six\t2s-<Esc>\tone two⏎thr^- four⏎five⏎six"
+        "one two⏎thr^ee four⏎five⏎six\t2S-<Esc>\tone two⏎^-⏎six", "one two⏎thr^ee four⏎five⏎six\t2J\tone two⏎three four^ five⏎six", "one two⏎thr^ee four⏎five⏎six\t3J\tone two⏎three four five^ six"
+        "one two⏎thr^ee four⏎five⏎six\t2~\tone two⏎thrEE^ four⏎five⏎six", "one two⏎thr^ee four⏎five⏎six\t2rq\tone two⏎thrq^q four⏎five⏎six"
+        "one two⏎thr^ee four⏎five⏎six\t2iz<Esc>\tone two⏎thrz^zee four⏎five⏎six", "one two⏎thr^ee four⏎five⏎six\t3iz<Esc>\tone two⏎thrzz^zee four⏎five⏎six"
+        "one two⏎thr^ee four⏎five⏎six\t2az<Esc>\tone two⏎threz^ze four⏎five⏎six", "one two⏎thr^ee four⏎five⏎six\t3az<Esc>\tone two⏎threzz^ze four⏎five⏎six"
+        "one two⏎thr^ee four⏎five⏎six\t2Iz<Esc>\tone two⏎z^zthree four⏎five⏎six", "one two⏎thr^ee four⏎five⏎six\t3Iz<Esc>\tone two⏎zz^zthree four⏎five⏎six"
+        "one two⏎thr^ee four⏎five⏎six\t2Az<Esc>\tone two⏎three fourz^z⏎five⏎six", "one two⏎thr^ee four⏎five⏎six\t3Az<Esc>\tone two⏎three fourzz^z⏎five⏎six"
+        "one two⏎thr^ee four⏎five⏎six\t2oz<Esc>\tone two⏎three four⏎z⏎^z⏎five⏎six", "one two⏎thr^ee four⏎five⏎six\t3oz<Esc>\tone two⏎three four⏎z⏎z⏎^z⏎five⏎six"
+        "one two⏎thr^ee four⏎five⏎six\t2Oz<Esc>\tone two⏎z⏎^z⏎three four⏎five⏎six", "one two⏎thr^ee four⏎five⏎six\t3Oz<Esc>\tone two⏎z⏎z⏎^z⏎three four⏎five⏎six"
+        "one two⏎thr^ee four⏎five⏎six\t2o<Esc>\tone two⏎three four⏎⏎^⏎five⏎six", "one two⏎thr^ee four⏎five⏎six\t3o<Esc>\tone two⏎three four⏎⏎⏎^⏎five⏎six"
+        "one two⏎thr^ee four⏎five⏎six\t2O<Esc>\tone two⏎⏎^⏎three four⏎five⏎six", "one two⏎thr^ee four⏎five⏎six\t3O<Esc>\tone two⏎⏎⏎^⏎three four⏎five⏎six"
+        "one two⏎thr^ee four⏎five⏎six\t2i<Esc>\tone two⏎th^ree four⏎five⏎six", "one two⏎thr^ee four⏎five⏎six\t3i<Esc>\tone two⏎th^ree four⏎five⏎six"
+        "one two⏎thr^ee four⏎five⏎six\t2iz<CR>y<Esc>\tone two⏎thrz⏎yz⏎^yee four⏎five⏎six", "one two⏎thr^ee four⏎five⏎six\t3iz<CR>y<Esc>\tone two⏎thrz⏎yz⏎yz⏎^yee four⏎five⏎six"
+        "one two⏎thr^ee four⏎five⏎six\t2oz<CR>y<Esc>\tone two⏎three four⏎z⏎y⏎z⏎^y⏎five⏎six", "one two⏎thr^ee four⏎five⏎six\t3oz<CR>y<Esc>\tone two⏎three four⏎z⏎y⏎z⏎y⏎z⏎^y⏎five⏎six"
+        "one two⏎thr^ee four⏎five⏎six\t2Oz<CR>y<Esc>\tone two⏎z⏎y⏎z⏎^y⏎three four⏎five⏎six", "one two⏎thr^ee four⏎five⏎six\t3Oz<CR>y<Esc>\tone two⏎z⏎y⏎z⏎y⏎z⏎^y⏎three four⏎five⏎six"
+        "one two⏎thr^ee four⏎five⏎six\t2dd\tone two⏎^six", "one two⏎thr^ee four⏎five⏎six\t3dd\t^one two", "one two⏎thr^ee four⏎five⏎six\t2cc-<Esc>\tone two⏎^-⏎six"
+        "one two⏎thr^ee four⏎five⏎six\t2yyp\tone two⏎three four⏎^three four⏎five⏎five⏎six", "one two⏎thr^ee four⏎five⏎six\t3yyp\tone two⏎three four⏎^three four⏎five⏎six⏎five⏎six"
+        "one two⏎thr^ee four⏎five⏎six\t2yyP\tone two⏎^three four⏎five⏎three four⏎five⏎six", "one two⏎thr^ee four⏎five⏎six\t2Yp\tone two⏎three four⏎^three four⏎five⏎five⏎six"
+        "one two⏎thr^ee four⏎five⏎six\t2ylp\tone two⏎three^ee four⏎five⏎six", "one two⏎thr^ee four⏎five⏎six\t2dw\tone two⏎th^r⏎five⏎six", "one two⏎thr^ee four⏎five⏎six\t3dw\tone two⏎th^r⏎six"
+        "one two⏎thr^ee four⏎five⏎six\t2de\tone two⏎th^r⏎five⏎six", "one two⏎thr^ee four⏎five⏎six\t2db\tone ^ee four⏎five⏎six", "one two⏎thr^ee four⏎five⏎six\t2d$$\tone two⏎th^r⏎six"
+        "one two⏎thr^ee four⏎five⏎six\t2dj\t^one two", "one two⏎thr^ee four⏎five⏎six\t2dG\tone two⏎^five⏎six", "one two⏎thr^ee four⏎five⏎six\t2d%\t^five⏎six"
+        "one two⏎thr^ee four⏎five⏎six\t2cw-<Esc>\tone two⏎thr^-⏎five⏎six", "one two⏎thr^ee four⏎five⏎six\t2cj-<Esc>\tone two⏎^-"
+        "one two⏎thr^ee four⏎five⏎six\t2>>\tone two⏎    ^three four⏎    five⏎six", "one two⏎thr^ee four⏎five⏎six\t3>>\tone two⏎    ^three four⏎    five⏎    six"
+        "one two⏎thr^ee four⏎five⏎six\t2<<\tone two⏎^three four⏎five⏎six", "one two⏎thr^ee four⏎five⏎six\t2diw\tone two⏎^four⏎five⏎six", "one two⏎thr^ee four⏎five⏎six\t3diw\tone two⏎^⏎five⏎six"
+        "one two⏎thr^ee four⏎five⏎six\t2daw\tone two⏎^⏎five⏎six", "one two⏎thr^ee four⏎five⏎six\t3daw\tone two⏎^six", "one two⏎thr^ee four⏎five⏎six\t2dip\tone two⏎thr^ee four⏎five⏎six"
+        "one two⏎thr^ee four⏎five⏎six\t2di(\tone two⏎thr^ee four⏎five⏎six", "one two⏎thr^ee four⏎five⏎six\t2oz<Esc>.\tone two⏎three four⏎z⏎z⏎z⏎^z⏎five⏎six"
+        "one two⏎thr^ee four⏎five⏎six\t3oz<Esc>.\tone two⏎three four⏎z⏎z⏎z⏎z⏎z⏎^z⏎five⏎six", "one two⏎thr^ee four⏎five⏎six\t2iz<Esc>.\tone two⏎thrzz^zzee four⏎five⏎six"
+        "one two⏎thr^ee four⏎five⏎six\t3iz<Esc>.\tone two⏎thrzzzz^zzee four⏎five⏎six", "one two⏎thr^ee four⏎five⏎six\t2oz<Esc>3.\tone two⏎three four⏎z⏎z⏎z⏎z⏎^z⏎five⏎six"
+        "one two⏎thr^ee four⏎five⏎six\t3oz<Esc>3.\tone two⏎three four⏎z⏎z⏎z⏎z⏎z⏎^z⏎five⏎six", "one two⏎thr^ee four⏎five⏎six\t2Oz<Esc>3.\tone two⏎z⏎z⏎z⏎^z⏎z⏎three four⏎five⏎six"
+        "one two⏎thr^ee four⏎five⏎six\t3Oz<Esc>3.\tone two⏎z⏎z⏎z⏎z⏎^z⏎z⏎three four⏎five⏎six", "one two⏎thr^ee four⏎five⏎six\t2Az<Esc>2.\tone two⏎three fourzzz^z⏎five⏎six"
+        "one two⏎thr^ee four⏎five⏎six\t3Az<Esc>2.\tone two⏎three fourzzzz^z⏎five⏎six", "one two⏎thr^ee four⏎five⏎six\t2dw.\tone two⏎t^h⏎six", "one two⏎thr^ee four⏎five⏎six\t3dw.\tone two⏎t^h"
+        "one two⏎thr^ee four⏎five⏎six\t2x3.\tone two⏎thr^ur⏎five⏎six", "one two⏎thr^ee four⏎five⏎six\t3x3.\tone two⏎thr^r⏎five⏎six", "a (b [c ^d] \"e f\") g\t2h\ta (b [^c d] \"e f\") g"
+        "a (b [c ^d] \"e f\") g\t2l\ta (b [c d]^ \"e f\") g", "a (b [c ^d] \"e f\") g\t2k\ta (b [c ^d] \"e f\") g", "a (b [c ^d] \"e f\") g\t2w\ta (b [c d] ^\"e f\") g"
+        "a (b [c ^d] \"e f\") g\t3w\ta (b [c d] \"^e f\") g", "a (b [c ^d] \"e f\") g\t2W\ta (b [c d] \"e ^f\") g", "a (b [c ^d] \"e f\") g\t2b\ta (b ^[c d] \"e f\") g"
+        "a (b [c ^d] \"e f\") g\t2B\ta ^(b [c d] \"e f\") g", "a (b [c ^d] \"e f\") g\t2e\ta (b [c d] ^\"e f\") g", "a (b [c ^d] \"e f\") g\t2E\ta (b [c d] \"^e f\") g"
+        "a (b [c ^d] \"e f\") g\t2ge\ta (b ^[c d] \"e f\") g", "a (b [c ^d] \"e f\") g\t2gE\ta (^b [c d] \"e f\") g", "a (b [c ^d] \"e f\") g\t2-\ta (b [c ^d] \"e f\") g"
+        "a (b [c ^d] \"e f\") g\t2gg\t^a (b [c d] \"e f\") g", "a (b [c ^d] \"e f\") g\t2G\t^a (b [c d] \"e f\") g", "a (b [c ^d] \"e f\") g\t2%\t^a (b [c d] \"e f\") g"
+        "a (b [c ^d] \"e f\") g\t2fe\ta (b [c ^d] \"e f\") g", "a (b [c ^d] \"e f\") g\t2x\ta (b [c ^ \"e f\") g", "a (b [c ^d] \"e f\") g\t3x\ta (b [c ^\"e f\") g"
+        "a (b [c ^d] \"e f\") g\t2X\ta (b [^d] \"e f\") g", "a (b [c ^d] \"e f\") g\t2C-<Esc>\ta (b [c ^d] \"e f\") g", "a (b [c ^d] \"e f\") g\t2s-<Esc>\ta (b [c ^- \"e f\") g"
+        "a (b [c ^d] \"e f\") g\t2~\ta (b [c D]^ \"e f\") g", "a (b [c ^d] \"e f\") g\t2rq\ta (b [c q^q \"e f\") g", "a (b [c ^d] \"e f\") g\t2iz<Esc>\ta (b [c z^zd] \"e f\") g"
+        "a (b [c ^d] \"e f\") g\t3iz<Esc>\ta (b [c zz^zd] \"e f\") g", "a (b [c ^d] \"e f\") g\t2az<Esc>\ta (b [c dz^z] \"e f\") g", "a (b [c ^d] \"e f\") g\t3az<Esc>\ta (b [c dzz^z] \"e f\") g"
+        "a (b [c ^d] \"e f\") g\t2Iz<Esc>\tz^za (b [c d] \"e f\") g", "a (b [c ^d] \"e f\") g\t3Iz<Esc>\tzz^za (b [c d] \"e f\") g", "a (b [c ^d] \"e f\") g\t2Az<Esc>\ta (b [c d] \"e f\") gz^z"
+        "a (b [c ^d] \"e f\") g\t3Az<Esc>\ta (b [c d] \"e f\") gzz^z", "a (b [c ^d] \"e f\") g\t2oz<Esc>\ta (b [c d] \"e f\") g⏎z⏎^z", "a (b [c ^d] \"e f\") g\t3oz<Esc>\ta (b [c d] \"e f\") g⏎z⏎z⏎^z"
+        "a (b [c ^d] \"e f\") g\t2Oz<Esc>\tz⏎^z⏎a (b [c d] \"e f\") g", "a (b [c ^d] \"e f\") g\t3Oz<Esc>\tz⏎z⏎^z⏎a (b [c d] \"e f\") g", "a (b [c ^d] \"e f\") g\t2o<Esc>\ta (b [c d] \"e f\") g⏎⏎^"
+        "a (b [c ^d] \"e f\") g\t3o<Esc>\ta (b [c d] \"e f\") g⏎⏎⏎^", "a (b [c ^d] \"e f\") g\t2O<Esc>\t⏎^⏎a (b [c d] \"e f\") g", "a (b [c ^d] \"e f\") g\t3O<Esc>\t⏎⏎^⏎a (b [c d] \"e f\") g"
+        "a (b [c ^d] \"e f\") g\t2i<Esc>\ta (b [c^ d] \"e f\") g", "a (b [c ^d] \"e f\") g\t3i<Esc>\ta (b [c^ d] \"e f\") g", "a (b [c ^d] \"e f\") g\t2iz<CR>y<Esc>\ta (b [c z⏎yz⏎^yd] \"e f\") g"
+        "a (b [c ^d] \"e f\") g\t3iz<CR>y<Esc>\ta (b [c z⏎yz⏎yz⏎^yd] \"e f\") g", "a (b [c ^d] \"e f\") g\t2oz<CR>y<Esc>\ta (b [c d] \"e f\") g⏎z⏎y⏎z⏎^y"
+        "a (b [c ^d] \"e f\") g\t3oz<CR>y<Esc>\ta (b [c d] \"e f\") g⏎z⏎y⏎z⏎y⏎z⏎^y", "a (b [c ^d] \"e f\") g\t2Oz<CR>y<Esc>\tz⏎y⏎z⏎^y⏎a (b [c d] \"e f\") g"
+        "a (b [c ^d] \"e f\") g\t3Oz<CR>y<Esc>\tz⏎y⏎z⏎y⏎z⏎^y⏎a (b [c d] \"e f\") g", "a (b [c ^d] \"e f\") g\t3dd\ta (b [c ^d] \"e f\") g", "a (b [c ^d] \"e f\") g\t2yyP\ta (b [c ^d] \"e f\") g"
+        "a (b [c ^d] \"e f\") g\t2ylp\ta (b [c dd^]] \"e f\") g", "a (b [c ^d] \"e f\") g\t2dw\ta (b [c ^\"e f\") g", "a (b [c ^d] \"e f\") g\t3dw\ta (b [c ^e f\") g"
+        "a (b [c ^d] \"e f\") g\t2de\ta (b [c ^e f\") g", "a (b [c ^d] \"e f\") g\t2db\ta (b ^d] \"e f\") g", "a (b [c ^d] \"e f\") g\t2d}\ta (b [c ^d] \"e f\") g", "a (b [c ^d] \"e f\") g\t2dG\t^"
+        "a (b [c ^d] \"e f\") g\t2d%\t^", "a (b [c ^d] \"e f\") g\t2cw-<Esc>\ta (b [c ^- \"e f\") g", "a (b [c ^d] \"e f\") g\t2<<\ta (b [c ^d] \"e f\") g"
+        "a (b [c ^d] \"e f\") g\t2diw\ta (b [c ^ \"e f\") g", "a (b [c ^d] \"e f\") g\t3diw\ta (b [c ^\"e f\") g", "a (b [c ^d] \"e f\") g\t2daw\ta (b [c ^\"e f\") g"
+        "a (b [c ^d] \"e f\") g\t3daw\ta (b [c^e f\") g", "a (b [c ^d] \"e f\") g\t2di\"\ta (b [c d] ^) g", "a (b [c ^d] \"e f\") g\t2di(\ta (b [c ^d] \"e f\") g"
+        "a (b [c ^d] \"e f\") g\t2oz<Esc>.\ta (b [c d] \"e f\") g⏎z⏎z⏎z⏎^z", "a (b [c ^d] \"e f\") g\t3oz<Esc>.\ta (b [c d] \"e f\") g⏎z⏎z⏎z⏎z⏎z⏎^z"
+        "a (b [c ^d] \"e f\") g\t2iz<Esc>.\ta (b [c zz^zzd] \"e f\") g", "a (b [c ^d] \"e f\") g\t3iz<Esc>.\ta (b [c zzzz^zzd] \"e f\") g"
+        "a (b [c ^d] \"e f\") g\t2oz<Esc>3.\ta (b [c d] \"e f\") g⏎z⏎z⏎z⏎z⏎^z", "a (b [c ^d] \"e f\") g\t3oz<Esc>3.\ta (b [c d] \"e f\") g⏎z⏎z⏎z⏎z⏎z⏎^z"
+        "a (b [c ^d] \"e f\") g\t2Oz<Esc>3.\tz⏎z⏎z⏎^z⏎z⏎a (b [c d] \"e f\") g", "a (b [c ^d] \"e f\") g\t3Oz<Esc>3.\tz⏎z⏎z⏎z⏎^z⏎z⏎a (b [c d] \"e f\") g"
+        "a (b [c ^d] \"e f\") g\t2Az<Esc>2.\ta (b [c d] \"e f\") gzzz^z", "a (b [c ^d] \"e f\") g\t3Az<Esc>2.\ta (b [c d] \"e f\") gzzzz^z", "a (b [c ^d] \"e f\") g\t2dw.\ta (b [c ^f\") g"
+        "a (b [c ^d] \"e f\") g\t3dw.\ta (b [c ^g", "a (b [c ^d] \"e f\") g\t2x3.\ta (b [c ^ f\") g", "a (b [c ^d] \"e f\") g\t3x3.\ta (b [c ^f\") g", "one⏎two⏎la^st\t2h\tone⏎two⏎^last"
+        "one⏎two⏎la^st\t2l\tone⏎two⏎las^t", "one⏎two⏎la^st\t2k\ton^e⏎two⏎last", "one⏎two⏎la^st\t2w\tone⏎two⏎las^t", "one⏎two⏎la^st\t3w\tone⏎two⏎las^t", "one⏎two⏎la^st\t2W\tone⏎two⏎las^t"
+        "one⏎two⏎la^st\t2b\tone⏎^two⏎last", "one⏎two⏎la^st\t2B\tone⏎^two⏎last", "one⏎two⏎la^st\t2e\tone⏎two⏎las^t", "one⏎two⏎la^st\t2E\tone⏎two⏎las^t", "one⏎two⏎la^st\t2ge\ton^e⏎two⏎last"
+        "one⏎two⏎la^st\t2gE\ton^e⏎two⏎last", "one⏎two⏎la^st\t2$$\tone⏎two⏎la^st", "one⏎two⏎la^st\t2-\t^one⏎two⏎last", "one⏎two⏎la^st\t2gg\tone⏎^two⏎last", "one⏎two⏎la^st\t2G\tone⏎^two⏎last"
+        "one⏎two⏎la^st\t2}\tone⏎two⏎la^st", "one⏎two⏎la^st\t2%\t^one⏎two⏎last", "one⏎two⏎la^st\t2te\tone⏎two⏎la^st", "one⏎two⏎la^st\t2x\tone⏎two⏎l^a", "one⏎two⏎la^st\t3x\tone⏎two⏎l^a"
+        "one⏎two⏎la^st\t2X\tone⏎two⏎^st", "one⏎two⏎la^st\t2s-<Esc>\tone⏎two⏎la^-", "one⏎two⏎la^st\t2~\tone⏎two⏎laS^T", "one⏎two⏎la^st\t2rq\tone⏎two⏎laq^q", "one⏎two⏎la^st\t2iz<Esc>\tone⏎two⏎laz^zst"
+        "one⏎two⏎la^st\t3iz<Esc>\tone⏎two⏎lazz^zst", "one⏎two⏎la^st\t2az<Esc>\tone⏎two⏎lasz^zt", "one⏎two⏎la^st\t3az<Esc>\tone⏎two⏎laszz^zt", "one⏎two⏎la^st\t2Iz<Esc>\tone⏎two⏎z^zlast"
+        "one⏎two⏎la^st\t3Iz<Esc>\tone⏎two⏎zz^zlast", "one⏎two⏎la^st\t2Az<Esc>\tone⏎two⏎lastz^z", "one⏎two⏎la^st\t3Az<Esc>\tone⏎two⏎lastzz^z", "one⏎two⏎la^st\t2oz<Esc>\tone⏎two⏎last⏎z⏎^z"
+        "one⏎two⏎la^st\t3oz<Esc>\tone⏎two⏎last⏎z⏎z⏎^z", "one⏎two⏎la^st\t2Oz<Esc>\tone⏎two⏎z⏎^z⏎last", "one⏎two⏎la^st\t3Oz<Esc>\tone⏎two⏎z⏎z⏎^z⏎last", "one⏎two⏎la^st\t2o<Esc>\tone⏎two⏎last⏎⏎^"
+        "one⏎two⏎la^st\t3o<Esc>\tone⏎two⏎last⏎⏎⏎^", "one⏎two⏎la^st\t2O<Esc>\tone⏎two⏎⏎^⏎last", "one⏎two⏎la^st\t3O<Esc>\tone⏎two⏎⏎⏎^⏎last", "one⏎two⏎la^st\t2i<Esc>\tone⏎two⏎l^ast"
+        "one⏎two⏎la^st\t3i<Esc>\tone⏎two⏎l^ast", "one⏎two⏎la^st\t2iz<CR>y<Esc>\tone⏎two⏎laz⏎yz⏎^yst", "one⏎two⏎la^st\t3iz<CR>y<Esc>\tone⏎two⏎laz⏎yz⏎yz⏎^yst"
+        "one⏎two⏎la^st\t2oz<CR>y<Esc>\tone⏎two⏎last⏎z⏎y⏎z⏎^y", "one⏎two⏎la^st\t3oz<CR>y<Esc>\tone⏎two⏎last⏎z⏎y⏎z⏎y⏎z⏎^y", "one⏎two⏎la^st\t2Oz<CR>y<Esc>\tone⏎two⏎z⏎y⏎z⏎^y⏎last"
+        "one⏎two⏎la^st\t3Oz<CR>y<Esc>\tone⏎two⏎z⏎y⏎z⏎y⏎z⏎^y⏎last", "one⏎two⏎la^st\t3dd\tone⏎two⏎la^st", "one⏎two⏎la^st\t2Yp\tone⏎two⏎la^st", "one⏎two⏎la^st\t2ylp\tone⏎two⏎lass^tt"
+        "one⏎two⏎la^st\t2dw\tone⏎two⏎l^a", "one⏎two⏎la^st\t3dw\tone⏎two⏎l^a", "one⏎two⏎la^st\t2de\tone⏎two⏎l^a", "one⏎two⏎la^st\t2db\tone⏎^st", "one⏎two⏎la^st\t2dG\t^one", "one⏎two⏎la^st\t2d%\t^"
+        "one⏎two⏎la^st\t2cw-<Esc>\tone⏎two⏎la^-", "one⏎two⏎la^st\t2>>\tone⏎two⏎la^st", "one⏎two⏎la^st\t2dap\tone⏎two⏎la^st", "one⏎two⏎la^st\t2da(\tone⏎two⏎la^st"
+        "one⏎two⏎la^st\t2oz<Esc>.\tone⏎two⏎last⏎z⏎z⏎z⏎^z", "one⏎two⏎la^st\t3oz<Esc>.\tone⏎two⏎last⏎z⏎z⏎z⏎z⏎z⏎^z", "one⏎two⏎la^st\t2iz<Esc>.\tone⏎two⏎lazz^zzst"
+        "one⏎two⏎la^st\t3iz<Esc>.\tone⏎two⏎lazzzz^zzst", "one⏎two⏎la^st\t2oz<Esc>3.\tone⏎two⏎last⏎z⏎z⏎z⏎z⏎^z", "one⏎two⏎la^st\t3oz<Esc>3.\tone⏎two⏎last⏎z⏎z⏎z⏎z⏎z⏎^z"
+        "one⏎two⏎la^st\t2Oz<Esc>3.\tone⏎two⏎z⏎z⏎z⏎^z⏎z⏎last", "one⏎two⏎la^st\t3Oz<Esc>3.\tone⏎two⏎z⏎z⏎z⏎z⏎^z⏎z⏎last", "one⏎two⏎la^st\t2Az<Esc>2.\tone⏎two⏎lastzzz^z"
+        "one⏎two⏎la^st\t3Az<Esc>2.\tone⏎two⏎lastzzzz^z", "one⏎two⏎la^st\t2dw.\tone⏎two⏎^l", "one⏎two⏎la^st\t3dw.\tone⏎two⏎^l", "one⏎two⏎la^st\t2x3.\tone⏎two⏎^l", "one⏎two⏎la^st\t3x3.\tone⏎two⏎^l"
+        "^\t2j\t^", "^\t2W\t^", "^\t2E\t^", "^\t2_\t^", "^\t2G\t^", "^\t2%\t^", "^\t2x\t^", "^\t2C-<Esc>\t^", "^\t2s-<Esc>\t^-", "^\t2~\t^", "^\t2iz<Esc>\tz^z", "^\t3iz<Esc>\tzz^z", "^\t2az<Esc>\tz^z"
+        "^\t3az<Esc>\tzz^z", "^\t2Iz<Esc>\tz^z", "^\t3Iz<Esc>\tzz^z", "^\t2Az<Esc>\tz^z", "^\t3Az<Esc>\tzz^z", "^\t2oz<Esc>\t⏎z⏎^z", "^\t3oz<Esc>\t⏎z⏎z⏎^z", "^\t2Oz<Esc>\tz⏎^z⏎"
+        "^\t3Oz<Esc>\tz⏎z⏎^z⏎", "^\t2o<Esc>\t⏎⏎^", "^\t3o<Esc>\t⏎⏎⏎^", "^\t2O<Esc>\t⏎^⏎", "^\t3O<Esc>\t⏎⏎^⏎", "^\t2iz<CR>y<Esc>\tz⏎yz⏎^y", "^\t3iz<CR>y<Esc>\tz⏎yz⏎yz⏎^y", "^\t2oz<CR>y<Esc>\t⏎z⏎y⏎z⏎^y"
+        "^\t3oz<CR>y<Esc>\t⏎z⏎y⏎z⏎y⏎z⏎^y", "^\t2Oz<CR>y<Esc>\tz⏎y⏎z⏎^y⏎", "^\t3Oz<CR>y<Esc>\tz⏎y⏎z⏎y⏎z⏎^y⏎", "^\t2dd\t^", "^\t3yyp\t^", "^\t2dw\t^", "^\t2d$$\t^", "^\t2d%\t^", "^\t2cw-<Esc>\t^-"
+        "^\t2<<\t^", "^\t3daw\t^", "^\t2di\"\t^", "^\t2oz<Esc>.\t⏎z⏎z⏎z⏎^z", "^\t3oz<Esc>.\t⏎z⏎z⏎z⏎z⏎z⏎^z", "^\t2iz<Esc>.\tzz^zz", "^\t3iz<Esc>.\tzzzz^zz", "^\t2oz<Esc>3.\t⏎z⏎z⏎z⏎z⏎^z"
+        "^\t3oz<Esc>3.\t⏎z⏎z⏎z⏎z⏎z⏎^z", "^\t2Oz<Esc>3.\tz⏎z⏎z⏎^z⏎z⏎", "^\t3Oz<Esc>3.\tz⏎z⏎z⏎z⏎^z⏎z⏎", "^\t2Az<Esc>2.\tzzz^z", "^\t3Az<Esc>2.\tzzzz^z", "^\t2dw.\t^", "x⏎^⏎y z⏎⏎w\t2h\tx⏎^⏎y z⏎⏎w"
+        "x⏎^⏎y z⏎⏎w\t2j\tx⏎⏎y z⏎^⏎w", "x⏎^⏎y z⏎⏎w\t2k\t^x⏎⏎y z⏎⏎w", "x⏎^⏎y z⏎⏎w\t2w\tx⏎⏎y ^z⏎⏎w", "x⏎^⏎y z⏎⏎w\t3w\tx⏎⏎y z⏎^⏎w", "x⏎^⏎y z⏎⏎w\t2W\tx⏎⏎y ^z⏎⏎w", "x⏎^⏎y z⏎⏎w\t2b\t^x⏎⏎y z⏎⏎w"
+        "x⏎^⏎y z⏎⏎w\t2B\t^x⏎⏎y z⏎⏎w", "x⏎^⏎y z⏎⏎w\t2e\tx⏎⏎y ^z⏎⏎w", "x⏎^⏎y z⏎⏎w\t2E\tx⏎⏎y ^z⏎⏎w", "x⏎^⏎y z⏎⏎w\t2ge\t^x⏎⏎y z⏎⏎w", "x⏎^⏎y z⏎⏎w\t2gE\t^x⏎⏎y z⏎⏎w", "x⏎^⏎y z⏎⏎w\t2$$\tx⏎⏎y ^z⏎⏎w"
+        "x⏎^⏎y z⏎⏎w\t2_\tx⏎⏎^y z⏎⏎w", "x⏎^⏎y z⏎⏎w\t2+\tx⏎⏎y z⏎^⏎w", "x⏎^⏎y z⏎⏎w\t2-\t^x⏎⏎y z⏎⏎w", "x⏎^⏎y z⏎⏎w\t2{\tx⏎^⏎y z⏎⏎w", "x⏎^⏎y z⏎⏎w\t2}\tx⏎⏎y z⏎⏎^w", "x⏎^⏎y z⏎⏎w\t2%\t^x⏎⏎y z⏎⏎w"
+        "x⏎^⏎y z⏎⏎w\t2te\tx⏎^⏎y z⏎⏎w", "x⏎^⏎y z⏎⏎w\t2D\tx⏎^⏎w", "x⏎^⏎y z⏎⏎w\t2C-<Esc>\tx⏎^-⏎⏎w", "x⏎^⏎y z⏎⏎w\t2s-<Esc>\tx⏎^-⏎y z⏎⏎w", "x⏎^⏎y z⏎⏎w\t2S-<Esc>\tx⏎^-⏎⏎w", "x⏎^⏎y z⏎⏎w\t2J\tx⏎^y z⏎⏎w"
+        "x⏎^⏎y z⏎⏎w\t3J\tx⏎y ^z⏎w", "x⏎^⏎y z⏎⏎w\t2~\tx⏎^⏎y z⏎⏎w", "x⏎^⏎y z⏎⏎w\t2iz<Esc>\tx⏎z^z⏎y z⏎⏎w", "x⏎^⏎y z⏎⏎w\t3iz<Esc>\tx⏎zz^z⏎y z⏎⏎w", "x⏎^⏎y z⏎⏎w\t2az<Esc>\tx⏎z^z⏎y z⏎⏎w"
+        "x⏎^⏎y z⏎⏎w\t3az<Esc>\tx⏎zz^z⏎y z⏎⏎w", "x⏎^⏎y z⏎⏎w\t2Iz<Esc>\tx⏎z^z⏎y z⏎⏎w", "x⏎^⏎y z⏎⏎w\t3Iz<Esc>\tx⏎zz^z⏎y z⏎⏎w", "x⏎^⏎y z⏎⏎w\t2Az<Esc>\tx⏎z^z⏎y z⏎⏎w", "x⏎^⏎y z⏎⏎w\t3Az<Esc>\tx⏎zz^z⏎y z⏎⏎w"
+        "x⏎^⏎y z⏎⏎w\t2oz<Esc>\tx⏎⏎z⏎^z⏎y z⏎⏎w", "x⏎^⏎y z⏎⏎w\t3oz<Esc>\tx⏎⏎z⏎z⏎^z⏎y z⏎⏎w", "x⏎^⏎y z⏎⏎w\t2Oz<Esc>\tx⏎z⏎^z⏎⏎y z⏎⏎w", "x⏎^⏎y z⏎⏎w\t3Oz<Esc>\tx⏎z⏎z⏎^z⏎⏎y z⏎⏎w"
+        "x⏎^⏎y z⏎⏎w\t2o<Esc>\tx⏎⏎⏎^⏎y z⏎⏎w", "x⏎^⏎y z⏎⏎w\t3o<Esc>\tx⏎⏎⏎⏎^⏎y z⏎⏎w", "x⏎^⏎y z⏎⏎w\t2O<Esc>\tx⏎⏎^⏎⏎y z⏎⏎w", "x⏎^⏎y z⏎⏎w\t3O<Esc>\tx⏎⏎⏎^⏎⏎y z⏎⏎w"
+        "x⏎^⏎y z⏎⏎w\t2iz<CR>y<Esc>\tx⏎z⏎yz⏎^y⏎y z⏎⏎w", "x⏎^⏎y z⏎⏎w\t3iz<CR>y<Esc>\tx⏎z⏎yz⏎yz⏎^y⏎y z⏎⏎w", "x⏎^⏎y z⏎⏎w\t2oz<CR>y<Esc>\tx⏎⏎z⏎y⏎z⏎^y⏎y z⏎⏎w"
+        "x⏎^⏎y z⏎⏎w\t3oz<CR>y<Esc>\tx⏎⏎z⏎y⏎z⏎y⏎z⏎^y⏎y z⏎⏎w", "x⏎^⏎y z⏎⏎w\t2Oz<CR>y<Esc>\tx⏎z⏎y⏎z⏎^y⏎⏎y z⏎⏎w", "x⏎^⏎y z⏎⏎w\t3Oz<CR>y<Esc>\tx⏎z⏎y⏎z⏎y⏎z⏎^y⏎⏎y z⏎⏎w", "x⏎^⏎y z⏎⏎w\t2dd\tx⏎^⏎w"
+        "x⏎^⏎y z⏎⏎w\t3dd\tx⏎^w", "x⏎^⏎y z⏎⏎w\t2cc-<Esc>\tx⏎^-⏎⏎w", "x⏎^⏎y z⏎⏎w\t2yyp\tx⏎⏎^⏎y z⏎y z⏎⏎w", "x⏎^⏎y z⏎⏎w\t3yyp\tx⏎⏎^⏎y z⏎⏎y z⏎⏎w", "x⏎^⏎y z⏎⏎w\t2yyP\tx⏎^⏎y z⏎⏎y z⏎⏎w"
+        "x⏎^⏎y z⏎⏎w\t2Yp\tx⏎⏎^⏎y z⏎y z⏎⏎w", "x⏎^⏎y z⏎⏎w\t2ylp\tx⏎^⏎y z⏎⏎w", "x⏎^⏎y z⏎⏎w\t2dw\tx⏎^z⏎⏎w", "x⏎^⏎y z⏎⏎w\t3dw\tx⏎^⏎w", "x⏎^⏎y z⏎⏎w\t2de\tx⏎^⏎w", "x⏎^⏎y z⏎⏎w\t2db\t^⏎y z⏎⏎w"
+        "x⏎^⏎y z⏎⏎w\t2d$$\tx⏎^⏎w", "x⏎^⏎y z⏎⏎w\t2dj\tx⏎^w", "x⏎^⏎y z⏎⏎w\t2d}\t^x", "x⏎^⏎y z⏎⏎w\t2dG\tx⏎^y z⏎⏎w", "x⏎^⏎y z⏎⏎w\t2d%\t^y z⏎⏎w", "x⏎^⏎y z⏎⏎w\t2cw-<Esc>\tx⏎^-z⏎⏎w"
+        "x⏎^⏎y z⏎⏎w\t2cj-<Esc>\tx⏎^-⏎w", "x⏎^⏎y z⏎⏎w\t2>>\tx⏎^⏎    y z⏎⏎w", "x⏎^⏎y z⏎⏎w\t3>>\tx⏎^⏎    y z⏎⏎w", "x⏎^⏎y z⏎⏎w\t2diw\tx⏎^ z⏎⏎w", "x⏎^⏎y z⏎⏎w\t3diw\tx⏎^z⏎⏎w", "x⏎^⏎y z⏎⏎w\t2daw\tx⏎^⏎w"
+        "x⏎^⏎y z⏎⏎w\t3daw\t^x", "x⏎^⏎y z⏎⏎w\t2dip\tx⏎^⏎w", "x⏎^⏎y z⏎⏎w\t2dap\t^x", "x⏎^⏎y z⏎⏎w\t2di(\tx⏎^⏎y z⏎⏎w", "x⏎^⏎y z⏎⏎w\t2oz<Esc>.\tx⏎⏎z⏎z⏎z⏎^z⏎y z⏎⏎w"
+        "x⏎^⏎y z⏎⏎w\t3oz<Esc>.\tx⏎⏎z⏎z⏎z⏎z⏎z⏎^z⏎y z⏎⏎w", "x⏎^⏎y z⏎⏎w\t2iz<Esc>.\tx⏎zz^zz⏎y z⏎⏎w", "x⏎^⏎y z⏎⏎w\t3iz<Esc>.\tx⏎zzzz^zz⏎y z⏎⏎w", "x⏎^⏎y z⏎⏎w\t2oz<Esc>3.\tx⏎⏎z⏎z⏎z⏎z⏎^z⏎y z⏎⏎w"
+        "x⏎^⏎y z⏎⏎w\t3oz<Esc>3.\tx⏎⏎z⏎z⏎z⏎z⏎z⏎^z⏎y z⏎⏎w", "x⏎^⏎y z⏎⏎w\t2Oz<Esc>3.\tx⏎z⏎z⏎z⏎^z⏎z⏎⏎y z⏎⏎w", "x⏎^⏎y z⏎⏎w\t3Oz<Esc>3.\tx⏎z⏎z⏎z⏎z⏎^z⏎z⏎⏎y z⏎⏎w", "x⏎^⏎y z⏎⏎w\t2Az<Esc>2.\tx⏎zzz^z⏎y z⏎⏎w"
+        "x⏎^⏎y z⏎⏎w\t3Az<Esc>2.\tx⏎zzzz^z⏎y z⏎⏎w", "x⏎^⏎y z⏎⏎w\t2dw.\tx⏎^w", "x⏎^⏎y z⏎⏎w\t3dw.\t^x", "x⏎^⏎y z⏎⏎w\t3x3.\tx⏎^⏎y z⏎⏎w"
+    ]
+    let rows: Vec<(str, str, str)> = []
+    for l in all { let p = [x.replace("⏎", "\n") for x in l.split("\t")]; rows.push((p[0].clone(), p[1].clone(), p[2].clone())) }
+    assert rows.len() > 300
+    assert wrong_in(rows) == ""
+}
+
+test "vim: numbers beyond the table" {
+    let many = "a".repeat(300)
+    assert wrong_in([
+        // Lists and quotes go on, and numbers count up.
+        ("^- a", "3ox<Esc>", "- a\n- x\n- x\n- ^x"), ("^1. a", "3ox<Esc>", "1. a\n2. x\n3. x\n4. ^x"), ("^> a", "2ox<Esc>", "> a\n> x\n> ^x"), ("^- [x] a", "2ox<Esc>", "- [x] a\n- [ ] x\n- [ ] ^x"), ("^- a", "ox<Esc>2.", "- a\n- x\n- x\n- ^x"), ("^a\r\nb", "2ox<Esc>", "a\r\nx\r\n^x\r\nb"), ("^a", "2oz<Esc>u", "^a"), ("^", "2oz<Esc>", "\nz\n^z"), ("^a", "2oé🌱<Esc>", "a\né🌱\né^🌱")
+        ("^b", "300ia<Esc>", "${"a".repeat(299)}^ab"), ("^$many", "300x", "^"), ("^$many", "150x2.", "^${"a".repeat(148)}"), ("^b", "0", "^b")
+        ("^a\nb\nc\nd", "50%", "a\n^b\nc\nd"), ("^a\nb\nc\nd", "51%", "a\nb\n^c\nd"), ("^a\nb\nc\nd\n", "100%", "a\nb\nc\n^d\n"), ("^a\nb", "101%", "^a\nb"), ("^a\nb\nc\nd", "d50%", "^c\nd")
+        ("^abcdef", "3vd", "^def"), ("^abcdef", "vld2vd", "^"), ("^a\nb\nc\nd", "Vd2Vd", "^d"), ("^a\nb\nc", "2V", "[a\nb]\nc"), ("^a\nb", "V2>", "        ^a\nb"), ("^ab", "ylv3p", "aa^ab"), ("x \"a ^b\" y", "d2i\"", "x ^ y")
+        ("^a a a a", "/a<CR>2n", "a a a ^a"), ("^a a a a", "/a<CR>5n", "a a ^a a"), ("^a a a a", "/a<CR>2N", "a a a ^a"), ("^a a a a", "3*", "a a a ^a"), ("^a a a a", "5*", "a ^a a a"), ("^a a a a", "2#", "a a ^a a"), ("^abc", "xxx3u", "^abc"), ("^abc", "xxx3u2<C-r>", "^c")
+        ("^one\n\ntwo\n\nx", "V2jd", "^\nx"), ("a\n^\nb", "vipd", "a\n^b"), ("^", "di(", "^"), ("a\n^", "di(", "a\n^"), ("a\n^", "ci{", "a\n^"), ("a\n^", "di\"", "a\n^"), ("^", "ciwx<Esc>", "^x"), ("abc^d", "i<Esc>.", "a^bcd"), ("ab^c", "s<Esc>.", "^a"), ("^", "cwx<Esc>", "^x"), ("^", "3cwx<Esc>", "^x")
+    ]) == ""
+}
+
+test "vim: too much text at once is refused, and what was typed stays" {
+    let long = "a".repeat(5000)
+    assert vimmed("^$long", "yy9999p") == "^$long :?" && vimmed("^", "9999i$long<Esc>").ends_with("^a :?") && vimmed("^", "9999i$long<Esc>").len() < 5010
+}
+
+test "vim: a very long line costs no more than its length" {
+    let n: u64 = 100_000
+    let wide = "a${" ".repeat(n)}b"
+    for (text, name) in [(wide, "spaces"), ("ab".repeat(n / 2), "letters"), ("a ".repeat(n / 2), "words"), (" ".repeat(n), "nothing but spaces"), ("(".repeat(n), "brackets"), ("é".repeat(n), "é"), ("\n".repeat(n), "empty lines")] {
+        let ends: Vec<u64> = [0, text.len()]
+        for at in ends {
+            for keys in ["w", "W", "b", "B", "e", "E", "ge", "gE", "9999w", "9999b", "9999e", "9999ge", "9999l", "9999h", "$$", "0", "^", "9999j", "9999k", "9999G", "50%", "%", "9999}", "9999{", "fb", "Fa", "9999fb", "diw", "9999daw", "dip", "dap", "di(", "da\"", "dw", "db", "9999J", "9999x", "9999~", "v$$d", "Vd.", "*", "/a<CR>9999n", "yy", "p", "vlld."] {
+                let d = VimDesk { v: Vim { on: true }, s: text.clone(), at: on_letter(text, at) }
+                let began = std.perf.now_ns()
+                for k in vim_keys_of(keys) { d.press(k) }
+                let ms = (std.perf.now_ns() - began) / 1_000_000
+                // Looking at the whole line for each of its letters takes many seconds.
+                if ms > 1000 { assert "$keys at $at in $name took $ms ms" == "" }
+            }
+        }
+    }
 }
 
 test "vim: whatever the keys, the cursor stays on a letter and undo leads back" {
-    let keys = ["w", "b", "e", "h", "j", "k", "l", "0", "$$", "d", "c", "y", "p", "P", "x", "v", "V", "i", "a", "o", "O", "esc", "u", "C-r", "2", "3", "f", "t", "(", "\"", "g", "G", "}", "{", "%", ".", "J", "~", "r", "enter", ">", "<", "s", "S", "D", "Y", "ü", "/", "n", "*", ":", ";", ",", "bs", "I", "A"]
+    let keys = ["w", "b", "e", "h", "j", "k", "l", "0", "$$", "d", "c", "y", "p", "P", "x", "v", "V", "i", "a", "o", "O", "esc", "u", "C-r", "2", "3", "f", "t", "(", "\"", "g", "G", "}", "{", "%", ".", "J", "~", "r", "enter", ">", "<", "s", "S", "D", "Y", "ü", "/", "n", "*", ":", ";", ",", "bs", "I", "A", "#", "N", "[", "{", "'", "`", "B", "W", "E", "F", "T", "-", "+", "_", "9", "U", "X", "C", "R"]
     let text = "# Hé 🌱\r\n\r\n- (a) \"b c\"\r\n- [ ] d\r\n\r\n| x | y |\r\n|---|---|\r\n| 1 | 2 |\r\n\r\nend.  "
+    let texts = [text, "", "", "a", " ", "\n", "\n\n", "a\n", "    ", "  \n    \n ", "\r\n", "(", "\"", "é", "🌱", "[a\n", "a${" ".repeat(3000)}b", "a".repeat(3000)]
     let seed: u64 = 11
-    for _ in 0..60 {
+    for turn in 0..60 * texts.len() {
+        let text = texts[turn % texts.len()].clone()
         let d = VimDesk { v: Vim { on: true }, s: text.clone(), at: 0 }
+        let pressed: Vec<str> = []
         for _ in 0..120 {
             seed = (seed * 1103515245 + 12345) % 2147483648
             let k = keys[(seed / 65536) % keys.len()].clone()
             // Backspace in insert mode is the note's own, and this small desk knows only simple letters.
             if d.v.mode is .Insert && k == "bs" { continue }
+            pressed.push(k.clone())
+            let before = "${d.s} at ${d.at} last ${d.v.last} size ${d.v.last_size}"
             d.press(k)
             assert d.at <= d.s.len() && d.s.is_char_boundary(d.at)
             if d.shown is .Some((a, z)) { assert a <= z && z <= d.s.len() && d.s.is_char_boundary(a) && d.s.is_char_boundary(z) }
-            if d.v.mode is .Normal && d.v.line.is_empty() { assert d.at == on_letter(d.s, d.at) }
-            if d.s.len() > 5000 { break }
+            if d.v.mode is .Normal && d.v.line.is_empty() { if d.at != on_letter(d.s, d.at) { assert "${std.text.join(pressed[pressed.len() - std.num.min(pressed.len(), 12)..].to_vec(), " ")} from [$before] to [${d.s}] leaves the cursor at ${d.at}" == "" } }
+            if d.s.len() > 20000 { break }
         }
         if d.v.mode is .Insert || !(d.v.mode is .Normal) { d.press("esc"); d.press("esc") }
         d.v.line = ""

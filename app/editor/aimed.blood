@@ -367,7 +367,7 @@ fn State.run_tick(mut s: State, w: Wish, nth: u64) needs { vault.Files, Ruler, B
 /// still counts, in the part of the note it was typed in.
 fn State.run_apart(mut s: State, i: u64, w: Wish) needs { vault.Files, Ruler, Board } {
     if !w.op.is_writing() { return }
-    if w.pen is .None || w.op.is_for_host() { s.run_guarded(i, w.op) } else if w.pen is .Some(n) {
+    if w.pen is .None || w.op.is_for_host() { s.run_wish(i, w.op) } else if w.pen is .Some(n) {
         if s.drafts[i].needs_care() { return }
         s.drafts[i].span = part_span(s.drafts[i].note, s.drafts[i].doc.len(), n.part)
         if s.drafts[i].span is .None {
@@ -395,7 +395,8 @@ fn State.leave_ops(mut s: State, gone: bool) {
     for w in std.mem.take(mut s.ops) {
         if w.right == gone {
             if w.op is .Press { .. } { lost = true }
-            if !w.op.is_writing() { continue }
+            // That writing ended there still counts.
+            if !w.op.is_writing() && !(w.op is .Leave) { continue }
             if lost && w.op.is_at_cursor() {
                 s.notice = CLICK_AGAIN
                 continue

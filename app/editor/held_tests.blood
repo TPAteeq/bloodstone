@@ -1,0 +1,184 @@
+/// What is held, offered or half typed belongs to one text of one note on one side. Turning away, or another program that writes, ends it.
+namespace bloodsidian
+
+priv const HELD: str = "alpha beta  \n\nsecond words here\n\n* one\n* two"
+
+/// Two notes in two tabs. Both begin with the same version and the same places.
+priv fn held_desk(one: str, two: str) -> State needs { std.sys.Fs, vault.Files, Ruler, Board } {
+    let s = desk(one)
+    put("/e/b.md", two)
+    s.refresh(vault.list_all("/e"))
+    turn(mut s)
+    s.open("b.md", "", true)
+    turn(mut s)
+    ask_for(mut s, .NextTab { back: true })
+    assert s.path() == "n.md"
+    s
+}
+
+priv fn all_texts(s: State) -> str { std.text.join(["${d.path}: ${d.doc.text()}" for d in s.drafts], "\n====\n") }
+
+test "a handle that is held while the tab changes moves nothing in the other note" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        for keys in [false, true] {
+            let s = held_desk("a\n\nb", "c\n\nd")
+            let w = ui.Scene.new<Msg>(1200.0, 800.0)
+            w.prefer(.Instant)
+            let shell = ui.FakeShell {}
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+            let (x, y) = grip_spot(mut s, "a")
+            w.input_with(mut s, .Move { x, y }, draw, update)
+            w.input_with(mut s, .Down { x, y }, draw, update)
+            assert s.more.assist.grip.held is .Some(_)
+            if keys { w.input_with(mut s, .Key { key: .Tab, mods: ui.Mods { ctrl: on_mac(), cmd: !on_mac() } }, draw, update) } else { ask_for(mut s, .NextTab { back: false }) }
+            turn(mut s)
+            assert s.path() == "b.md" && s.more.assist.grip.held is .None
+            w.input_with(mut s, .Move { x: x + 3.0, y: y + 200.0 }, draw, update)
+            w.input_with(mut s, .Up { x: x + 3.0, y: y + 200.0 }, draw, update)
+            turn(mut s)
+            assert draft_text(s) == "c\n\nd" && s.pane.reader.only is .None
+            assert s.drafts[s.draft_at("n.md") ?? 9].doc.to_str() == "a\n\nb"
+        }
+    }
+}
+
+test "a text that was read again is another one, even with the same places" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = held_desk("a\n\nb", "c\n\nd")
+        ask_for(mut s, assist(.Grip { act: .Take { from: 0, x: 0.0, y: 0.0 } }))
+        assert s.more.assist.grip.held is .Some(_)
+        let i = s.open_draft() ?? 9
+        s.drafts[i].replace_all("x\n\ny")
+        ask_for(mut s, assist(.Grip { act: .Move { x: 0.0, y: 300.0 } }))
+        ask_for(mut s, assist(.Grip { act: .Drop }))
+        assert draft_text(s) == "x\n\ny" && s.more.assist.grip.held is .None
+        // The panel for tidying does only what it showed.
+        let t = held_desk("a \n\nb", "c \n\nd")
+        assert by_name(mut t, "Tidy this note") && t.lay_tidy() && !t.more.assist.tidy.did.is_empty()
+        t.drafts[t.open_draft() ?? 9].replace_all("x \n\ny")
+        ask_for(mut t, tidy_msg(.Do))
+        assert draft_text(t) == "x \n\ny" && t.more.assist.tidy.on
+        assert t.lay_tidy()
+        ask_for(mut t, tidy_msg(.Do))
+        assert draft_text(t) == "x\n\ny"
+        // Between Enter and the change another one can come.
+        ask_for(mut t, .Edit { op: .Write { act: .Tidy { rules: [.Ends], rev: 0 } } })
+        assert draft_text(t) == "x\n\ny" && t.notice.contains("not tidied")
+    }
+}
+
+/// Begins to hold or offer something in the open note.
+priv fn hold(mut s: State, what: u64) needs { std.sys.Fs, vault.Files, Ruler, Board } {
+    act(mut s, .Begin)
+    act(mut s, .Go { way: .Bottom, extend: false, word: false })
+    match what {
+        0 => {
+            ask_for(mut s, assist(.Grip { act: .Take { from: 0, x: 0.0, y: 0.0 } }))
+            ask_for(mut s, assist(.Grip { act: .Move { x: 5.0, y: 90.0 } }))
+        }
+        1 => act(mut s, .Type { text: " @tomor" })
+        2 => act(mut s, .Type { text: " :hea" })
+        3 => {
+            s.more.assist.words.on = true
+            act(mut s, .Type { text: " sec" })
+            for _ in 0..20 { if !s.run_offers() { break } }
+        }
+        4 => act(mut s, .Type { text: " [[oth" })
+        5 => act(mut s, .Write { act: .Hop { at: [0, 3, 6] } })
+        6 => {
+            assert by_name(mut s, "Tidy this note")
+            let _ = s.lay_tidy()
+        }
+        _ => {
+            s.more.assist.vim.on = true
+            for k in (match what { 7 => ["v", "h"], 8 => ["2", "d"], 9 => ["i", "x"], _ => ["V", "k"] }) { act(mut s, .Write { act: .VimText { text: k.clone() } }) }
+        }
+    }
+}
+
+priv fn holds(s: State, what: u64) -> bool {
+    match what {
+        0 => s.more.assist.grip.held is .Some(_)
+        1 | 2 | 3 | 4 => s.names.on && s.names_fit()
+        5 => s.drafts.any({ d => d.hop is .Some(_) })
+        6 => s.more.assist.tidy.on
+        _ => !(s.more.assist.vim.mode is .Normal) || !s.more.assist.vim.keys.is_empty()
+    }
+}
+
+test "whatever is held or offered, it ends with the note, the tab, the side and the text" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = held_desk(HELD, HELD)
+        s.days.today = note.day_number(2027, 1, 1) ?? 0
+        let seed: u64 = 21
+        // How often each of them met a real change.
+        let met: Vec<u64> = [0 for _ in 0..11]
+        for round in 0..220u64 {
+            for i in 0..s.drafts.len() { if s.drafts[i].path != "other.md" { s.drafts[i].replace_all(HELD) } }
+            beat(mut s)
+            let what = round % 11
+            hold(mut s, what)
+            if !holds(s, what) { assert "$what is not held in round $round" == "" }
+            seed = (seed * 1103515245 + 12345) % 2147483648
+            let how = (seed / 65536) % 6
+            let outside = how > 3
+            let place = (s.path(), s.right, s.pane.active, s.other is .Some(_))
+            match how {
+                0 => ask_for(mut s, .NextTab { back: false })
+                1 => ask_for(mut s, .Split)
+                2 => {
+                    if s.other is .None { ask_for(mut s, .Split); hold(mut s, what) }
+                    let to = !s.right
+                    s.turn_to(to)
+                    beat(mut s)
+                }
+                3 => {
+                    s.open(if s.path() == "other.md" { "n.md" } else { "other.md" }, "", false)
+                    beat(mut s)
+                    s.open(if round % 2 == 0 { "n.md" } else { "b.md" }, "", false)
+                    beat(mut s)
+                }
+                4 => s.drafts[s.open_draft() ?? 0].replace_all("$HELD.")
+                _ => s.drafts[s.open_draft() ?? 0].swap(0, 0, "é")
+            }
+            // The only tab of a side has no next one.
+            let moved = outside || how == 3 || place != (s.path(), s.right, s.pane.active, s.other is .Some(_))
+            if moved { met[what] += 1 }
+            // Places go along with a text that changes around them, and Vim types on.
+            if moved && !outside && holds(s, what) { assert "$what is still held after $how in round $round" == "" }
+            let was = all_texts(s)
+            if moved { match what {
+                0 => {
+                    ask_for(mut s, assist(.Grip { act: .Move { x: 9.0, y: 200.0 } }))
+                    ask_for(mut s, assist(.Grip { act: .Drop }))
+                }
+                1 | 2 | 3 | 4 => ask_for(mut s, .Edit { op: .PutName { hit: 0 } })
+                5 => ()
+                6 => ask_for(mut s, tidy_msg(.Do))
+                _ => if !outside || what == 8 { act(mut s, .Write { act: .VimText { text: "w" } }) }
+            } }
+            if all_texts(s) != was { assert "$what after $how in round $round: ${all_texts(s)}" == was }
+            s.more.assist.tidy.shut()
+            s.more.assist.vim.on = false
+            s.more.assist.vim.rest()
+            s.names.on = false
+            for d in mut s.drafts { d.hop = .None }
+        }
+        assert met.all({ n => n >= 10 })
+    }
+}
+
+test "one part on show stays that of its own note" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = held_desk("# A\n\na\n\n# B\n\nb", "# C\n\nc\n\n# D\n\nd")
+        s.zoom_to(.Some(0))
+        beat(mut s)
+        assert s.pane.reader.only is .Some(_)
+        for _ in 0..3 {
+            ask_for(mut s, .NextTab { back: false })
+            assert s.path() == "b.md" && s.pane.reader.only is .None && s.pane.reader.rows.len() == 4
+            ask_for(mut s, .NextTab { back: false })
+            assert s.path() == "n.md" && s.pane.reader.rows.len() == 2
+        }
+    }
+}

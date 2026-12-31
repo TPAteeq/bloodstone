@@ -2,8 +2,8 @@
 namespace bloodsidian
 
 /// `from` is the byte after `[[`, or after the sign that opened another list. `quiet` is where Escape closed one.
-/// `path`, `text` and `at` are the note, what it said and where its cursor was when the list was made: only then is `from` right.
-pub struct Names { on: bool = false, from: u64 = 0, list: Quick = Quick {}, kind: Offer = .Note, quiet: Option<u64> = .None, path: str = "", text: str = "", at: u64 = 0 }
+/// `path`, `right`, `text` and `at` are the note, its side, what it said and where its cursor was when the list was made: only then is `from` right.
+pub struct Names { on: bool = false, from: u64 = 0, list: Quick = Quick {}, kind: Offer = .Note, quiet: Option<u64> = .None, path: str = "", right: bool = false, text: str = "", at: u64 = 0 }
 
 /// How many entries of a list are on show at once.
 const OFFERED: u64 = 9
@@ -32,12 +32,14 @@ fn State.hold_names(mut s: State, i: u64) {
     s.names.path = if s.names.on { s.drafts[i].path.clone() } else { "" }
     s.names.text = if s.names.on { s.drafts[i].doc.to_str() } else { "" }
     s.names.at = s.drafts[i].sel.caret
+    s.names.right = s.right
 }
 
 /// Whether a list is open and the note is still as it was when the list was made.
 fn State.names_fit(s: State) -> bool {
     if !s.names.on { return false }
     let i = s.draft_at(s.names.path) ?? return false
+    if s.names.right != s.right || s.writes_in() != s.names.path { return false }
     s.drafts[i].sel.caret == s.names.at && !s.drafts[i].has_selection() && s.drafts[i].text() == s.names.text
 }
 

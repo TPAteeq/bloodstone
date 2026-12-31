@@ -249,6 +249,13 @@ priv fn Elem.has_block(e: Elem) -> bool { e.kids.any() { k => is_one_of(k.name, 
 @derive(Copy)
 priv struct Marks { bold: bool = false, italic: bool = false, strike: bool = false, mark: bool = false, code: bool = false, link: bool = false, cell: bool = false }
 
+/// What this file writes itself stands between these two until a line is whole. No text of a page has them, as `plain_html` takes such
+/// letters out.
+const OWN: str = "\u{1}"
+const OWN_END: str = "\u{2}"
+
+priv fn own(sign: str) -> str { "$OWN$sign$OWN_END" }
+
 /// Writes Markdown. `rich` says whether anything was more than plain text.
 priv struct HtmlWriter { rich: bool = false }
 
@@ -267,7 +274,10 @@ priv fn Elem.sign(e: Elem, on: Marks) -> str {
     }
 }
 
-/// The words of an element on one line, with their marks.
+/// The words of an element with their marks, in which nothing from the page means anything.
+priv fn HtmlWriter.words(mut w: HtmlWriter, e: Elem, on: Marks) -> str { words_from_outside(w.line(e, on), on.cell) }
+
+/// The same as they are on the page, with the marks as `own` signs.
 priv fn HtmlWriter.line(mut w: HtmlWriter, e: Elem, on: Marks) -> str {
     let out = ""
     // The sign that the last piece ends with. Two pieces with the same one are one piece.
@@ -277,12 +287,11 @@ priv fn HtmlWriter.line(mut w: HtmlWriter, e: Elem, on: Marks) -> str {
         if piece.is_empty() { continue }
         if (out.ends_with(" ") || out.ends_with("\n")) && !on.code { piece = piece.trim_start() }
         if piece.is_empty() { continue }
-        if !sign.is_empty() && sign == last && out.ends_with(sign) && piece.starts_with(sign) {
-            out = out[0..out.len() - sign.len()].clone()
-            piece = piece[sign.len()..].clone()
+        let mark = own(sign)
+        if !sign.is_empty() && sign == last && out.ends_with(mark) && piece.starts_with(mark) {
+            out = out[0..out.len() - mark.len()].clone()
+            piece = piece[mark.len()..].clone()
         }
-        // A link behind this sign would be a picture.
-        if out.ends_with("!") && piece.starts_with("[") { out = "${out[0..out.len() - 1]}\\!" }
         out.push(piece)
         last = sign
     }
@@ -290,7 +299,7 @@ priv fn HtmlWriter.line(mut w: HtmlWriter, e: Elem, on: Marks) -> str {
 }
 
 priv fn HtmlWriter.piece(mut w: HtmlWriter, k: Elem, on: Marks) -> (str, str) {
-    if k.name.is_empty() && !k.text.is_empty() { return (if on.code { k.text.clone() } else { safe_words(one_spaced(k.text), on.cell) }, "") }
+    if k.name.is_empty() && !k.text.is_empty() { return (if on.code { k.text.clone() } else { one_spaced(k.text) }, "") }
     if k.is_hidden() || is_one_of(k.name, UNSEEN) { return ("", "") }
     match k.name {
         "br" => return (if on.cell || on.link { " " } else { "\n" }, "")
@@ -309,14 +318,14 @@ priv fn HtmlWriter.piece(mut w: HtmlWriter, k: Elem, on: Marks) -> (str, str) {
             let (lead, tail) = (if words.starts_with(" ") { " " } else { "" }, if words.ends_with(" ") { " " } else { "" })
             // An address that shows itself needs no words, if nothing in it means something.
             let bare = to == words.trim() && !to.contains("*") && !to.contains("_") && !to.contains("|")
-            return ("$lead${if bare { to } else { "[${words.trim()}](${if on.cell { to.replace("|", "%7C") } else { to }})" }}$tail", "")
+            return ("$lead${if bare { own(to) } else { "${own("[")}${words.trim()}${own("](${if on.cell { to.replace("|", "%7C") } else { to }})")}" }}$tail", "")
         }
         "sup" | "sub" => {
             let words = w.line(k, on)
             // The number of a note on another page says nothing here.
-            if on.code || words.is_empty() || words.contains("](") || words.contains("\\[") || words.contains("[") { return (words, "") }
+            if on.code || words.is_empty() || words.contains("[") { return (words, "") }
             w.rich = true
-            return ("<${k.name}>$words</${k.name}>", "")
+            return ("${own("<${k.name}>")}$words${own("</${k.name}>")}", "")
         }
         _ => ()
     }
@@ -334,18 +343,19 @@ priv fn HtmlWriter.piece(mut w: HtmlWriter, k: Elem, on: Marks) -> (str, str) {
     let lead = words[0..words.len() - words.trim_start().len()].clone()
     let tail = words[words.trim_end().len()..].clone()
     // A mark holds only within a paragraph, so each line gets its own.
-    let whole = "$lead$sign${bare.replace("\n", "$sign\n$sign")}$sign$tail"
+    let mark = own(sign)
+    let whole = "$lead$mark${bare.replace("\n", "$mark\n$mark")}$mark$tail"
     (whole, if tail.is_empty() { sign } else { "" })
 }
 
 /// A picture with an address on the web. Those of a point or two only count readers.
 priv fn HtmlWriter.picture(mut w: HtmlWriter, k: Elem, on: Marks) -> str {
-    let alt = safe_words(one_spaced(k.attr("alt") ?? ""), on.cell).replace("[", "\\[").replace("\\\\[", "\\[").replace("]", "\\]").replace("\\\\]", "\\]").trim()
+    let alt = one_spaced(k.attr("alt") ?? "").trim()
     let to = web_address(k.attr("src") ?? "")
     for side in ["width", "height"] { if k.attr(side) is .Some(n) && (n == "0" || n == "1" || n == "2") { return "" } }
     if to.is_empty() || on.code { return alt }
     w.rich = true
-    "![$alt]($to)"
+    "${own("![")}$alt${own("](${if on.cell { to.replace("|", "%7C") } else { to }})")}"
 }
 
 /// Words of code between as many signs as they need. What a plugin would run as a question stays plain text.
@@ -353,12 +363,12 @@ priv fn HtmlWriter.code_words(mut w: HtmlWriter, words: str, cell: bool) -> str 
     let one = words.replace("\r", "").replace("\n", " ")
     let bare = one.trim()
     if bare.is_empty() { return one }
-    if bare.starts_with("=") || bare.starts_with("$$") || bare.contains("<%") { return safe_words(one, cell) }
+    if bare.starts_with("=") || bare.starts_with("$$") || bare.contains("<%") { return one }
     w.rich = true
     let n = longest_run(bare, '`') + 1
     let fence = "`".repeat(n)
     let gap = if bare.starts_with("`") || bare.ends_with("`") { " " } else { "" }
-    "$fence$gap${if cell { bare.replace("|", "\\|") } else { bare }}$gap$fence"
+    own("$fence$gap${if cell { bare.replace("|", "\\|") } else { bare }}$gap$fence")
 }
 
 priv fn longest_run(s: str, sign: u8) -> u64 {
@@ -412,27 +422,51 @@ priv fn web_address(url: str) -> str {
     out
 }
 
-/// Text in which no letter means anything to Markdown or Obsidian.
-fn safe_words(s: str, cell: bool) -> str {
-    let out = ""
+/// Words from outside, such as those of a web page, made plain: no letter of them means anything to Markdown or Obsidian. They have to be
+/// joined before, as two halves of a sign can come from two places. Signs between `OWN` and `OWN_END` stay, and those two are taken out.
+fn words_from_outside(joined: str, cell: bool) -> str {
+    // The text without the two, and which bytes of it are words.
+    let (s, plain): (str, Vec<bool>) = ("", [])
     let from: u64 = 0
+    let mine = false
+    for i in 0..joined.len() {
+        if joined.byte(i) != 1 && joined.byte(i) != 2 { plain.push(!mine); continue }
+        s.push(joined[from..i].clone())
+        from = i + 1
+        mine = joined.byte(i) == 1
+    }
+    s.push(joined[from..].clone())
+    let out = ""
+    from = 0
     let dollars = longest_count(s, '$')
+    // Between the brackets of a link or a picture every bracket counts.
+    let linked = false
     for i in 0..s.len() {
         let c = s.byte(i)
+        if !plain[i] {
+            if c == '[' { linked = i + 1 == s.len() || plain[i + 1] || s.byte(i + 1) != ']' } else if c == ']' { linked = false }
+            continue
+        }
         let before: u8 = if i > 0 { s.byte(i - 1) } else { ' ' }
         let after: u8 = if i + 1 < s.len() { s.byte(i + 1) } else { ' ' }
+        // Whether a sign of our own, or nothing at all, comes next.
+        let edge = i + 1 == s.len() || !plain[i + 1]
+        let starts = before == ' ' || before == '\n' || i > 0 && !plain[i - 1]
         let means = match c {
-            '\\' => !std.text.is_ascii_alnum(after) && after != ' '
+            '\\' => edge || after == '\n' || !std.text.is_ascii_alnum(after) && after != ' '
             '*' | '`' => true
             '_' => !(is_joined(before) && is_joined(after))
-            '[' => after == '[' || after == '^' || after == '!'
-            ']' => after == '(' || after == ':' || after == '[' || i + 1 == s.len()
-            '<' => std.text.is_ascii_alnum(after) || after == '/' || after == '!' || after == '?' || after == '%' || i + 1 == s.len()
+            '[' => linked || before == '^' || after == '[' || after == '^' || after == '!'
+            ']' => linked || edge || after == '(' || after == ':' || after == '['
+            // A link behind this sign would be a picture.
+            '!' => i + 1 < s.len() && !plain[i + 1] && after == '['
+            '<' => edge || std.text.is_ascii_alnum(after) || after == '/' || after == '!' || after == '?' || after == '%'
             '~' => after == '~' || before == '~'
             '=' => after == '=' || before == '='
             '%' => after == '%' || before == '%'
-            '$' => dollars > 1
-            '#' => before == ' ' && (after >= 128 || std.text.is_ascii_alnum(after) || after == '_' || after == '/')
+            '$' => cell || dollars > 1
+            '#' => starts && (after >= 128 || std.text.is_ascii_alnum(after) || after == '_' || after == '/')
+            '^' => before == ' ' && names_block(s, i)
             '&' => std.text.is_ascii_alnum(after) || after == '#'
             '|' => cell
             _ => false
@@ -448,6 +482,13 @@ fn safe_words(s: str, cell: bool) -> str {
     }
     out.push(s[from..].clone())
     out
+}
+
+/// Whether `^name` is all that is left of the line, which would be a name for the paragraph.
+priv fn names_block(s: str, at: u64) -> bool {
+    let i = at + 1
+    while i < s.len() && (std.text.is_ascii_alnum(s.byte(i)) || s.byte(i) == '-') { i += 1 }
+    i > at + 1 && (i == s.len() || s.byte(i) == '\n')
 }
 
 priv fn is_joined(c: u8) -> bool { c >= 128 || std.text.is_ascii_alnum(c) }
@@ -474,7 +515,9 @@ priv fn safe_lines(text: str) -> str {
         let second: u8 = if line.len() > 1 { line.byte(1) } else { ' ' }
         let n: u64 = 0
         while n < line.len() && std.text.is_ascii_digit(line.byte(n)) { n += 1 }
-        if c == '#' || c == '>' || c == '|' || (c == '-' || c == '+') && (second == ' ' || second == c) || c == '=' && second == '=' && !line[2..].contains("==") || c == '~' && second == '~' && line.len() > 2 && line.byte(2) == '~' || c == ':' && second == ' ' { line = "\\$line" }
+        // Behind the sign of an item this would be a box to tick.
+        let box = c == '[' && line.len() > 3 && line.byte(2) == ']' && line.byte(3) == ' '
+        if box || c == '#' || c == '>' || c == '|' || (c == '-' || c == '+') && (second == ' ' || second == c) || c == '=' && second == '=' && !line[2..].contains("==") || c == '~' && second == '~' && line.len() > 2 && line.byte(2) == '~' || c == ':' && second == ' ' { line = "\\$line" }
         else if n > 0 && n < 10 && n < line.len() && (line.byte(n) == '.' || line.byte(n) == ')') && (n + 1 == line.len() || line.byte(n + 1) == ' ') { line = "${line[0..n]}\\${line[n..]}" }
         out.push(line)
     }
@@ -501,7 +544,7 @@ priv fn HtmlWriter.blocks(mut w: HtmlWriter, e: Elem) -> Vec<str> {
 
 priv fn HtmlWriter.end_loose(mut w: HtmlWriter, mut loose: Elem, mut out: Vec<str>) {
     if loose.kids.is_empty() { return }
-    let text = safe_lines(w.line(loose, Marks {}))
+    let text = safe_lines(w.words(loose, Marks {}))
     loose.kids = []
     if !text.is_empty() { out.push(text) }
 }
@@ -509,7 +552,7 @@ priv fn HtmlWriter.end_loose(mut w: HtmlWriter, mut loose: Elem, mut out: Vec<st
 priv fn HtmlWriter.block(mut w: HtmlWriter, k: Elem) -> Vec<str> {
     match k.name {
         "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
-            let words = one_spaced(w.line(k, Marks { bold: true, cell: false, ..Marks {} })).trim()
+            let words = one_spaced(w.words(k, Marks { bold: true, cell: false, ..Marks {} })).trim()
             if words.is_empty() { return [] }
             w.rich = true
             ["${"#".repeat((k.name.byte(1) - '0').to_u64())} $words"]
@@ -558,7 +601,7 @@ priv fn HtmlWriter.list(mut w: HtmlWriter, k: Elem) -> Vec<str> {
             }
             continue
         }
-        let parts: Vec<str> = if item.name == "li" || item.has_block() { w.blocks(item) } else { [safe_lines(w.line(Elem { name: "", kids: [item.clone()] }, Marks {}))] }
+        let parts: Vec<str> = if item.name == "li" || item.has_block() { w.blocks(item) } else { [safe_lines(w.words(Elem { name: "", kids: [item.clone()] }, Marks {}))] }
         let tick = item.tick()
         let sign = "${if k.name == "ol" { "$n. " } else { "- " }}${match tick { .Some(true) => "[x] ", .Some(false) => "[ ] ", .None => "" }}"
         if parts.is_empty() && tick is .None { continue }
@@ -640,7 +683,7 @@ priv fn HtmlWriter.table(mut w: HtmlWriter, k: Elem) -> Vec<str> {
         for c in r.kids {
             if c.name != "td" && c.name != "th" { continue }
             if c.has_table() { nested = true }
-            cells.push(one_spaced(w.line(c, Marks { cell: true, bold: c.name == "th", ..Marks {} })).trim())
+            cells.push(one_spaced(w.words(c, Marks { cell: true, bold: c.name == "th", ..Marks {} })).trim())
             let span = try { std.num.parse_u64(c.attr("colspan") ?? "1")? } catch { std.Malformed { .. } => 1, std.Overflow { .. } => 1 }
             for _ in 1..std.num.clamp(span, 1, 50) { cells.push("") }
         }
@@ -682,6 +725,6 @@ pub fn from_html(src: str) -> Option<str> {
     if all.is_code_view() { return .None }
     let w = HtmlWriter {}
     let inline = !all.has_block()
-    let text = if inline { safe_lines(w.line(all, Marks {})) } else { std.text.join(w.blocks(all), "\n\n") }
+    let text = if inline { safe_lines(w.words(all, Marks {})) } else { std.text.join(w.blocks(all), "\n\n") }
     if w.rich && !text.is_empty() { .Some(text) } else { .None }
 }

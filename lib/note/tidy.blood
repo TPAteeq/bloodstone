@@ -20,6 +20,8 @@ pub fn tidied(src: str, rules: Vec<TidyRule>) -> Tidy {
         if !rules.contains(r) { continue }
         let n = read(out.text)
         let edits = match r { .Ends => bare_ends(out.text, n), .Gaps => even_gaps(out.text, n), .Bullets => same_bullets(out.text, n), .Order => ordered_props(out.text, n), .Levels => even_levels(out.text, n) }
+        // Names that are out of order and stay so are no tidy ones.
+        if edits.is_empty() && r is .Order && !names_in_order(read_props(out.text, n.front)) { out.left.push(r) }
         if edits.is_empty() { continue }
         let next = with_edits(out.text, edits)
         if says_same(n, read(next), out.text, next, r) {
@@ -177,7 +179,43 @@ priv fn same_bullets(src: str, n: Note) -> Vec<TidyEdit> {
     out
 }
 
-/// Properties by name. A comment or anything else that is no property keeps the order as it is.
+priv fn names_in_order(props: Vec<Prop>) -> bool {
+    for i in 1..props.len() { if std.text.lower(props[i].name) < std.text.lower(props[i - 1].name) { return false } }
+    true
+}
+
+/// Whether something in these lines of YAML can depend on their order, or on what stands around it: a comment, an anchor, what points to one,
+/// a tag, a merge, a key of another kind, or a second document. Words between quotes count for nothing. When in doubt it does.
+priv fn needs_order(yaml: str) -> bool {
+    let quote: u8 = 0
+    // Whether a value or a key can begin here.
+    let begins = true
+    for i in 0..yaml.len() {
+        let c = yaml.byte(i)
+        let next: u8 = if i + 1 < yaml.len() { yaml.byte(i + 1) } else { '\n' }
+        let blank = next == ' ' || next == '\t' || next == '\n' || next == '\r'
+        if quote != 0 {
+            if c == '\\' && quote == '"' || c == quote && next == quote && quote == '\'' { return true }
+            if c == quote { quote = 0 }
+            if c == '\n' { return true }
+            continue
+        }
+        if c == '\n' { begins = true; continue }
+        if c == ' ' || c == '\t' || c == '\r' {
+            if next == '#' { return true }
+            continue
+        }
+        if c == '#' && (i == 0 || yaml.byte(i - 1) == '\n') { return true }
+        if begins {
+            if (c == '&' || c == '*' || c == '!') && !blank || c == '?' && blank || c == '%' || c == '<' && next == '<' { return true }
+            if c == '"' || c == '\'' { quote = c }
+        }
+        begins = c == '[' || c == '{' || c == ',' || c == ':' && blank || c == '-' && blank && begins
+    }
+    quote != 0
+}
+
+/// Properties by name. Where the order can mean something, it stays as it is.
 priv fn ordered_props(src: str, n: Note) -> Vec<TidyEdit> {
     let props = read_props(src, n.front)
     if props.len() < 2 { return [] }
@@ -189,11 +227,14 @@ priv fn ordered_props(src: str, n: Note) -> Vec<TidyEdit> {
         let last = std.num.max(p.end, p.start + 1) - 1
         let end = next_line(src, last)
         let text = src[at..end].clone()
-        if text.contains("#") { return [] }
-        parts.push((std.text.lower(p.name), text))
+        let name = std.text.lower(p.name)
+        // Of two with the same name only one counts, and which one depends on the order.
+        if name.is_empty() || parts.any({ q => q.0 == name }) { return [] }
+        parts.push((name, text))
         at = end
     }
     if from != next_line(src, 0) || next_line(src, at) != n.front && at != n.front { return [] }
+    if needs_order(src[from..at].clone()) || !src[from..at].ends_with("\n") { return [] }
     parts.sort_by_key() { p => p.0.clone() }
     let text = std.text.join([p.1.clone() for p in parts], "")
     if text == src[from..at] { [] } else { [TidyEdit { from, to: at, text }] }
