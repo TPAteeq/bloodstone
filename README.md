@@ -26,6 +26,7 @@ in this repository. This port adds:
 - Dataview and Tasks queries, answered in the note without the plugins
 - a graph grouped by [Graphify](https://github.com/Graphify-Labs/graphify) when it is installed, and by the app's own links when not
 - backlinks, unlinked mentions, tags and previews of links; replacing and renaming in all notes with a preview
+- small plugins that can do only what you allowed them, own keys for all commands, macros, and buttons in notes
 - a menu after `/`, templates, folding, footnotes, bookmarks, merging notes, unused files, and saving a note as a web page
 - a browser version of its own, with end-to-end tests that run on [Bloodwright](https://www.npmjs.com/package/bloodwright),
   Playwright and [Blood Browser](https://github.com/context-dot-dev/blood-browser)
@@ -58,7 +59,10 @@ On one Apple silicon laptop, with the 39 demo notes:
 ## Known limits
 
 - Screen readers cannot read the notes in the Mac app yet.
-- No Obsidian plugins, themes or sync. Tasks, boards, a calendar, bases and canvases are built in instead.
+- Plugins and themes made for Obsidian do not run, and there is no sync. Obsidian's plugins expect its inside and the whole computer: every file and the
+  network. Bloodstone has [plugins of its own](docs/plugins.md) in a closed box instead, and tasks, boards, a calendar, bases and canvases are built in.
+- A plugin that takes too long is stopped, but one huge step, such as a number with millions of digits, can run on for some seconds. The window stays usable meanwhile.
+- `button` blocks know the types `command`, `link`, `append template` and `prepend template` of the Buttons plugin. Commands need the names they have in this app, and Meta Bind's buttons stay code.
 - Embeds, formulas, diagrams, queries and code open as plain text when you click in them. A table stays drawn, and only the cell with the cursor shows its signs. A table that the app cannot cut into cells safely opens as plain text.
 - A change inside a table that would move the cells beside it, such as half of a piece of code with a bar, is not made, and a message says so. A table with a comment over several lines opens as plain text.
 - Moving an item is refused, with a message, when the result would be read as something else.
@@ -301,6 +305,14 @@ These are in the command palette (`Cmd+P`).
 
 ### Make it yours
 
+- **Plugins**: "Add a plugin from a folder" in the palette. A plugin is a `manifest.json` and one `main.js`, and adds commands, a panel, or something that
+  happens when a note is opened or saved. It has no files and no network. Before anything of it runs, the app shows in plain words what it may do, and it asks again
+  after every change of its code. What it does to the open note is one Undo, and changes of other notes wait in "Changes by agents". A plugin that fails three times is turned off.
+  Five to try are in [examples/plugins](examples/plugins), and [docs/plugins.md](docs/plugins.md) says how to write one. Plugins for Obsidian do not run here.
+- **Your own keys**: in the palette, give any command another key, those of plugins and macros included. A key that is taken is named, and "usual key" brings the old one back.
+- **Macros**: a list of commands that run one after another, with a name in the palette and a key if you like. Keys and macros are in `~/.config/bloodstone/commands.json`.
+- **Buttons in notes**: a `button` block in the format of the Buttons plugin runs a command, opens a note or a web page, or puts in a template. Commands that could change or delete something ask first, with their real name.
+- Nine looks: Blood, dark, light, sepia, meadow, frost, forest, fjord and high contrast. **Follow the Mac** in the settings changes between two of them when the Mac becomes light or dark.
 - `Cmd+,` opens the settings: colours, text size, line width, the sidebar's side, the first day of the week, movement, spell check, and what is on or off. They apply
   at once. What Obsidian's own settings decide is listed there to read, with the file it comes from.
 - Colours, sizes and layout live in `~/.config/bloodstone/look.json` as named settings, and apply as soon as the file
@@ -363,7 +375,7 @@ These are in the command palette (`Cmd+P`).
 | `Cmd+,` | Settings; there `Up` and `Down` choose, `Left`, `Right`, `Enter` and `Space` change |
 | `Cmd+Shift+L`, `Cmd+Alt+Z`, `Cmd+Alt+0` | List look changes, undo the last look change, restore the default look |
 
-The keys follow Obsidian's defaults on a Mac where both apps can do the same thing. The looks (Blood, dark and light) are in the settings and the command palette.
+The keys follow Obsidian's defaults on a Mac where both apps can do the same thing, and "Your own keys" in the palette changes them. The looks are in the settings and the command palette.
 
 ## Development
 
