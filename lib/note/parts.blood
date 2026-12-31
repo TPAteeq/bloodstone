@@ -86,7 +86,11 @@ pub fn Note.find_part(n: Note, part: str) -> Option<(u64, u64)> {
 }
 
 /// The names of the headings with their blocks, in order. A note that is shown inside has its own.
-pub struct Headings { all: Vec<(str, u64)> = [] }
+pub struct Headings {
+    all: Vec<(str, u64)> = []
+    /// The names that GitHub gives them, where those are others.
+    hub: Vec<(str, u64)> = []
+}
 
 /// The note inside this one that the block belongs to.
 pub fn Note.embed_of(n: Note, b: Block) -> Option<u64> {
@@ -103,15 +107,24 @@ priv fn heading_key(inside: Option<u64>, words: str) -> str { "${inside ?? 0} ${
 /// The headings of a note, once for many links.
 pub fn Note.headings(n: Note) -> Headings {
     let out = Headings {}
+    let times: std.Map<str, u64> = std.Map.new()
     for i in 0..n.blocks.len() {
         let b = n.blocks.get_view(i) ?? break
         if !(b.kind is .Heading { .. }) { continue }
         let inside = n.embed_of(b)
         // What a query found is no part of any note here.
         if n.is_answer(b) || (inside is .None && n.is_embedded(b)) { continue }
-        out.all.push((heading_key(inside, plain_words(b.text.plain)), i))
+        let words = plain_words(b.text.plain)
+        // The second one with a name has `-1` behind it, and the third `-2`.
+        let hub = hub_name(b.text.plain)
+        let key = heading_key(inside, hub)
+        let nth = times.get_cloned(key) ?? 0
+        times.insert(key.clone(), nth + 1)
+        if nth > 0 { out.hub.push(("$key-$nth", i)) } else if plain_words(hub) != words { out.hub.push((key, i)) }
+        out.all.push((heading_key(inside, words), i))
     }
     out.all.sort()
+    out.hub.sort()
     out
 }
 
@@ -119,7 +132,38 @@ pub fn Note.headings(n: Note) -> Headings {
 pub fn Headings.find(h: Headings, part: str, inside: Option<u64>) -> Option<u64> {
     let steps = h.steps(part.split("#"), inside)
     for i in 0..steps.len() { if steps[steps.len() - 1 - i] is .Some(at) { return .Some(at) } }
-    .None
+    let want = heading_key(inside, std.text.lower(part))
+    let (lo, hi) = (0u64, h.hub.len())
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if h.hub[mid].0 < want { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < h.hub.len() && h.hub[lo].0 == want { .Some(h.hub[lo].1) } else { .None }
+}
+
+/// The name of a heading in an address on GitHub: small letters, `-` for each space, and no other signs than `-` and `_`.
+fn hub_name(s: str) -> str {
+    let low = std.text.lower(s)
+    let out = ""
+    let at: u64 = 0
+    while at < low.len() {
+        let c = low.byte(at)
+        let end = at + 1
+        while end < low.len() && !low.is_char_boundary(end) { end += 1 }
+        if c == ' ' { out.push("-") } else if c >= 128 || std.text.is_ascii_alnum(c) || c == '-' || c == '_' { out.push(low[at..end].clone()) }
+        at = end
+    }
+    out
+}
+
+priv fn part_at(n: Note, p: str) -> u64 { match n.find_part(p) { .Some((i, _)) => i, .None => 99 } }
+
+test "headings are found under the names that GitHub gives them" {
+    let n = read("# What's new?\n\n## Beds & soil\n\n## Beds\n\nx\n\n## Beds\n\n# Été à la mer!\n\n# Beds 1\n")
+    assert part_at(n, "whats-new") == 0 && part_at(n, "What's new?") == 0 && part_at(n, "beds--soil") == 1 && part_at(n, "beds-soil") == 1
+    assert part_at(n, "beds") == 2 && part_at(n, "été-à-la-mer") == 5
+    // A heading that is really called so comes first.
+    assert part_at(n, "beds-1") == 6 && read("# A\n\n# A").find_part("a-1") == .Some((1, 2)) && read("# A").find_part("a-1") is .None
 }
 
 /// The heading that each of these names means, each one behind the one before it. A name without letters means none. Empty when one is

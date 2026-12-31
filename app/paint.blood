@@ -308,7 +308,8 @@ priv fn draw_block(r: Reader, at: u64, row: Row, b: note.Block, s: State, p: Pan
             .Some(.Ready { id, w: pw, h: ph }) => {
                 let (dw, dh) = picture_size((pw, ph), b.info, w)
                 let picture = id
-                let spot = ui.Rect { x, y, w: dw, h: dh }
+                let wish = wish_of(b.info)
+                let spot = ui.Rect { x: x + wish.left(dw, w), y, w: dw, h: dh }
                 v.stack("picture", around(spot)) { mut v =>
                     v.stack("on", within(spot, ui.StyleId.none())) { mut v =>
                         v.image("i", ui.Size { w: dw, h: dh }, picture)
@@ -316,6 +317,7 @@ priv fn draw_block(r: Reader, at: u64, row: Row, b: note.Block, s: State, p: Pan
                     }
                     if b.linked { heed_link(at, 0, 0, s.over, mut v) }
                 }
+                if row.placed.len() == 1 && !wish.words.is_empty() { paint_caption(row.placed[0], wish, dw, w, Pen { x, y: y + dh + sp.tight, ink: c.muted, ..here }, kind, look, mut v) }
             }
             _ => { if row.placed.len() == 1 { paint_runs(row.placed[0], note.Text { plain: picture_note(b, s.pics) }, Pen { ink: c.muted, ..here }, set, kind, look, mut v) } }
         }

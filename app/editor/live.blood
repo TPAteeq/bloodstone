@@ -9,7 +9,7 @@ enum Writing { Live { live: note.Live }, Raw { from: u64, to: u64 }, Cell { open
 pub struct Opened { block: u64, open: Option<(u64, u64)>, kind: note.Kind }
 
 /// Code that is shown as something else than its text.
-priv fn is_special(b: note.Block) -> bool { draws_picture(b) || is_script(b) || is_diff(b) || is_ref(b) || is_base(b) || is_query(b) }
+priv fn is_special(b: note.Block) -> bool { draws_picture(b) || is_script(b) || is_diff(b) || is_ref(b) || is_base(b) || is_query(b) || is_admonition(b) || is_contents(b) }
 
 /// The block at `at` as it is drawn with the cursor there.
 fn Draft.live(d: Draft, at: u64) -> Option<note.Live> {

@@ -58,7 +58,9 @@ priv fn draw_card_row(s: State, r: Reader, at: u64, look: theme.Theme, mut v: ui
     } else if b.kind is .Embed && !b.target.is_empty() {
         if s.pics.items.get_view(b.target) is .Some(.Ready { id, w: pw, h: ph }) {
             let (dw, dh) = picture_size((pw, ph), b.info, w)
-            v.stack("picture", ui.Box { pad: ui.Insets { left: x, top: y } }) { mut v => v.image("i", ui.Size { w: dw, h: dh }, id) }
+            let wish = wish_of(b.info)
+            v.stack("picture", ui.Box { pad: ui.Insets { left: x + wish.left(dw, w), top: y } }) { mut v => v.image("i", ui.Size { w: dw, h: dh }, id) }
+            if row.placed.len() == 1 && !wish.words.is_empty() { paint_caption(row.placed[0], wish, dw, w, Pen { x, y: y + dh + sp.tight, ink: c.muted, ..here }, s.kind, look, mut v) }
         }
     } else if row.placed.len() > 0 {
         paint_runs(row.placed[0], b.text, Pen { ink: if b.kind is .Embed { c.muted } else { here.ink }, ..here }, set, s.kind, look, mut v, row.extra.formulas.get_cloned(0) ?? [])

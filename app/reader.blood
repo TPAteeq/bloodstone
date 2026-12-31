@@ -436,7 +436,7 @@ fn points_in(s: str) -> f32 {
 /// How large a picture is drawn. `wish` is the width or `width x height` given in the note. It never grows past `room`.
 fn picture_size(full: (f32, f32), wish: str, room: f32) -> (f32, f32) {
     let (w, h) = full
-    let parts = wish.split("x")
+    let parts = wish_of(wish).size.split("x")
     let want_w = points_in(parts[0])
     let want_h = if parts.len() > 1 { points_in(parts[1]) } else { 0.0 }
     if want_w > 0.0 {
@@ -477,8 +477,12 @@ priv fn lay(b: note.Block, line: u64, known: Vec<f32>, room: f32, pics: Pictures
         out.height += 2.0 * look.space.cell_y
     } else if b.kind is .Embed && !b.target.is_empty() {
         if pics.size_of(b.target) is .Some(full) {
-            let (_, h) = picture_size(full, b.info, width)
+            let (w, h) = picture_size(full, b.info, width)
             out.height = h
+            if caption_of(wish_of(b.info), w, width, kind, look) is .Some(p) {
+                out.height += look.space.tight + p.height()
+                out.placed.push(move p)
+            }
         } else {
             let p = place(note.Text { plain: picture_note(b, pics) }, set, width, kind)
             out.height = p.height()

@@ -234,6 +234,11 @@ fn State.show_more(mut s: State, name: str) -> bool {
             s.more.bar.follows = true
         }
         "export" => { s.more.exports = true }
+        "export-slides" => s.act_on_slides(.Export)
+        "save-mind" => {
+            s.act_on_mind(.Open)
+            s.act_on_mind(.Save)
+        }
         "focus" => { s.more.focus = true }
         "embed" => s.show_embed()
         "slides" | "slides-next" | "speech" => {

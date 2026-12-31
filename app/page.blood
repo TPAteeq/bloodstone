@@ -229,6 +229,7 @@ priv fn put_note(mut page: Page, host: note.Block, path: str, part: str, lib: Li
             put_answer(mut page, b, path, lib)
             continue
         }
+        if put_given(mut page, b, inner, path, path, lib) { continue }
         if strict && is_base(b) {
             put_base(mut page, b, path, lib)
             continue
@@ -336,6 +337,7 @@ pub fn make_page(n: note.Note, path: str, lib: Library, raw: Option<RawPart>, mu
             put_answer(mut page, b, path, lib)
             continue
         }
+        if put_given(mut page, b, n, "", path, lib) { continue }
         if strict && is_base(b) {
             put_base(mut page, b, path, lib)
             continue

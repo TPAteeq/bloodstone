@@ -19,3 +19,23 @@
 > [!info] Outer
 > > [!danger] Inner
 > > Nested.
+
+## Boxes of the Admonition plugin
+
+````ad-warning
+title: Mind the *frost*
+collapse: open
+Cover the beans before the night.
+
+```ad-tip
+Old sheets work as well.
+```
+````
+
+## What is in this note?
+
+```toc
+max_depth: 2
+```
+
+![[square.png|A square, with words under it|center|160]]

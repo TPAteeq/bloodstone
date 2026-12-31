@@ -227,6 +227,7 @@ priv fn State.picture_under(s: State, p: Pane, x: f32, y: f32, look: theme.Theme
     let .Some(.Ready { w: pw, h: ph, .. }) = s.pics.items.get_view(b.target) else { return .None }
     let (left, right) = p.reader.sides(b, look)
     let (w, h) = picture_size((pw, ph), b.info, p.reader.width - left - right)
+    left += wish_of(b.info).left(w, p.reader.width - left - right)
     let down = y - ui.engine.points(p.reader.list.rows.top(row) - p.reader.list.offset()) - line.above - line.pad_top
     if x >= left && x < left + w && down >= 0.0 && down < h { .Some(b.target.clone()) } else { .None }
 }
