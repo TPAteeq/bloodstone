@@ -1,0 +1,379 @@
+/// The command line: `bloodstone search|open|new|append|today|tasks|links|tags|read`. It needs no window. While the app has the vault
+/// open, the app itself writes, so that nothing typed there is lost and Undo works; otherwise the notes are written here, in the same way.
+namespace bloodsidian
+
+@derive(Eq, Show)
+pub struct CliAsk { verb: str, words: Vec<str> = [], vault: str = "", json: bool = false, text: Option<str> = .None, all: bool = false, done: bool = false, most: u64 = 60, help: bool = false }
+
+/// What is printed, and how the program ends: 0 done, 1 nothing found, 2 not understood, 3 it did not work.
+@derive(Eq, Show)
+pub struct CliSaid { code: u8 = 0u8, out: str = "", err: str = "" }
+
+/// The call that is being worked on, and what came of it: the note, or why not.
+pub struct CliTurn { call: u64 = 0, done: Option<Result<str, str>> = .None }
+
+const CLI_VERBS: [str; 9] = ["search", "open", "new", "append", "today", "tasks", "links", "tags", "read"]
+
+const CLI_HELP: str = "bloodstone FOLDER            open a vault in a window
+bloodstone search WORDS      notes and lines with these words; the signs of the search box work
+bloodstone read NOTE         print a note
+bloodstone open NOTE         show a note in the app; NOTE#Heading goes to a heading
+bloodstone new NOTE [TEXT]   make a note; one that exists is never changed
+bloodstone append NOTE TEXT  add a line to the end of a note
+bloodstone today [TEXT]      print today's note, or add a line to it
+bloodstone tasks             open tasks of all notes; --done or --all for others
+bloodstone links NOTE        where a note leads, and which notes lead to it
+bloodstone tags              all tags, and how many notes have them
+
+  --vault NAME    the vault: its name or its folder. Without it: the vault around this folder,
+                  then BLOODSTONE_VAULT, then the one that was open last
+  --json          print JSON
+  --text TEXT     the text to write; - reads it from the input
+  --limit N       at most N notes for search (60)
+
+Ends with 0 when it worked, 1 when nothing was found, 2 when it was not understood, 3 when it failed.
+A folder with the name of a command is opened with ./ in front.
+"
+
+/// Whether these words are for the command line, and not for a window.
+fn is_cli(args: Vec<str>) -> bool {
+    let first = args.get_cloned(0) ?? return false
+    if first == "help" || first == "--help" || first == "-h" { return true }
+    for v in CLI_VERBS { if v == first { return true } }
+    false
+}
+
+fn read_cli(args: Vec<str>) -> Result<CliAsk, str> {
+    let out = CliAsk { verb: args.get_cloned(0) ?? "help" }
+    if out.verb == "--help" || out.verb == "-h" || out.verb == "help" { return .Ok(CliAsk { verb: "help", help: true }) }
+    let i: u64 = 1
+    let plain = false
+    while i < args.len() {
+        let a = args[i].clone()
+        i += 1
+        if plain || !a.starts_with("-") || a == "-" || (out.verb == "search" && !a.starts_with("--")) || a.starts_with("- ") {
+            out.words.push(a)
+            continue
+        }
+        match a {
+            "--" => { plain = true }
+            "--json" => { out.json = true }
+            "--help" | "-h" => { out.help = true }
+            "--done" => { out.done = true }
+            "--all" => { out.all = true }
+            "--vault" | "--text" | "--limit" => {
+                let value = args.get_cloned(i) ?? return .Err("$a needs a value")
+                i += 1
+                if a == "--vault" { out.vault = value } else if a == "--text" { out.text = .Some(value) } else {
+                    out.most = try { std.num.parse_u64(value)? } catch { std.Malformed { .. } | std.Overflow { .. } => return .Err("--limit needs a number") }
+                }
+            }
+            _ => return .Err("unknown option $a")
+        }
+    }
+    let needs = if out.verb == "today" || out.verb == "tasks" || out.verb == "tags" { 0u64 } else { 1 }
+    if out.help { return .Ok(out) }
+    if out.words.len() < needs { return .Err("${out.verb} needs ${if out.verb == "search" { "words to look for" } else { "the name of a note" }}") }
+    if (out.verb == "read" || out.verb == "open" || out.verb == "links") && out.words.len() > 1 { return .Err("${out.verb} takes one note; put a name with spaces in quotes") }
+    if (out.verb == "tasks" || out.verb == "tags") && !out.words.is_empty() { return .Err("${out.verb} takes no words") }
+    .Ok(out)
+}
+
+/// The text to write: `--text`, or the words behind the name.
+fn CliAsk.said(c: CliAsk, from: u64) -> str { c.text.clone() ?? std.text.join([w.clone() for w in c.words[std.num.min(from, c.words.len())..]], " ") }
+
+fn CliAsk.writes(c: CliAsk) -> bool { c.verb == "new" || c.verb == "append" || (c.verb == "today" && (c.text is .Some(_) || !c.words.is_empty())) }
+
+@derive(std.Json)
+priv struct SaidHit { path: str, line: u64, text: str }
+@derive(std.Json)
+priv struct SaidTask { path: str, line: u64, text: str, status: str, done: bool, due: str }
+@derive(std.Json)
+priv struct SaidTag { tag: str, notes: u64 }
+@derive(std.Json)
+priv struct SaidNote { path: str, text: str }
+@derive(std.Json)
+priv struct SaidPath { path: str }
+@derive(std.Json)
+priv struct SaidLink { name: str, path: Option<str>, count: u64 }
+@derive(std.Json)
+priv struct SaidBack { path: str, lines: Vec<SaidHit> }
+@derive(std.Json)
+priv struct SaidLinks { path: str, to: Vec<SaidLink>, from: Vec<SaidBack> }
+
+/// The vault without a window.
+fn cli_state(root: str) -> State needs { vault.Files } {
+    let kind = Type { kit: draw.Kit { adv: rich.Advances.fixed(0.5), look: theme.Theme.plain() }, rise: [0.3 for _ in 0..rich.FACES] }
+    let s = State.new(root, vault.list_all(root), move kind, 1200.0, 800.0)
+    s.vault = vault.read_settings(root)
+    s.set_aside()
+    s.may_edit = true
+    s
+}
+
+/// The note that a name means, also today's date and other names in folders.
+priv fn State.cli_note(s: State, name: str) -> Result<str, CliSaid> {
+    let t = index.split_target(name)
+    match s.lib.path_for(t.name, "") {
+        .Some(p) if !t.name.is_empty() => .Ok(p)
+        _ => .Err(CliSaid { code: 1u8, err: "There is no note “${t.name}” in ${s.title}." })
+    }
+}
+
+priv fn line_no(text: str, at: u64) -> u64 { text[0..at].count("\n") + 1 }
+
+/// Everything that only reads.
+fn State.cli_reads(mut s: State, c: CliAsk) -> CliSaid needs { vault.Files, std.sys.Clock } {
+    let out = ""
+    match c.verb {
+        "read" => {
+            let path = match s.cli_note(c.words[0]) { .Ok(p) => p, .Err(e) => return e }
+            let text = match vault.read_note(s.lib.root, path) { .Ok(t) => t, .Err(why) => return CliSaid { code: 3u8, err: cannot_show(why) } }
+            return CliSaid { out: if c.json { "${std.json.encode(SaidNote { path, text })}\n" } else { text } }
+        }
+        "today" => {
+            let d = s.vault.day.clone()
+            if name_trouble(d.format) is .Some(why) { return CliSaid { code: 3u8, err: why } }
+            let name = "${note.date_text(local_seconds(), d.format)}.md"
+            let path = if d.folder.is_empty() { name } else { "${d.folder}/$name" }
+            if s.tree.find(path) is .None { return CliSaid { code: 1u8, err: "There is no note for today yet. bloodstone today TEXT makes it." } }
+            let text = match vault.read_note(s.lib.root, path) { .Ok(t) => t, .Err(why) => return CliSaid { code: 3u8, err: cannot_show(why) } }
+            return CliSaid { out: if c.json { "${std.json.encode(SaidNote { path, text })}\n" } else { text } }
+        }
+        _ => ()
+    }
+    s.find.check = true
+    while s.read_books() {}
+    match c.verb {
+        "search" => {
+            let q = index.read_query(std.text.join(c.words, " "))
+            if !q.trouble.is_empty() { return CliSaid { code: 2u8, err: q.trouble.clone() } }
+            let w = s.books.begin_without(q, s.aside.out)
+            while w.work(s.books, std.u64.MAX) {}
+            let all: Vec<SaidHit> = []
+            for h in w.hits(s.books) {
+                if h.lines.is_empty() { all.push(SaidHit { path: h.path.clone(), line: 0, text: "" }) }
+                for l in h.lines { all.push(SaidHit { path: h.path.clone(), line: l.line, text: l.text.trim_end() }) }
+            }
+            let notes: Vec<str> = []
+            let few: Vec<SaidHit> = []
+            for h in move all {
+                if notes.is_empty() || notes[notes.len() - 1] != h.path {
+                    if notes.len() == c.most { break }
+                    notes.push(h.path.clone())
+                }
+                few.push(move h)
+            }
+            if c.json { out = "${std.json.encode(few)}\n" } else { for h in few { out.push(if h.line == 0 { "${h.path}\n" } else { "${h.path}:${h.line}: ${h.text}\n" }) } }
+            return CliSaid { code: if few.is_empty() { 1u8 } else { 0u8 }, out }
+        }
+        "tags" => {
+            let all: Vec<SaidTag> = []
+            // A name that only holds others below it is no tag of its own.
+            for r in s.books.tag_tree() { all.push(SaidTag { tag: r.name.clone(), notes: r.count }) }
+            if c.json { out = "${std.json.encode(all)}\n" } else { for t in all { out.push("${t.notes}\t#${t.tag}\n") } }
+            return CliSaid { code: if all.is_empty() { 1u8 } else { 0u8 }, out }
+        }
+        "tasks" => {
+            let today = local_seconds() / 86400
+            let all: Vec<SaidTask> = []
+            for path in s.notes() {
+                if s.aside.out.contains(path) { continue }
+                let .Ok(text) = vault.read_note(s.lib.root, path) else { continue }
+                for t in note.tasks_of(text) {
+                    if !c.all && t.done != c.done { continue }
+                    let (_, day) = t.time(today)
+                    let words = t.raw.trim()
+                    if words.contains("] ") {
+                        let at = words.find("] ") ?? 0
+                        words = words[at + 2..].clone()
+                    }
+                    all.push(SaidTask { path: path.clone(), line: line_no(text, t.start), text: words, status: t.letter.clone(), done: t.done, due: match day { .Some(d) => if t.done { "" } else { note.day_text(d) }, .None => "" } })
+                }
+            }
+            if c.json { out = "${std.json.encode(all)}\n" } else { for t in all { out.push("${t.path}:${t.line}: [${t.status}] ${t.text}\n") } }
+            return CliSaid { code: if all.is_empty() { 1u8 } else { 0u8 }, out }
+        }
+        _ => ()
+    }
+    let path = match s.cli_note(c.words[0]) { .Ok(p) => p, .Err(e) => return e }
+    let to = [SaidLink { name: w.name.clone(), path: w.path.clone(), count: w.count } for w in s.books.ways_from(s.lib.index, s.lib.notes, path, s.lib.rest)]
+    let from = [SaidBack { path: h.path.clone(), lines: [SaidHit { path: h.path.clone(), line: l.line, text: l.text.trim_end() } for l in h.lines] } for h in s.books.links_to(s.lib.index, path)]
+    let none = to.is_empty() && from.is_empty()
+    if c.json { out = "${std.json.encode(SaidLinks { path, to, from })}\n" } else {
+        for l in to { out.push(if l.path is .Some(p) { "to\t$p\n" } else { "missing\t${l.name}\n" }) }
+        for b in from { out.push("from\t${b.path}\n") }
+    }
+    CliSaid { code: if none { 1u8 } else { 0u8 }, out }
+}
+
+/// What a call for a change wants written, checked against the notes that are there.
+fn State.cli_plan(s: State, c: CliAsk) -> Result<LinkWrite, CliSaid> {
+    let text = c.said(if c.verb == "today" { 0 } else { 1 })
+    if c.verb == "new" {
+        return match path_from(c.words[0]) { .Ok(path) => .Ok(LinkWrite { path, text, add: false, only: true }), .Err(why) => .Err(CliSaid { code: 2u8, err: why }) }
+    }
+    if text.trim_view().is_empty() { return .Err(CliSaid { code: 2u8, err: "There is no text to add." }) }
+    if c.verb == "today" { return .Ok(LinkWrite { path: "", text, add: true }) }
+    let path = match s.cli_note(c.words[0]) { .Ok(p) => p, .Err(e) => return .Err(e) }
+    if !(sheet_of(path) is .Note) { return .Err(CliSaid { code: 2u8, err: "Text can only be added to notes." }) }
+    .Ok(LinkWrite { path, text, add: true })
+}
+
+fn cli_wrote(done: Result<str, str>, json: bool) -> CliSaid {
+    match done {
+        .Ok(path) => CliSaid { out: if json { "${std.json.encode(SaidPath { path: path.clone() })}\n" } else { "$path\n" } }
+        .Err(why) => CliSaid { code: 3u8, err: why.clone() }
+    }
+}
+
+/// Writes without the app.
+fn State.cli_writes(mut s: State, w: LinkWrite) -> Result<str, str> needs { save.Notes, vault.Files, std.sys.Clock } {
+    let _ = s.write_from_link(LinkWrite { call: 1, ..w.clone() })
+    s.more.reach.cli.done.clone() ?? .Err(s.notice.clone())
+}
+
+// Between the command line and the open app.
+
+@derive(std.Json)
+priv struct CliWrite { root: str, path: str, text: str, add: bool, only: bool }
+@derive(std.Json)
+priv struct CliShow { root: str, link: str }
+
+fn is_from_cli(method: str) -> bool { method == "cli_write" || method == "cli_show" }
+
+priv fn elsewhere() -> Result<str, bridge.Trouble> { .Err(bridge.Trouble { code: bridge.NO_METHOD, message: "Another vault is open." }) }
+
+/// Answers the command line. Nothing while the note is on its way to the disk; then it is asked again.
+fn State.answer_cli(mut s: State, c: bridge.Call, late: bool) -> Option<bridge.Reply> {
+    let answer: Result<str, bridge.Trouble> = try {
+        if c.method == "cli_show" {
+            let p = std.json.decode<CliShow>(c.params)?
+            if p.root != s.lib.root { elsewhere() } else {
+                s.hear_link(p.link)
+                .Ok("{}")
+            }
+        } else if s.more.reach.cli.call == c.id && s.more.reach.cli.done is .Some(done) {
+            match done {
+                .Ok(path) => {
+                    if !late && s.waits_for(path) { return .None }
+                    .Ok(std.json.encode(SaidPath { path: path.clone() }))
+                }
+                .Err(why) => .Err(bridge.Trouble { code: bridge.REFUSED, message: why.clone() })
+            }
+        } else if s.more.reach.cli.call == c.id {
+            if !late { return .None }
+            .Err(bridge.Trouble { code: bridge.REFUSED, message: "Bloodstone is busy. Look whether the text is there before you try again." })
+        } else {
+            let p = std.json.decode<CliWrite>(c.params)?
+            if p.root != s.lib.root || !s.may_edit { elsewhere() } else {
+                s.more.reach.cli = CliTurn { call: c.id }
+                s.jobs.push(.Vault { job: .FromLink { what: LinkWrite { path: p.path.clone(), text: p.text.clone(), add: p.add, only: p.only, call: c.id } } })
+                return .None
+            }
+        }
+    } catch { std.json.Bad { .. } => .Err(bridge.Trouble { code: bridge.BAD_PARAMS, message: "This is not understood." }) }
+    .Some(bridge.Reply { id: c.id, answer })
+}
+
+/// Which vault is meant, or why none can be found.
+priv fn cli_root(name: str) -> Result<str, str> needs { vault.Files, state.Shelf, std.sys.Env, std.sys.Fs } {
+    let known = state.known_vaults()
+    if !name.is_empty() {
+        if name.starts_with("/") || name.starts_with(".") || name.contains("/") {
+            return if is_folder_here(name) { .Ok(vault.real_path(name)) } else { .Err("There is no folder $name.") }
+        }
+        return match vault_meant(name, "", known) { .Some(r) => .Ok(r), .None => .Err("The vault “$name” was never opened. Give its folder instead.") }
+    }
+    let at = vault.real_path(".")
+    while at.starts_with("/") && at != "/" {
+        if is_folder_here("$at/.obsidian") { return .Ok(at) }
+        at = std.path.parent(at) ?? break
+    }
+    if std.sys.Env.var_non_empty("BLOODSTONE_VAULT") is .Some(v) { return if is_folder_here(v) { .Ok(vault.real_path(v)) } else { .Err("BLOODSTONE_VAULT names no folder.") } }
+    if own_folder() is .Some(folder) && state.last_vault(folder) is .Some(v) { return .Ok(vault.real_path(v)) }
+    .Err("Which vault? Use --vault with its name or folder.")
+}
+
+priv fn is_folder_here(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.stat(path)?.mode & 0xF000u16 == 0x4000u16 } catch { std.sys.IoError { .. } => false } }
+
+priv fn put_out(text: str) needs { std.sys.Stdio } { let _ = try { std.sys.Stdio.write_out(std.bytes.of_str(text).view_of())? } catch { std.sys.IoError { .. } => return } }
+
+/// All that is typed or piped in.
+priv fn read_in_all() -> Option<str> needs { std.sys.Stdio } {
+    let all = std.bytes.Bytes.new()
+    loop {
+        let n = try { std.sys.Stdio.read_in(mut all)? } catch { std.sys.IoError { .. } => return .None }
+        if n == 0 { break }
+        if all.len() > reach.MOST_TEXT * 10 { return .None }
+    }
+    try { .Some(std.text.from_utf8_slice(all.view_of())?) } catch { std.Malformed { .. } => .None }
+}
+
+/// The whole program for the command line.
+fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Unix, std.os.Libc, Native, vault.MadeCalls, save.DiskCalls } {
+    let c = match read_cli(args) {
+        .Ok(c) => c
+        .Err(why) => {
+            std.sys.Stdio.eprintln("bloodstone: $why. bloodstone --help tells more.")
+            return 2u8
+        }
+    }
+    if c.help {
+        put_out(CLI_HELP)
+        return 0u8
+    }
+    if c.text == .Some("-") || (c.writes() && c.words.len() > 0 && c.words[c.words.len() - 1] == "-") {
+        let all = read_in_all() ?? {
+            std.sys.Stdio.eprintln("bloodstone: the input is too long or not text")
+            return 2u8
+        }
+        while all.ends_with("\n") { all = all[0..all.len() - 1].clone() }
+        c.text = .Some(all)
+    }
+    let folder = own_folder() ?? "/nowhere"
+    let said = provide { vault.Files.Real, state.Shelf.Disk(folder), Browser.Desktop } {
+        match cli_root(c.vault) { .Err(why) => CliSaid { code: 2u8, err: why }, .Ok(root) => do_cli(c, root) }
+    }
+    put_out(said.out)
+    if !said.err.is_empty() { std.sys.Stdio.eprintln("bloodstone: ${said.err}") }
+    said.code
+}
+
+priv fn do_cli(c: CliAsk, root: str) -> CliSaid needs { vault.Files, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Unix, std.os.Libc, Native, Browser, save.DiskCalls } {
+    let s = cli_state(root)
+    if c.verb == "open" {
+        let path = match s.cli_note(c.words[0]) { .Ok(p) => p, .Err(e) => return e }
+        let link = reach.link_to(state.name_for(root), path, index.split_target(c.words[0]).part)
+        let exe = program_path() ?? ""
+        let app = bundle_of(exe)
+        if bridge.place() is .Some(at) && bridge.ask(at, "cli_show", std.json.encode(CliShow { root: root.clone(), link: link.clone() }), 4000) is .Ok(_) {
+            if app is .Some(a) { Browser.show_app(a) }
+            return CliSaid { out: "$path\n" }
+        }
+        let .Some(a) = app else { return CliSaid { code: 3u8, err: "This program is not inside Bloodstone.app, so it cannot open a window. Start bloodstone ${root} --note \"$path\" instead." } }
+        Browser.open_link(a, root, link)
+        return CliSaid { out: "$path\n" }
+    }
+    if !c.writes() { return s.cli_reads(c) }
+    let w = match s.cli_plan(c) { .Ok(w) => w, .Err(e) => return e }
+    if bridge.place() is .Some(at) {
+        match bridge.ask(at, "cli_write", std.json.encode(CliWrite { root: root.clone(), path: w.path.clone(), text: w.text.clone(), add: w.add, only: w.only }), 12000) {
+            .Ok(json) => return cli_wrote(try { .Ok(std.json.decode<SaidPath>(json)?.path) } catch { std.json.Bad { .. } => .Err("Bloodstone's answer cannot be read.") }, c.json)
+            // Not open, or with another vault, or an older one that does not know this.
+            .Err(t) => if t.code != bridge.CLOSED && t.code != bridge.NO_METHOD { return CliSaid { code: 3u8, err: t.message } }
+        }
+    }
+    let keep = state_folder(root) ?? return CliSaid { code: 3u8, err: "There is no place for backups, so nothing was written." }
+    let done = provide { save.Disk.Real, save.Notes.On(root, "$keep/backup/${state.name_for(root)}") } { s.cli_writes(w) }
+    cli_wrote(done, c.json)
+}
+
+/// The command for the Terminal that puts `bloodstone` where it is found.
+fn install_line(program: str) -> str { "sudo mkdir -p /usr/local/bin && sudo ln -s '${program.replace("'", "'\\''")}' /usr/local/bin/bloodstone" }
+
+fn State.copy_install(mut s: State) {
+    if s.more.reach.program.is_empty() { return }
+    s.errands.clip = .Some(install_line(s.more.reach.program))
+    s.notice = "Copied. Paste it into the Terminal: it makes a link to this app, and asks for your password. After that, bloodstone --help tells what it can do."
+}

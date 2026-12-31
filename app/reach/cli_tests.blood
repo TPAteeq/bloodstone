@@ -1,0 +1,85 @@
+namespace bloodsidian
+
+priv fn cli_vault() needs { std.sys.Fs } {
+    put("/v/A.md", "# A\r\n\r\nSee [[B]] and [[Gone]]. #red\r\n\r\n- [ ] buy milk 📅 2026-12-31\r\n- [x] sleep\r\n")
+    put("/v/Sub/B.md", "back to [[A]] #red/dark\n")
+    put("/v/.obsidian/daily-notes.json", "{\"folder\": \"Days\", \"format\": \"YYYY-MM-DD\"}")
+}
+
+/// One call of the program, without the app.
+priv fn cli_run(line: Vec<str>) -> CliSaid needs { vault.Files, save.Notes, std.sys.Clock } {
+    let c = match read_cli(line) { .Ok(c) => c, .Err(why) => return CliSaid { code: 2u8, err: why } }
+    let s = cli_state("/v")
+    if !c.writes() { return s.cli_reads(c) }
+    match s.cli_plan(c) { .Ok(w) => cli_wrote(s.cli_writes(w), c.json), .Err(e) => e }
+}
+
+test "the command line reads: search, tasks, tags, links and notes" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            cli_vault()
+            assert cli_run(["search", "milk"]) == CliSaid { out: "A.md:5: - [ ] buy milk 📅 2026-12-31\n" }
+            assert cli_run(["search", "milk", "--json"]).out == "[{\"path\":\"A.md\",\"line\":5,\"text\":\"- [ ] buy milk 📅 2026-12-31\"}]\n"
+            assert cli_run(["search", "nothing", "here"]).code == 1u8 && cli_run(["search", "nothing", "--json"]).out == "[]\n"
+            assert cli_run(["search", "a", "--limit", "1"]).out.lines().all({ l => l.starts_with("A.md") })
+            assert cli_run(["tasks"]).out == "A.md:5: [ ] buy milk 📅 2026-12-31\n"
+            assert cli_run(["tasks", "--done"]).out == "A.md:6: [x] sleep\n"
+            assert cli_run(["tasks", "--json"]).out.contains("\"line\":5") && cli_run(["tasks", "--json"]).out.contains("\"due\":\"2026-12-31\"")
+            assert cli_run(["tags"]).out.contains("2\t#red\n")
+            assert cli_run(["links", "A"]).out == "to\tSub/B.md\nmissing\tGone\nfrom\tSub/B.md\n"
+            assert cli_run(["read", "B"]) == CliSaid { out: "back to [[A]] #red/dark\n" }
+            assert cli_run(["read", "Nope"]).code == 1u8 && cli_run(["today"]).code == 1u8
+            for bad in ["read", "search", "tags x", "read A B", "tasks --what", "search x --limit many"] { assert cli_run(bad.split(" ")).code == 2u8 }
+        }
+    }
+}
+
+test "the command line writes only where it should, and keeps line ends" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            cli_vault()
+            let was = on_disk("/v/A.md") ?? ""
+            assert cli_run(["append", "A", "- [ ]", "tea"]) == CliSaid { out: "A.md\n" }
+            assert on_disk("/v/A.md") == .Some("$was- [ ] tea\r\n")
+            assert cli_run(["append", "Nope", "x"]).code == 1u8 && cli_run(["append", "A"]).code == 2u8
+            assert cli_run(["new", "Sub/New", "--text", "one\ntwo", "--json"]).out == "{\"path\":\"Sub/New.md\"}\n" && on_disk("/v/Sub/New.md") == .Some("one\ntwo")
+            assert cli_run(["new", "Sub/New", "other"]).code == 3u8 && on_disk("/v/Sub/New.md") == .Some("one\ntwo") && on_disk("/v/Sub/New 2.md") is .None
+            for bad in ["../x", "/etc/x", ".obsidian/x", "a:b"] { assert cli_run(["new", bad.clone(), "x"]).code == 2u8 }
+            let day = cli_run(["today", "- milk"])
+            assert day.code == 0u8 && day.out.starts_with("Days/") && on_disk("/v/${day.out.trim()}") == .Some("- milk\n")
+            assert cli_run(["today"]).out == "- milk\n"
+            assert cli_run(["today", "- [ ] tea"]).code == 0u8 && cli_run(["today"]).out == "- milk\n- [ ] tea\n"
+        }
+    }
+}
+
+test "words for the command line are not taken for folders, and folders not for words" {
+    assert is_cli(["search", "x"]) && is_cli(["--help"]) && !is_cli([]) && !is_cli(["./search"]) && !is_cli(["/v", "--edit"]) && !is_cli(["--shot", "x.png"])
+    assert read_cli(["append", "A", "--", "--json"]) is .Ok(c) && c.words == ["A", "--json"] && !c.json
+    assert read_cli(["search", "-tag:#x", "a"]) is .Ok(d) && d.words == ["-tag:#x", "a"]
+    assert install_line("/Apps/It's/b") == "sudo mkdir -p /usr/local/bin && sudo ln -s '/Apps/It'\\''s/b' /usr/local/bin/bloodstone"
+}
+
+test "with the app open, the app writes: what is typed stays, and Undo takes it back" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = desk("One\n")
+            let w = reach_scene(mut s)
+            tell(mut s, .Begin)
+            s.add_op(.Type { text: "typed " })
+            turn(mut s)
+            let ask = bridge.Call { id: 7, method: "cli_write", params: "{\"root\":\"/e\",\"path\":\"n.md\",\"text\":\"- two\",\"add\":true,\"only\":false}" }
+            assert s.answer_cli(ask, false) is .None && s.answer_cli(ask, false) is .None
+            let _ = s.run_jobs()
+            assert s.answer_cli(ask, false) is .None
+            reach_step(mut s, mut w)
+            assert s.answer_cli(ask, false) is .Some(r) && r.id == 7 && r.answer is .Ok(json) && json == "{\"path\":\"n.md\"}"
+            let now = on_disk("/e/n.md") ?? ""
+            assert now.contains("typed ") && now.ends_with("- two\n")
+            // The answer to another one is not this one's.
+            assert s.answer_cli(bridge.Call { id: 8, method: "cli_write", params: "{\"root\":\"/other\",\"path\":\"n.md\",\"text\":\"x\",\"add\":true,\"only\":false}" }, false) is .Some(o) && o.answer is .Err(t) && t.code == bridge.NO_METHOD
+            assert s.answer_cli(bridge.Call { id: 9, method: "cli_show", params: "{\"root\":\"/e\",\"link\":\"bloodstone://open?file=other\"}" }, false) is .Some(p) && p.answer is .Ok(_) && s.more.reach.links.heard.len() == 1
+            assert s.answer_cli(bridge.Call { id: 10, method: "cli_write", params: "[]" }, false) is .Some(q) && q.answer is .Err(_)
+        }
+    }
+}
