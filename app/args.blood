@@ -8,6 +8,7 @@
 /// a canvas, with `--show canvas|card|group|line|write|far|badcanvas`,
 /// a base, in a tab or a note, with `--show cards|list|groups|sorted|cell`,
 /// what helps with writing, with `--show folded|folds|slash|hashtags|templates|stars|focus|extract`, a page for the web with `--show export`,
+/// a note in a note with the cursor, slides or a map, with `--show embed|slides|slides-next|speech|mind|mind-folded|export-slides|save-mind`,
 /// and one of the boxes with `--show new|newprop|rename|delete|names|here|conflict|selection|property|agent`.
 namespace bloodsidian
 

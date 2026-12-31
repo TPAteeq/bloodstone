@@ -35,6 +35,13 @@
   named shapes. `app/blocks/shapes.blood` alone paints it. Keep shape names stable: S8 animates by them. What cannot be
   drawn returns a `Trouble` with a line number, never a half picture. `--show large|told` draws an enlarged picture or a
   chart's numbers; `just open-all` counts what is drawn per kind.
+  Mermaid: `sequence`, `gantt`, `states` (read) with `boxes` (state, class and table diagrams laid out by `flow`), and `tree` (mind maps, timelines).
+- **Notes in notes:** `app/embeds.blood`. `Pane.inner` is the shown note that has the cursor; its text is that note's own draft, and
+  `meant_for` says which draft an edit is for. `--show embed` puts the cursor in the first one.
+- **Slides and the map:** `lib/note/slides.blood` says where slides end, `app/slides.blood` and `app/mind.blood` draw over the whole window.
+  `--show slides|slides-next|speech|mind|mind-folded|export-slides|save-mind`; the last two write a file, so set `BLOODSTONE_EXPORTS`.
+- **Stand-ins:** `app/blocks/given_blocks.blood` puts blocks in the place of `ad-` and `toc` code, in a group `Found` like a query's answer,
+  so that they take no cursor and no ticks. `app/blocks/captions.blood` reads what stands behind the `|` of a picture.
 - **Script blocks:** `lib/script` alone runs scripts, with Psychoscript, under limits, on a thread of its own. The prelude is
   one line, so that line numbers hold. Moving a control never changes the file; "Save as default" writes `//=` lines.
 - **Agents:** a request goes from `mcp/` over the socket in `lib/bridge` to `app/agent.blood`, which answers between frames.
@@ -206,7 +213,7 @@
 - **Versions:** `lib/save/versions.blood` lists what `lib/save` kept and says what is let go (`to_drop`), by the number in a name, never by the clock; `repo.past` and `repo.text_at` only read git.
   `app/versions.blood` asks both on a thread of its own and restores through the draft; `app/versions_panel.blood` draws. Call
   `State.keep_outgoing` before another program's text replaces a draft's. `--show versions|versions-beside|deleted` draws them (set `XDG_STATE_HOME`).
-- **Exported pages:** `lib/export` makes one web page of a note, and its `outbox.blood` alone writes it, always as a new file, in `~/Downloads`
+- **Exported pages:** `lib/export` makes one web page of a note, and its `outbox.blood` alone writes it (and the picture of a map), always as a new file, in `~/Downloads`
   or the folder in `BLOODSTONE_EXPORTS`. `--show export` writes one, so set that variable first.
 - **Find in the note:** `app/find_here.blood`. `--show here|newprop` draws the bar and the box for a new property.
 - **Blood traps met here:** `v.on_input` belongs after the node it is for, and its `e.x`, `e.y` start at that node's
