@@ -59,3 +59,46 @@ fn note_block_at(n: note.Note, at: u64) -> Option<u64> {
     }
     found
 }
+
+/// The step in which each footnote is shown: that of the first place that calls it. Nothing for a block that has the step of its own
+/// place, which are all others and the footnotes that nothing calls.
+fn foot_steps(n: note.Note) -> Vec<Option<u64>> {
+    let out: Vec<Option<u64>> = [.None for _ in n.blocks]
+    let calls: std.Map<str, u64> = std.Map.new()
+    let step: u64 = 0
+    for b in n.blocks {
+        if is_step_mark(b) { step += 1 }
+        if !b.is_foot() { note_calls(n, b, step, mut calls) }
+    }
+    // A footnote may call another one, most often one behind it.
+    for _ in 0u64..3 {
+        let head: Option<u64> = .None
+        for i in 0..n.blocks.len() {
+            let b = n.blocks.get_view(i) ?? break
+            if !b.is_foot() { continue }
+            // Its later paragraphs have no name.
+            if b.id != "fn:" { head = calls.get_cloned("${home_of(n, b)} ${b.id}") }
+            out[i] = head
+            if head is .Some(at) { note_calls(n, b, at, mut calls) }
+        }
+    }
+    out
+}
+
+priv fn home_of(n: note.Note, b: note.Block) -> u64 { match n.embed_of(b) { .Some(g) => g + 1, .None => 0 } }
+
+/// Notes the footnotes that a block calls, when that is earlier than before. A note inside this one has names of its own.
+priv fn note_calls(n: note.Note, b: note.Block, step: u64, mut calls: std.Map<str, u64>) {
+    let home = home_of(n, b)
+    for i in 0..b.cells.len() + 1 {
+        let t = if i == 0 { b.text } else { b.cells[i - 1] }
+        for m in t.marks {
+            if !m.style.sup { continue }
+            let .Note { target } = m.link else { continue }
+            if !target.starts_with("#^") { continue }
+            let name = "$home ${target[2..]}"
+            if calls.get_cloned(name) is .Some(at) && at <= step { continue }
+            calls.insert(name, step)
+        }
+    }
+}

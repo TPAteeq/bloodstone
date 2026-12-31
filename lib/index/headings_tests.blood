@@ -55,3 +55,71 @@ test "words that would make something else of the heading are refused" {
     let .Ok(h) = NewHeading.read(BEDS, 10, "Beds", "Soil") else { assert false; return }
     assert h.part("#Beds#South") == (.Some("#Soil#South"), true, true) && h.part("#^beds").2 == false && h.part("") == (.None, true, false)
 }
+
+test "a link that ends in a bracket, or stands in a property, is still a link afterwards" {
+    let src = "# A(B)\n"
+    assert led(src, "A(B)", "C", "See [r].\n\n[r]: T.md#A(B)\n") == "1 See [r].\n\n[r]: T.md#C\n"
+    assert led(src, "A(B)", "C", "[a](T.md#A(B)) [b](T.md#A(B) (t))\n\n[r]:\n(T.md)\n[s]: <T.md#A(B)> (t)") == "3 [a](T.md#C) [b](T.md#C (t))\n\n[r]:\n(T.md)\n[s]: <T.md#C> (t)"
+    assert led("# Old\n", "Old", "Say \"yes\"", "---\nlink: \"[r](T.md#Old)\"\n---\n") == "1 ---\nlink: \"[r](T.md#Say%20yes)\"\n---\n"
+    assert led("# Old\n", "Old", "It's, so", "---\na: '[r](<T.md#Old>)'\nb: see [r](T.md#Old)\n---\n") == "2 ---\na: '[r](<T.md#It s, so>)'\nb: see [r](T.md#It%20s%20so)\n---\n"
+}
+
+/// The addresses with a part in a text, where a reader sees a link.
+priv fn led_to(text: str) -> Vec<str> {
+    let n = note.read(text)
+    let out: Vec<str> = []
+    for b in n.blocks {
+        for m in b.text.marks {
+            let to = match m.link { .Note { target } => target.clone(), .Web { url } => url.clone(), _ => "" }
+            if to.contains("#") { out.push(to) }
+        }
+    }
+    out
+}
+
+test "whatever the new words, each link still is one and leads to the heading" {
+    let words: [str; 16] = ["A(B)", "C", "(x", "y)", "Say \"yes\"", "It's 'so'", "\"q\"", "a, b {c}", "a < b > c", "a <b c", "50% of $5", "x ` y", "Ä & ö: ü?", "[x] | y", "a\\b", "it''s (\"1\")"]
+    let below: [str; 11] = [
+        "[[T#A(B)]] and [[T#A(B)|x]]", "One ` $$b [a](T.md#A(B)) c", "One ` $$b [[T#A(B)]] c", "One ` $$b [a](<T.md#A(B)>) c", "[a](T.md#A(B) \"t\") [b](T.md#A(B) (t))", "[a](<T.md#A(B)>) [b](<T.md#A(B)> 't')", "[r] [r][]\n\n[r]: T.md#A(B)", "[r]\n\n[r]: T.md#A(B) (t)", "[r]\n\n[r]: <T.md#A(B)>"
+        "[r]\n\n[r]:\n  T.md#A(B)\n  \"t\"", "> [r]\n>\n> [r]: T.md#A(B)"
+    ]
+    let props: [str; 12] = [
+        "a: \"[[T#A(B)]]\"", "a: '[[T#A(B)]]'", "a: see [[T#A(B)]]", "a: \"[r](T.md#A(B))\"", "a: '[r](T.md#A(B))'", "a: see [r](T.md#A(B))", "a: \"[r](<T.md#A(B)>)\"", "a: '[r](<T.md#A(B)>)'", "a: see [r](<T.md#A(B)>)"
+        "a: [\"[[T#A(B)]]\", '[r](T.md#A(B))']", "a:\n  - \"[[T#A(B)|x]]\"\n  - see [r](T.md#A(B))", "a: [see [r](T.md#A(B)), b]"
+    ]
+    for one in words {
+        for two in words {
+            let title = "A(B)"
+            let all: Vec<str> = [x.clone() for x in below]
+            for p in props { all.push("---\n$p\n---\n") }
+            let was = [x.clone() for x in all]
+            for to in [one.clone(), two.clone()] {
+                let src = "# Top\n\n# $title\n"
+                let h = match NewHeading.read(src, 7, title, to) { .Ok(h) => h, .Err(why) => { std.test.fail_msg("$to: $why"); return } }
+                let now = note.read(apply(src, [h.edit.clone()])).headings()
+                for i in 0..all.len() {
+                    let l = h.edits(all[i]) { name => name == "T" || name == "T.md" }
+                    let text = apply(all[i], l.edits)
+                    let bad = "$title -> $to:\n${all[i]}\n$text"
+                    if links_and_own(text).len() != links_and_own(was[i]).len() || l.links != links_and_own(was[i]).len() || l.lost > 0 { std.test.fail_msg("links: $bad") }
+                    let ends = if i < below.len() { led_to(text) } else {
+                        let (a, b) = (note.read_props(was[i], note.front_end(was[i])), note.read_props(text, note.front_end(text)))
+                        if a.len() != b.len() || !same_kind(a[0].value, b[0].value) { std.test.fail_msg("property: $bad") }
+                        let found: Vec<str> = []
+                        let one: Vec<str> = match b[0].value { .Text { text } | .Raw { text } => [text.clone()], _ => b[0].value.items() ?? [] }
+                        for v in one { for t in led_to(v) { found.push(t.clone()) } }
+                        found
+                    }
+                    if ends.is_empty() || (i < below.len() && ends.len() != led_to(was[i]).len()) { std.test.fail_msg("no link: $bad") }
+                    for t in ends { if last_of(now.steps(split_target(decode(t)).part.split("#"), .None)) != .Some(1) { std.test.fail_msg("leads to $t: $bad") } }
+                    all[i] = text
+                }
+                title = to.clone()
+            }
+        }
+    }
+}
+
+priv fn same_kind(a: note.Value, b: note.Value) -> bool {
+    match a { .Text { .. } => b is .Text { .. }, .Raw { .. } => b is .Raw { .. }, .List { items } => b is .List { items: other } && items.len() == other.len(), _ => false }
+}

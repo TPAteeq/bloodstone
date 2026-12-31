@@ -162,3 +162,32 @@ test "strange searches end" {
         }
     }
 }
+
+test "an expression sees a property as it is written, and its words are found in every way" {
+    let l = Books {}
+    l.take("A.md", "---\nName: Über Straße\nauf: [Éa, b]\nyes: True\nno: NULL\nday: 2026-12-31T10:00\n---\nx\n")
+    for text in ["[name:/über/]", "[name:/ÜBER str/]", "[auf:/^é/]", "[/^NAME$/:uber]", "[name:über]", "[name:uber]", "[yes:true]", "[no:null]", "[day:<2027-01-01]", "[day:>2026-12-31T09]"] { expect(l, text, "A") }
+    for text in ["[name:/uber/]", "[auf:/ea/]", "[day:>2026-12-31T11]"] { expect(l, text, "") }
+}
+
+test "a task has all lines of its words" {
+    let l = Books {}
+    l.take("A.md", "- [ ] Call Alice\n  about invoices\n  - [x] sent the\nletter\n\n  far\n> - [ ] quoted\n>   deep\n\nend\n")
+    for text in ["task:invoices", "task-todo:invoices", "task:(alice invoices)", "task-done:letter", "-task-todo:letter", "task-todo:deep", "-task:end", "-task:far", "-task-done:invoices", "line:(task:alice)", "section:(task:invoices)"] { expect(l, text, "A") }
+}
+
+test "an expression that takes too long leaves a note out, wherever it looks" {
+    let l = Books {}
+    l.take("A.md", "---\nbody: ${"a".repeat(2_000_000)}\n---\n")
+    let slow = "/(a|b)*a(a|b){200}$$/"
+    for text in ["[body:$slow]", "content:$slow", "-[body:$slow]"] {
+        let q = read_query(text)
+        assert q.trouble.is_empty()
+        let s = l.begin(q)
+        let from = std.perf.now_ns()
+        while s.work(l, std.u64.MAX) {}
+        assert s.slow == 1 && s.found.is_empty() && std.perf.now_ns() - from < 3_000_000_000
+    }
+    l.take("B.md", "---\nbody: ${"a".repeat(400)}\n---\n")
+    expect(l, "[body:$slow]", "B")
+}

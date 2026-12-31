@@ -77,20 +77,36 @@ priv fn part_at(text: str, l: LinkAt) -> Option<(u64, u64)> {
         if to < l.end - 2 && text.byte(to - 1) == '\\' { to -= 1 }
     } else {
         // An address without `<…>` ends at a blank, or at the last sign of the link.
-        let stop = if text.byte(l.end - 1) == ')' { l.end - 1 } else { l.end }
         let pointed = l.how is .Pointed
+        let first = if pointed { l.from - 1 } else { l.from }
+        while first > l.start && text.byte(first - 1) <= 32 { first -= 1 }
+        // Only `[text](address)` has a bracket around it. In `[name]: address` a last one belongs to the address.
+        let stop = if text.byte(first - 1) == '(' && text.byte(l.end - 1) == ')' { l.end - 1 } else { l.end }
         while to < stop && (if pointed { text.byte(to) != '>' && text.byte(to) != '\n' } else { text.byte(to) > 32 }) { to += 1 }
     }
     if from < to { .Some((from, to)) } else { .None }
 }
 
-/// Words as they stand in this link.
+/// Words as they stand in this link. Links do not look at signs between words, so one that would end something else is left out.
 priv fn written_in(text: str, l: LinkAt, words: str, front: u64) -> str {
+    let out = words.clone()
+    let less = ""
+    if l.from < front {
+        // A property may be written in quotes of its own, and one without them may be a list.
+        less = "\"'"
+        let from = l.start
+        while from > 0 && text.byte(from - 1) != '\n' { from -= 1 }
+        let ahead = text[from..l.start]
+        if !ahead.contains("\"") && !ahead.contains("'") { less = "\"',{}" }
+    }
+    // Two of these make code or a formula, and the first may stand in front of the link.
+    if l.how is .Wiki { less = "$less`$$" }
+    for i in 0..less.len() { out = out.replace(less[i..i + 1].clone(), " ") }
+    if !less.is_empty() { out = std.text.join([w.clone() for w in out.split(" ") if !w.is_empty()], " ") }
     match l.how {
-        // A property may be written between signs of its own. Links do not look at them.
-        .Wiki => if l.from < front { std.text.join([w.clone() for w in words.replace("\"", " ").replace("'", " ").split(" ") if !w.is_empty()], " ") } else { words.clone() }
-        .Address => encode(words)
-        .Pointed => words.replace("%", "%25").replace("<", "%3C").replace(">", "%3E")
+        .Wiki => out
+        .Address => encode(out).replace("`", "%60").replace("$$", "%24")
+        .Pointed => out.replace("%", "%25").replace("<", "%3C").replace(">", "%3E").replace("`", "%60").replace("$$", "%24")
     }
 }
 

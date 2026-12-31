@@ -19,22 +19,26 @@ priv fn time_of(s: str) -> u64 needs { std.sys.Clock } {
     std.sys.Clock.now() - from
 }
 
+/// Four times as long for twice as many would be the square. The 400 ms are for a busy computer, so the half is only timed when all took longer.
+priv fn check_time(name: str, text: u64 -> str) needs { std.sys.Clock, std.test.Asserts } {
+    let two = time_of(text(40000))
+    if two <= 400_000_000 { return }
+    let one = time_of(text(20000))
+    if two > 3 * one + 400_000_000 { std.test.fail_msg("$name: ${one / 1000000} ms, ${two / 1000000} ms") }
+}
+
 test "twice as many signs take about twice the time" {
+    provide { std.sys.Clock.Live } { for x in LONE_SIGNS { check_time(x) { n => crowd(x, n) } } }
+}
+
+test "twice as many pieces that belong together take about twice the time" {
+    provide { std.sys.Clock.Live } { for x in CROWDS { check_time(x) { n => crowd(x, n) } } }
+}
+
+test "many signs that open and one that ends them all take no longer" {
     provide { std.sys.Clock.Live } {
-        let bad: Vec<str> = []
-        let all: Vec<str> = [x.clone() for x in LONE_SIGNS]
-        for x in CROWDS { all.push(x.clone()) }
-        for x in all {
-            let (one, two) = (time_of(crowd(x, 20000)), time_of(crowd(x, 40000)))
-            // Four times would be the square. The rest is for a busy computer.
-            if two > 3 * one + 400_000_000 { bad.push("$x: ${one / 1000000} ms, ${two / 1000000} ms") }
-        }
-        // Many that open, and one that ends them all.
         for (x, end) in [("<", ">"), ("<a", ">"), ("[^", "]"), ("](", ")"), ("[", "](a)"), ("[[", "]]"), ("(", ")"), ("*", "*a"), ("&", ";"), ("&a", ";"), ("<!-", "-->"), ("%", "%% ")] {
-            let (one, two) = (time_of("${crowd(x, 20000).trim()}$end %%hidden%%"), time_of("${crowd(x, 40000).trim()}$end %%hidden%%"))
-            if two > 3 * one + 400_000_000 { bad.push("$x$end: ${one / 1000000} ms, ${two / 1000000} ms") }
+            check_time("$x$end") { n => "${crowd(x, n).trim()}$end %%hidden%%" }
         }
-        for x in bad { dbg(x.clone()) }
-        assert bad == []
     }
 }
