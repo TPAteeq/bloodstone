@@ -87,3 +87,16 @@ test "words of a new task are kept when they cannot be added" {
         assert !s.tasks.adding && s.tasks.pick is .None
     }
 }
+
+test "a day among the words of a task is left alone in the list, and it says so" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, save.Notes.Disk("/e", "/b") } {
+        let src = "- [ ] Is `📅 2026-12-18` right\n"
+        let s = desk(src)
+        s.days = Days { today: 20803, looked: 1_000_000_000_000_000 }
+        let job = Turning { path: "n.md", raw: src.trim(), start: 0, nth: 0, when: .Next, day: .None, what: .Due { day: .None } }
+        s.tasks.jobs.push(job.clone())
+        assert s.turn_tasks() && draft_text(s) == src && s.notice.contains("among the words")
+        s.tasks.jobs.push(Turning { what: .Due { day: .Some(20803) }, ..job.clone() })
+        assert s.turn_tasks() && draft_text(s) == src.replace("right", "right 📅 2026-12-16")
+    }
+}

@@ -9,20 +9,31 @@ test "a day and a priority are set in the form that the task uses" {
     assert due("- [ ] a ⏫ ^id-1", day) == "- [ ] a ⏫ 📅 2026-12-31 ^id-1"
     assert due("- [ ] a 📅 2026-01-01 🔁 every day  ", day) == "- [ ] a 📅 2026-12-31 🔁 every day  "
     assert due("- [ ] a 📅\u{fe0f}2026-01-01", day) == "- [ ] a 📅\u{fe0f}2026-12-31"
-    assert due("- [ ] a [due::2026-01-01] b", day) == "- [ ] a [due::2026-12-31] b"
+    assert due("- [ ] a [due::2026-01-01] #b", day) == "- [ ] a [due::2026-12-31] #b"
     assert due("- [ ] a (start:: 2026-01-01)", day) == "- [ ] a (start:: 2026-01-01) [due:: 2026-12-31]"
     assert due("- [ ] a @{2026-01-01}", day) == "- [ ] a @{2026-12-31}"
     assert due("- [ ] a 📅 tomorrow", day) == "- [ ] a 📅 tomorrow 📅 2026-12-31"
     assert due("- [ ] a 📅 2026-12-31", day) == "- [ ] a 📅 2026-12-31"
     // Taken away, with one space.
     assert due("- [ ] a 📅 2026-01-01", .None) == "- [ ] a" && due("- [ ] a", .None) == "- [ ] a"
-    assert due("- [ ] 📅 2026-01-01 a 📅 2026-01-02 b", .None) == "- [ ] a b"
+    assert due("- [ ] a 📅 2026-01-01 #a 📅 2026-01-02 #b", .None) == "- [ ] a #a #b"
     assert due("- [ ] 📅 2026-01-01 📅 2026-01-02", .None) == "- [ ] "
     assert due("> 1. [x] a [due:: 2026-01-01] ^k\r", .None) == "> 1. [x] a ^k\r"
     assert ranked("- [ ] a 🔁 every day", 2) == "- [ ] a 🔁 every day ⏫"
-    assert ranked("- [ ] a 🔽 b", 1) == "- [ ] a 🔺 b" && ranked("- [ ] a 🔽 b", 4) == "- [ ] a b"
+    assert ranked("- [ ] a 🔽 #b", 1) == "- [ ] a 🔺 #b" && ranked("- [ ] a 🔽 #b", 4) == "- [ ] a #b"
     assert ranked("- [ ] a [priority:: low]", 1) == "- [ ] a [priority:: highest]" && ranked("- [ ] a [due:: 2026-01-01]", 3) == "- [ ] a [due:: 2026-01-01] [priority:: medium]"
     assert ranked("- [ ] ", 2) == "- [ ] ⏫ "
+}
+
+test "a day or a priority among the words of a task is not changed" {
+    let day = read_day("2026-12-31")
+    for words in ["Document `📅 2026-01-01 ⏫`", "See [📅 2026-01-01](a.md)", "Is 📅 2026-01-01 or ⏫ right", "Write [due:: 2026-01-01] [priority:: low] here", "@{2026-01-01} a"] {
+        assert due("- [ ] $words", day) == "- [ ] $words 📅 2026-12-31" && due("- [ ] $words 📅 2026-01-02", day) == "- [ ] $words 📅 2026-12-31"
+        assert due("- [ ] $words", .None) == "- [ ] $words" && due("- [ ] $words 📅 2026-01-02 ^k", .None) == "- [ ] $words ^k"
+        assert ranked("- [ ] $words", 1) == "- [ ] $words 🔺" && ranked("- [ ] $words 🔽", 1) == "- [ ] $words 🔺" && ranked("- [ ] $words 🔽", 4) == "- [ ] $words" && ranked("- [ ] $words", 4) == "- [ ] $words"
+    }
+    // The form is that of the signs behind the words.
+    assert due("- [ ] Is `📅` 📅 2026-01-01 it [start:: 2026-01-01]", day) == "- [ ] Is `📅` 📅 2026-01-01 it [start:: 2026-01-01] [due:: 2026-12-31]"
 }
 
 test "whatever a line holds, only the sign that was asked for changes" {

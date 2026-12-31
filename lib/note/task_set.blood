@@ -7,12 +7,12 @@ priv struct Mark { from: u64, to: u64, value: u64, end: u64, field: bool }
 priv fn rank_word(rank: u64) -> str { match rank { 1 => "highest", 2 => "high", 3 => "medium", 5 => "low", 6 => "lowest", _ => "" } }
 priv fn rank_mark(rank: u64) -> str { match rank { 1 => "🔺", 2 => "⏫", 3 => "🔼", 5 => "🔽", 6 => "⏬", _ => "" } }
 
-/// Where the due days, or else the priorities, stand in a task's line. The second one says whether any field is used.
+/// Where the due days, or else the priorities, stand behind the words of a task. The second one says whether any field is used.
 priv fn Task.marks(t: Task, days: bool) -> (Vec<Mark>, bool) {
     let s = t.raw
     let out: Vec<Mark> = []
     let fields = false
-    let i = t.mark - t.start + t.letter.len() + 1
+    let i = t.tail().from
     while i < s.len() {
         let c = s.byte(i)
         if c == '[' || c == '(' {
@@ -76,7 +76,7 @@ priv fn Task.put(t: Task, days: bool, value: str, sign: str, name: str) -> Vec<P
     }
     let at = t.start + std.num.max(words_end(t.raw), t.mark - t.start + t.letter.len() + 1)
     let plain: Vec<Patch> = [Patch { from: at, to: at, text: if days { " $sign $value" } else { " $sign" } }]
-    if !fields || t.signs.signed { return plain }
+    if !fields || read_signs(t.raw[t.tail().from..]).signed { return plain }
     let field: Vec<Patch> = [Patch { from: at, to: at, text: " [$name:: $value]" }]
     // A bracket that is open before it would swallow the field.
     let moved: Vec<Patch> = [Patch { from: at - t.start, to: at - t.start, text: field[0].text.clone() }]
