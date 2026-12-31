@@ -262,7 +262,7 @@ priv fn show_box(mut s: State, name: str) needs { std.sys.Process, std.sys.Clock
 }
 
 /// Draws the app once, off screen, and writes a PNG.
-priv fn take_shot(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio, vault.Files, Native } {
+priv fn take_shot(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio, vault.Files, Native, Speller } {
     let saved = sized(args, state.Saved {})
     let sh = ui.Window.open(saved.width, saved.height, "Bloodstone", .Dark, .Headless { scale: if args.retina { .Retina2x } else { .Scale1x } })
     if !sh.is_open() { return false }
@@ -313,6 +313,17 @@ priv fn take_shot(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, st
     }
     if show == "commands" { s.search_commands("") } else { show_box(mut s, show) }
     provide { export.Outbox.Disk(export_folder()) } { let _ = s.run_export() }
+    if show == "spelling" || show == "suggest" {
+        s.spell.may = on_mac() && s.may_edit
+        // The first answer takes a moment, as macOS loads the dictionaries.
+        for n in 0..60 {
+            s.now += 1_000_000_000
+            if n == 40 && show == "suggest" { s.spell.wants = true }
+            let _ = s.tend_spelling()
+            let _ = ready(mut s, sh)
+            std.sys.Clock.sleep(std.time.Duration { ns: 50_000_000 })
+        }
+    }
     for _ in 0..3 {
         see_now(mut s, sight_place(args.root, .None))
         while ready(mut s, sh) {}
@@ -341,7 +352,7 @@ priv fn decode_pictures(jobs: std.sync.Channel<str>, done: std.sync.Channel<Deco
     }
 }
 
-priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, std.sys.Unix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, std.tasks.Tasks, vault.Files, state.Shelf, Turns, state.LookFile, save.Notes, Browser, Heap, Native, CaptureKey, SpotClicks, SpotIndex } {
+priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, std.sys.Unix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, std.tasks.Tasks, vault.Files, state.Shelf, Turns, state.LookFile, save.Notes, Browser, Heap, Native, CaptureKey, Speller, SpotClicks, SpotIndex } {
     let name = state.name_for(args.root)
     let saved = sized(args, state.load(name))
     let from = std.perf.now_ns()
@@ -355,6 +366,7 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
     s.graph.maps.place = graphify_place(args.root)
     s.more.past.place = backup_place(args.root) ?? ""
     s.capture_key.may = on_mac() && args.off_screen == 0 && s.may_edit
+    s.spell.may = on_mac() && s.may_edit
     s.may_switch = program_path() is .Some(exe) && bundle_of(exe) is .Some(_)
     let shelf = state_folder(args.root)
     let sight = sight_place(args.root, shelf)
@@ -491,7 +503,7 @@ priv struct Workers {
 /// A scene with room for all shortcuts. The library makes room for what is on show, and would leave out the last keys of a nearly empty window.
 fn new_scene(w: f32, h: f32) -> ui.Scene<Msg> { ui.Scene.open<Msg>(256, w, h) }
 
-priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u64, jobs: std.sync.Channel<str>, done: std.sync.Channel<Decoded>, changes: std.sync.Channel<str>, saves: std.sync.Channel<SaveJob>, saved_ones: std.sync.Channel<SaveAnswer>, scripts: std.sync.Channel<ScriptJob>, script_ends: std.sync.Channel<ScriptDone>, calls: std.sync.Channel<bridge.Call>, replies: std.sync.Channel<bridge.Reply>, line: Workers) needs { ui.WindowHost, std.sys.Stdio, std.sys.Clock, vault.Files, state.Shelf, Turns, state.LookFile, save.Notes, export.Outbox, Browser, Heap, Native, CaptureKey, SpotClicks, SpotIndex } {
+priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u64, jobs: std.sync.Channel<str>, done: std.sync.Channel<Decoded>, changes: std.sync.Channel<str>, saves: std.sync.Channel<SaveJob>, saved_ones: std.sync.Channel<SaveAnswer>, scripts: std.sync.Channel<ScriptJob>, script_ends: std.sync.Channel<ScriptDone>, calls: std.sync.Channel<bridge.Call>, replies: std.sync.Channel<bridge.Reply>, line: Workers) needs { ui.WindowHost, std.sys.Stdio, std.sys.Clock, vault.Files, state.Shelf, Turns, state.LookFile, save.Notes, export.Outbox, Browser, Heap, Native, CaptureKey, Speller, SpotClicks, SpotIndex } {
     let _ = s.tend_look(std.sys.Clock.now())
     s.notice = if s.looks.trouble.is_empty() { "" } else { s.notice.clone() }
     let w = new_scene(s.width, s.height)
@@ -592,6 +604,7 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
         if s.tend_inbox(name, false) { w.invalidate() }
         if s.tend_capture() { w.invalidate() }
         if s.tend_captured(name, false) { w.invalidate() }
+        if s.tend_spelling() { w.invalidate() }
         if s.run_jobs() { w.invalidate() }
         if s.tell_capture_failed() { CaptureKey.failed() }
         if s.tend_look(now) { w.invalidate() }
@@ -787,7 +800,7 @@ priv fn own_folder() -> Option<str> needs { std.sys.Env } { state_folder("") }
 
 /// Exit codes: 0 done, 1 could not draw, 2 bad options.
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, Heap, Native, CaptureKey, TurnLock, SpotClicks, SpotIndex, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, Heap, Native, CaptureKey, SpellCalls, Speller.Mac, TurnLock, SpotClicks, SpotIndex, std.tasks.Tasks = std.tasks.PoolTasks } {
         keep_small()
         // Only the app itself starts it like this.
         if std.os.args() == [READ_PICTURES] { return Native.read_pictures().to_u8() }

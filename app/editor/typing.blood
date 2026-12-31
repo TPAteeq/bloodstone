@@ -58,6 +58,8 @@ pub enum Op {
     PutName { hit: u64 }
     StepName { down: bool }
     NoNames
+    /// Shows words for the one at `from..to`, if the text still has this number.
+    Suggest { from: u64, to: u64, rev: u64, picks: Vec<SpellPick> }
     /// Shows the templates at the cursor, or puts a filled one there.
     Templates
     Fill { text: str }
@@ -428,12 +430,15 @@ fn State.mark_draft(mut s: State) needs { Ruler } {
     if !s.pane.editing || s.pane.reader.rows.is_empty() {
         s.pane.reader.caret = .None
         s.pane.reader.glow = []
+        s.pane.reader.flaws = []
         s.mark_found()
         s.mark_here()
         return
     }
     let i = s.open_draft() ?? return
     s.pane.reader.mark_places(s.drafts[i].text(), s.drafts[i].sel, s.pics, s.kind, s.look)
+    s.pane.reader.flaws = []
+    s.mark_flaws(i)
     s.mark_here()
 }
 
@@ -456,6 +461,7 @@ priv fn State.run_op(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, B
         .StepName { down } => s.names.list.step(down)
         .NoNames => { s.names.quiet = .Some(s.names.from) }
         .Templates => s.offer_templates(i)
+        .Suggest { from, to, rev: of, picks } => s.offer_words(i, from, to, of, picks)
         .Fill { text } => { if !s.drafts[i].fill(text) { s.notice = "This note has properties of its own, so those of the template were left out." } }
         .Press { x, y, clicks, extend } => {
             s.lay_draft(i)

@@ -80,6 +80,8 @@ pub struct Reader {
     glow: Vec<Mark> = []
     /// Places with a fainter ground: what was looked for in this note.
     near: Vec<Mark> = []
+    /// The lines under words that the dictionary does not know.
+    flaws: Vec<Mark> = []
     /// The properties at the top of the note, and how much room they take above the text beyond the usual space.
     props: Vec<note.Prop> = []
     head: f32 = 0.0
