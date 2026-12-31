@@ -185,35 +185,34 @@ priv fn names_in_order(props: Vec<Prop>) -> bool {
 }
 
 /// Whether something in these lines of YAML can depend on their order, or on what stands around it: a comment, an anchor, what points to one,
-/// a tag, a merge, a key of another kind, or a second document. Words between quotes count for nothing. When in doubt it does.
-priv fn needs_order(yaml: str) -> bool {
-    let quote: u8 = 0
-    // Whether a value or a key can begin here.
-    let begins = true
-    for i in 0..yaml.len() {
-        let c = yaml.byte(i)
-        let next: u8 = if i + 1 < yaml.len() { yaml.byte(i + 1) } else { '\n' }
-        let blank = next == ' ' || next == '\t' || next == '\n' || next == '\r'
-        if quote != 0 {
-            if c == '\\' && quote == '"' || c == quote && next == quote && quote == '\'' { return true }
-            if c == quote { quote = 0 }
-            if c == '\n' { return true }
-            continue
+/// a tag, a merge, a key of another kind, or a second document. Only plain words and one text in quotes are known well enough to look
+/// inside. In any other value each sign counts, wherever it stands: refusing too often does no harm.
+priv fn needs_order(yaml: str) -> bool { yaml.split("\n").any({ l => line_needs_order(l.trim_end()) }) }
+
+priv fn line_needs_order(line: str) -> bool {
+    if line.is_empty() { return false }
+    let rest = line.clone()
+    if is_plain_start(line.byte(0)) {
+        if line.ends_with(":") && !line.contains(": ") && !line.contains("#") { return false }
+        let i = line.find(": ") ?? line.len()
+        if i < line.len() {
+            rest = line[i + 2..].trim()
+            if is_plain_start(rest.byte(0)) { return rest.contains(" #") || rest.contains("\t#") }
+            let q = rest.byte(0)
+            if (q == '"' || q == '\'') && rest.len() > 1 && rest.byte(rest.len() - 1) == q {
+                let inner = rest[1..rest.len() - 1].clone()
+                if !inner.contains(if q == '"' { "\"" } else { "'" }) && !inner.contains("\\") { return false }
+            }
         }
-        if c == '\n' { begins = true; continue }
-        if c == ' ' || c == '\t' || c == '\r' {
-            if next == '#' { return true }
-            continue
-        }
-        if c == '#' && (i == 0 || yaml.byte(i - 1) == '\n') { return true }
-        if begins {
-            if (c == '&' || c == '*' || c == '!') && !blank || c == '?' && blank || c == '%' || c == '<' && next == '<' { return true }
-            if c == '"' || c == '\'' { quote = c }
-        }
-        begins = c == '[' || c == '{' || c == ',' || c == ':' && blank || c == '-' && blank && begins
     }
-    quote != 0
+    let start = rest.trim_start()
+    // A quote that is left open goes on in the next line.
+    rest.contains("&") || rest.contains("*") || rest.contains("!") || rest.contains("<<") || start.starts_with("#") || rest.contains(" #") || rest.contains("\t#") || start.starts_with("? ")
+        || start.starts_with("%") || rest.count("\"") % 2 == 1 || rest.count("'") % 2 == 1
 }
+
+/// Whether plain words can begin with this byte.
+priv fn is_plain_start(c: u8) -> bool { c >= 128 || std.text.is_ascii_alnum(c) || c == '_' || c == '/' || c == '.' || c == '(' || c == '+' || c == '$' || c == '~' }
 
 /// Properties by name. Where the order can mean something, it stays as it is.
 priv fn ordered_props(src: str, n: Note) -> Vec<TidyEdit> {

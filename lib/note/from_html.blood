@@ -316,8 +316,8 @@ priv fn HtmlWriter.piece(mut w: HtmlWriter, k: Elem, on: Marks) -> (str, str) {
             if on.link || on.code || to.is_empty() || words.trim_view().is_empty() { return (words, "") }
             w.rich = true
             let (lead, tail) = (if words.starts_with(" ") { " " } else { "" }, if words.ends_with(" ") { " " } else { "" })
-            // An address that shows itself needs no words, if nothing in it means something.
-            let bare = to == words.trim() && !to.contains("*") && !to.contains("_") && !to.contains("|")
+            // An address that shows itself needs no words, if no letter of it means anything. `web_address` writes most such signs in another way.
+            let bare = to == words.trim() && !["*", "_", "|", "%%", "==", "[[", "`", "$$", "#^", "<", ">", "~"].any({ x => to.contains(x) }) && words_from_outside(to, on.cell) == to
             return ("$lead${if bare { own(to) } else { "${own("[")}${words.trim()}${own("](${if on.cell { to.replace("|", "%7C") } else { to }})")}" }}$tail", "")
         }
         "sup" | "sub" => {
@@ -400,13 +400,23 @@ priv fn one_spaced(s: str) -> str {
 }
 
 /// An address that may be written into a note, or nothing. No other kind than these can be followed without harm.
+/// Obsidian reads some signs, such as `%%`, before it looks for links. They are written as numbers, which lead to the same place.
 priv fn web_address(url: str) -> str {
     let to = url.trim()
     let low = std.text.lower(to)
     if to.len() > 4000 || !(low.starts_with("https://") || low.starts_with("http://") || low.starts_with("mailto:")) { return "" }
     let out = ""
+    let at: u64 = 0
     for ch in to.chars() {
+        let i = at
+        at += std.text.from_scalar(ch).len()
+        let again = i > 0 && to.byte(i - 1) == to.byte(i)
         match ch {
+            '%' => out.push(if i + 2 < to.len() && std.text.is_ascii_hexdigit(to.byte(i + 1)) && std.text.is_ascii_hexdigit(to.byte(i + 2)) { "%" } else { "%25" })
+            '=' => out.push(if again { "%3D" } else { "=" })
+            '~' => out.push(if again { "%7E" } else { "~" })
+            '$' => out.push("%24")
+            '^' => out.push("%5E")
             '(' => out.push("%28")
             ')' => out.push("%29")
             '<' => out.push("%3C")

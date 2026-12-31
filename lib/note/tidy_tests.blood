@@ -40,6 +40,8 @@ test "tidy: whatever the note, it says the same" {
 test "tidy: properties whose order can mean something stay, and it says so" {
     for front in [
         "z: &seed [one]\na: *seed", "z: &seed\n  k: 1\na: x", "b: 1\n# why\na: 2", "b: 1 # why\na: 2", "b: !!str 1\na: 2", "b: 1\n<<: {c: 2}\na: 3", "b:\n  k: [&x 1]\na: 2", "b: {k: *x}\na: 2", "b:\n  - *x\na: 2", "b: \"one\n  two\"\na: 2", "b: 1\na: 2\nb: 3", "b: 1\na: 2\nA: 3"
+        "z: {\"k\":&seed [one]}\na: {\"v\":*seed}", "b: {\"k\":!!str 1}\na: 2", "b: {'k':&x 1}\na: 2", "b: [\"x\",&x 1]\na: 2", "b: {\"k\":\"a, 'b\", \"v\":&x 1, c: 'd'}\na: 2", "b: {\"k\":\"a, 'b\"} # c 'd'\na: 2", "b: {k: 1}&x\na: 2"
+        "b:\n  - - &x 1\na: 2", "b: |\n  R & D *x*\na: 2", "\"b\": *x\na: 2", "b: 1\n\"a\":&x 2", "b:\n  - \"k\":*x\na: 2"
         "b:\n  # inside\n  - x\na: 2", "b: &x 1\r\na: *x"
     ] {
         let eol = if front.contains("\r") { "\r\n" } else { "\n" }
@@ -50,7 +52,7 @@ test "tidy: properties whose order can mean something stay, and it says so" {
     // These can go anywhere, and nothing is said of what is in order already.
     for (front, want) in [
         ("b: \"a # b & *c\"\na: 'x: *y'", "a: 'x: *y'\nb: \"a # b & *c\""), ("b: R&D\na: 2 * 3 & 4", "a: 2 * 3 & 4\nb: R&D"), ("b:\n  k: 1\n  l: [1, 2]\na: C#", "a: C#\nb:\n  k: 1\n  l: [1, 2]"), ("b: \"[[N]]\"\na:\n  - x\n  - y", "a:\n  - x\n  - y\nb: \"[[N]]\"")
-        ("? b\n: 1\na: 2", "? b\n: 1\na: 2"), ("a: &x 1\nb: *x", "a: &x 1\nb: *x"), ("a: 1 # one\nb: 2", "a: 1 # one\nb: 2"), ("a: 1", "a: 1")
+        ("b:\t&x 1\na: 2", "b:\t&x 1\na: 2"), ("? b\n: 1\na: 2", "? b\n: 1\na: 2"), ("a: &x 1\nb: *x", "a: &x 1\nb: *x"), ("a: 1 # one\nb: 2", "a: 1 # one\nb: 2"), ("a: 1", "a: 1")
     ] {
         let t = tidied("---\n$front\n---\nbody", [.Order])
         assert t.text == "---\n$want\n---\nbody" && t.left.is_empty()

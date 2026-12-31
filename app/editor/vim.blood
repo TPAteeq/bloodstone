@@ -208,6 +208,16 @@ priv fn lines_on(s: str, at: u64, n: u64) -> Option<u64> {
     .Some(line)
 }
 
+/// Every part of a text that is chosen, taken or changed: its ends in order, inside the text, and between two letters.
+priv fn vim_part(s: str, from: u64, to: u64) -> (u64, u64) {
+    let (a, z) = (std.num.min(std.num.min(from, to), s.len()), std.num.min(std.num.max(from, to), s.len()))
+    if a == z { let at = ui.doc.boundary(s, a, .Before); return (at, at) }
+    (ui.doc.boundary(s, a, .Before), ui.doc.boundary(s, z, .After))
+}
+
+/// Whether so many bytes can be put in so many times.
+priv fn vim_fits(bytes: u64, times: u64) -> bool { bytes == 0 || times <= VIM_ROOM / bytes }
+
 priv fn Vim.motion(v: Vim, s: str, at: u64, c: VimCommand) -> Option<VimGoal> {
     let n = std.num.clamp(c.count, 1, VIM_MOST)
     let (a, z) = note.line_around(s, at)
@@ -536,6 +546,11 @@ priv fn vim_read(keys: Vec<str>, visual: bool) -> VimRead {
 /// One key. `s` is the text, `at` the cursor, and `first` the first byte that belongs to the note itself.
 fn Vim.key(mut v: Vim, k: str, s: str, at: u64, first: u64) -> Vec<VimDo> {
     if v.mode is .Insert { return if k == "esc" { v.end_insert(s, at) } else { [] } }
+    if !(v.mode is .Normal) {
+        // The text may be another one by now.
+        v.anchor = vim_part(s, v.anchor, v.anchor).0
+        v.head = vim_part(s, v.head, v.head).0
+    }
     if !v.line.is_empty() { return v.line_key(k, s, at) }
     if k == "esc" {
         let was = v.mode
@@ -633,11 +648,18 @@ priv fn Vim.end_insert(mut v: Vim, s: str, at: u64) -> Vec<VimDo> {
 /// What was typed as often as the count says. After `o` and `O` each is a line of its own, which goes on with the list or quote as the one
 /// above it does. `line` is what stood in front of the first. Nothing when it is too much.
 priv fn Vim.typed_times(v: Vim, s: str, line: str, typed: str, times: u64) -> Option<str> {
-    if (typed.len() + 1) * times > VIM_ROOM { return .None }
+    if !vim_fits(typed.len(), times) { return .None }
     if !v.opens { return .Some(std.text.repeat(typed, times)) }
     let eol = if s.contains("\r\n") { "\r\n" } else { "\n" }
+    // What stands in front counts as well, and can grow from line to line. So all is counted first, with one line at a time.
+    let (last, size) = ("$line$typed", typed.len())
+    for _ in 1..times {
+        last = "${sign_of(note.line_of(last, last.len())).next}$typed"
+        size += eol.len() + last.len()
+        if size > VIM_ROOM { return .None }
+    }
     let out = typed.clone()
-    let last = "$line$typed"
+    last = "$line$typed"
     for _ in 1..times {
         let lead = sign_of(note.line_of(last, last.len())).next
         last = "$lead$typed"
@@ -713,10 +735,12 @@ priv fn VimSize.from(z: VimSize, s: str, at: u64, n: u64) -> (u64, u64, bool) {
     let line = at
     for _ in 1..(z.down + if z.lines { 1 } else { 0 }) * n + if z.lines { 0 } else { 1 } { line = line_below(s, line) ?? break }
     let (a, end) = note.line_around(s, line)
-    if z.lines { return (note.line_around(s, at).0, end, true) }
+    if z.lines { let (x, y) = vim_part(s, note.line_around(s, at).0, end); return (x, y, true) }
     let to = if z.down > 0 { a } else { at }
     for _ in 0..z.letters * if z.down > 0 { 1 } else { n } { if to >= end { break }; to = std.num.min(vim_next(s, to), end) }
-    (at, to, false)
+    // Without lines below, the end can come before the cursor. Then the letters under both are in it.
+    let (x, y) = if to < at || to == at && z.down > 0 && line == note.line_around(s, at).0 { vim_part(s, if to > a { vim_prev(s, to) } else { a }, vim_next(s, at)) } else { vim_part(s, at, to) }
+    (x, y, false)
 }
 
 /// The last change again. A new count takes the place of the old one.
@@ -798,6 +822,9 @@ priv fn Vim.operate(mut v: Vim, s: str, at: u64, c: VimCommand, range: Option<(u
             }
         }
     }
+    let part = vim_part(s, from, to)
+    from = part.0
+    to = part.1
     // Lines of which only blanks would be left go as a whole.
     if c.op == "d" && !lines && range is .None {
         let (x, y) = (note.line_around(s, from).0, note.line_around(s, to).1)
@@ -811,7 +838,12 @@ priv fn Vim.operate(mut v: Vim, s: str, at: u64, c: VimCommand, range: Option<(u
     v.yank_range(s, from, to, lines, c.op == "d" || c.op == "c" || c.op == "y")
     match c.op {
         "y" => [.Go { at: if lines && !(range is .None) { note.line_around(s, from).0 } else if lines { if note.line_around(s, at).0 == from { at } else { at_column(s, from, columns_in(s, note.line_around(s, at).0, at)) } } else { on_letter(s, from) } }]
-        ">" | "<" => [.Indent { from: note.line_around(s, from).0, to: note.line_around(s, to).1, back: c.op == "<", at: from, times: if range is .Some(_) { n } else { 1 } }]
+        ">" | "<" => {
+            let times = if range is .Some(_) { n } else { 1 }
+            // Each line gets up to four spaces each time.
+            if c.op == ">" && !vim_fits(to - from + 4 * (s[from..to].count("\n") + 1), times) { return [.Say { words: VIM_TOO_MUCH }] }
+            [.Indent { from: note.line_around(s, from).0, to: note.line_around(s, to).1, back: c.op == "<", at: from, times }]
+        }
         "c" => {
             v.insert(from, s.len() - (to - from), 1)
             [.Put { from, to, text: "", at: from }]
@@ -849,7 +881,8 @@ priv fn Vim.remember(mut v: Vim, c: VimCommand, range: Option<(u64, u64, bool)>)
 }
 
 /// The commands that change text without a motion.
-priv fn Vim.change(mut v: Vim, s: str, at: u64, c: VimCommand, range: Option<(u64, u64, bool)>) -> Vec<VimDo> {
+priv fn Vim.change(mut v: Vim, s: str, at: u64, c: VimCommand, part: Option<(u64, u64, bool)>) -> Vec<VimDo> {
+    let range: Option<(u64, u64, bool)> = if part is .Some(p) { let (x, y) = vim_part(s, p.0, p.1); .Some((x, y, p.2)) } else { .None }
     let n = std.num.max(c.count, 1)
     let (a, z) = note.line_around(s, at)
     // Short names of others.
@@ -882,7 +915,7 @@ priv fn Vim.change(mut v: Vim, s: str, at: u64, c: VimCommand, range: Option<(u6
         }
         "p" | "P" => {
             if v.yank.is_empty() && !v.yank_lines { return [] }
-            if (v.yank.len() + 2) * n > VIM_ROOM { return [.Say { words: VIM_TOO_MUCH }] }
+            if !vim_fits(v.yank.len() + eol.len(), n) { return [.Say { words: VIM_TOO_MUCH }] }
             let many = [v.yank.clone() for _ in 0..n]
             if v.yank_lines {
                 let text = std.text.join(many, eol)
@@ -959,8 +992,9 @@ fn Vim.choice(v: Vim, s: str) -> VimDo {
 
 priv fn Vim.range(v: Vim, s: str) -> (u64, u64, bool) {
     let (low, high) = (std.num.min(v.anchor, v.head), std.num.min(std.num.max(v.anchor, v.head), s.len()))
-    if v.mode is .Lines { return (note.line_around(s, low).0, note.line_around(s, high).1, true) }
-    (low, if is_bare_line(s, high) { std.num.max(high, low) } else { vim_next(s, high) }, false)
+    if v.mode is .Lines { let (x, y) = vim_part(s, note.line_around(s, std.num.min(low, s.len())).0, note.line_around(s, high).1); return (x, y, true) }
+    let (x, y) = vim_part(s, low, if is_bare_line(s, high) { high } else { vim_next(s, high) })
+    (x, y, false)
 }
 
 priv fn Vim.visual(mut v: Vim, s: str, c: VimCommand) -> Vec<VimDo> {
@@ -994,7 +1028,7 @@ priv fn Vim.visual(mut v: Vim, s: str, c: VimCommand) -> Vec<VimDo> {
             if c.key == "p" || c.key == "P" {
                 if v.yank.is_empty() && !v.yank_lines { return [.Go { at: from }] }
                 let eol = if s.contains("\r\n") { "\r\n" } else { "\n" }
-                if (v.yank.len() + 2) * n > VIM_ROOM { return [.Say { words: VIM_TOO_MUCH }] }
+                if !vim_fits(v.yank.len() + eol.len(), n) { return [.Say { words: VIM_TOO_MUCH }] }
                 let (new, as_lines) = (std.text.join([v.yank.clone() for _ in 0..n], if v.yank_lines { eol } else { "" }), v.yank_lines)
                 v.yank_range(s, from, to, lines, true)
                 v.last = .None
