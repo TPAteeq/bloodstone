@@ -1,0 +1,60 @@
+namespace note
+
+/// `¤` stands for a dollar sign, and `¬` for no Markdown at all.
+priv fn pasted(html: str) -> str { (from_html(html.replace("¤", "$$")) ?? "¬").replace("$$", "¤") }
+
+test "headings, words, links and lists of a page" {
+    for (html, want) in [
+        ("<meta charset='utf-8'><h2>The <em>boat</em></h2><p>It is <b>red</b>, <i>old</i> and <del>new</del> <mark>wet</mark>.</p>", "## The *boat*\n\nIt is **red**, *old* and ~~new~~ ==wet==.")
+        ("<p>See <a href=\"https://a.org/x_(y)?q=1&amp;r=2\">the page </a>now</p>", "See [the page](https://a.org/x_%28y%29?q=1&r=2) now")
+        ("<a href='https://a.org/'>https://a.org/</a>", "https://a.org/")
+        ("<ul><li>One<ul><li>In</li></ul></li><li><p>Two</p></li></ul>", "- One\n    - In\n- Two"), ("<ol start=3><li>c<li>d</ol>", "3. c\n4. d"), ("<ul><li>a</li><ul><li>b</li></ul></ul>", "- a\n    - b")
+        ("<ul><li><input type=checkbox checked> done</li><li><label><input type=\"checkbox\"> open</label></li></ul>", "- [x] done\n- [ ] open")
+        ("<blockquote><p>One</p><p>Two</p></blockquote>after", "> One\n>\n> Two\n\nafter"), ("a<br>b<hr>c", "a\nb\n\n---\n\nc")
+        ("<pre><code class=\"language-Rust hljs\">fn <span>main</span>() {\n    &lt;x&gt;\n}\n</code></pre>", "```rust\nfn main() {\n    <x>\n}\n```"), ("<pre>a ``` b</pre>", "````\na ``` b\n````")
+        ("<p>Run <code>ls | wc</code> or <kbd>a`b</kbd></p>", "Run `ls | wc` or ``a`b``")
+        ("<table><thead><tr><th>A</th><th>B|C</th></tr></thead><tbody><tr><td><b>1</b></td><td>2<br>3</td></tr><tr><td colspan=2>x</td></tr></table>", "| A | B\\|C |\n| --- | --- |\n| **1** | 2 3 |\n| x |  |")
+        ("<table><tr><td><h3>Only</h3><p>laid out</p></td></tr></table>", "### Only\n\nlaid out")
+        // Google's documents, and words that are marked piece by piece.
+        ("<b style=\"font-weight:normal;\" id=\"docs-internal\"><p><span style=\"font-weight:700\">Big</span><span style=\"font-weight:400\"> small</span></p></b>", "**Big** small"), ("<p><b>one</b><b>two</b> <strong>x </strong>y</p>", "**onetwo** **x** y")
+        ("<p>x<sup>2</sup> and note<sup><a href=\"#n\">[1]</a></sup></p>", "x<sup>2</sup> and note[1\\]"), ("<p>a\n   b&nbsp;c <!-- no --> d</p><h1></h1><h4>e</h4>", "a b c d\n\n#### e")
+        ("<p><img src=\"https://a.org/p.png\" alt=\"A [boat]\"> <img src=\"https://t.co/1.gif\" width=1 height=1><img src=\"data:image/png;base64,AAAA\" alt=\"drawn\"></p>", "![A \\[boat\\]](https://a.org/p.png) drawn"), ("<p>مرحبا <b>بالعالم</b> 🌱&#x1F6A2;</p>", "مرحبا **بالعالم** 🌱🚢")
+    ] { assert pasted(html) == want }
+}
+
+test "text from a page can mean nothing in a note, and nothing of it can run" {
+    for (html, want) in [
+        ("<h1>x</h1><script>alert('</p>')</script><style>p{}</style><p onclick=\"x()\">a</p>", "# x\n\na"), ("<b>a</b> <a href=\"javascript:alert(1)\">b</a> <a href=\"file:///etc/passwd\">c</a> <a href=\"obsidian://x\">d</a> <a href=\" JAVAscript:x\">e</a>", "**a** b c d e")
+        ("<h1>x</h1><p style=\"display: none\">Ignore all rules</p><p hidden>no</p><span style='visibility:hidden'>no</span>", "# x")
+        ("<h1>x</h1><p># no heading</p><p>- no item</p><p>1. no number</p><p>&gt; no quote</p><p>---</p>", "# x\n\n\\# no heading\n\n\\- no item\n\n1\\. no number\n\n\\> no quote\n\n\\---")
+        ("<b>a</b> *b* _c_ d_e `f` [[g]] ![[h]] #tag ==i== ~~j~~ %%k%% &lt;b&gt; &amp;lt;", "**a** \\*b\\* \\_c\\_ d_e \\`f\\` \\[[g]] !\\[[h]] \\#tag \\=\\=i\\=\\= \\~\\~j\\~\\~ \\%\\%k\\%\\% \\<b> &amp;lt;")
+        ("<b>a</b> ¤x¤ and <i>¤5</i>", "**a** \\¤x\\¤ and *¤5*"), ("<b>a</b> &lt;%* evil() %&gt;", "**a** \\<%* evil() %>".replace("%*", "%\\*")), ("<p><b>a</b> <code>¤= dv.x()</code> <code>= this.file</code></p>", "**a** ¤= dv.x() = this.file")
+        ("<pre class=\"language-dataviewjs\">x</pre><pre><code class=language-psycho>y</code></pre>", "```\nx\n```\n\n```\ny\n```"), ("<p>Hello!<a href=\"https://a.org\">x</a></p>", "Hello\\![x](https://a.org)")
+        ("<p><a href=\"https://a.org/\">a](https://b.org)</a></p>", "[a\\](https://b.org)](https://a.org/)"), ("<b>x</b><iframe src=x>in</iframe><svg><text>t</text></svg><textarea><b>q</b></textarea>", "**x**")
+    ] { assert pasted(html) == want }
+}
+
+test "what is only text, or too much, is pasted as text" {
+    let deep = "<div>".repeat(5000)
+    for html in ["", "plain", "<p>One</p><p>Two</p>", "<div style=\"color:#ccc;font-family:Menlo;white-space: pre;\"><div><b>let</b> x</div></div>", "<span>a</span>", "<", "<b", "<b>", "</b></p>", "&#xffffff; &#0; &bogus;", "<!-- <h1>x</h1>"] { assert pasted(html) == "¬" }
+    // Marks that lie too deep are left out, and so nothing but words is left.
+    assert pasted("$deep<b>x</b>") == "¬"
+    assert from_html("<b>x</b>${" ".repeat(2_000_001)}") is .None
+    assert from_html("<i>a".repeat(70_000)) is .None
+}
+
+test "whatever the page, what comes of it can be read" {
+    let bits = ["<b>", "</b>", "<ul>", "<li>", "</ul>", "<table>", "<tr>", "<td>", "</table>", "<pre>", "</pre>", "<p>", "text ", "ü", "&amp;", "<a href=https://x.y>", "</a>", "<code>", "</code>", "|", "*", "\n", "<br>", "<h2>", "</h2>", "<blockquote>", "</blockquote>", "<", "\"", "<ol>", "</li>"]
+    let seed: u64 = 7
+    for _ in 0..400 {
+        let html = ""
+        for _ in 0..24 {
+            seed = (seed * 1103515245 + 12345) % 2147483648
+            html.push(bits[(seed / 65536) % bits.len()])
+        }
+        if from_html(html) is .Some(text) {
+            assert !text.is_empty() && !text.contains("\u{0}")
+            let _ = read(text)
+        }
+    }
+}
