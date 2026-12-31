@@ -31,3 +31,13 @@ test "pictures follow the size in the note, and never grow past the room" {
     assert picture_size((400.0, 200.0), "nonsense", 300.0) == (300.0, 150.0)
     assert picture_size((400.0, 200.0), "99999999999999999999", 300.0) == (300.0, 150.0)
 }
+
+test "the exported picture keeps the height only when it was given" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        put("/e/p.png", "picture")
+        let s = desk("![[p.png|200x20]]\n\n![[p.png|80]]")
+        turn(mut s)
+        let page = s.page_for_others().html
+        assert page.contains("width=\"200\" height=\"20\"") && page.contains("width=\"80\">")
+    }
+}

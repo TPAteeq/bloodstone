@@ -114,8 +114,12 @@ priv fn State.art_for(s: State, shown: note.Note) -> export.Art needs { vault.Fi
             let kind = kind_of_picture(b.target)
             if !kind.is_empty() && vault.read_picture(s.lib.root, b.target) is .Ok(bytes) && size + bytes.len() <= PAGE_BYTES {
                 size += bytes.len()
-                let wide = points_in(b.info.split("x")[0])
-                ready = "<img src=\"data:$kind;base64,${export.base64(bytes.view_of())}\" alt=\"${export.escaped(file_title(b.target))}\"${if wide > 0.0 { " width=\"${wide.to_u64()}\"" } else { "" }}>"
+                let parts = b.info.split("x")
+                let wide = points_in(parts[0])
+                let high = if parts.len() > 1 { points_in(parts[1]) } else { 0.0 }
+                let size_text = if wide > 0.0 { " width=\"${wide.to_u64()}\"" } else { "" }
+                if wide > 0.0 && high > 0.0 { size_text.push(" height=\"${high.to_u64()}\"") }
+                ready = "<img src=\"data:$kind;base64,${export.base64(bytes.view_of())}\" alt=\"${export.escaped(file_title(b.target))}\"$size_text>"
             } else { ready = "<p>${export.escaped(b.target)}</p>" }
             if b.linked && b.text.marks[0].link is .Web { url } { ready = "<a href=\"${export.escaped(url)}\">$ready</a>" }
         }
