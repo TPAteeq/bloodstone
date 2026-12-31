@@ -129,12 +129,13 @@ test "on and off go the way of the command palette, with its questions" {
             s.height = 900.0
             s.capture_key.may = true
             s.spot.may = true
+            s.spell.may = true
             let w = scene_for(s)
             next_picture(mut s, mut w)
             key_down(mut s, mut w, .Char { ch: ',' }, ui.Mods { cmd: true })
-            let was = [s.pics.still, s.sidebar, s.props, s.more.uncounted, s.capture_key.on]
-            for (name, spot) in [("Movement", 1u64), ("Sidebar", 1), ("Properties", if was[2] { 1 } else { 0 }), ("Word count", 1), ("Quick capture", 0)] { press_option(mut s, mut w, name, spot) }
-            assert [s.pics.still, s.sidebar, s.props, s.more.uncounted, s.capture_key.on] == [!b for b in was]
+            let was = [s.pics.still, s.sidebar, s.props, s.more.uncounted, s.capture_key.on, s.more.bar.off, s.spell.off]
+            for (name, spot) in [("Movement", 1u64), ("Sidebar", 1), ("Properties", if was[2] { 1 } else { 0 }), ("Word count", 1), ("Quick capture", 0), ("Bar over chosen words", 1), ("Spell check", 1)] { press_option(mut s, mut w, name, spot) }
+            assert [s.pics.still, s.sidebar, s.props, s.more.uncounted, s.capture_key.on, s.more.bar.off, s.spell.off] == [!b for b in was]
             // What is on already stays so.
             press_option(mut s, mut w, "Quick capture", 0)
             assert s.capture_key.on
@@ -169,5 +170,51 @@ test "Obsidian's settings are told with their file, and cannot be changed" {
         assert s.more.settings.chosen == rows.len() - 1 && s.act_on_settings(.Turn { up: true, round: true }) is .None
         for _ in 0..rows.len() { let _ = update(mut s, settings(.Step { down: false }), ui.Cmds.new<Msg>()) }
         assert s.more.settings.chosen == 1 && s.more.settings.first == 0
+    }
+}
+
+test "a file that is whole again can be changed again, and one with only comments is written" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, state.Shelf.Disk("/home/me/.local/state/bloodstone"), state.LookFile.Disk(PLACE) } {
+        for start in ["{\"size.body\":20}", "// my look\n"] {
+            put("$PLACE/look.json", start)
+            let s = desk("One")
+            tend_file(mut s)
+            put("$PLACE/look.json", "{\"size.body\":")
+            tend_file(mut s)
+            assert !s.looks.trouble.is_empty()
+            put("$PLACE/look.json", start)
+            tend_file(mut s)
+            assert s.looks.trouble.is_empty() && s.notice.is_empty()
+            let _ = update(mut s, settings(.Put { row: row_for(s, "Sidebar side"), to: 1 }), ui.Cmds.new<Msg>())
+            tend_file(mut s)
+            assert s.look.layout.sidebar_right
+            let again = desk("One")
+            tend_file(mut again)
+            assert again.look == s.look && (on_disk("$PLACE/look.json") ?? "").contains(if start.starts_with("//") { start } else { "\"size.body\":20" })
+            s.act_on_look(.Undo)
+            tend_file(mut s)
+            assert on_disk("$PLACE/look.json") == .Some(start.clone())
+        }
+    }
+}
+
+test "rows that this window cannot use are not there, and an exclusion that is too slow is named" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = desk("One")
+        assert row_for(s, "Excluded files") != 999 && row_for(s, "Too slow to follow") == 999
+        put("/e/.obsidian/app.json", "{\"userIgnoreFilters\": [\"/(a?){200000}/\", \"n\"]}")
+        s.vault = vault.read_settings("/e")
+        s.set_aside()
+        let row = s.setting_rows()[row_for(s, "Too slow to follow")].clone()
+        assert row.value == "/(a?){200000}/" && s.setting_spots(row, 300.0).is_empty() && s.aside.out.contains("n.md")
+        s.vault.excluded = ["n"]
+        s.set_aside()
+        assert row_for(s, "Too slow to follow") == 999
+        for may in [false, true] {
+            s.may_edit = may
+            s.spell.may = may
+            s.capture_key.may = may
+            for name in ["Bar over chosen words", "Spell check", "Quick capture", "On this Mac"] { assert (row_for(s, name) != 999) == may }
+        }
     }
 }

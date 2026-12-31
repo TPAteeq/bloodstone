@@ -194,6 +194,7 @@ text("In", years, "years")
 - `Cmd+O` opens a note by part of its name, or of another name from its `aliases`.
 - Obsidian's **Excluded files** are followed: such notes come last in quick open and after `[[`, and are left out of the search, `query` blocks, the graph
   and places that only name a note. Links to them and the tree stay as they are, and a search with `path:` still finds them.
+  A pattern that would take too much work excludes nothing, and the settings name it.
 - `Cmd+F` finds words in the open note, and `Cmd+H` finds and replaces.
 - `Cmd+Shift+H` replaces words in all notes. Every change is shown first and can be left out, and `Cmd+Z` takes all of them back.
 - The same panel renames or merges a tag, with the tags below it, and renames a property. Code, links and addresses stay as they are.
@@ -299,7 +300,7 @@ These are in the command palette (`Cmd+P`).
 
 ### Make it yours
 
-- `Cmd+,` opens the settings: colours, text size, line width, the sidebar's side, the first day of the week, movement, and what is on or off. They apply
+- `Cmd+,` opens the settings: colours, text size, line width, the sidebar's side, the first day of the week, movement, spell check, and what is on or off. They apply
   at once. What Obsidian's own settings decide is listed there to read, with the file it comes from.
 - Colours, sizes and layout live in `~/.config/bloodstone/look.json` as named settings, and apply as soon as the file
   is saved. `lib/theme/settings.blood` lists every setting.

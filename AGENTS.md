@@ -179,7 +179,8 @@
   random queries. `ways.blood` reads the settings of both plugins. Try `--note Queries.md`.
 - **Obsidian's settings:** `lib/vault/settings.blood` reads `.obsidian/`, and nothing writes there. `lib/note/template.blood` knows the
   date signs, and `note.unknown_sign` names one it cannot fill in: never make a note with such a name. `State.open_diary` makes daily and weekly notes.
-  `lib/vault/excluded.blood` reads "Excluded files"; `State.aside.out` has the paths. New lists of notes for people use it; sweeps, backlinks and renames must not.
+  `lib/vault/excluded.blood` reads "Excluded files"; `State.aside.out` has the paths and
+  `aside.slow` the patterns given up for their work. New lists of notes for people use it; sweeps, backlinks and renames must not.
   `State.week_start` is where weeks begin on the screen; `note.named_week` gives the week that a row's note is named after, which only the format decides.
 - **Copied pictures:** `Clip` in `app/browser.blood` starts `wl-paste` on a thread of its own, until Blood can do it (its issue 171).
 - **Text in pictures:** `lib/eyes` alone starts the reader: this same program with `--read-pictures` (`app/native/reading_mac.m`), which shuts itself in a sandbox, loads
