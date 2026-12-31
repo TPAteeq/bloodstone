@@ -1,0 +1,39 @@
+namespace bloodsidian
+
+priv fn line_y(s: State) -> f32 {
+    let .Some(c) = s.pane.reader.caret else { return -1.0 }
+    ui.engine.points(s.pane.reader.list.rows.top(c.row)) + c.at.y
+}
+
+test "each empty line has a place for the cursor and the pointer" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        for start in ["one", "![[p.png]]", ""] {
+            let s = desk(start)
+            turn(mut s)
+            act(mut s, .Begin)
+            act(mut s, .Go { way: .Bottom, extend: false, word: false })
+            let y = line_y(s)
+            for _ in 0..4 {
+                act(mut s, .Enter)
+                assert line_y(s) > y
+                y = line_y(s)
+            }
+            act(mut s, .Type { text: "B" })
+            assert line_y(s) == y
+            act(mut s, .Go { way: .Up, extend: false, word: false })
+            assert caret(s) == start.len() + 3
+            let here = line_y(s)
+            act(mut s, .Go { way: .Left, extend: false, word: false })
+            assert caret(s) == start.len() + 2 && line_y(s) < here
+            act(mut s, .Press { x: 2.0, y: here + 1.0, clicks: 1, extend: false })
+            act(mut s, .Release)
+            assert caret(s) == start.len() + 3
+            act(mut s, .Erase { back: true, word: false })
+            assert draft_text(s) == "$start\n\n\nB"
+            act(mut s, .Undo)
+            assert draft_text(s) == "$start\n\n\n\nB"
+            act(mut s, .Leave)
+            assert s.pane.reader.page.note == read_page(draft_text(s), "n.md", s.lib).note
+        }
+    }
+}

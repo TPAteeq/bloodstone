@@ -270,13 +270,21 @@ priv fn Draft.may_join(d: Draft, next: u64) -> bool {
     plain && (above is .Some(.Para) || above is .Some(.Heading { .. })) && below is .Some(.Para)
 }
 
+/// A single blank between paragraphs is already represented by their spacing.
+fn Draft.several_lines(d: Draft, next: u64) -> bool {
+    if next == 0 || next >= d.note.pieces.len() { return true }
+    let src = d.doc.text()
+    let first = note.next_line(src, d.note.pieces[next - 1].end)
+    note.next_line(src, first) < d.note.pieces[next].start
+}
+
 pub fn Draft.erase(mut d: Draft, back: bool, by: Reach) {
     if d.has_selection() {
         d.cut()
         return
     }
     let at = d.sel.caret
-    // At the border of a piece, the gap goes as a whole: what is seen as one gap should not take two keys.
+    // At a piece boundary leave one key for each visible empty line.
     let border: Option<u64> = .None
     if d.note.piece_at(at) is .Ok(p) {
         if back && p > 0 && at == d.note.pieces[p].start { border = .Some(p) }
@@ -285,7 +293,11 @@ pub fn Draft.erase(mut d: Draft, back: bool, by: Reach) {
     if back && d.erase_front() || !back && by is .Letter && d.erase_break() { return }
     if border is .Some(next) {
         let gap = (d.note.pieces[next - 1].end, d.note.pieces[next].start)
-        if d.may_join(next) {
+        if by is .Letter && d.several_lines(next) {
+            let other = d.beside(at, back, .Letter)
+            d.begin(.Nothing)
+            d.put(std.num.min(at, other), std.num.max(at, other), "")
+        } else if d.may_join(next) {
             d.begin(.Nothing)
             d.put(gap.0, gap.1, "")
         } else { d.go(if back { gap.0 } else { gap.1 }, false) }

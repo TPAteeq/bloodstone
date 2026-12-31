@@ -298,7 +298,8 @@ fn State.show_draft(mut s: State, i: u64, always: bool) needs { vault.Files } {
     if want.rev != s.pane.shown.rev { s.pane.found = .None }
     let props = note.read_props(s.drafts[i].doc.to_str(), s.drafts[i].note.front)
     s.pane.shown = want
-    let page = make_page(s.drafts[i].note, s.drafts[i].path, s.lib, part, mut s.inside, live)
+    let blanks = if s.pane.editing { s.drafts[i].empty_lines() } else { [] }
+    let page = make_page(s.drafts[i].note, s.drafts[i].path, s.lib, part, mut s.inside, live, false, blanks)
     let view = s.note_view()
     if page.words_when_bare() is .Some(why) {
         let path = s.drafts[i].path.clone()
@@ -311,11 +312,37 @@ fn State.show_draft(mut s: State, i: u64, always: bool) needs { vault.Files } {
     s.pane.reader.change(move page, view, s.look)
 }
 
+/// Empty lines have no Markdown block. Keep their source positions beside the next block while writing.
+priv fn Draft.empty_lines(d: Draft) -> Vec<(u64, note.Block)> {
+    let src = d.doc.text()
+    let out: Vec<(u64, note.Block)> = []
+    let at = d.note.front
+    for i in 0..=d.note.pieces.len() {
+        let last = i == d.note.pieces.len()
+        let stop = if last { src.len() } else { d.note.pieces[i].start }
+        let block = if last { d.note.blocks.len() } else { d.note.pieces[i].block }
+        let cursor = if d.has_selection() { d.sel.anchor } else { d.sel.caret }
+        if !last && at < stop && !d.several_lines(i) && !(cursor >= at && cursor < stop) { at = stop }
+        while at < stop || (last && at == stop) {
+            let end = note.line_around(src, at).1
+            if src[at..end].trim_view().is_empty() {
+                out.push((block, note.Block { kind: .Para, start: at, end, text: note.Text { plain: src[at..end].clone() } }))
+            }
+            if end == src.len() { break }
+            at = note.next_line(src, end)
+        }
+        if last || d.note.pieces[i].end >= src.len() { break }
+        at = note.next_line(src, d.note.pieces[i].end)
+    }
+    out
+}
+
 /// How draft `i` is to be shown now.
 priv fn State.view_of(s: State, i: u64) -> (Shown, Option<RawPart>, Option<note.Live>) {
     let rev = s.drafts[i].doc.rev()
     if !s.pane.editing { return (Shown { rev: .Some(rev) }, .None, .None) }
     match s.drafts[i].writing() {
+        .Blank => (Shown { rev: .Some(rev), raw: .Some((s.drafts[i].sel.caret, s.drafts[i].sel.caret)) }, .None, .None)
         .Live { live } => (Shown { rev: .Some(rev), live: .Some(Opened { block: live.block, open: live.open, kind: live.kind }) }, .None, .Some(live))
         .Raw { from, to } => (Shown { rev: .Some(rev), raw: .Some((from, to)) }, .Some(RawPart { from, to, text: s.drafts[i].text()[from..to].clone() }), .None)
     }

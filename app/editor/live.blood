@@ -2,7 +2,7 @@
 namespace bloodsidian
 
 /// How the place with the cursor is shown: as a block that shows only the signs the cursor touches, or as it is written.
-enum Writing { Live { live: note.Live }, Raw { from: u64, to: u64 } }
+enum Writing { Blank, Live { live: note.Live }, Raw { from: u64, to: u64 } }
 
 /// What tells one such view of the same text from another.
 @derive(Copy, Eq)
@@ -21,28 +21,9 @@ fn Draft.live(d: Draft, at: u64) -> Option<note.Live> {
 fn Draft.writing(d: Draft) -> Writing {
     let at = if d.has_selection() { d.sel.anchor } else { d.sel.caret }
     if d.live(at) is .Some(l) { return .Live { live: l } }
-    // A line begun under a heading or under code belongs to nothing yet.
-    if d.note.piece_at(at) is .Err(p) && p > 0 {
-        let done = match d.kind_of(p - 1, true) {
-            .Some(.Heading { .. } | .Rule) => true
-            .Some(.Code) => d.live(d.note.pieces[p - 1].start) is .Some(_) || d.is_shut(p - 1)
-            _ => false
-        }
-        if done {
-            let (from, to) = note.line_around(d.doc.text(), at)
-            return .Raw { from, to }
-        }
-    }
+    if d.note.piece_at(at) is .Err(_) { return .Blank }
     let (from, to) = d.raw_range()
     .Raw { from, to }
-}
-
-/// Whether the code that ends piece `p` has its closing fence.
-priv fn Draft.is_shut(d: Draft, p: u64) -> bool {
-    let src = d.doc.text()
-    let (from, to) = note.line_around(src, d.note.pieces[p].end)
-    let last = src[from..to].trim_view()
-    from > d.note.pieces[p].start && (last.starts_with("```") || last.starts_with("~~~"))
 }
 
 /// Takes the cursor out of the signs that are not on show, such as those of a list.
@@ -55,16 +36,11 @@ fn Draft.settle(mut d: Draft) {
     }
 }
 
-/// The empty lines between two pieces and the signs in front of a line are not on show, so the cursor passes over them.
+/// Skip hidden signs at the start of a line, keeping empty lines reachable.
 fn Draft.over_gap(d: Draft, at: u64, back: bool) -> u64 {
-    let to = match d.note.piece_at(at) {
-        .Ok(_) => at
-        .Err(next) => {
-            // An empty line that was begun by hand is on show.
-            let raw = d.raw_range()
-            if at >= raw.0 && at <= raw.1 { return at }
-            if back { if next > 0 { d.note.pieces[next - 1].end } else { at } } else if next < d.note.pieces.len() { d.note.pieces[next].start } else { at }
-        }
+    let to = at
+    if d.note.piece_at(to) is .Err(i) && !d.several_lines(i) {
+        to = if back { d.note.pieces[i - 1].end } else { d.note.pieces[i].start }
     }
     if d.live(to) is .None { return to }
     d.note.stop_near(d.doc.text(), to, back, d.sel.caret)

@@ -237,7 +237,7 @@ priv fn raw_block(n: note.Note, raw: RawPart, first: Option<u64>, count: u64) ->
 }
 
 /// Makes the page for a note that was read before.
-pub fn make_page(n: note.Note, path: str, lib: Library, raw: Option<RawPart>, mut inside: std.Map<str, note.Note>, live: Option<note.Live> = .None, strict: bool = false) -> Page needs { vault.Files } {
+pub fn make_page(n: note.Note, path: str, lib: Library, raw: Option<RawPart>, mut inside: std.Map<str, note.Note>, live: Option<note.Live> = .None, strict: bool = false, blanks: Vec<(u64, note.Block)> = []) -> Page needs { vault.Files } {
     let page = Page { path: path.clone(), note: note.Note { groups: n.groups.clone(), front: n.front, cut: n.cut } }
     let waiting = raw is .Some(_)
     // The blocks that the raw part stands for.
@@ -259,7 +259,12 @@ pub fn make_page(n: note.Note, path: str, lib: Library, raw: Option<RawPart>, mu
         }
         if from == n.blocks.len() { to = from }
     }
+    let blank: u64 = 0
     for i in 0..=n.blocks.len() {
+        while blank < blanks.len() && blanks[blank].0 == i {
+            page.note.blocks.push(blanks[blank].1.clone())
+            blank += 1
+        }
         if waiting && i == from && raw is .Some(r) {
             waiting = false
             page.note.blocks.push(raw_block(n, r, if to > from { .Some(from) } else { .None }, to - from))

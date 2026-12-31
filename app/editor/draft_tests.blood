@@ -47,7 +47,7 @@ priv fn after_erase(text: str, back: bool) -> str {
 
 test "Backspace and Delete join paragraphs, and never damage a table or code" {
     assert after_erase("one\n\n|two", true) == "one|two"
-    assert after_erase("one|\n\n\ntwo", false) == "one|two"
+    assert after_erase("one|\n\n\ntwo", false) == "one|\n\ntwo"
     assert after_erase("# one\n\n|two", true) == "# one|two"
     assert after_erase("```\nx\n```\n\n|two", true) == "```\nx\n```|\n\ntwo"
     assert after_erase("one|\n\n- a", false) == "one\n\n|- a"
