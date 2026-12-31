@@ -108,6 +108,19 @@ test "sizes go along with the text, but not those set on their own" {
     for size in 12..33 { assert theme.with_changes(text_sized(theme.Theme.plain(), [], size.to_f32())) is .Ok(_) }
 }
 
+test "the panel says which colours are worn" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = desk("One")
+        for i in [1u64, 2, 0] {
+            let row = row_for(s, "Colours")
+            let _ = update(mut s, settings(.Put { row, to: i }), ui.Cmds.new<Msg>())
+            assert s.setting_rows()[row].at == .Some(i)
+        }
+        assert s.change_look("You", [theme.Change { name: "color.heading", value: "#ffb38a" }]) is .Ok(_)
+        assert s.setting_rows()[row_for(s, "Colours")].at is .None
+    }
+}
+
 test "on and off go the way of the command palette, with its questions" {
     provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
         provide { save.Notes.Disk("/e", "/b") } {

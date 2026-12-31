@@ -47,7 +47,7 @@ priv fn one_of(key: SetKey, name: str, options: Vec<str>, at: Option<u64>, about
 priv fn turned(key: SetKey, name: str, on: bool, about: str) -> SetRow { one_of(key, name, ["Off", "On"], .Some(if on { 1 } else { 0 }), about) }
 
 /// Something that Obsidian's settings decide, and the file it is in.
-priv fn read_only_row(name: str, value: str, file: str) -> SetRow { SetRow { key: .Some(.Obsidian), name: name.clone(), value: value.clone(), about: "From .obsidian/$file. Bloodstone only reads it: change it in Obsidian." } }
+priv fn read_only_row(name: str, value: str, file: str) -> SetRow { SetRow { key: .Some(.Obsidian), name: name.clone(), value: value.clone(), about: "From .obsidian/$file, set in Obsidian." } }
 
 priv fn folder_or(folder: str, other: str) -> str { if folder.is_empty() { other.clone() } else { folder.clone() } }
 
@@ -57,15 +57,15 @@ priv fn diary_words(d: vault.Diary) -> str { if d.folder.is_empty() { d.format.c
 fn State.setting_rows(s: State) -> Vec<SetRow> {
     let here = "Kept in look.json."
     let worn: Option<u64> = .None
-    for i in 0..READY.len() { if theme.with_changes(theme.ready_changes(READY[i])) is .Ok(t) && t.color == s.look.color { worn = .Some(i) } }
+    for i in 0..READY.len() { if theme.with_changes(theme.merge([], theme.ready_changes(READY[i]))) is .Ok(t) && t.color == s.look.color { worn = .Some(i) } }
     let l = s.look.layout
     let out: Vec<SetRow> = [
         heading("Look")
         one_of(.Colors, "Colours", ["Blood", "Dark", "Light"], worn, if worn is .None { "You have colours of your own now. $here" } else { here })
-        SetRow { key: .Some(.TextSize), name: "Text size", value: s.look.value("size.body"), about: "The text of notes. Headings, tables and code go along. $here" }
-        SetRow { key: .Some(.NoteWidth), name: "Line width", value: s.look.value("layout.note_width"), about: "The widest a note gets, in points. $here" }
+        SetRow { key: .Some(.TextSize), name: "Text size", value: s.look.value("size.body"), about: "Headings, tables and code go along. $here" }
+        SetRow { key: .Some(.NoteWidth), name: "Line width", value: s.look.value("layout.note_width"), about: "The widest a note gets. $here" }
         one_of(.Side, "Sidebar side", ["Left", "Right"], .Some(if l.sidebar_right { 1 } else { 0 }), here)
-        one_of(.Week, "Weeks start on", ["System", "Monday", "Sunday"], .Some(match l.week { .System => 0, .Monday => 1, .Sunday => 2 }), "Calendars only: names of weekly notes keep following their format. $here")
+        one_of(.Week, "Weeks start on", [if on_mac() { "This Mac" } else { "System" }, "Monday", "Sunday"], .Some(match l.week { .System => 0, .Monday => 1, .Sunday => 2 }), "Names of weekly notes keep their own format. $here")
         turned(.Motion, "Movement", !s.pics.still, "Whether anything on the screen moves by itself.")
         heading("What is shown")
     ]
