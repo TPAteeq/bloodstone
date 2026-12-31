@@ -1,0 +1,61 @@
+namespace note
+
+const DECK: str = "#flashcards\n\n"
+
+priv fn cards_said(src: str) -> str { std.text.join(["${std.text.join(c.decks, ",")}: ${std.text.join(["${f.0} -> ${f.1}" for f in c.faces], " / ")}" for c in cards_of(src)], " | ") }
+
+test "every form of a card is read" {
+    let all = [
+        ("a::b", "a -> b"), ("- Q :: A ^id", "Q -> A"), ("a:::b", "a -> b / b -> a"), ("Two\nlines\n?\nAn\nanswer\n\nmore", "Two\nlines -> An\nanswer"), ("a\n??\nb", "a -> b / b -> a")
+        ("The ==cat== sat", "The ==\\[...\\]== sat -> The ==cat== sat"), ("==A;;who== saw ==B==", "==\\[who\\]== saw B -> ==A== saw B / A saw ==\\[...\\]== -> A saw ==B==")
+        ("==1;;x== ==2;;y== ==1;;z==", "==\\[...\\]== y ==\\[...\\]== -> ==x== y ==z== / x ==\\[...\\]== z -> x ==y== z"), ("==ah;;x== ==sa;;y==", "==\\[...\\]== y -> ==x== y / \\[...\\] ==\\[...\\]== -> x ==y==")
+        ("Code\n?\n```\na\n\nb::c\n```", "Code -> ```\na\n\nb::c\n```"), ("🌱 é::שלום", "🌱 é -> שלום")
+    ]
+    for (src, want) in all {
+        assert cards_said("$DECK$src\n") == "flashcards: $want"
+        assert cards_said("$DECK$src\n".replace("\n", "\r\n")).replace("\r", "") == "flashcards: $want"
+    }
+}
+
+test "what is no card stays out" {
+    for src in ["`a::b`", "```\na::b\n```", "a ::", ":: b", "?\nb", "a\n?", "<!--\na::b\n-->", "| a::b |", "a::::b", "== a", "`==a==`", "plain", ""] { assert cards_said("$DECK$src") == "" }
+    assert cards_said("a::b\n") == "" && cards_said("#other\na::b") == ""
+}
+
+test "decks come from tags in the plugin's order" {
+    assert cards_said("---\ntags: [flashcards/x]\n---\na::b\n#flashcards/y\nc::d\n") == "flashcards/x: a -> b | flashcards/y: c -> d"
+    assert cards_said("a::b\n\n#flashcards/y\n") == "flashcards/y: a -> b"
+    // At the start of a card it is only for that one.
+    assert cards_said("#flashcards/a\n\n#flashcards/b x::y\nc::d\n\n#flashcards/c Q\n?\nA\n\ne::f") == "flashcards/b: x -> y | flashcards/a: c -> d | flashcards/c: Q -> A | flashcards/a: e -> f"
+    assert cards_said("#flashcards/a #flashcards/b\nc::d") == "flashcards/a,flashcards/b: c -> d"
+}
+
+priv fn answer(src: str, set: u64, n: u64, g: Grade, today: i64) -> str {
+    let c = cards_of(src)[set].clone()
+    let p = c.write(src, n, c.time(n).after(g, today))
+    "${src[0..p.from]}${p.text}${src[p.to..]}"
+}
+
+test "times are read and written as the plugin does, and the rest stays" {
+    let day = day_number(2027, 1, 1) ?? 0
+    let one = "$DECK a::b\r\nnext\r\n"
+    let after = answer(one, 0, 0, .Good, day)
+    assert after == "$DECK a::b\n<!--SR:!2027-01-04,2.5,250-->\r\nnext\r\n" || after == "$DECK a::b\r\n<!--SR:!2027-01-04,2.5,250-->\r\nnext\r\n"
+    assert cards_of(after)[0].time(0).day == day + 3 && cards_of(after)[0].faces == cards_of(one)[0].faces
+    // On its day again: 2.5 days by 2.5.
+    assert answer(after, 0, 0, .Good, day + 3).contains("<!--SR:!2027-01-10,6.3,250-->")
+    assert answer(after, 0, 0, .Hard, day + 3).contains("<!--SR:!2027-01-05,1.2,230-->")
+    assert answer(after, 0, 0, .Again, day + 3).contains("<!--SR:!2027-01-04,1,230-->")
+    assert answer(one, 0, 0, .Easy, day).contains("<!--SR:!2027-01-05,3.5,270-->")
+    // The other direction gets the sign for never, or keeps what it has.
+    assert answer("${DECK}a:::b", 0, 1, .Hard, day) == "${DECK}a:::b\n<!--SR:!2000-01-01,1,250!2027-01-02,1,230-->"
+    let odd = "${DECK}a:::b <!--SR:!2026-12-01,4.46,250.4!fsrs,2027-01-02T10:00:00.000Z,12.1-->\n"
+    assert answer(odd, 0, 0, .Hard, day) == "${DECK}a:::b <!--SR:!2027-01-07,6.1,230!fsrs,2027-01-02T10:00:00.000Z,12.1-->\n"
+    assert cards_of(odd)[0].time(1).odd && cards_of(odd)[0].times[0].gap == 45
+    assert answer("$DECK> a::b\n> c\n", 0, 0, .Hard, day) == "$DECK> a::b <!--SR:!2027-01-02,1,230-->\n> c\n"
+    let box = "${DECK}Q\n?\nA\n> [!sr|card-metadata]\n> <!--SR:!2026-12-31,1,230,suspended-->\n"
+    assert cards_said(box) == "flashcards: Q -> A" && cards_of(box)[0].time(0).away
+    // Written once more it does not move.
+    let twice = answer(answer("${DECK}The ==cat== sat\n\nend", 0, 0, .Good, day), 0, 0, .Good, day + 3)
+    assert twice == "${DECK}The ==cat== sat\n<!--SR:!2027-01-10,6.3,250-->\n\nend"
+}

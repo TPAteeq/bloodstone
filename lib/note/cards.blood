@@ -1,0 +1,375 @@
+/// Flashcards in notes, as the plugin Spaced Repetition writes them, and when each of them is asked again.
+///
+/// `question::answer` is one card and `a:::b` one in each direction. A line with only `?` (or `??` for both directions) stands between a longer
+/// question and its answer, and an empty line ends it. `==words==` are left out and asked for. A note has cards when a tag `#flashcards`
+/// or `#flashcards/deck` says so. The comment `<!--SR:!2027-01-05,3,250-->` below a card has the day, the days between and the ease.
+namespace note
+
+/// When one side of a card is asked. `gap` counts tenths of a day.
+@derive(Eq, Show)
+pub struct CardTime { raw: str, day: i64 = 0, gap: i64 = 10, ease: i64 = 250, fresh: bool = true, away: bool = false, odd: bool = false }
+
+/// Cards that stand in one place: one for each entry of `faces`, with its question and its answer.
+@derive(Eq, Show)
+pub struct CardSet {
+    from: u64
+    to: u64
+    faces: Vec<(str, str)>
+    decks: Vec<str> = []
+    /// Where the comment with the days is.
+    mark: Option<(u64, u64)> = .None
+    times: Vec<CardTime> = []
+    /// Words are left out, so the answer holds the question.
+    gaps: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub enum Grade { Again, Hard, Good, Easy }
+
+const MARK: str = "<!--SR:"
+/// How the plugin writes a card that was not asked yet.
+const NOT_YET: str = "!2000-01-01,1,250"
+
+/// Whether a tag, without its sign, names a deck.
+pub fn is_deck(tag: str) -> bool { let low = std.text.lower(tag); low == "flashcards" || low.starts_with("flashcards/") }
+
+/// The decks named in a line, and where the ones at its very start end.
+priv fn decks_in(line: str) -> (Vec<str>, u64, u64) {
+    let out: Vec<str> = []
+    let (lead, own): (u64, u64) = (0, 0)
+    let code = false
+    let i: u64 = 0
+    while i < line.len() {
+        if line.byte(i) == '`' { code = !code }
+        if line.byte(i) != '#' || code || (i > 0 && line.byte(i - 1) != ' ' && line.byte(i - 1) != '\t') {
+            i += 1
+            continue
+        }
+        let end = i + 1
+        while end < line.len() && (std.text.is_ascii_alnum(line.byte(end)) || line.byte(end) == '/' || line.byte(end) == '-' || line.byte(end) == '_' || line.byte(end) >= 128) { end += 1 }
+        let tag = line[i + 1..end].clone()
+        while tag.ends_with("/") { tag = tag[0..tag.len() - 1].clone() }
+        if is_deck(tag) {
+            if line[lead..i].trim().is_empty() {
+                lead = end
+                own += 1
+            }
+            out.push(tag)
+        }
+        i = end
+    }
+    (out, lead, own)
+}
+
+/// Where `::` or `:::` stands outside of code, and how long it is.
+priv fn divide_at(line: str) -> Option<(u64, u64)> {
+    let code = false
+    let i: u64 = 0
+    while i + 1 < line.len() {
+        if line.byte(i) == '`' { code = !code }
+        if !code && line.byte(i) == ':' && line.byte(i + 1) == ':' {
+            let end = i
+            while end < line.len() && line.byte(end) == ':' { end += 1 }
+            if end - i <= 3 { return .Some((i, end - i)) }
+            i = end
+            continue
+        }
+        i += 1
+    }
+    .None
+}
+
+/// The words between `==` and `==`: where each begins and ends, with its signs.
+priv fn gaps_in(text: str) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let code = false
+    let open: Option<u64> = .None
+    let i: u64 = 0
+    while i < text.len() {
+        let c = text.byte(i)
+        if c == '`' { code = !code }
+        if c == '\n' { open = .None }
+        if !code && c == '=' && i + 1 < text.len() && text.byte(i + 1) == '=' {
+            if open is .Some(from) && i > from + 2 {
+                out.push((from, i + 2))
+                open = .None
+            } else { open = .Some(i) }
+            i += 2
+            continue
+        }
+        i += 1
+    }
+    out
+}
+
+priv fn all_digits(s: str) -> bool {
+    for i in 0..s.len() { if !std.text.is_ascii_digit(s.byte(i)) { return false } }
+    !s.is_empty()
+}
+
+priv fn all_of_ash(s: str) -> bool {
+    for i in 0..s.len() { if s.byte(i) != 'a' && s.byte(i) != 's' && s.byte(i) != 'h' { return false } }
+    !s.is_empty()
+}
+
+/// A question with words left out, once for each time it is asked.
+priv fn gap_faces(text: str) -> Vec<(str, str)> {
+    let all = gaps_in(text)
+    // For each gap: its number or its row of letters, the words, and the hint.
+    let read: Vec<(str, str, str)> = []
+    let (rows, numbers) = (false, false)
+    for (from, to) in all {
+        let parts = [p.clone() for p in text[from + 2..to - 2].clone().split(";;")]
+        let lead: str = ""
+        if parts.len() > 1 && (all_digits(parts[0]) || all_of_ash(parts[0])) {
+            lead = parts[0].clone()
+            if all_digits(lead) { numbers = true } else { rows = true }
+            parts = parts[1..].to_vec()
+        }
+        read.push((lead, parts[0].clone(), if parts.len() > 1 { parts[1].clone() } else { "" }))
+    }
+    // Which gaps are asked for in each card, and which are only hidden.
+    let cards: Vec<(Vec<u64>, Vec<u64>)> = []
+    if rows {
+        let most: u64 = 0
+        for (lead, _, _) in read { most = std.num.max(most, lead.len()) }
+        for n in 0..most {
+            let asked = [i for i in 0..read.len() if n < read[i].0.len() && read[i].0.byte(n) == 'a']
+            if !asked.is_empty() { cards.push((asked, [i for i in 0..read.len() if n < read[i].0.len() && read[i].0.byte(n) == 'h'])) }
+        }
+    } else if numbers {
+        let seen: Vec<str> = []
+        for i in 0..read.len() {
+            let lead = read[i].0.clone()
+            if lead.is_empty() { cards.push(([i], [])) } else if !seen.contains(lead) {
+                cards.push(([k for k in 0..read.len() if read[k].0 == lead], []))
+                seen.push(lead)
+            }
+        }
+    } else { for i in 0..read.len() { cards.push(([i], [])) } }
+    let out: Vec<(str, str)> = []
+    for (asked, hidden) in cards {
+        let (front, back): (str, str) = ("", "")
+        let at: u64 = 0
+        for i in 0..all.len() {
+            let between = text[at..all[i].0].clone()
+            front.push(between)
+            back.push(between)
+            let (_, words, hint) = read[i].clone()
+            if asked.contains(i) {
+                front.push("==\\[${if hint.is_empty() { "..." } else { hint }}\\]==")
+                back.push("==$words==")
+            } else {
+                front.push(if hidden.contains(i) { "\\[...\\]" } else { words })
+                back.push(words)
+            }
+            at = all[i].1
+        }
+        front.push(text[at..])
+        back.push(text[at..])
+        out.push((front, back))
+    }
+    out
+}
+
+/// A line without the signs of a list, a heading or a quote before it, and without a block's name behind it.
+priv fn bare_line(line: str) -> str {
+    let s = line.trim()
+    while s.starts_with(">") { s = s[1..].trim() }
+    if s.starts_with("- ") || s.starts_with("* ") || s.starts_with("+ ") { s = s[2..].trim() } else if s.starts_with("#") {
+        let n: u64 = 0
+        while n < s.len() && s.byte(n) == '#' { n += 1 }
+        if n < s.len() && s.byte(n) == ' ' { s = s[n..].trim() }
+    } else {
+        let n: u64 = 0
+        while n < s.len() && std.text.is_ascii_digit(s.byte(n)) { n += 1 }
+        if n > 0 && n + 1 < s.len() && (s.byte(n) == '.' || s.byte(n) == ')') && s.byte(n + 1) == ' ' { s = s[n + 1..].trim() }
+    }
+    s.clone()
+}
+
+priv fn without_name(text: str) -> str {
+    let at = text.rfind(" ^") ?? return text.clone()
+    for i in at + 2..text.len() { if !(std.text.is_ascii_alnum(text.byte(i)) || text.byte(i) == '-') { return text.clone() } }
+    text[0..at].trim().clone()
+}
+
+priv fn tenths(text: str) -> Option<i64> {
+    let dot = text.find(".") ?? text.len()
+    let whole = text[0..dot].clone()
+    if !all_digits(whole) || whole.len() > 6 { return .None }
+    let rest = if dot < text.len() { text[dot + 1..].clone() } else { "0" }
+    if !all_digits(rest) { return .None }
+    let more = (rest.byte(0) - '0').to_i64() + if rest.len() > 1 && rest.byte(1) >= '5' { 1 } else { 0 }
+    let n: i64 = 0
+    for i in 0..whole.len() { n = n * 10 + (whole.byte(i) - '0').to_i64() }
+    .Some(n * 10 + more)
+}
+
+/// Reads one entry of the comment. One of another way to plan is only known by its day, and never changed.
+priv fn read_time(raw: str) -> CardTime {
+    let parts = [p.trim().clone() for p in raw.split(",")]
+    let away = parts.any({ p => p == "suspended" })
+    let at = if parts[0] == "fsrs" && parts.len() > 1 { parts[1].clone() } else { parts[0].clone() }
+    let day = day_of(at) ?? return CardTime { raw: raw.clone(), odd: true, away }
+    if parts[0] == "fsrs" || parts.len() < 3 { return CardTime { raw: raw.clone(), day, odd: true, away, fresh: false } }
+    let gap = tenths(parts[1]) ?? return CardTime { raw: raw.clone(), day, odd: true, away, fresh: false }
+    let ease = tenths(parts[2]) ?? return CardTime { raw: raw.clone(), day, odd: true, away, fresh: false }
+    CardTime { raw: raw.clone(), day, gap, ease: (ease + 5) / 10, fresh: at.starts_with("2000-01-01"), away }
+}
+
+priv fn day_of(s: str) -> Option<i64> {
+    if s.len() < 10 || s.byte(4) != '-' || s.byte(7) != '-' || !all_digits(s[0..4].clone()) || !all_digits(s[5..7].clone()) || !all_digits(s[8..10].clone()) { return .None }
+    let n = [(s.byte(i) - '0').to_i64() for i in [0u64, 1, 2, 3, 5, 6, 8, 9]]
+    day_number(n[0] * 1000 + n[1] * 100 + n[2] * 10 + n[3], n[4] * 10 + n[5], n[6] * 10 + n[7])
+}
+
+/// The comment in a stretch of the note, and where the card before it ends.
+priv fn mark_in(src: str, from: u64, to: u64) -> (Option<(u64, u64)>, Vec<CardTime>, u64) {
+    let at = from + (src[from..to].rfind(MARK) ?? return (.None, [], to))
+    let end = at + (src[at..to].find("-->") ?? return (.None, [], to))
+    let inside = src[at + MARK.len()..end].clone()
+    let times = [read_time(p) for p in inside.split("!") if !p.trim().is_empty()]
+    let stop = at
+    loop {
+        while stop > from && (src.byte(stop - 1) == ' ' || src.byte(stop - 1) == '\n' || src.byte(stop - 1) == '\r' || src.byte(stop - 1) == '\t' || src.byte(stop - 1) == '>') { stop -= 1 }
+        // The plugin may put it into a callout.
+        let head = "[!sr|card-metadata]"
+        if stop >= from + head.len() && std.text.lower(src[stop - head.len()..stop]) == head { stop -= head.len() } else { break }
+    }
+    (.Some((at, end + 3)), times, stop)
+}
+
+/// All cards of a note that belong to a deck.
+pub fn cards_of(src: str) -> Vec<CardSet> {
+    let front = front_end(src)
+    let named = [t.replace("#", "") for t in tags_of(src[0..front].clone(), front) if is_deck(t.replace("#", ""))]
+    let lines: Vec<(u64, u64)> = []
+    let at = front
+    while at < src.len() {
+        let end = at
+        while end < src.len() && src.byte(end) != '\n' { end += 1 }
+        lines.push((at, if end > at && src.byte(end - 1) == '\r' { end - 1 } else { end }))
+        at = end + 1
+    }
+    let out: Vec<CardSet> = []
+    let first: Vec<str> = []
+    let now: Vec<str> = []
+    // The paragraph so far: its first line, the decks at its start and those that hold there, the line between the sides, and whether words are left out.
+    let start: Option<u64> = .None
+    let (own, held): (Vec<str>, Vec<str>) = ([], [])
+    let split: Option<(u64, bool)> = .None
+    let gaps = false
+    let i: u64 = 0
+    while i <= lines.len() {
+        let line: str = if i < lines.len() { src[lines[i].0..lines[i].1].clone() } else { "" }
+        let bare = line.trim()
+        if bare.is_empty() {
+            if start is .Some(s) {
+                let (mark, times, to) = mark_in(src, lines[s].0, lines[i - 1].1)
+                let from = lines[s].0
+                let faces: Vec<(str, str)> = []
+                let lead = if own.is_empty() { from } else { from + decks_in(src[from..lines[s].1].clone()).1 }
+                if split is .Some((k, both)) {
+                    if to > lines[k].1 && lead < lines[k].0 {
+                        let (a, b) = (src[lead..lines[k].0].trim().clone(), src[lines[k].1..to].trim().clone())
+                        if !a.is_empty() && !b.is_empty() { faces = if both { [(a.clone(), b.clone()), (b, a)] } else { [(a, b)] } }
+                    }
+                } else if gaps && to > lead { faces = gap_faces(src[lead..to].trim().clone()) }
+                if !faces.is_empty() { out.push(CardSet { from, to, faces, decks: if own.is_empty() { held.clone() } else { own.clone() }, mark, times, gaps: split is .None }) } else if !own.is_empty() { now = own.clone() }
+            }
+            start = .None
+            split = .None
+            gaps = false
+            own = []
+            i += 1
+            continue
+        }
+        if bare.starts_with("<!--") && !bare.starts_with(MARK) {
+            while i < lines.len() && !src[lines[i].0..lines[i].1].contains("-->") { i += 1 }
+            i += 1
+            // The rest of the note was in it.
+            if i > lines.len() { i = lines.len() }
+            continue
+        }
+        let (decks, _, leads) = decks_in(line)
+        if first.is_empty() { first = decks.clone() }
+        if divide_at(line) is .Some((cut, long)) && !bare.starts_with("|") && !bare.starts_with("```") && !bare.starts_with("~~~") {
+            if !own.is_empty() { now = own.clone() }
+            let (from, end) = lines[i]
+            // Its days stand behind it or in the next lines.
+            let last = i
+            while last + 1 < lines.len() && last < i + 2 {
+                let next = src[lines[last + 1].0..lines[last + 1].1].trim()
+                while next.starts_with(">") { next = next[1..].trim() }
+                if next.starts_with(MARK) || std.text.lower(next) == "[!sr|card-metadata]" { last += 1 } else { break }
+            }
+            let (mark, times, to) = mark_in(src, from, lines[last].1)
+            if mark is .None { last = i }
+            let stop = std.num.min(to, end)
+            let lead = if leads > 0 { decks_in(line).1 } else { 0 }
+            if leads == 0 && !decks.is_empty() { now = decks.clone() }
+            if from + cut + long < stop && lead <= cut {
+                let (a, b) = (bare_line(line[lead..cut].clone()), without_name(src[from + cut + long..stop].trim().clone()))
+                if !a.is_empty() && !b.is_empty() { out.push(CardSet { from, to: stop, faces: if long == 3 { [(a.clone(), b.clone()), (b, a)] } else { [(a, b)] }, decks: if leads > 0 { decks } else { now.clone() }, mark, times }) }
+            }
+            start = .None
+            split = .None
+            gaps = false
+            own = []
+            i = last + 1
+            continue
+        }
+        if start is .None {
+            start = .Some(i)
+            if leads > 0 { own = decks.clone() } else if !decks.is_empty() { now = decks.clone() }
+            held = now.clone()
+        } else if !decks.is_empty() { now = decks.clone() }
+        if bare.starts_with("```") || bare.starts_with("~~~") {
+            let fence = bare[0..3].clone()
+            i += 1
+            while i < lines.len() && !src[lines[i].0..lines[i].1].trim().starts_with(fence) { i += 1 }
+            i = std.num.min(i + 1, lines.len())
+            continue
+        }
+        if (bare == "?" || bare == "??") && split is .None && start != .Some(i) { split = .Some((i, bare == "??")) }
+        if split is .None && !gaps_in(line).is_empty() { gaps = true }
+        i += 1
+    }
+    for c in mut out { if c.decks.is_empty() { c.decks = if named.is_empty() { first.clone() } else { named.clone() } } }
+    [c.clone() for c in out if !c.decks.is_empty()]
+}
+
+/// When side `n` is asked. One that is not in the comment was never asked.
+pub fn CardSet.time(c: CardSet, n: u64) -> CardTime { c.times.get_cloned(n) ?? CardTime { raw: "" } }
+
+/// The next time after an answer on the day `today`, by the rules of the plugin (SM-2 with its settings as they come).
+pub fn CardTime.after(t: CardTime, g: Grade, today: i64) -> CardTime {
+    let (gap, ease) = if t.fresh { (10i64, 250i64) } else { (t.gap, t.ease) }
+    // Someone who knew it although it was late gets some of these days as well.
+    let late = if t.fresh { 0 } else { std.num.max(today - t.day, 0) * 10 }
+    let easier = std.num.max(ease - 20, 130)
+    let (next, now): (i64, i64) = match g {
+        .Again => (0, easier)
+        .Hard => (std.num.max((gap + late / 4) / 2, 10), easier)
+        .Good => (((gap + late / 2) * ease + 50) / 100, ease)
+        .Easy => (((gap + late) * (ease + 20) * 13 + 500) / 1000, ease + 20)
+    }
+    next = std.num.min(next, 365250)
+    let day = today + (next + 5) / 10
+    // An older plugin takes nothing less than a day for the time between.
+    let kept = std.num.max(next, 10)
+    CardTime { raw: "${date_text(day * 86400, "YYYY-MM-DD")},${kept / 10}${if kept % 10 == 0 { "" } else { ".${kept % 10}" }},$now", day, gap: kept, ease: now, fresh: false }
+}
+
+/// What writes a new time for side `n` into the note. Other sides keep their entries letter by letter.
+pub fn CardSet.write(c: CardSet, src: str, n: u64, t: CardTime) -> Patch {
+    let all: str = ""
+    for i in 0..std.num.max(c.faces.len(), c.times.len()) { all.push(if i == n { "!${t.raw}" } else if i < c.times.len() { "!${c.times[i].raw}" } else { NOT_YET }) }
+    if c.mark is .Some((from, to)) { return Patch { from, to, text: "$MARK$all-->" } }
+    let line = c.to
+    while line > 0 && src.byte(line - 1) != '\n' { line -= 1 }
+    // In a quote a line below would end it, and so it stays behind the words.
+    if src[line..c.to].trim().starts_with(">") { return Patch { from: c.to, to: c.to, text: " $MARK$all-->" } }
+    Patch { from: c.to, to: c.to, text: "${break_of(src)}$MARK$all-->" }
+}

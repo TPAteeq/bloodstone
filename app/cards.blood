@@ -1,0 +1,446 @@
+/// Flashcards from the notes: a list of the decks, and one card after the other. When a card comes again is written into its note, in the
+/// way of the plugin Spaced Repetition, so that both can be used in turn.
+namespace bloodsidian
+
+/// One side of a card that can be asked.
+pub struct Dealt { path: str, set: note.CardSet, side: u64 }
+
+pub struct DeckRow { name: str, depth: u64, due: u64, fresh: u64, all: u64 }
+
+@derive(Copy, Eq, Show)
+pub enum CardStep { Decks, Asked, Told, Over }
+
+/// What an answer changed: the note before and after, and the cards that were left then.
+priv struct CardBack { path: str, before: str, after: str, queue: Vec<u64>, done: u64 }
+
+pub struct Cards {
+    step: CardStep = .Decks
+    /// The note whose cards alone are asked, or empty.
+    only: str = ""
+    all: Vec<Dealt> = []
+    decks: Vec<DeckRow> = []
+    /// The books that the list was made from, and how many of their notes were looked through.
+    rev: Option<(u64, i64)> = .None
+    seen: u64 = 0
+    /// Cards that another way of planning keeps.
+    odd: u64 = 0
+    chosen: u64 = 0
+    top: u64 = 0
+    deck: str = ""
+    /// The cards still to be asked, as places in `all`.
+    queue: Vec<u64> = []
+    done: u64 = 0
+    pane: Pane = no_pane()
+    /// The card has to be laid out again.
+    stale: bool = false
+    asks: Vec<CardAsk> = []
+    /// How many steps to go on once the decks are known, for a picture.
+    ahead: u64 = 0
+    backs: Vec<CardBack> = []
+}
+
+/// What is done to a note before the next frame.
+priv enum CardAsk { Answer { grade: note.Grade }, Undo }
+
+@derive(Eq, Show)
+pub enum CardsAct {
+    /// With `only` the cards of the open note alone.
+    Open { only: bool }
+    Step { down: bool }
+    Scroll { dy: f32 }
+    Start { row: Option<u64> }
+    /// Space or Enter: starts, shows the answer, or says that it was known.
+    Go
+    Answer { grade: note.Grade }
+    Undo
+    /// Opens the note at the card.
+    Note
+    Back
+}
+
+const CARDS_WIDE: f32 = 640.0
+priv const DECK_LINE: f32 = 40.0
+priv const BUTTON_LINE: f32 = 46.0
+
+fn cards(act: CardsAct) -> Msg { data(.Cards { act: act.clone() }) }
+
+fn State.act_on_cards(mut s: State, act: CardsAct) -> Option<ui.Id> {
+    if act is .Open { only } {
+        let path = if only { s.path() } else { "" }
+        s.open_data(.Cards)
+        s.data.cards = Cards { only: path }
+        s.find.check = true
+        // Nothing that is typed goes into the note behind it.
+        return .Some(ui.Id.none())
+    }
+    if s.data.on != .Some(.Cards) { return .None }
+    let step = s.data.cards.step
+    match act {
+        .Step { down } => {
+            if step is .Decks {
+                let n = s.data.cards.decks.len()
+                let at = s.data.cards.chosen
+                if down && at + 1 < n { at += 1 } else if !down && at > 0 { at -= 1 }
+                s.data.cards.chosen = at
+                let shown = s.deck_rows()
+                if at < s.data.cards.top { s.data.cards.top = at }
+                if at >= s.data.cards.top + shown { s.data.cards.top = at + 1 - shown }
+            } else { let _ = s.data.cards.pane.reader.list.scroll_by(if down { 60.0 } else { -60.0 }) }
+        }
+        .Scroll { dy } => {
+            if step is .Decks {
+                let last = s.data.cards.decks.len() - std.num.min(s.deck_rows(), s.data.cards.decks.len())
+                s.data.cards.top = if dy > 0.0 { std.num.min(s.data.cards.top + 1, last) } else { s.data.cards.top - std.num.min(1, s.data.cards.top) }
+            } else { let _ = s.data.cards.pane.reader.list.scroll_by(dy) }
+        }
+        .Start { row } => { s.start_deck(row ?? s.data.cards.chosen) }
+        .Go => match step {
+            .Decks => { s.start_deck(s.data.cards.chosen) }
+            .Asked => {
+                s.data.cards.step = .Told
+                s.data.cards.stale = true
+            }
+            .Told => { s.data.cards.asks.push(.Answer { grade: .Good }) }
+            .Over => { s.back_to_decks() }
+        }
+        .Answer { grade } => { if step is .Told { s.data.cards.asks.push(.Answer { grade }) } }
+        .Undo => { s.data.cards.asks.push(.Undo) }
+        .Note => {
+            if step is .Decks | .Over || s.data.cards.queue.is_empty() { return .None }
+            let one = s.data.cards.all.get_view(s.data.cards.queue[0]) ?? return .None
+            let (path, from, to) = (one.path.clone(), one.set.from, one.set.to)
+            s.close_data()
+            s.open(path, "", false)
+            s.pane.wanted = .Some(Goal { path, found: .Some((from, to)) })
+        }
+        .Back => {
+            if step is .Decks {
+                s.close_data()
+                return .Some(if s.pane.editing { s.note_field() } else { ui.Id.none() })
+            }
+            s.back_to_decks()
+        }
+        .Open { .. } => {}
+    }
+    .None
+}
+
+priv fn State.back_to_decks(mut s: State) {
+    s.data.cards.step = .Decks
+    s.data.cards.rev = .None
+    s.data.cards.queue = []
+    s.data.cards.pane = no_pane()
+}
+
+/// Whether a card is asked today: one that never was, or whose day has come.
+priv fn State.is_due(s: State, d: Dealt) -> bool {
+    let t = d.set.time(d.side)
+    !t.away && !t.odd && (t.fresh || t.day <= s.days.today)
+}
+
+priv fn in_deck(d: Dealt, deck: str) -> bool {
+    let low = std.text.lower(deck)
+    d.set.decks.any({ one => let own = std.text.lower(one); own == low || own.starts_with("$low/") })
+}
+
+priv fn State.start_deck(mut s: State, row: u64) {
+    if s.data.cards.rev is .None { return }
+    let deck = (s.data.cards.decks.get_cloned(row) ?? return).name
+    let due = [i for i in 0..s.data.cards.all.len() if s.is_due(s.data.cards.all[i]) && in_deck(s.data.cards.all[i], deck)]
+    let day = [if d.set.time(d.side).fresh { 1_000_000i64 } else { d.set.time(d.side).day } for d in s.data.cards.all]
+    // What is late comes first, and new ones last, as they stand in the notes.
+    due.sort_by() { x, y => if day[x] != day[y] { if day[x] < day[y] { .Less } else { .Greater } } else if x < y { .Less } else { .Greater } }
+    s.data.cards.deck = deck
+    s.data.cards.queue = move due
+    s.data.cards.done = 0
+    s.data.cards.backs = []
+    s.ask_next()
+}
+
+priv fn State.ask_next(mut s: State) {
+    s.data.cards.step = if s.data.cards.queue.is_empty() { .Over } else { .Asked }
+    s.data.cards.stale = true
+}
+
+/// How long looking through notes may take in one frame.
+priv const LOOK_NS: u64 = 4_000_000
+
+fn State.run_cards(mut s: State) -> bool needs { vault.Files, Ruler } {
+    if s.data.on != .Some(.Cards) {
+        // Nothing is kept for a panel that is closed.
+        if !s.data.cards.all.is_empty() { s.data.cards = Cards {} }
+        return false
+    }
+    let changed = s.write_cards()
+    if s.data.cards.step is .Decks {
+        s.find.used = s.now
+        if s.read_books() { return true }
+        s.sync_books()
+        let now = (s.books.rev, s.days.today)
+        if s.data.cards.rev == .Some(now) { return changed }
+        if s.data.cards.rev is .Some(_) || s.data.cards.seen == 0 {
+            s.data.cards.all = []
+            s.data.cards.odd = 0
+            s.data.cards.seen = 0
+            s.data.cards.rev = .None
+        }
+        let from = std.perf.now_ns()
+        let hides = "${s.vault.templates}/"
+        while s.data.cards.seen < s.books.docs.len() {
+            let i = s.data.cards.seen
+            s.data.cards.seen += 1
+            let path = s.books.docs[i].path.clone()
+            if !s.books.docs[i].tags.any({ t => note.is_deck(t.replace("#", "")) }) || (!s.data.cards.only.is_empty() && path != s.data.cards.only) { continue }
+            if !s.vault.templates.is_empty() && path.starts_with(hides) { continue }
+            for c in note.cards_of(s.books.docs[i].text()) {
+                for side in 0..c.faces.len() {
+                    if c.time(side).odd && !c.time(side).away { s.data.cards.odd += 1 }
+                    s.data.cards.all.push(Dealt { path: path.clone(), set: c.clone(), side })
+                }
+            }
+            if std.perf.now_ns() > from + LOOK_NS { return true }
+        }
+        s.data.cards.seen = 0
+        s.data.cards.rev = .Some(now)
+        s.list_decks()
+        for _ in 0..s.data.cards.ahead { let _ = s.act_on_cards(.Go) }
+        s.data.cards.ahead = 0
+        return true
+    }
+    if s.data.cards.stale { s.lay_card() }
+    let (w, h) = s.card_room()
+    s.data.cards.pane.reader.prepare(w, h, s.pics, s.kind, s.look)
+    s.data.cards.pane.reader.want_pictures(mut s.pics)
+    changed
+}
+
+priv fn State.list_decks(mut s: State) {
+    let names: Vec<str> = []
+    for d in s.data.cards.all {
+        for one in d.set.decks {
+            // Each deck above it is a row as well.
+            for i in 0..one.len() + 1 {
+                if i < one.len() && one.byte(i) != '/' { continue }
+                let name = one[0..i].clone()
+                if !names.any({ n => std.text.lower(n) == std.text.lower(name) }) { names.push(name) }
+            }
+        }
+    }
+    names.sort_by() { a, b => std.text.cmp(std.text.lower(a).replace("/", "\u{1}"), std.text.lower(b).replace("/", "\u{1}")) }
+    let rows: Vec<DeckRow> = []
+    for name in names {
+        let row = DeckRow { name: name.clone(), depth: [i for i in 0..name.len() if name.byte(i) == '/'].len(), due: 0, fresh: 0, all: 0 }
+        for d in s.data.cards.all {
+            if !in_deck(d, name) { continue }
+            row.all += 1
+            if s.is_due(d) { if d.set.time(d.side).fresh { row.fresh += 1 } else { row.due += 1 } }
+        }
+        rows.push(row)
+    }
+    if s.data.cards.chosen >= rows.len() { s.data.cards.chosen = 0 }
+    s.data.cards.decks = move rows
+}
+
+/// Lays out the question, or the question with its answer.
+priv fn State.lay_card(mut s: State) needs { vault.Files, Ruler } {
+    s.data.cards.stale = false
+    if s.data.cards.queue.is_empty() {
+        s.data.cards.pane = no_pane()
+        return
+    }
+    let one = s.data.cards.all[s.data.cards.queue[0]].clone()
+    let (front, back) = one.set.faces[one.side].clone()
+    let text = if s.data.cards.step is .Asked { front } else if one.set.gaps { back } else { "$front\n\n---\n\n$back" }
+    let (_, h) = s.card_room()
+    let reader = Reader.open(read_page(text, one.path, s.lib), h, s.look)
+    reader.page.path = one.path.clone()
+    reader.now = s.now
+    s.data.cards.pane = Pane { reader: move reader }
+}
+
+/// Writes the answers into the notes, and takes them back. True when something changed.
+priv fn State.write_cards(mut s: State) -> bool needs { vault.Files } {
+    if s.data.cards.asks.is_empty() { return false }
+    let asks: Vec<CardAsk> = []
+    std.mem.swap(mut asks, mut s.data.cards.asks)
+    for a in asks {
+        match a {
+            .Undo => {
+                if s.data.cards.backs.is_empty() { continue }
+                let b = s.data.cards.backs[s.data.cards.backs.len() - 1].clone()
+                s.data.cards.backs.truncate(s.data.cards.backs.len() - 1)
+                if s.fresh_draft(b.path) is .Some(i) && s.drafts[i].doc.to_str() == b.after {
+                    s.drafts[i].change([index.between(b.after, b.before)])
+                    s.changed_draft(i)
+                    s.data.cards.queue = b.queue.clone()
+                    s.data.cards.done = b.done
+                    s.data.cards.step = .Told
+                    s.data.cards.stale = true
+                } else { s.notice = "${file_title(b.path)} was changed since, so this answer was left as it is." }
+            }
+            .Answer { grade } => {
+                if s.data.cards.queue.is_empty() || !(s.data.cards.step is .Told) { continue }
+                let at = s.data.cards.queue[0]
+                let one = s.data.cards.all[at].clone()
+                let i = s.fresh_draft(one.path) ?? {
+                    s.notice = "${file_title(one.path)} cannot be changed now, so this answer was not kept."
+                    continue
+                }
+                let before = s.drafts[i].doc.to_str()
+                let now = same_card(before, one.set) ?? {
+                    s.notice = "This card changed in the meantime, so it is asked another time."
+                    s.data.cards.queue = s.data.cards.queue[1..].to_vec()
+                    s.ask_next()
+                    continue
+                }
+                let p = now.write(before, one.side, now.time(one.side).after(grade, s.days.today))
+                s.drafts[i].change([index.Edit { from: p.from, to: p.to, text: p.text.clone() }])
+                let after = s.drafts[i].doc.to_str()
+                s.data.cards.backs.push(CardBack { path: one.path.clone(), before, after, queue: s.data.cards.queue.clone(), done: s.data.cards.done })
+                s.changed_draft(i)
+                let rest = s.data.cards.queue[1..].to_vec()
+                // What was not known comes once more at the end.
+                if grade is .Again { rest.push(at) } else { s.data.cards.done += 1 }
+                s.data.cards.queue = move rest
+                s.ask_next()
+            }
+        }
+    }
+    true
+}
+
+/// The same card in a text that may have changed since, near where it was.
+priv fn same_card(src: str, was: note.CardSet) -> Option<note.CardSet> {
+    let best: Option<note.CardSet> = .None
+    let least: u64 = 0
+    for c in note.cards_of(src) {
+        if c.faces != was.faces { continue }
+        let far = if c.from > was.from { c.from - was.from } else { was.from - c.from }
+        if best is .None || far < least {
+            best = .Some(c.clone())
+            least = far
+        }
+    }
+    best
+}
+
+// ---- drawing ----
+
+priv fn State.deck_rows(s: State) -> u64 { std.num.max(((s.height * 0.78 - 110.0) / DECK_LINE).to_u64(), 3) }
+
+/// The room for the words of a card.
+priv fn State.card_room(s: State) -> (f32, f32) { (s.data_inner(CARDS_WIDE) - 2.0 * s.look.space.side_slim, std.num.clamp(s.height * 0.86 - 190.0, 120.0, 400.0)) }
+
+fn cards_keys(s: State, mut v: ui.View<Msg>) {
+    for (key, act) in [(ui.KeyIn.Up, CardsAct.Step { down: false }), (.Down, .Step { down: true }), (.Enter, .Go), (.Space, .Go), (.Char { ch: '1' }, .Answer { grade: .Again }), (.Char { ch: '2' }, .Answer { grade: .Hard }), (.Char { ch: '3' }, .Answer { grade: .Good }), (.Char { ch: '4' }, .Answer { grade: .Easy }), (.Char { ch: 'o' }, .Note)] { v.key(key, ui.Mods {}, cards(act)) }
+    v.key(.Char { ch: 'z' }, ui.Mods { cmd: true }, cards(.Undo))
+}
+
+/// How long until a card comes again.
+fn gap_said(t: note.CardTime, today: i64) -> str {
+    let n = t.day - today
+    if n <= 0 { "today" } else if n == 1 { "tomorrow" } else if n < 60 { "$n days" } else if n < 730 { "${n / 30} months" } else { "${n / 365} years" }
+}
+
+fn draw_deck_panel(s: State, k: Cards, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    let inner = s.data_inner(CARDS_WIDE)
+    let small = look.text.small
+    data_box(s, "cards", CARDS_WIDE, mut v) { mut v =>
+        v.stack("head", ui.Box { h: .Fixed(44.0) }) { mut v =>
+            let title = if k.step is .Decks { if k.only.is_empty() { "Flashcards" } else { "Flashcards in ${file_title(k.only)}" } } else { deck_name(k.deck) }
+            put_text(s.kind.kit.cut(title, look.text.hit.size, .Bold, inner - 190.0), ui.Rect { x: 12.0, y: 0.0, w: inner - 180.0, h: 44.0 }, look.text.hit.size, c.heading, .Bold, .Left, mut v)
+            let said: str = match k.step { .Asked | .Told => "${k.queue.len()} left", .Over => "", .Decks => if k.rev is .None { "Looking for cards…" } else { "" } }
+            put_text(said, ui.Rect { x: inner - 172.0, y: 0.0, w: 160.0, h: 44.0 }, small.size, c.muted, .Body, .Right, mut v)
+        }
+        match k.step {
+            .Decks => draw_decks(s, k, inner, mut v)
+            .Over => {
+                v.stack("over", ui.Box { h: .Fixed(110.0) }) { mut v =>
+                    put_text(if k.done == 0 { "Nothing is due here today." } else { "Done for today: ${count_of(k.done, "card")}." }, ui.Rect { x: 12.0, y: 20.0, w: inner - 24.0, h: 34.0 }, look.text.hit.size, c.text, .Body, .Center, mut v)
+                    put_text(next_cards_said(s, k), ui.Rect { x: 12.0, y: 54.0, w: inner - 24.0, h: 28.0 }, small.size, c.muted, .Body, .Center, mut v)
+                }
+            }
+            _ => {
+                let (_, h) = s.card_room()
+                v.stack("card", ui.Box { h: .Fixed(h), pad: ui.Insets { left: look.space.side_slim, right: look.space.side_slim } }) { mut v =>
+                    draw_reader(s, k.pane, mut v)
+                    // A click anywhere shows the answer, and links stay quiet.
+                    v.stack("cover", ui.Box { w: .Fixed(inner - 2.0 * look.space.side_slim), h: .Fixed(h) }) { mut _v => () }
+                    v.on_input() { move e => match e.kind { .Down { .. } => .Take, .Up { .. } => if k.step is .Asked { .Send(cards(.Go)) } else { .Take }, .Wheel { dy, .. } => .Send(cards(.Scroll { dy })), _ => .Pass } }
+                }
+                v.stack("buttons", ui.Box { h: .Fixed(BUTTON_LINE + 8.0) }) { mut v => draw_grades(s, k, inner, mut v) }
+            }
+        }
+        v.stack("foot", ui.Box { h: .Fixed(small.line) }) { mut v =>
+            let hint = match k.step {
+                .Decks => if k.rev is .Some(_) && k.decks.is_empty() { "Write question::answer in a note with the tag #flashcards." } else if k.odd > 0 { "${count_of(k.odd, "card")} planned in another way (FSRS) stay as they are." } else { "Enter begins. New cards come after those that are due." }
+                .Asked => "Space shows the answer, O opens the note."
+                .Told => if s.is_slim() { keys("Ctrl+Z takes the last answer back.") } else { keys("1 to 4 or Space answers, Ctrl+Z takes the last answer back.") }
+                .Over => keys("Enter goes back to the decks, Ctrl+Z takes the last answer back.")
+            }
+            let _ = v.paint_text(s.kind.kit.cut(hint, small.size, .Body, inner - 24.0), mark_at(12.0, inner - 20.0, small, rgb(c.muted), .Body))
+        }
+    }
+}
+
+priv fn deck_name(deck: str) -> str {
+    let at = deck.rfind("/") ?? return "All cards"
+    deck[at + 1..].clone()
+}
+
+/// When the next card of the deck comes.
+priv fn next_cards_said(s: State, k: Cards) -> str {
+    let best: Option<note.CardTime> = .None
+    for d in k.all {
+        let t = d.set.time(d.side)
+        if t.away || t.odd || t.fresh || t.day <= s.days.today || !in_deck(d, k.deck) { continue }
+        if best is .None || best is .Some(b) && t.day < b.day { best = .Some(t) }
+    }
+    let .Some(t) = best else { return "" }
+    let said = gap_said(t, s.days.today)
+    if said == "tomorrow" { "The next cards come tomorrow." } else { "The next cards come in $said." }
+}
+
+priv fn draw_decks(s: State, k: Cards, w: f32, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    let size = look.text.hit.size
+    for i in k.top..std.num.min(k.top + s.deck_rows(), k.decks.len()) {
+        let row = k.decks[i].clone()
+        let style = v.style(ui.Style { radius: look.space.row_corner, bg: if i == k.chosen { .Some(rgb(c.chosen)) } else { .None }, hover_bg: .Some(rgb(c.chosen)) })
+        v.stack("d$i", ui.Box { h: .Fixed(DECK_LINE), style }) { mut v =>
+            let x = 12.0 + row.depth.to_f32() * 18.0
+            let nothing = row.due + row.fresh == 0
+            put_text(s.kind.kit.cut(deck_name(row.name), size, .Body, w - x - 180.0), ui.Rect { x, y: 0.0, w: w - x - 176.0, h: DECK_LINE }, size, if nothing { c.muted } else { c.text }, .Body, .Left, mut v)
+            put_text(if nothing { "nothing due" } else if row.due > 0 { "${row.due} due" } else { "" }, ui.Rect { x: w - 176.0, y: 0.0, w: 84.0, h: DECK_LINE }, look.text.small.size, if row.due > 0 { c.link } else { c.muted }, if row.due > 0 { .Bold } else { .Body }, .Right, mut v)
+            put_text(if row.fresh > 0 { "${row.fresh} new" } else { "" }, ui.Rect { x: w - 92.0, y: 0.0, w: 80.0, h: DECK_LINE }, look.text.small.size, c.muted, .Body, .Right, mut v)
+            v.on_click(cards(.Start { row: .Some(i) }))
+        }
+    }
+}
+
+priv fn draw_grades(s: State, k: Cards, w: f32, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    let button = v.style(ui.Style { radius: look.space.row_corner, border_w: look.space.rule, border: .Some(rgb(c.rule)), bg: .Some(rgb(c.ground)), hover_bg: .Some(rgb(c.chosen)) })
+    let all: Vec<(str, str, u32, CardsAct)> = []
+    if k.step is .Asked { all.push(("Show the answer", "", c.text, .Go)) } else {
+        let one = k.all.get_view(k.queue.get_cloned(0) ?? return) ?? return
+        for (name, grade, ink) in [("Again", note.Grade.Again, c.removed), ("Hard", .Hard, c.text), ("Good", .Good, c.link), ("Easy", .Easy, c.text)] { all.push((name.clone(), gap_said(one.set.time(one.side).after(grade, s.days.today), s.days.today), ink, .Answer { grade })) }
+    }
+    let gap: f32 = 8.0
+    let wide = (w - 24.0 - gap * (all.len() - 1).to_f32()) / all.len().to_f32()
+    for i in 0..all.len() {
+        let (name, when, ink, act) = all[i].clone()
+        let r = ui.Rect { x: 12.0 + i.to_f32() * (wide + gap), y: 4.0, w: wide, h: BUTTON_LINE }
+        v.stack("g$i", around(r)) { mut v =>
+            v.stack("on", within(r, button)) { mut v =>
+                put_text(name, ui.Rect { x: 0.0, y: if when.is_empty() { 0.0 } else { 3.0 }, w: r.w, h: if when.is_empty() { r.h } else { 23.0 } }, look.text.hit.size * 0.94, ink, .Bold, .Center, mut v)
+                if !when.is_empty() { put_text(when, ui.Rect { x: 0.0, y: 23.0, w: r.w, h: 18.0 }, look.text.small.size * 0.92, c.muted, .Body, .Center, mut v) }
+                v.on_click(cards(act))
+            }
+        }
+    }
+}

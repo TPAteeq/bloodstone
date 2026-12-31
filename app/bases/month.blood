@@ -321,11 +321,14 @@ fn draw_month(s: State, q: Sheet, view: base.View, block: Option<u64>, at: ui.Re
         v.stack("on", within(at, ui.StyleId.none())) { mut v =>
             let name = note.date_text(day * 86400, if s.is_slim() { "MMM YYYY" } else { "MMMM YYYY" })
             put_text(name, ui.Rect { x: 4.0, y: 0.0, w: 190.0, h: BASE_MONTH_HEAD - 4.0 }, look.text.hit.size, c.heading, .Bold, .Left, mut v)
+            // What is painted after a button would not show.
+            for d in 0u64..7 { put_text(s.day_letter(d), ui.Rect { x: d.to_f32() * k.wide / 7.0, y: BASE_MONTH_HEAD, w: k.wide / 7.0 - 7.0, h: BASE_MONTH_DAYS }, size, c.muted, .Body, .Right, mut v) }
+            let buttons: Vec<(str, str, ui.Rect, u32, MonthAct)> = []
             let x = at.w
             for (key, words, act) in [("next", "›", MonthAct.Turn { by: 1 }), ("now", "Today", MonthAct.Today), ("before", "‹", MonthAct.Turn { by: -1 }), ("week", if k.week { "Month" } else { "Week" }, MonthAct.Week)] {
                 let w = std.num.max(width_of(words, size, s) + 16.0, 30.0)
                 x -= w
-                data_button(s, key, words, ui.Rect { x, y: 2.0, w, h: BASE_MONTH_HEAD - 8.0 }, if words.len() > 3 { c.link } else { c.muted }, month_msg(block, act), mut v)
+                buttons.push((key.clone(), words.clone(), ui.Rect { x, y: 2.0, w, h: BASE_MONTH_HEAD - 8.0 }, if words.len() > 3 { c.link } else { c.muted }, act.clone()))
                 x -= 4.0
             }
             // Between them: where the notes are when none is on show, or how many have no day.
@@ -333,12 +336,12 @@ fn draw_month(s: State, q: Sheet, view: base.View, block: Option<u64>, at: ui.Re
             let room = x - from - 6.0
             if k.nearest(s.days.today) is .Some(near) {
                 let words = s.kind.kit.cut("Go to ${note.date_text(near * 86400, "D MMM YYYY")}", size, .Body, room - 12.0)
-                if room > 60.0 { data_button(s, "near", words, ui.Rect { x: from, y: 2.0, w: std.num.min(width_of(words, size, s) + 16.0, room), h: BASE_MONTH_HEAD - 8.0 }, c.link, month_msg(block, .Near), mut v) }
+                if room > 60.0 { buttons.push(("near", words, ui.Rect { x: from, y: 2.0, w: std.num.min(width_of(words, size, s) + 16.0, room), h: BASE_MONTH_HEAD - 8.0 }, c.link, .Near)) }
             } else if k.lost > 0 && room > 80.0 {
                 let of = if view.start is .Some(col) { col.name.clone() } else { "date" }
                 put_text(s.kind.kit.cut("${k.lost} without $of", size, .Body, room), ui.Rect { x: from, y: 0.0, w: room, h: BASE_MONTH_HEAD - 4.0 }, size, c.muted, .Body, .Left, mut v)
             }
-            for d in 0u64..7 { put_text(s.day_letter(d), ui.Rect { x: d.to_f32() * k.wide / 7.0, y: BASE_MONTH_HEAD, w: k.wide / 7.0 - 7.0, h: BASE_MONTH_DAYS }, size, c.muted, .Body, .Right, mut v) }
+            for (key, words, r, ink, act) in buttons { data_button(s, key, words, r, ink, month_msg(block, act), mut v) }
             let area = ui.Rect { x: 0.0, y: BASE_MONTH_HEAD + BASE_MONTH_DAYS, w: at.w, h: k.room() }
             let clip = v.style(ui.Style { clip_children: true })
             v.stack("weeks", around(area)) { mut v =>

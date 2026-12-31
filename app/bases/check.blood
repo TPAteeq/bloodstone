@@ -19,6 +19,7 @@ fn State.show_base(mut s: State, name: str) -> bool {
             s.bases.sheets[i].month.day = note.day_number(2026, 4, 15) ?? 0
             s.bases.sheets[i].month.week = name == "week"
         }
+        "swimlanes" => { if views.find_index({ v => v.across is .Some(_) }) is .Some(at) { let _ = s.act_on_base(block, .View { at }) } }
         "board" | "moving" => { if views.find_index({ v => v.look is .Board }) is .Some(at) { let _ = s.act_on_base(block, .View { at }) } }
         "sorted" => {
             let _ = s.act_on_base(block, .Sort { col: 0 })

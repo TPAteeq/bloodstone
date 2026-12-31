@@ -9,10 +9,12 @@ pub enum DataAct {
     Sift { act: SiftAct }
     /// A setting of the view on show, a new view, and new notes from a base.
     Setup { act: SetupAct }
+    /// Flashcards.
+    Cards { act: CardsAct }
 }
 
 @derive(Copy, Eq, Show)
-pub enum DataPanel { Sift }
+pub enum DataPanel { Sift, Cards }
 
 pub struct Data {
     /// The panel on show.
@@ -20,6 +22,7 @@ pub struct Data {
     sift: Sift = Sift {}
     /// What the note will get whose name is being typed.
     fresh: Option<FreshPlan> = .None
+    cards: Cards = Cards {}
 }
 
 fn data(act: DataAct) -> Msg { .Data { act: act.clone() } }
@@ -32,6 +35,7 @@ fn State.act_on_data(mut s: State, act: DataAct, mut cmds: ui.Cmds<Msg>) {
         }
         .Sift { act: what } => s.act_on_sift(what)
         .Setup { act: what } => s.act_on_setup(what)
+        .Cards { act: what } => s.act_on_cards(what)
     }
     if field is .Some(id) { cmds.focus(id) }
 }
@@ -46,26 +50,30 @@ fn State.open_data(mut s: State, p: DataPanel) {
 fn State.close_data(mut s: State) { s.data.on = .None }
 
 /// Brings them up to date before a frame. True when there is something new to draw.
-fn State.run_data(mut s: State) -> bool {
+fn State.run_data(mut s: State) -> bool needs { vault.Files, Ruler } {
     s.list_sift()
-    false
+    s.run_cards()
 }
 
 /// The keys of the open panel. False when none is open.
 fn draw_data_keys(s: State, mut v: ui.View<Msg>) -> bool {
     let p = s.data.on ?? return false
-    v.key(.Escape, ui.Mods {}, data(.Close))
-    match p { .Sift => sift_keys(mut v) }
+    v.key(.Escape, ui.Mods {}, if p is .Cards { cards(.Back) } else { data(.Close) })
+    match p { .Sift => sift_keys(mut v), .Cards => cards_keys(s, mut v) }
     true
 }
 
 fn draw_data(s: State, mut v: ui.View<Msg>) {
     let p = s.data.on ?? return
-    match p { .Sift => draw_sift(s, s.data.sift, mut v) }
+    match p { .Sift => draw_sift(s, s.data.sift, mut v), .Cards => draw_deck_panel(s, s.data.cards, mut v) }
 }
 
 /// Their rows in the palette.
-fn State.data_commands(s: State, mut out: Vec<Command>) { s.setup_commands(mut out) }
+fn State.data_commands(s: State, mut out: Vec<Command>) {
+    out.push(command("Review flashcards", "", cards(.Open { only: false })))
+    if s.pane.sheet() is .Note && s.may_edit { out.push(command("Review the flashcards of this note", "", cards(.Open { only: true }))) }
+    s.setup_commands(mut out)
+}
 
 /// Draws one of them for a picture: `--show NAME`. False when the name is not known here.
 fn State.show_data(mut s: State, name: str) -> bool {
@@ -75,6 +83,11 @@ fn State.show_data(mut s: State, name: str) -> bool {
             let _ = s.act_on_sift(.Open)
             s.list_sift()
             let _ = s.act_on_sift(.Type { text: "ro" })
+        }
+        "decks" => { let _ = s.act_on_cards(.Open { only: false }) }
+        "flashcard" | "answer" => {
+            let _ = s.act_on_cards(.Open { only: true })
+            s.data.cards.ahead = if name == "answer" { 2 } else { 1 }
         }
         _ => return false
     }

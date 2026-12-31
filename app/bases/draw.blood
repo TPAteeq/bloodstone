@@ -156,17 +156,20 @@ priv fn draw_views(s: State, q: Sheet, block: Option<u64>, x: f32, y: f32, mut v
     let count = if q.trouble.is_empty() && q.look() is .Some(w) && w.trouble is .None { count_text(q) } else { "" }
     let wide = width_of(count, size.size, s) + 6.0
     put_text(count, ui.Rect { x: x + q.room - wide, y, w: wide, h: size.line }, size.size, c.muted, .Body, .Right, mut v)
+    let columns: Option<ui.Rect> = .None
+    let buttons: Vec<(str, str, ui.Rect, Msg)> = []
     if s.may_edit && block is .None && !count.is_empty() {
         let label = width_of("Columns", size.size, s) + 18.0
         let at = ui.Rect { x: x + q.room - wide - label - 6.0, y: y + 4.0, w: label, h: size.line - 8.0 }
         put_text("Columns", at, size.size, c.link, .Body, .Center, mut v)
-        put_spot("columns", at, block, .Columns { act: .Open }, 0.16, s, mut v)
+        // They are drawn last: what is painted after another part would not show.
+        columns = .Some(at)
         wide += label + 6.0
         // On a phone these are in the palette only.
         if q.room > 560.0 {
             for (key, words, msg) in [("filters", "Filters", sift(.Open)), ("fresh", "New", setup(.Fresh { lane: .None, day: .None }))] {
                 let w = width_of(words, size.size, s) + 18.0
-                data_button(s, key, words, ui.Rect { x: x + q.room - wide - w, y: y + 4.0, w, h: size.line - 8.0 }, c.link, msg, mut v)
+                buttons.push((key.clone(), words.clone(), ui.Rect { x: x + q.room - wide - w, y: y + 4.0, w, h: size.line - 8.0 }, msg.clone()))
                 wide += w + 6.0
             }
         }
@@ -213,6 +216,8 @@ priv fn draw_views(s: State, q: Sheet, block: Option<u64>, x: f32, y: f32, mut v
         }
         left += widths[i] + 4.0
     }
+    if columns is .Some(at) { put_spot("columns", at, block, .Columns { act: .Open }, 0.16, s, mut v) }
+    for (key, words, at, msg) in buttons { data_button(s, key, words, at, c.link, msg, mut v) }
 }
 
 /// The names of the columns. A click sorts by one.

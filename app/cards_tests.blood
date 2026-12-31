@@ -1,0 +1,85 @@
+/// Reviewing flashcards with the keys of the window.
+namespace bloodsidian
+
+priv const DECKED: str = "#flashcards/a\n\none::1\r\n\ntwo:::2\r\n<!--SR:!1970-01-01,4,250-->\r\n\nlate::x\n<!--SR:!1970-01-03,4,250-->\n"
+
+priv fn step_cards(mut s: State, mut w: ui.Scene<Msg>, move input: ui.Input) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    step_once(mut s, mut w, move input)
+    settle_cards(mut s)
+}
+
+priv fn settle_cards(mut s: State) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    for _ in 0..6 { let _ = s.run_data() }
+    settle_base(mut s)
+    let _ = s.run_data()
+}
+
+priv fn cards_shelf() -> (State, ui.Scene<Msg>) needs { std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    put("/v/Deck.md", DECKED)
+    put("/v/Plain.md", "no::card\n")
+    // The second day of 1970, wherever this Mac is.
+    std.sys.Clock.sleep(std.time.Duration { ns: 36 * 3_600_000_000_000 })
+    let s = base_shelf()
+    s.refresh(vault.list_all("/v"))
+    let w = ui.Scene.new<Msg>(1000.0, 800.0)
+    w.prefer(.Instant)
+    step_cards(mut s, mut w, .Move { x: 1.0, y: 1.0 })
+    let _ = update(mut s, cards(.Open { only: false }), ui.Cmds.new<Msg>())
+    settle_cards(mut s)
+    step_cards(mut s, mut w, .Move { x: 2.0, y: 1.0 })
+    (s, w)
+}
+
+priv fn card_asked(s: State) -> str {
+    let k = s.data.cards
+    if k.queue.is_empty() { return "nothing" }
+    let d = k.all[k.queue[0]].clone()
+    d.set.faces[d.side].0.clone()
+}
+
+test "cards are asked with the keys, written like the plugin and taken back" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            let (s, w) = cards_shelf()
+            assert s.days.today == 1
+            assert ["${d.name} ${d.due} ${d.fresh} ${d.all}" for d in s.data.cards.decks] == ["flashcards 1 2 4", "flashcards/a 1 2 4"]
+            step_cards(mut s, mut w, .Key { key: .Enter })
+            // The one that is late comes first. Its answer needs a second key.
+            assert card_asked(s) == "two" && s.data.cards.queue.len() == 3 && s.data.cards.step is .Asked
+            step_cards(mut s, mut w, .Key { key: .Char { ch: '3' } })
+            assert file_text("/v/Deck.md") == DECKED && s.data.cards.step is .Asked
+            step_cards(mut s, mut w, .Key { key: .Space })
+            assert s.data.cards.step is .Told
+            step_cards(mut s, mut w, .Key { key: .Char { ch: '3' } })
+            // A day late: 4.5 days by 2.5.
+            let first = DECKED.replace("<!--SR:!1970-01-01,4,250-->", "<!--SR:!1970-01-13,11.3,250!2000-01-01,1,250-->")
+            assert file_text("/v/Deck.md") == first && card_asked(s) == "one"
+            // What was not known comes again at the end.
+            step_cards(mut s, mut w, .Key { key: .Space })
+            step_cards(mut s, mut w, .Key { key: .Char { ch: '1' } })
+            assert file_text("/v/Deck.md") == first.replace("one::1\r\n", "one::1\r\n<!--SR:!1970-01-02,1,230-->\r\n") && card_asked(s) == "2" && s.data.cards.queue.len() == 2
+            step_cards(mut s, mut w, .Key { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } })
+            assert file_text("/v/Deck.md") == first && card_asked(s) == "one" && s.data.cards.step is .Told
+            step_cards(mut s, mut w, .Key { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } })
+            assert file_text("/v/Deck.md") == DECKED && card_asked(s) == "two"
+            for _ in 0..8 { step_cards(mut s, mut w, .Key { key: .Space }) }
+            assert s.data.cards.step is .Decks || s.data.cards.step is .Over
+            step_cards(mut s, mut w, .Key { key: .Escape })
+            if s.has_panel() { step_cards(mut s, mut w, .Key { key: .Escape }) }
+            assert !s.has_panel() && file_text("/v/Plain.md") == "no::card\n"
+        }
+    }
+}
+
+test "a card that changed meanwhile is not written, and what is typed never reaches the note" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            let (s, w) = cards_shelf()
+            step_cards(mut s, mut w, .Key { key: .Enter })
+            step_cards(mut s, mut w, .Key { key: .Space })
+            put("/v/Deck.md", DECKED.replace("two:::2", "too:::2"))
+            step_cards(mut s, mut w, .Key { key: .Char { ch: '4' } })
+            assert s.notice.contains("changed in the meantime") && file_text("/v/Deck.md") == DECKED.replace("two:::2", "too:::2") && card_asked(s) == "one"
+        }
+    }
+}

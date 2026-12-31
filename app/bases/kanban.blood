@@ -634,12 +634,12 @@ priv fn draw_kan_lane(s: State, q: Sheet, view: base.View, lane: u64, goal: Opti
     let whole: u64 = 0
     for g in 0..q.shown.groups.len() { if g % k.columns() == l.col { whole += q.shown.groups[g].to - q.shown.groups[g].from } }
     let most: Option<u64> = if view.group is .Some(_) { view.limit_of(l.name) } else { .None }
-    let full = most is .Some(m) && whole > m
+    let full = most is .Some(m) && whole > m && lane < k.columns()
     let tint = if view.coloured && !(q.table.parts.get_cloned(lane) is .Some(.Nothing)) { c.series[l.col % 6] } else { c.panel }
     let name_x = x + LANE_PAD + 4.0 + if tint != c.panel { 14.0 } else { 0.0 }
     if tint != c.panel {
         put_rect(ui.Rect { x: x + LANE_PAD + 3.0, y: head + (LANE_HEAD - 8.0) / 2.0, w: 8.0, h: 8.0 }, tint, 4.0, mut v)
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y: head, w: k.wide, h: high }, fill: ui.Color.from_rgb(tint, 0.10), radius: look.space.quick_corner })
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y: head, w: k.wide, h: high }, fill: ui.Color.from_rgb(tint, if c.ground / 65536 < 128 { 0.035 } else { 0.10 }), radius: look.space.quick_corner })
     }
     if adds {
         let hot = k.over == (.Add { lane })

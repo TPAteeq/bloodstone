@@ -11,7 +11,7 @@ priv fn piled(s: State) -> str {
     std.text.join(out, " ")
 }
 
-const PANELS: u64 = 17
+const PANELS: u64 = 18
 
 priv fn open_panel(mut s: State, mut w: ui.Scene<Msg>, n: u64) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
     let msg: Msg = match n {
@@ -30,6 +30,7 @@ priv fn open_panel(mut s: State, mut w: ui.Scene<Msg>, n: u64) needs { vault.Fil
         14 => inbox(.Open)
         15 => settings(.Open)
         16 => sift(.Open)
+        17 => cards(.Open { only: false })
         13 => .Folder { act: .Open { path: "", x: 5.0, y: 5.0 } }
         _ => .Noted
     }
