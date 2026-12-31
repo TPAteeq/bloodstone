@@ -33,8 +33,9 @@ pub struct Kan {
 @derive(Eq, Show)
 pub enum KanAct { Press { x: f32, y: f32 }, Drag { x: f32, y: f32 }, Release { tab: bool }, Drop, Over { spot: KanSpot }, Scroll { x: f32, y: f32, dx: f32, dy: f32 } }
 
-/// A property as the board showed it, and what it becomes.
-pub struct KanWrite { name: str, was: base.Value, to: base.Value }
+/// A property as the board showed it, and what it becomes. With `days` only the day counts: a time with a zone may read an hour later on the other
+/// side of a change of the clocks.
+pub struct KanWrite { name: str, was: base.Value, to: base.Value, days: bool = false }
 
 /// A card that was let go: what changes in each note. Either all of it is done or nothing.
 pub struct KanMove { notes: Vec<(str, Vec<KanWrite>)> }
@@ -472,12 +473,26 @@ priv fn State.with_writes(s: State, path: str, src: str, writes: Vec<KanWrite>) 
     let w = s.bases.world
     let before = base.read_note(path, src, at, .Some(w.zones.clone()))
     let text = src.clone()
+    let landed: Vec<str> = []
     for one in writes {
         if before.said(one.name) != one.was { return .Err("${one.name} changed in ${file_title(path)} in the meantime") }
         // A day alone changes only its own letters.
-        if one.was is .Date { at: old, timed } && one.to is .Date { at: next, timed: same } && timed == same && (next - old) % DAY_MS == 0 && note.put_day(text, one.name, base.days_in(old), base.days_in(next)) is .Some(t) {
-            text = t
-            continue
+        if one.was is .Date { at: old, timed } && one.to is .Date { at: next, timed: same } && timed == same && (next - old) % DAY_MS == 0 {
+            let done = false
+            // The day that is written may be another one than here, and so the change of the clocks can take it past the one that is meant.
+            for more in [0i64, -1, 1] {
+                let t = note.put_day(text, one.name, (next - old) / DAY_MS + more) ?? break
+                if base.read_note(path, t, at, .Some(w.zones.clone())).said(one.name) is .Date { at: got, timed: still } && still == timed && (got == next || one.days && base.days_in(got) == base.days_in(next)) {
+                    text = t
+                    done = true
+                    break
+                }
+            }
+            if done {
+                landed.push(one.name.clone())
+                continue
+            }
+            if one.days && note.put_day(text, one.name, 0) is .Some(_) { return .Err("${one.name} has a time in another zone, and the clocks change so that it falls on no such day here") }
         }
         if one.to is .List { all } {
             let words: Vec<(str, bool)> = []
@@ -489,7 +504,7 @@ priv fn State.with_writes(s: State, path: str, src: str, writes: Vec<KanWrite>) 
         text = match note.put_prop(text, one.name, word, bare) { .Ok(t) => t, .Err(why) => return .Err("$why, in ${file_title(path)}") }
     }
     let after = base.read_note(path, text, at, .Some(w.zones.clone()))
-    for one in writes { if !w.same(after.said(one.name), one.to) { return .Err("${one.name} cannot be written into ${file_title(path)} so that it means the same") } }
+    for one in writes { if !landed.contains(one.name) && !w.same(after.said(one.name), one.to) { return .Err("${one.name} cannot be written into ${file_title(path)} so that it means the same") } }
     if !before.differs_only(after, [one.name.clone() for one in writes]) { return .Err("another property of ${file_title(path)} would change as well") }
     .Ok(text)
 }

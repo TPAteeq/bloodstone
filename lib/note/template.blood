@@ -21,7 +21,7 @@ priv fn new_year(year: i64) -> i64 {
 }
 
 /// 0 is Sunday.
-priv fn weekday(days: i64) -> i64 { (days + 4) % 7 }
+priv fn weekday(days: i64) -> i64 { ((days + 4) % 7 + 7) % 7 }
 
 /// The week's year and number. With `iso`, weeks start on Monday and the first one has a Thursday in it; without, they start
 /// on Sunday and the first one has the first of January in it, as Obsidian counts in English.
@@ -202,8 +202,8 @@ priv fn write_date(seconds: i64, wanted: str) -> (str, Option<str>) {
     (out, odd)
 }
 
-/// A time as `format` wants it, with the signs that Obsidian uses. `seconds` counts from 1970 in local time, and must not lie
-/// before it. Text in `[ ]` stays as it is, and so does a sign that is not known.
+/// A time as `format` wants it, with the signs that Obsidian uses. `seconds` counts from 1970 in local time; before that it must
+/// be the start of a day. Text in `[ ]` stays as it is, and so does a sign that is not known.
 pub fn date_text(seconds: i64, format: str) -> str { write_date(seconds, format).0 }
 
 /// The first sign in a format that Obsidian would fill in and `date_text` does not.

@@ -8,7 +8,7 @@ priv fn month_desk(plan: str, all: Vec<(str, str)>) -> (State, ui.Scene<Msg>) ne
     let w = ui.Scene.new<Msg>(1200.0, 800.0)
     w.prefer(.Instant)
     step_kan(mut s, mut w, .Move { x: 1.0, y: 1.0 })
-    s.bases.sheets[0].month.day = note.day_number(2026, 4, 15) ?? 0
+    s.bases.sheets[0].month.day = note.day_number(2026, 4, 15)
     s.bases.sheets[0].age(.Lines)
     step_kan(mut s, mut w, .Move { x: 2.0, y: 1.0 })
     (s, w)
@@ -58,7 +58,7 @@ test "a note dragged to another day changes only the days, and one step takes it
             step_kan(mut s, mut w, .Move { x: next_x, y: next_y })
             step_kan(mut s, mut w, .Down { x: next_x, y: next_y })
             step_kan(mut s, mut w, .Up { x: next_x, y: next_y })
-            assert s.bases.sheets[0].month.bars.is_empty() && s.bases.sheets[0].month.day == (note.day_number(2026, 5, 1) ?? 0)
+            assert s.bases.sheets[0].month.bars.is_empty() && s.bases.sheets[0].month.day == note.day_number(2026, 5, 1)
             let _ = update(mut s, .Base { block: .None, act: .Page { by: -0.9 } }, ui.Cmds.new<Msg>())
             step_kan(mut s, mut w, .Move { x: 7.0, y: 1.0 })
             // A click opens it.
@@ -91,7 +91,7 @@ test "what cannot be moved in a calendar stays and says why" {
             provide { save.Notes.Disk("/v", "/b") } {
                 let (s, w) = month_desk("views:\n  - type: calendar\n    name: Plan\n    filters: file.name == \"a.md\"\n    $plan\n", [("a.md", text.clone())])
                 let first = if s.bases.sheets[0].month.notes.is_empty() { april(7) } else { s.bases.sheets[0].month.notes[0].from }
-                s.bases.sheets[0].month.day = first
+                s.bases.sheets[0].month.day = .Some(first)
                 s.bases.sheets[0].age(.Lines)
                 step_kan(mut s, mut w, .Move { x: 4.0, y: 1.0 })
                 day_drag(mut s, mut w, first, DAY_HEAD + 8.0, first + 1)
@@ -121,6 +121,98 @@ test "a full day counts what has no room, and a week shows all of it" {
             let _ = update(mut s, .Base { block: .None, act: .Month { act: .Near } }, ui.Cmds.new<Msg>())
             step_kan(mut s, mut w, .Move { x: 6.0, y: 1.0 })
             assert s.bases.sheets[0].month.bars.len() == shown
+        }
+    }
+}
+
+/// London at the end of 2026, where summer time began on 29 March at 01:00 UTC.
+priv layer LondonClock: std.sys.Clock {
+    fn now() -> u64 { 0 }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 1_798_711_200_000_000_000 } }
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { let s = t.ns / 1_000_000_000; if s >= 1_774_746_000 && s < 1_792_890_000 { 3600 } else { 0 } }
+    fn sleep(_d: std.time.Duration) {}
+}
+
+priv fn march(n: i64) -> i64 { note.day_number(2026, 3, n) ?? 0 }
+
+test "a time with a zone goes to the day it was dragged to, over the change of the clocks as well" {
+    for (text, from, to, want) in [
+        ("2026-03-28T12:00:00Z", 28i64, 29i64, "2026-03-29T12:00:00Z"), ("\"2026-03-28T12:00:00Z\" # c", 28, 30, "\"2026-03-30T12:00:00Z\" # c"), ("2026-03-30T12:00:00Z", 30, 27, "2026-03-27T12:00:00Z")
+        // Here it is already the next day, and stays so.
+        ("2026-03-30T23:30:00Z", 31, 30, "2026-03-29T23:30:00Z"), ("2026-03-20T23:30:00-05:00", 21, 22, "2026-03-21T23:30:00-05:00")
+        // At 23:30 UTC no time of the 29th is meant here that ends like this, so nothing is written.
+        ("2026-03-28T23:30:00Z", 28, 29, "2026-03-28T23:30:00Z"), ("2026-03-28T12:00", 28, 29, "2026-03-29T12:00")
+    ] {
+        provide { std.sys.MemFs, LondonClock, vault.Files.Disk, HalfWide, NoBoard } {
+            provide { save.Notes.Disk("/v", "/b") } {
+                let s = kan_desk("views:\n  - type: calendar\n    name: Plan\n    filters: file.inFolder(\"K\")\n    startDate: date\n", [("a.md", "---\ndate: $text\n---\n")])
+                let w = ui.Scene.new<Msg>(1200.0, 800.0)
+                w.prefer(.Instant)
+                step_kan(mut s, mut w, .Move { x: 1.0, y: 1.0 })
+                let _ = update(mut s, .Base { block: .None, act: .Month { act: .Near } }, ui.Cmds.new<Msg>())
+                step_kan(mut s, mut w, .Move { x: 2.0, y: 1.0 })
+                day_drag(mut s, mut w, march(from), DAY_HEAD + 8.0, march(to))
+                assert file_text("/v/K/a.md") == "---\ndate: $want\n---\n"
+                if want == text { assert s.notice.contains("stays where it was") } else {
+                    assert month_said(s) == "a $to+1"
+                    undo_kan(mut s, mut w)
+                    assert file_text("/v/K/a.md") == "---\ndate: $text\n---\n"
+                }
+            }
+        }
+    }
+}
+
+test "a month long ago is one month, and can be turned and dragged in" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            let s = kan_desk("views:\n  - type: calendar\n    name: Plan\n    filters: file.inFolder(\"K\")\n    startDate: date\n", [("a.md", "---\ndate: 1900-01-01\n---\n")])
+            s.look.layout.week = .Sunday
+            let w = ui.Scene.new<Msg>(1200.0, 800.0)
+            w.prefer(.Instant)
+            step_kan(mut s, mut w, .Move { x: 1.0, y: 1.0 })
+            // The button beside the name of the month.
+            let (x, y) = kan_point(s, 4.0 + width_of("January 1970", s.look.text.hit.size, s) * 1.1 + 24.0, 14.0)
+            step_kan(mut s, mut w, .Move { x, y })
+            step_kan(mut s, mut w, .Down { x, y })
+            step_kan(mut s, mut w, .Up { x, y })
+            let first = base.day_number(1900, 1, 1)
+            // The first of January 1900 was a Monday.
+            assert s.bases.sheets[0].month.weeks == [first - 1, first + 6, first + 13, first + 20, first + 27]
+            assert month_said(s) == "a 1+1"
+            day_drag(mut s, mut w, first, DAY_HEAD + 8.0, first + 9)
+            assert file_text("/v/K/a.md") == "---\ndate: 1900-01-10\n---\n"
+            for (by, year, month) in [(-1i64, 1899i64, 12i64), (3, 1900, 3), (840, 1970, 3), (-2, 1970, 1), (-1, 1969, 12)] {
+                let _ = update(mut s, .Base { block: .None, act: .Month { act: .Turn { by } } }, ui.Cmds.new<Msg>())
+                step_kan(mut s, mut w, .Move { x: 2.0, y: 1.0 })
+                let k = s.bases.sheets[0].month
+                let day = base.day_number(year, month, 1)
+                assert k.weeks.len() >= 4 && k.weeks.len() <= 6 && k.weeks[0] <= day && k.weeks[0] + 7 > day && k.weeks[k.weeks.len() - 1] + 7 >= day + base.month_days(year, month)
+            }
+        }
+    }
+}
+
+test "a calendar begins its weeks as its file says" {
+    for (own, app, want) in [("    weekStartDay: monday\n", theme.WeekStart.Sunday, "M"), ("    weekStartDay: sunday\n", .Monday, "S"), ("", .Monday, "M"), ("", .Sunday, "S")] {
+        provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+            provide { save.Notes.Disk("/v", "/b") } {
+                let s = kan_desk("$MONTH_PLAN$own", [("a.md", "---\nday: 2026-04-07\n---\n")])
+                s.look.layout.week = app
+                let w = ui.Scene.new<Msg>(1200.0, 800.0)
+                w.prefer(.Instant)
+                step_kan(mut s, mut w, .Move { x: 1.0, y: 1.0 })
+                let _ = update(mut s, .Base { block: .None, act: .Month { act: .Near } }, ui.Cmds.new<Msg>())
+                step_kan(mut s, mut w, .Move { x: 2.0, y: 1.0 })
+                for week in [false, true] {
+                    // The 6th of April 2026 is a Monday.
+                    let first = s.bases.sheets[0].month.weeks[if week { 0 } else { 1 }]
+                    assert first == april(if want == "M" { 6 } else { 5 })
+                    assert month_letters(s, s.bases.sheets[0])[0] == want
+                    let _ = update(mut s, .Base { block: .None, act: .Month { act: .Week } }, ui.Cmds.new<Msg>())
+                    step_kan(mut s, mut w, .Move { x: 3.0, y: 1.0 })
+                }
+            }
         }
     }
 }
