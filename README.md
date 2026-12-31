@@ -58,6 +58,10 @@ On one Apple silicon laptop, with the 39 demo notes:
 ## Known limits
 
 - Screen readers cannot read the notes in the Mac app yet.
+- Vim keys: one register, the last yank, apart from the clipboard of the Mac (`Cmd+C` and `Cmd+V` work as always). No macros, marks, `:s` or settings. `j` and `k` count
+  the lines of the file and pass over what is not drawn, such as the empty line between two paragraphs. A key that only begins an accent, such as `^` on a German keyboard, does
+  nothing in normal mode; `_` goes to the first letter as well. Cards on a canvas are written without them.
+- The goal of words for the day also counts what is pasted, and counts down when words are deleted.
 - No Obsidian plugins, themes or sync. Tasks, boards, a calendar, bases and canvases are built in instead.
 - Embeds, formulas, diagrams, queries and code open as plain text when you click in them. A table stays drawn, and only the cell with the cursor shows its signs. A table that the app cannot cut into cells safely opens as plain text.
 - A change inside a table that would move the cells beside it, such as half of a piece of code with a bar, is not made, and a message says so. A table with a comment over several lines opens as plain text.
@@ -286,6 +290,29 @@ These are in the command palette (`Cmd+P`).
   unknown words while writing** in the command palette turns it off.
 - `Cmd+Shift+G` opens the git panel: tick the files to commit, or put a commit into the open note. It never pushes.
 
+### Write faster
+
+Everything here is in the command palette, and every switch is in the settings under "While writing".
+
+- **Templates for new notes**: one for the whole vault and one for each folder (**Choose the template for new notes**). Templates may use
+  `<% tp.date.now("YYYY-MM-DD", 1) %>`, `tp.date.tomorrow()`, `tp.file.title`, `tp.file.folder()`, `tp.file.creation_date()`, `tp.file.cursor()` and
+  `tp.system.prompt("...")`. They are read and never run: there is no JavaScript. A sign that is not known stays as it is written, and is named.
+- **Short words that grow** (off): `btw` and a space becomes "by the way". Your list is one note, `Snippets.md`, and `Tab` goes to the
+  next place of a long one. **Short words in formulas** (off) works only between dollar signs: `//` is a fraction, `@a` an alpha. One undo takes the growth back.
+- **Days after `@`**: `@tomorrow`, `@next friday` or `@in 3 days` offers the date, a link to that day's note, and in a task its due day. **Emoji after `:`**, by name.
+- **Whole words** (off): offers longer words from the note and the vault. `Down` goes into the list; until then `Enter` and `Tab` stay what they are.
+- **Web pages are pasted as Markdown**: headings, lists, links, bold, tables and code. `Cmd+Shift+V` in a note pastes plain text.
+- **Lines**: duplicate, sort, number again, large and small letters, turn into a callout and back, choose more or less around the cursor.
+- **The handle** left of the line under the pointer moves a paragraph, a list item with all under it, or a section. A click on it shows only
+  that part; "‹ Whole note" at the top goes back. **Fold to level** 1 to 6 folds all deeper headings.
+- **Colours** for chosen words, in the bar and the palette, written as `<mark style="...">`, which Obsidian shows as well. Yellow stays `==`. **Remove formatting** takes all signs away.
+- **Vim keys** (off): normal, insert, visual and line mode with counts, `d c y > <`, the motions `h j k l w b e ge 0 ^ $ gg G f t F T ; , % { }`, text objects
+  (`iw aw i" i( ip` and more), `x X r s J ~ o O p P u . / ? n N * #`, `Ctrl+R D U F B`, `:w :q :wq` and the number of a line. The corner shows the mode.
+- **Tidy this note**: spaces at line ends, empty lines, one sign for bullets, order of properties, heading levels. You choose the rules and
+  see the change first, nothing happens by itself, and a rule that would change what the note says is left out.
+- **Words a day**: a goal, and the corner counts what you write today in all notes. With words chosen it says how many of all, and how many letters.
+- **Keep the cursor in the middle**, and **Dim the other paragraphs** (both off).
+
 ### Agents in your terminal
 
 - Coding agents such as Claude Code and OpenCode can read your notes and change them from your own terminal through
@@ -348,6 +375,8 @@ These are in the command palette (`Cmd+P`).
 | `Cmd+L`, `Cmd+D` | While writing: check or uncheck a task; delete the line |
 | `Cmd+Alt+Up`, `Cmd+Alt+Down` | Move the paragraph, list item or table row |
 | `Tab`, `Shift+Tab`, `Enter` in a table | Next cell, previous cell, the cell below; at the end a new row |
+| `Cmd+Shift+V` in a note | Paste as plain text |
+| `Ctrl+Shift+Cmd+Right`, `Ctrl+Shift+Cmd+Left` | Choose more, or less, around the cursor |
 | `Cmd+S`, `Cmd+Alt+F` | Save now; find and replace in the open note |
 | `Cmd+;` | Add a property |
 | `Cmd+Shift+;` | While writing: words for the unknown one at the cursor, or for the next one |

@@ -231,6 +231,16 @@ fn State.show_assist(mut s: State, name: str) -> bool {
             s.more.assist.words.on = true
             s.add_op(.Type { text: " bea" })
         }
+        "zoom" => s.turn_zoom()
+        "levels" => s.fold_to(1)
+        "colors" => {
+            let _ = s.show_more("chosen")
+            s.more.bar.colors = true
+        }
+        "handle" => {
+            let b = s.pane.reader.writes_block() ?? return true
+            s.more.assist.grip.at = s.pane.reader.grip_block(b)
+        }
         "dim" => { s.more.assist.dim = true }
         "goal" => {
             s.more.assist.daily = Daily { goal: 500, day: s.days.today, words: 340 }
