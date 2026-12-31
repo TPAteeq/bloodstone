@@ -1,0 +1,162 @@
+/// What joins the app with other programs: links, an agent, imports and sources. Each part has a file of its own here, and this one
+/// holds their messages together, and the box that all of them ask with.
+namespace bloodsidian
+
+@derive(Eq)
+pub enum ReachAct {
+    Link { act: LinkAct }
+    /// Copies the command that makes `bloodstone` work in the Terminal.
+    CopyInstall
+}
+
+pub struct Ties {
+    links: Links = Links {}
+    cli: CliTurn = CliTurn {}
+    /// The program inside the Mac app, for the command line.
+    program: str = ""
+}
+
+fn reaching(move act: ReachAct) -> Msg { .More { act: .Reach { act } } }
+
+fn State.act_on_reach(mut s: State, act: ReachAct, mut cmds: ui.Cmds<Msg>) {
+    let was = s.more.reach.is_open()
+    match act {
+        .Link { act: a } => s.act_on_link(a)
+        .CopyInstall => s.copy_install()
+    }
+    if s.more.reach.is_open() && !was { cmds.focus(ui.Id.none()) }
+    if was && !s.more.reach.is_open() && s.pane.editing { cmds.focus(s.note_field()) }
+}
+
+/// Whether one of their panels is open.
+fn Ties.is_open(r: Ties) -> bool { r.links.on is .Some(_) }
+
+fn Ties.close(mut r: Ties) { r.links.on = .None }
+
+/// Their keys, while one of their panels is open.
+fn draw_reach_keys(s: State, mut v: ui.View<Msg>) {
+    if s.more.reach.links.on is .Some(_) { draw_link_keys(mut v) }
+}
+
+fn draw_reach(s: State, mut v: ui.View<Msg>) {
+    if s.more.reach.links.on is .Some(w) { draw_link_ask(s, w, mut v) }
+}
+
+fn State.reach_commands(s: State, mut out: Vec<Command>) {
+    if s.in_page { return }
+    s.link_commands(mut out)
+    if !s.more.reach.program.is_empty() { out.push(command("Use Bloodstone in the Terminal: copy the command", "", reaching(.CopyInstall))) }
+}
+
+fn State.show_reach(mut s: State, name: str) -> bool {
+    match name {
+        "link" | "clip" => s.show_link(name)
+        _ => return false
+    }
+    s.now += 1_000_000_000
+    true
+}
+
+/// Their rows in the settings.
+fn State.reach_rows(s: State) -> Vec<SetRow> {
+    [
+        heading("Other programs")
+        one_of(.LinkWrites, "Links that write", ["Ask", "Allow"], .Some(if s.more.reach.links.trusted { 1 } else { 0 }), "Links from other programs and web pages, in this vault.")
+    ]
+}
+
+/// A box that says something and has buttons. `code` is shown as it is, for what would be written.
+struct Tell { title: str, lines: Vec<str> = [], code: str = "", buttons: Vec<TellButton> = [], away: Msg }
+struct TellButton { label: str, on: bool = false, msg: Msg }
+
+const TELL_CODE: u64 = 12
+
+/// Breaks words into lines of `room`.
+fn wrapped(text: str, size: f32, room: f32, kind: Type) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in text.split("\n") {
+        let line = ""
+        for word in part.split(" ") {
+            let longer = if line.is_empty() { word.clone() } else { "$line $word" }
+            if line.is_empty() || kind.kit.width(longer, size, .Body) <= room { line = longer } else {
+                out.push(line)
+                line = word.clone()
+            }
+        }
+        out.push(line)
+    }
+    out
+}
+
+/// Where the buttons lie. Those without room go on below.
+priv fn State.button_spots(s: State, all: Vec<TellButton>, inner: f32) -> Vec<ui.Rect> {
+    let line = s.look.text.hit.line
+    let (x, y) = (8.0f32, 4.0f32)
+    let out: Vec<ui.Rect> = []
+    for b in all {
+        let w = std.num.min(s.kind.kit.width(b.label, s.look.text.small.size, .Body) * 1.06 + 26.0, inner - 16.0)
+        if x > 8.0 && x + w > inner - 8.0 {
+            x = 8.0
+            y += line
+        }
+        out.push(ui.Rect { x, y, w, h: line - 8.0 })
+        x += w + 8.0
+    }
+    out
+}
+
+fn draw_tell(key: str, s: State, t: Tell, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    let sp = look.space
+    let w = std.num.min(sp.quick, s.width * 0.92)
+    let inner = w - 2.0 * sp.quick_pad
+    let veil = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(c.ground, 0.62)), opacity: s.risen(), transition: .Curve(gentle(look)), animate: true })
+    v.col(key, ui.Box { h: .Fill, pad: ui.Insets { left: (s.width - w) / 2.0, top: s.height * 0.1 }, style: veil }) { mut v =>
+        draw_keys(s, mut v)
+        let box = v.style(ui.Style {
+            pad: ui.Insets.all(sp.quick_pad), radius: sp.quick_corner, bg: .Some(rgb(c.panel)), border_w: sp.rule, border: .Some(rgb(c.strong_rule))
+            enter_dy: -sp.quick_drop, transition: .Curve(gentle(look)), animate: true
+        })
+        v.col("box", ui.Box { w: .Fixed(w), style: box }) { mut v =>
+            let head = look.text.hit
+            v.stack("title", ui.Box { h: .Fixed(head.line) }) { mut v =>
+                let _ = v.paint_text(s.kind.kit.cut(t.title, head.size, .Bold, inner - 24.0), mark_at(12.0, inner - 20.0, head, rgb(c.text), .Bold))
+            }
+            let small = theme.TextSize { size: look.text.small.size, line: (look.text.small.size * 1.6).ceil() }
+            let said: Vec<str> = []
+            for l in t.lines { said.append_move(wrapped(l, small.size, inner - 28.0, s.kind)) }
+            v.stack("why", ui.Box { h: .Fixed(said.len().to_f32() * small.line + 6.0) }) { mut v =>
+                for i in 0..said.len() {
+                    let m = mark_at(12.0, inner - 20.0, small, rgb(c.muted), .Body)
+                    let _ = v.paint_text(said[i], ui.PaintText { at: ui.Rect { y: m.at.y + i.to_f32() * small.line, ..m.at }, ..m })
+                }
+            }
+            if !t.code.is_empty() {
+                let size = look.text.diff
+                let fit = std.num.max(((inner - 40.0) / s.kind.kit.width("0", size.size, .Code)).to_u64(), 10)
+                let all: Vec<str> = []
+                for l in t.code.split("\n") { all.append_move(in_pieces(l, fit)) }
+                let more = all.len() > TELL_CODE
+                let shown = std.num.min(all.len(), TELL_CODE)
+                let rows = shown + if more { 1 } else { 0 }
+                v.stack("code", ui.Box { h: .Fixed(rows.to_f32() * size.line + 14.0) }) { mut v =>
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 8.0, y: 0.0, w: inner - 16.0, h: rows.to_f32() * size.line + 8.0 }, fill: rgb(c.code_ground), radius: sp.corner })
+                    for i in 0..rows {
+                        let last = i == shown
+                        let m = mark_at(16.0, inner - 32.0, size, rgb(if last { c.muted } else { c.text }), .Code)
+                        let _ = v.paint_text(if last { "… and ${count_of(all.len() - shown, "more line")}" } else { all[i].clone() }, ui.PaintText { at: ui.Rect { y: 4.0 + i.to_f32() * size.line + m.at.y, ..m.at }, ..m })
+                    }
+                }
+            }
+            let spots = s.button_spots(t.buttons, inner)
+            let rows = if spots.is_empty() { 0.0 } else { spots[spots.len() - 1].y / head.line + 1.0 }
+            v.stack("foot", ui.Box { h: .Fixed(rows.floor() * head.line) }) { mut v =>
+                for i in 0..spots.len() { draw_quiet_on("b$i", t.buttons[i].label, spots[i], t.buttons[i].on, look, mut v, t.buttons[i].msg.clone()) }
+            }
+        }
+        v.on_input() { move e => match e.kind { .Down { .. } => .Take, _ => .Pass } }
+    }
+    let away = t.away.clone()
+    v.on_input() { move e => match e.kind { .Down { .. } => .Send(away.clone()), .Wheel { .. } => .Take, _ => .Pass } }
+}

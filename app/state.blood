@@ -1170,6 +1170,7 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
         return
     }
     if s.more.settings.on { return draw_settings_keys(mut v) }
+    if s.more.reach.is_open() { return draw_reach_keys(s, mut v) }
     if s.graph.on {
         v.key(.Char { ch: 'g' }, ctrl, .Graph { act: .Close })
         v.key(.Escape, plain, .Graph { act: .Back })
@@ -1392,6 +1393,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         if s.git.on { draw_git(s, s.git, mut v) }
         if s.more.past.on { draw_past(s, s.more.past, mut v) }
         if s.inbox.on { draw_inbox(s, s.inbox, mut v) }
+        draw_reach(s, mut v)
         draw_folders(s, mut v)
         if s.ask.on is .Some(q) { draw_ask(s, q, mut v) }
         if s.large is .Some(d) { draw_large(s, d, mut v) }

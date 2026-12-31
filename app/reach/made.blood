@@ -1,0 +1,18 @@
+/// Files that the app made for the user from something else, and how they go away again.
+namespace bloodsidian
+
+/// A new file, and what tells whether it still says what it said then. Without a print it is not text, and is not compared.
+@derive(Eq, Show)
+pub struct Made { path: str, print: Option<(u64, u32)> = .None }
+
+/// Moves a new file to the folder .trash. False when it changed since or cannot be moved.
+fn State.unmake(mut s: State, m: Made) -> bool needs { save.Notes, vault.Files } {
+    if m.print is .Some(p) {
+        if !s.is_settled(m.path) { return false }
+        let now = s.says(m.path) ?? return false
+        if print_all(now) != p { return false }
+    }
+    if !save.Notes.trash(m.path).is_done() { return false }
+    s.forget(m.path)
+    true
+}

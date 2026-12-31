@@ -1,0 +1,42 @@
+/// What the tests of this folder share: a window that is not there, with real clicks and keys.
+namespace bloodsidian
+
+fn reach_scene(mut s: State) -> ui.Scene<Msg> needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    let w = ui.Scene.new<Msg>(s.width, s.height)
+    w.prefer(.Instant)
+    reach_step(mut s, mut w)
+    w
+}
+
+/// Time goes on, waiting work is done, and there is a new picture.
+fn reach_step(mut s: State, mut w: ui.Scene<Msg>) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    turn(mut s)
+    for job in s.take_saves(false) {
+        let outcome = save.Notes.write(job.path, job.base, job.text, job.keep)
+        s.save_done(job, outcome)
+    }
+    let _ = s.run_jobs()
+    turn(mut s)
+    s.now += 1_000_000_000
+    w.invalidate()
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+}
+
+fn reach_key(mut s: State, mut w: ui.Scene<Msg>, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    w.input_with(mut s, .Key { key, mods }, draw, update)
+    reach_step(mut s, mut w)
+}
+
+/// Clicks on what lies at `path` in the window, such as `link box foot b0 on`. False when it is not there.
+fn reach_click(mut s: State, mut w: ui.Scene<Msg>, path: str) -> bool needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    let id = ui.key("root")
+    for p in path.split(" ") { id = id.child(p) }
+    let .Some(r) = w.rect_of(id) else { return false }
+    if r.w <= 0.0 || r.h <= 0.0 || r.y + r.h > s.height || r.x + r.w > s.width { return false }
+    let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0)
+    w.input_with(mut s, .Down { x, y }, draw, update)
+    w.input_with(mut s, .Up { x, y }, draw, update)
+    reach_step(mut s, mut w)
+    true
+}

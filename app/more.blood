@@ -31,6 +31,8 @@ pub enum MoreAct {
     /// The bar over chosen words.
     Bar { act: BarAct }
     Settings { act: SettingsAct }
+    /// Links, an agent, imports and sources.
+    Reach { act: ReachAct }
 }
 
 /// What these helpers remember.
@@ -53,6 +55,7 @@ pub struct More {
     /// The user said that this vault's git repository is their own.
     git_mine: bool = false
     settings: SettingsPanel = SettingsPanel {}
+    reach: Ties = Ties {}
 }
 
 fn State.act_on_more(mut s: State, act: MoreAct, mut cmds: ui.Cmds<Msg>) {
@@ -95,6 +98,7 @@ fn State.act_on_more(mut s: State, act: MoreAct, mut cmds: ui.Cmds<Msg>) {
             if s.more.settings.on && !was { cmds.focus(ui.Id.none()) }
             if was && !s.more.settings.on && s.pane.editing { cmds.focus(s.note_field()) }
         }
+        .Reach { act } => s.act_on_reach(act, mut cmds)
         .Templates => {
             if s.may_edit && !s.path().is_empty() {
                 s.add_op(.Begin)
@@ -143,6 +147,7 @@ fn State.more_commands(s: State, mut out: Vec<Command>) {
     s.mac_commands(mut out)
     s.capture_commands(mut out)
     s.spell_commands(mut out)
+    s.reach_commands(mut out)
     if s.path().is_empty() { return }
     out.push(command(if s.more.stars.contains(s.path()) { "Take the star from this note" } else { "Give this note a star" }, "Ctrl+Shift+S", .More { act: .Star }))
     if !s.pane.reader.message.is_empty() || !(s.pane.sheet() is .Note) { return }
@@ -166,6 +171,7 @@ fn More.to_save(m: More, exists: std.Map<str, bool>, mut saved: state.Saved) {
     saved.uncounted = m.uncounted
     saved.no_bar = m.bar.off
     saved.git_mine = m.git_mine
+    saved.links_write = m.reach.links.trusted
     for path in m.folds.keys() {
         if exists.contains(path) && m.folds.get_cloned(path) is .Some(shut) { saved.folds.push(state.Folds { path: path.clone(), shut }) }
     }
@@ -176,6 +182,7 @@ fn More.restore(mut m: More, saved: state.Saved) {
     m.uncounted = saved.uncounted
     m.bar.off = saved.no_bar
     m.git_mine = saved.git_mine
+    m.reach.links.trusted = saved.links_write
     for f in saved.folds { m.folds.insert(f.path.clone(), f.shut.clone()) }
 }
 
@@ -226,7 +233,7 @@ fn State.show_more(mut s: State, name: str) -> bool {
             if name == "settings-end" { for _ in 0..40 { let _ = s.act_on_settings(.Step { down: true }) } }
             s.now += 1_000_000_000
         }
-        _ => return false
+        _ => return s.show_reach(name)
     }
     true
 }

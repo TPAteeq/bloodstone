@@ -1,0 +1,153 @@
+namespace bloodsidian
+
+priv fn link_desk() -> State needs { std.sys.Fs, vault.Files, state.Shelf } {
+    put("/e/Sub/Plan.md", "# Beds\n\ntext\n\n# Tools\n\nold ^ab\n")
+    put("/e/.obsidian/daily-notes.json", "{\"folder\": \"Days\", \"format\": \"YYYY-MM-DD\"}")
+    let s = desk("One\r\n")
+    s.vault = vault.read_settings("/e")
+    state.keep_known_vault("/other/Work")
+    state.keep_known_vault("/e")
+    s
+}
+
+priv fn hear_url(mut s: State, mut w: ui.Scene<Msg>, url: str) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock, state.Shelf } {
+    s.notice = ""
+    s.hear_link(url)
+    let _ = s.tend_links()
+    reach_step(mut s, mut w)
+}
+
+test "a link opens a note, a heading, a search and another known vault, and nothing else" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, state.Shelf.Disk("/s") } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = link_desk()
+            let w = reach_scene(mut s)
+            hear_url(mut s, mut w, "bloodstone://open?vault=e&file=Plan%23Tools")
+            assert s.path() == "Sub/Plan.md" && s.pane.tabs.len() == 2 && s.notice.is_empty()
+            hear_url(mut s, mut w, "obsidian://open?vault=e&file=n")
+            assert s.path() == "n.md"
+            hear_url(mut s, mut w, "bloodstone://search?query=text")
+            assert s.find.on && s.find.text == "text"
+            hear_url(mut s, mut w, "bloodstone://open?vault=Work&file=x")
+            assert s.more.reach.links.away == .Some(("/other/Work", "bloodstone://open?vault=Work&file=x"))
+            s.more.reach.links.away = .None
+            for (url, says) in [("bloodstone://open?vault=Secret&file=x", "never opened"), ("bloodstone://open?file=../../etc/hosts", "no note"), ("bloodstone://open?file=.obsidian/daily-notes.json", "no note"), ("bloodstone://launch?x=1", "does not know")] {
+                hear_url(mut s, mut w, url)
+                assert s.notice.contains(says) && s.more.reach.links.away is .None && s.path() == "n.md"
+            }
+        }
+    }
+}
+
+test "a link that writes shows it first, takes no early press, and Undo takes it back" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, state.Shelf.Disk("/s") } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            for wide in [1200.0f32, 390.0] {
+                let s = link_desk()
+                s.width = wide
+                let w = reach_scene(mut s)
+                hear_url(mut s, mut w, "bloodstone://append?file=n&content=- two%0A- three")
+                assert s.more.reach.links.on is .Some(q) && q.path == "n.md" && on_disk("/e/n.md") == .Some("One\r\n")
+                reach_key(mut s, mut w, .Enter)
+                assert s.more.reach.links.on is .Some(_)
+                reach_key(mut s, mut w, .Escape)
+                assert s.more.reach.links.on is .None && on_disk("/e/n.md") == .Some("One\r\n")
+                hear_url(mut s, mut w, "bloodstone://append?file=n&content=- two%0A- three")
+                // A click that comes as the box appears was meant for something else.
+                s.more.reach.links.since = s.now
+                s.act_on_link(.Yes)
+                assert s.more.reach.links.on is .Some(_)
+                reach_step(mut s, mut w)
+                assert reach_click(mut s, mut w, "link box foot b0 on")
+                reach_step(mut s, mut w)
+                assert s.notice.contains("Added to n")
+                assert on_disk("/e/n.md") == .Some("One\r\n- two\r\n- three\r\n")
+                reach_key(mut s, mut w, .Char { ch: 'z' }, ui.Mods { cmd: true })
+                reach_step(mut s, mut w)
+                assert on_disk("/e/n.md") == .Some("One\r\n")
+            }
+        }
+    }
+}
+
+test "a new note from a link never replaces one, stays in the vault and goes away with Undo" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, state.Shelf.Disk("/s") } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = link_desk()
+            let w = reach_scene(mut s)
+            hear_url(mut s, mut w, "bloodstone://new?file=Sub%2FPlan&content=mine")
+            assert reach_click(mut s, mut w, "link box foot b0 on")
+            assert s.path() == "Sub/Plan 2.md" && on_disk("/e/Sub/Plan 2.md") == .Some("mine") && on_disk("/e/Sub/Plan.md") is .Some(t) && t.starts_with("# Beds")
+            reach_key(mut s, mut w, .Char { ch: 'z' }, ui.Mods { cmd: true })
+            reach_step(mut s, mut w)
+            assert on_disk("/e/Sub/Plan 2.md") is .None && s.tree.find("Sub/Plan 2.md") is .None
+            for bad in ["../out", "/etc/x", ".obsidian/app", "a%2F..%2Fb", ".git/hooks/x"] {
+                hear_url(mut s, mut w, "bloodstone://new?file=$bad&content=x")
+                assert s.more.reach.links.on is .None && s.notice.contains("cannot be made")
+            }
+            // A page, with a name that is taken by its second time.
+            for name in ["A page", "A page 2"] {
+                hear_url(mut s, mut w, "bloodstone://clip?title=A%2Fpage&url=https%3A%2F%2Fa.b&text=words&cut=1")
+                assert reach_click(mut s, mut w, "link box foot b0 on")
+                assert s.path() == "Clippings/$name.md" && s.notice.contains("too long") && on_disk("/e/Clippings/$name.md") is .Some(t) && t.contains("source: \"https://a.b\"") && t.contains("> words")
+            }
+        }
+    }
+}
+
+test "today's note is made only after a yes, and a trusted vault writes at once" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, state.Shelf.Disk("/s") } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = link_desk()
+            let w = reach_scene(mut s)
+            let count = s.lib.notes
+            hear_url(mut s, mut w, "bloodstone://today")
+            assert s.more.reach.links.on is .Some(_) && s.lib.notes == count
+            assert reach_click(mut s, mut w, "link box foot b2 on")
+            assert s.more.reach.links.trusted && s.touched
+            assert s.lib.notes == count + 1
+            assert s.path().starts_with("Days/")
+            let day = s.path()
+            hear_url(mut s, mut w, "bloodstone://append?daily=1&content=- [ ] milk")
+            reach_step(mut s, mut w)
+            assert s.more.reach.links.on is .None && on_disk("/e/$day") == .Some("- [ ] milk\n")
+            assert s.to_save().links_write
+            // Reading only wins over that.
+            s.may_edit = false
+            hear_url(mut s, mut w, "bloodstone://append?daily=1&content=no")
+            assert s.notice.contains("reading only") && on_disk("/e/$day") == .Some("- [ ] milk\n")
+        }
+    }
+}
+
+test "links in a note go the same way, and the copied ones lead back" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, state.Shelf.Disk("/s") } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            put("/x/e/.keep", "")
+            let s = link_desk()
+            put("/e/n.md", "[a](obsidian://open?vault=e&file=Plan) [b](bloodstone://new?name=evil&content=x) [c](javascript:x)")
+            s.refresh(vault.list_all("/e"))
+            let w = reach_scene(mut s)
+            let marks = [m.link.clone() for m in s.pane.reader.page.note.blocks[0].text.marks if !(m.link is .None)]
+            assert marks.len() == 3 && marks[0] is .Web { .. } && marks[1] is .Web { .. } && marks[2] is .Missing
+            s.errands.url = "bloodstone://new?name=evil&content=x"
+            assert s.tend_links() && s.errands.url.is_empty() && s.more.reach.links.on is .Some(_)
+            s.more.reach.links.on = .None
+            s.open("Sub/Plan.md", "", false)
+            reach_step(mut s, mut w)
+            s.act_on_link(.Copy)
+            let first = s.errands.clip.clone() ?? ""
+            assert first == "bloodstone://open?vault=e&file=Sub%2FPlan"
+            // With two vaults of this name the link names one of them for sure.
+            state.keep_known_vault("/x/e")
+            s.more.reach.links.known = state.known_vaults()
+            s.act_on_link(.Copy)
+            let sure = s.errands.clip.clone() ?? ""
+            assert sure != first
+            s.open("n.md", "", false)
+            hear_url(mut s, mut w, sure)
+            assert s.path() == "Sub/Plan.md"
+            assert numbered("a.b/Plan.md", 3) == "a.b/Plan 3.md" && numbered("Plan.md", 1) == "Plan.md"
+        }
+    }
+}

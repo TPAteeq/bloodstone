@@ -14,9 +14,9 @@ pub struct SweepRow { note: u64, at: Option<u64> = .None }
 /// A change as it is shown.
 struct SweepLine { text: note.Text, placed: rich.Placed }
 
-/// What was done, so that it can be taken back. `remake` is a note that went away with it.
+/// What was done, so that it can be taken back. `remake` is a note that went away with it, and `made` are files that are new.
 @derive(Eq, Show)
-pub struct Swept { notes: Vec<Followed> = [], remake: Option<(str, str)> = .None }
+pub struct Swept { notes: Vec<Followed> = [], remake: Option<(str, str)> = .None, made: Vec<Made> = [] }
 
 /// What is being done, a few notes at a time.
 pub struct SweepWork {
@@ -380,11 +380,16 @@ fn State.run_work(mut s: State) -> bool needs { save.Notes, vault.Files, std.sys
     std.mem.swap(mut taken, mut s.sweep.work)
     let .Some(w) = move taken else { return false }
     let from = std.sys.Clock.now()
-    let total = match w.undo { .Some(u) => u.notes.len(), .None => w.plans.len() }
+    let total = match w.undo { .Some(u) => u.notes.len() + u.made.len(), .None => w.plans.len() }
     while w.at < total && std.sys.Clock.now() < from + SWEEP_NS {
         let i = w.at
         w.at += 1
         if w.undo is .Some(u) {
+            if i >= u.notes.len() {
+                let m = u.made[i - u.notes.len()].clone()
+                if s.unmake(m) { w.count += 1 } else { w.missed.push(m.path) }
+                continue
+            }
             let f = u.notes[i].clone()
             match s.unchange(f) {
                 .Ok((n, lost)) => {
@@ -429,7 +434,7 @@ priv fn State.end_work(mut s: State, move w: SweepWork) needs { save.Notes, vaul
     let undone = w.undo is .Some(_)
     let told = ""
     if w.undo is .Some(u) {
-        told = "The last change in all notes is taken back."
+        told = if u.notes.is_empty() && !u.made.is_empty() { "What was new is in the folder .trash now." } else { "The last change in all notes is taken back." }
         if u.remake is .Some((path, text)) {
             let outcome = save.Notes.create(path, text)
             told = if outcome is .Done { "${file_title(path)} is a note of its own again." } else { "${file_title(path)} could not be made again. It is in the folder .trash." }
@@ -518,5 +523,6 @@ fn Sweep.moved(mut w: Sweep, from: str, to: str) {
     std.mem.swap(mut taken, mut w.last)
     let .Some(l) = move taken else { return }
     for f in mut l.notes { if f.path == from { f.path = to.clone() } }
+    for m in mut l.made { if m.path == from { m.path = to.clone() } }
     w.last = .Some(move l)
 }

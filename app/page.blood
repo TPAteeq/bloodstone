@@ -65,7 +65,8 @@ fn check_links(mut t: note.Text, from: str, lib: Library) {
             .Web { url } => match index.aim_of(url) {
                 .Web { url: safe } => .Web { url: safe }
                 .File { target } => if lib.has(target.name, from) { note_link(target) } else { .Missing }
-                .Refused { .. } => .Missing
+                // The app follows its own links itself.
+                .Refused { .. } => if reach.is_link(url) { .Web { url: url.clone() } } else { .Missing }
             }
             .Note { target } => {
                 let to = index.split_target(target)

@@ -119,7 +119,7 @@ pub fn State.is_moving(s: State) -> bool {
 }
 
 /// Whether a panel is open that lies over the notes.
-fn State.has_panel(s: State) -> bool { s.quick.on || s.find.on || s.tasks.on || s.git.on || s.looks.on || s.graph.on || s.bases.columns.on || s.large is .Some(_) || s.ask.on is .Some(_) || s.more.past.on || s.more.settings.on || s.inbox.on || s.tidying.menu is .Some(_) }
+fn State.has_panel(s: State) -> bool { s.quick.on || s.find.on || s.tasks.on || s.git.on || s.looks.on || s.graph.on || s.bases.columns.on || s.large is .Some(_) || s.ask.on is .Some(_) || s.more.past.on || s.more.settings.on || s.inbox.on || s.tidying.menu is .Some(_) || s.more.reach.is_open() }
 
 /// Closes every panel, so that only one is ever open. A new panel belongs here and in `has_panel`.
 fn State.close_panels(mut s: State) {
@@ -137,6 +137,7 @@ fn State.close_panels(mut s: State) {
     s.around.over = false
     s.drawer = false
     s.tidying.menu = .None
+    s.more.reach.close()
     if s.more.past.on { s.act_on_past(.Close) }
     if s.inbox.on { s.act_on_inbox(.Close) }
 }
