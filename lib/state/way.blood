@@ -35,9 +35,9 @@ pub struct Way {
     thrown: Vec<Thrown> = []
 }
 
-/// Where something in the vault's trash came from.
+/// Where something in the vault's trash came from. `file` tells it from others that get its name there later.
 @derive(Eq, Show, std.Json)
-pub struct Thrown { name: str, from: str }
+pub struct Thrown { name: str, from: str, file: str = "" }
 
 /// Open tabs, both sides and the sidebar under a name.
 @derive(Eq, Show, std.Json)

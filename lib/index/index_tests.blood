@@ -41,6 +41,13 @@ test "paths may start at the note's own folder, and never leave the vault" {
     assert found("../Home.md", "Projects/Kiln/Plan.md") == "-"
 }
 
+test "a name with a slash at its end is a folder, and no note" {
+    let x = Index.new(["Boat.md", "Boat/Boat.md", "Boat/Sail.md"])
+    for name in ["Boat/", "./Boat/", "Boat/Boat/", "boat//", "/"] { assert x.find(name, "Boat/Sail.md") is .None }
+    // So a new name of the note leaves such a link alone.
+    assert Move.new(["Boat.md", "Home.md"], "Boat.md", "Ship.md", []).edits("Home.md", "[[Boat/]] [x](Boat/) [[Boat]]").len() == 1
+}
+
 test "headings and names are split off" {
     assert split_target("A b#C d#E") == Target { name: "A b", part: "C d#E" }
     assert split_target("#^x") == Target { name: "", part: "^x" }

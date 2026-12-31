@@ -15,8 +15,15 @@ fn State.fill_outers(mut s: State, mut q: index.Query) needs { vault.Files } {
                 if day >= from && day <= to { paths.push(p.clone()) }
             }
         } else if s.lib.path_for(text, "") is .Some(path) {
-            if sign is .LinksTo { for h in s.books.links_to(s.lib.index, path) { paths.push(h.path.clone()) } }
-            else { for w in s.books.ways_from(s.lib.index, s.lib.notes, path) { if w.path is .Some(p) { paths.push(p.clone()) } } }
+            if sign is .LinksTo {
+                for h in s.books.links_to(s.lib.index, path) { paths.push(h.path.clone()) }
+                for h in s.boards_to(path) { paths.push(h.path.clone()) }
+            } else {
+                // Canvases are in books of their own, and stand behind the notes in the index.
+                let all = s.lib.index.paths.len()
+                let ways = if sheet_of(path) is .Canvas { s.shelf.books.ways_from(s.lib.index, all, path) } else { s.books.ways_from(s.lib.index, all, path) }
+                for w in ways { if w.path is .Some(p) { paths.push(p.clone()) } }
+            }
         } else { q.hint = "There is no note called $text." }
         q.fill(sign, text, paths)
     }

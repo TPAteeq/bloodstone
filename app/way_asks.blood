@@ -8,15 +8,15 @@ pub enum WayAsk {
     /// A name for the open tabs, and whether to forget one.
     Space
     NoSpace { name: str }
-    /// Deletes from the trash for good.
-    Erase { names: Vec<str> }
+    /// Deletes from the trash for good. Each name comes with the mark of what the user looked at.
+    Erase { things: Vec<(str, str)> }
 }
 
 @derive(Eq, Show)
 pub enum WayJob {
     Dress { path: str, icon: Option<str>, color: Option<str> }
-    Back { name: str, from: str }
-    Erase { names: Vec<str> }
+    Back { name: str, from: str, mark: str }
+    Erase { things: Vec<(str, str)> }
 }
 
 /// Whether there is only yes and no.
@@ -28,7 +28,7 @@ fn State.way_words(s: State, a: WayAsk) -> (str, str) {
         .Icon { path, .. } => ("An icon for ${file_title(path)}", "Type or paste one emoji. Enter takes it.")
         .Space => ("A name for these tabs", if s.way.keep.spaces.any({ w => w.name == s.ask.text.trim() }) { "Enter replaces the workspace of this name." } else { "Enter keeps the tabs, both sides and the sidebar." })
         .NoSpace { name } => ("Remove the workspace $name?", "Enter forgets this set of tabs. The notes stay.")
-        .Erase { names } => (if names.len() == 1 { "Delete ${names[0]} for good?" } else { "Delete ${count_of(names.len(), "thing")} for good?" }, "Enter deletes from the disk. This cannot be taken back.")
+        .Erase { things } => (if things.len() == 1 { "Delete ${things[0].0} for good?" } else { "Delete ${count_of(things.len(), "thing")} for good?" }, "Enter deletes from the disk. This cannot be taken back.")
     }
 }
 
@@ -52,7 +52,7 @@ fn State.answer_way(mut s: State, a: WayAsk) -> bool {
             s.act_on_desk(.Save { name: text })
         }
         .NoSpace { name } => s.act_on_desk(.Remove { name: name.clone() })
-        .Erase { names } => s.jobs.push(.Way { job: .Erase { names: names.clone() } })
+        .Erase { things } => s.jobs.push(.Way { job: .Erase { things: things.clone() } })
     }
     true
 }
@@ -61,9 +61,9 @@ fn State.answer_way(mut s: State, a: WayAsk) -> bool {
 fn State.run_way_job(mut s: State, job: WayJob) -> bool needs { save.Notes, vault.Files, std.sys.Clock } {
     match job {
         .Dress { path, icon, color } => s.dress_note(path, icon, color)
-        .Back { name, from } => s.out_of_trash(name, from)
-        .Erase { names } => {
-            s.erase_thrown(names)
+        .Back { name, from, mark } => s.out_of_trash(name, from, mark)
+        .Erase { things } => {
+            s.erase_thrown(things)
             false
         }
     }

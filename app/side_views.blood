@@ -222,7 +222,7 @@ fn State.run_views(mut s: State) -> bool {
     if !s.lists_notes() { return false }
     for p in s.view_pictures() { s.pics.want(p) }
     let reads = !s.way.glances.unread.is_empty()
-    let made = "${s.view_room()} ${s.tree_row()} ${s.recent.get_cloned(0) ?? ""} ${s.more.stars.len()} ${s.way.keep.by_name}"
+    let made = "${s.view_room()} ${s.tree_row()} ${s.recent.get_cloned(0) ?? ""} ${s.more.stars.len()} ${s.way.keep.by_name} ${s.way.views.on.word()} ${s.way.views.folder}"
     let due = s.way.views.stale || made != s.way.views.made || (s.way.views.reads && (!reads || s.now >= s.way.views.at + VIEW_AGAIN_NS))
     if !due { return false }
     s.way.views.stale = false
@@ -233,7 +233,7 @@ fn State.run_views(mut s: State) -> bool {
     s.way.views.tags = []
     match s.way.views.on {
         .Files => ()
-        .Recent => { s.way.views.rows = [.File { path: p.clone(), star: false } for p in s.recent if s.tree.find(p) is .Some(_)] }
+        .Recent => { s.way.views.rows = [.File { path: p.clone(), star: false } for p in s.recent if s.tree.find(p) is .Some(_) && !s.aside.out.contains(p)] }
         .List => {
             if !s.way.views.folder.is_empty() && !s.is_folder(s.way.views.folder) { s.way.views.folder = "" }
             let folder = s.way.views.folder.clone()
@@ -241,7 +241,7 @@ fn State.run_views(mut s: State) -> bool {
             let files: Vec<str> = []
             for i in s.held_in(folder) {
                 let e = s.tree.entries[i].clone()
-                if e.kind is .Folder { rows.push(.Folder { path: e.path.clone(), count: s.files_in(i) }) } else { files.push(e.path.clone()) }
+                if e.kind is .Folder { rows.push(.Folder { path: e.path.clone(), count: s.files_in(i, true) }) } else if !s.aside.out.contains(e.path) { files.push(e.path.clone()) }
             }
             rows.append_move(s.in_view_order(files))
             s.way.views.rows = rows
@@ -267,13 +267,14 @@ fn State.run_views(mut s: State) -> bool {
     true
 }
 
-/// How many files are in the folder at `entry`, with those in folders below it.
-fn State.files_in(s: State, entry: u64) -> u64 {
+/// How many files are in the folder at `entry`, with those in folders below it. A list, unlike the tree, leaves out what the
+/// settings exclude.
+fn State.files_in(s: State, entry: u64, listed: bool) -> u64 {
     let depth = s.tree.entries[entry].depth
     let n: u64 = 0
     for i in entry + 1..s.tree.entries.len() {
         if s.tree.entries[i].depth <= depth { break }
-        if !(s.tree.entries[i].kind is .Folder) { n += 1 }
+        if !(s.tree.entries[i].kind is .Folder) && !(listed && s.aside.out.contains(s.tree.entries[i].path)) { n += 1 }
     }
     n
 }

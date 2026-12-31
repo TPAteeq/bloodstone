@@ -32,6 +32,8 @@ pub struct Ways {
     glances: Glances = Glances {}
     views: Views = Views {}
     bin: Bin = Bin {}
+    /// A folder that waits for its note's new name.
+    halves: Option<Halves> = .None
     /// When files were made and changed, for the search.
     times: std.Map<str, (i64, i64)> = std.Map.new()
     /// The strip of tabs has room for the trail.
@@ -144,6 +146,7 @@ fn State.restore_way(mut s: State, saved: state.Way) {
     s.way.keep = saved.clone()
     s.way.views.on = view_from(saved.view)
     s.way.views.folder = saved.folder.clone()
+    s.way.views.stale = true
     s.way.glances.tagged = s.way.views.on is .Tags
     s.fit_crumbs()
 }

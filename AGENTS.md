@@ -150,10 +150,10 @@
   `app/chosen.blood` (`State.tidying.several`) chooses several and moves them one by one through `rename_note`, from frame to frame; `Renamed.several` takes all back,
   the last one first. `--show several|deleteall|moveall|notmoved`. `State.as_on_disk` gives folders the disk's spelling.
 - **Finding one's way:** `app/way.blood` joins the sidebar, names and tabs to the shared files: one message, `Msg.Way`, one field, `State.way`, and `lib/state/way.blood` for what is kept.
-  `app/order.blood` has the order by hand; `lib/vault/arranged.blood` reads and changes its file `.bloodstone-sidebar` line by line, so what a newer version wrote stays, and `lib/save/sidebar.blood` alone writes it.
+  `app/order.blood` has the order by hand; `lib/vault/arranged.blood` reads and changes its file `.bloodstone-sidebar` line by line, so what a newer version wrote stays, and `lib/save/sidebar.blood` alone writes it: windows take turns by a lock on the vault's folder, other programs are noticed as with notes. Names with outer spaces stand in quotes there, as in JSON. It is the one hidden file that `lib/vault/watch.blood` tells of.
   `app/faces.blood` reads titles, icons and first words in slices, and only while something shows them (`wants_glances`); ask `State.name_of` for a name in a list, never `file_title`. `app/glyphs.blood` has the icons as lines.
   `app/folder_notes.blood` opens folder notes and `[[Folder/]]`, `app/side_views.blood` draws the views, `app/crumbs.blood` the trail (it makes `space.tabs` higher, so places stay true), `app/desks.blood` pins and workspaces.
-  `app/trash_bin.blood` shows `.trash`, and `lib/save/trash.blood` alone takes things out of it or deletes them. `app/search_ways.blood` answers `created:`, `modified:`, `links-to:` and `linked-from:` (`lib/index/ask_more.blood`).
+  `app/trash_bin.blood` shows `.trash`, and `lib/save/trash.blood` alone takes things out of it or deletes them. Each needs the mark (`Notes.mark`) of what the user looked at; `Notes.throw` tells the new name. `app/search_ways.blood` answers `created:`, `modified:`, `links-to:` and `linked-from:` (`lib/index/ask_more.blood`).
   `--show titles|faces|sorting|siblings|tagview|listview|recentview|trash|workspace` draws them.
 - **Two sides:** `State.pane` is always the side with the keyboard, `State.other` the second one. To work on the other one,
   call `s.flip()`, do it, and flip back. Drafts are shared by both sides; what is typed is an `Op` for one side.

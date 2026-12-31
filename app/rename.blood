@@ -166,6 +166,7 @@ priv fn State.follow_move(mut s: State, m: index.Move, old: str, path: str, undo
 
 /// Takes the last renaming back, with its links. False when there is none.
 fn State.undo_rename(mut s: State) -> bool {
+    s.drop_halves()
     let taken: Option<Renamed> = .None
     std.mem.swap(mut taken, mut s.renamed)
     let .Some(r) = move taken else { return false }

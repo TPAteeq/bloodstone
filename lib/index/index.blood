@@ -53,6 +53,8 @@ priv fn ends_in(path: str, want: str) -> bool { path == want || path.ends_with("
 /// What starts with `./` or `../` leads only from `from`'s folder. Else a full path wins, then a path that starts at `from`'s folder. Otherwise the end of the path must match, and of
 /// several matches the one in `from`'s folder wins, then the one in the fewest folders, then the first in the alphabet.
 pub fn Index.find(x: Index, name: str, from: str) -> Option<u64> {
+    // `[[Folder/]]` means the folder, whatever note has its name.
+    if name.ends_with("/") { return .None }
     let want = if name.starts_with("./") || name.starts_with("../") { "" } else { key_of(tidy(name)) }
     let beside = key_of(tidy("${folder_of(from)}/$name"))
     let last = last_part(if want.is_empty() { beside } else { want })

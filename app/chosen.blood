@@ -254,7 +254,7 @@ fn State.run_several(mut s: State, a: FolderAsk) -> bool needs { save.Notes, vau
 }
 
 /// Why the last move did not work, from what it said.
-priv fn State.reason(s: State) -> str {
+fn State.reason(s: State) -> str {
     let t = s.notice
     let from = try { t.find(": ")? + 2 } catch { std.NotFound { .. } => 0 }
     let text = t[from..].trim()
@@ -309,10 +309,10 @@ priv fn State.throw_several(mut s: State, paths: Vec<str>) -> bool needs { save.
             kept.push((p.clone(), "it has changes that are not saved yet"))
             continue
         }
-        let was = s.before_throwing()
-        let outcome = save.Notes.trash(p)
+        let threw = save.Notes.throw(p, false)
+        let outcome = threw.outcome.clone()
         if outcome.is_done() {
-            s.has_thrown(was, p)
+            s.has_thrown(threw, p)
             gone.push(p.clone())
             s.forget(p)
             if outcome is .Unsure { doubt = unsure(outcome) }

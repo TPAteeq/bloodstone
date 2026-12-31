@@ -1,0 +1,281 @@
+/// What another program or a second window does at a bad moment, and links and lists that led to the wrong thing.
+namespace bloodsidian
+
+fn erased(path: str) needs { std.sys.Fs } { try { std.sys.Fs.remove(path)? } catch { std.sys.IoError { .. } => assert false } }
+
+priv fn move_away(from: str, to: str) needs { std.sys.Fs } { try { std.sys.Fs.rename(from, to)? } catch { std.sys.IoError { .. } => assert false } }
+
+/// Opens the trash and chooses what is called `name`.
+priv fn look_into_bin(mut s: State, name: str) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    tell(mut s, bin(.Open))
+    for _ in 0..5 { let _ = s.run_bin() }
+    let row = s.way.bin.rows.find_index() { t => t.name == name } ?? 99
+    tell(mut s, bin(.Show { row }))
+    let _ = s.run_bin()
+}
+
+/// Searches until there is an answer.
+priv fn sought(mut s: State, text: str) -> str needs { vault.Files, Ruler } {
+    s.seek_for(text)
+    for _ in 0..50 { if !s.run_find() { break } }
+    let all = [h.path.clone() for h in s.find.hits]
+    all.sort()
+    std.text.join(all, " ")
+}
+
+/// Moves over the note until there is a link, and clicks it.
+priv fn click_about(mut s: State) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    let was = s.path()
+    let w = ui.Scene.new<Msg>(1200.0, 800.0)
+    w.prefer(.Instant)
+    let shell = ui.FakeShell {}
+    for y in 0..12 {
+        for x in 0..46 {
+            w.invalidate()
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+            let (at_x, at_y) = (s.side_width() + 10.0 + x.to_f32() * 20.0, 50.0 + y.to_f32() * 16.0)
+            s.over = false
+            w.input_with(mut s, .Move { x: at_x, y: at_y }, draw, update)
+            if !s.over { continue }
+            w.input_with(mut s, .Down { x: at_x, y: at_y }, draw, update)
+            w.input_with(mut s, .Up { x: at_x, y: at_y }, draw, update)
+            tell(mut s, .Noted)
+            if s.path() != was || !(s.way.views.on is .Files) { return }
+        }
+    }
+}
+
+test "only what was looked at in the trash is deleted or brought back" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            for whole in [true, false] {
+                let s = face_shelf()
+                put("/e/.trash/a.md", "old")
+                look_into_bin(mut s, "a.md")
+                assert s.way.bin.words == "old"
+                tell(mut s, bin(.Erase))
+                // Another program puts a note of its own there, or writes the same number of letters into the file.
+                if whole {
+                    put("/e/.trash/z.md", "another note")
+                    move_away("/e/.trash/z.md", "/e/.trash/a.md")
+                } else { put("/e/.trash/a.md", "new") }
+                tell(mut s, .AskEnter)
+                assert on_disk("/e/.trash/a.md") == .Some(if whole { "another note" } else { "new" }) && s.notice.contains("Cannot delete")
+                // It is shown now, and then it can be deleted.
+                let _ = s.run_bin()
+                assert s.way.bin.words.starts_with(if whole { "another" } else { "new" })
+                put("/e/.trash/a.md", "3rd")
+                tell(mut s, bin(.Back))
+                assert on_disk("/e/.trash/a.md") == .Some("3rd") && !s.tree.entries.any({ e => e.path == "a.md" })
+                let _ = s.run_bin()
+                tell(mut s, bin(.Empty))
+                tell(mut s, .AskEnter)
+                assert on_disk("/e/.trash/a.md") is .None
+            }
+            // A folder counts with all that is in it.
+            let s = face_shelf()
+            put("/e/.trash/Box/in/x.md", "x")
+            look_into_bin(mut s, "Box")
+            tell(mut s, bin(.Erase))
+            put("/e/.trash/Box/in/y.md", "y")
+            tell(mut s, .AskEnter)
+            assert on_disk("/e/.trash/Box/in/x.md") is .Some(_) && on_disk("/e/.trash/Box/in/y.md") is .Some(_)
+        }
+    }
+}
+
+/// While something goes to the trash, another program throws a note away too.
+priv layer Busy: save.Notes needs { save.Notes, std.sys.Fs } {
+    fn throw(path: str, folder: bool) -> save.Threw {
+        put("/e/.trash/b.md", "from elsewhere")
+        save.Notes.throw(path, folder)
+    }
+    ..
+}
+
+test "only what this app threw away has an old place" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } { provide { Busy } {
+            let s = face_shelf()
+            put("/e/Projects/a.md", "a")
+            s.refresh(vault.list_all("/e"))
+            tell(mut s, .Ask { question: .Delete { path: "Projects/a.md" } })
+            tell(mut s, .AskEnter)
+            look_into_bin(mut s, "a.md")
+            assert std.text.join(["${t.name}<${t.from}" for t in s.way.bin.rows], " ") == "a.md<Projects/a.md b.md<"
+            // Another file of the same name does not come from there.
+            tell(mut s, bin(.Close))
+            put("/e/.trash/z.md", "z")
+            move_away("/e/.trash/z.md", "/e/.trash/a.md")
+            look_into_bin(mut s, "a.md")
+            assert s.way.bin.rows[0].from.is_empty()
+        } }
+    }
+}
+
+test "a folder's note that has to wait still goes along as one step" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            for early in [false, true] {
+                let s = face_shelf()
+                put("/e/Boat/Boat.md", "See [[Boat/Sail]].")
+                s.heard(["Boat/Boat.md"])
+                s.refresh(vault.list_all("/e"))
+                s.open("Boat/Boat.md", "", false)
+                turn(mut s)
+                s.jobs.push(.Rename { from: "Boat", to: "Ship", undo: [] })
+                let _ = s.run_jobs()
+                // With `early` it is taken back while the note still waits.
+                if !early {
+                    for _ in 0..4 { tell(mut s, .Noted) }
+                    assert on_disk("/e/Ship/Ship.md") is .Some(_) && on_disk("/e/Ship/Boat.md") is .None
+                }
+                tell(mut s, .Unrename)
+                for _ in 0..6 { tell(mut s, .Noted) }
+                assert on_disk("/e/Boat/Boat.md") == .Some("See [[Boat/Sail]].") && on_disk("/e/Boat/Sail.md") is .Some(_)
+                assert on_disk("/e/Ship/Ship.md") is .None && on_disk("/e/Boat/Ship.md") is .None && on_disk("/e/Ship/Boat.md") is .None
+                erased("/e/Boat/Boat.md")
+            }
+        }
+    }
+}
+
+/// The note of a folder cannot get another name.
+priv layer Stiff: save.Notes needs { save.Notes } {
+    fn rename(_from: str, _to: str) -> save.Outcome { .Failed { why: "the disk is full" } }
+    ..
+}
+
+test "a folder's note that keeps its old name is told about" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } { provide { Stiff } {
+            for waits in [false, true] {
+                let s = face_shelf()
+                put("/e/Boat/Boat.md", if waits { "See [[Boat/Sail]]." } else { "none" })
+                s.heard(["Boat/Boat.md"])
+                s.refresh(vault.list_all("/e"))
+                s.open("Boat/Boat.md", "", false)
+                turn(mut s)
+                s.jobs.push(.Rename { from: "Boat", to: "Ship", undo: [] })
+                let told = ""
+                for _ in 0..5 {
+                    tell(mut s, .Noted)
+                    if !s.notice.is_empty() { told = s.notice.clone() }
+                }
+                assert on_disk("/e/Ship/Boat.md") is .Some(_)
+                assert told.contains("Ship") && told.contains("still called Boat: the disk is full.")
+                tell(mut s, .Unrename)
+                for _ in 0..5 { tell(mut s, .Noted) }
+                assert on_disk("/e/Boat/Boat.md") is .Some(_)
+            }
+        } }
+    }
+}
+
+test "a click on a link to a folder never opens a note beside it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            for link in ["[[Boat/]]", "[here](Boat/)", "| [[Boat/]] |\n|---|"] {
+                let s = face_shelf()
+                put("/e/Boat.md", "a note beside the folder")
+                put("/e/Home.md", link)
+                s.refresh(vault.list_all("/e"))
+                s.open("Home.md", "", false)
+                turn(mut s)
+                click_about(mut s)
+                assert "$link ${s.path()}" == "$link Boat/Boat.md"
+            }
+            let s = face_shelf()
+            put("/e/Boat.md", "a note beside the folder")
+            put("/e/Den/to.md", "[[Boat/]]")
+            put("/e/c.canvas", "{\"nodes\":[{\"id\":\"a\",\"type\":\"text\",\"text\":\"[[Boat/]]\",\"x\":0,\"y\":0,\"width\":300,\"height\":200}],\"edges\":[]}")
+            s.refresh(vault.list_all("/e"))
+            s.open("c.canvas", "", false)
+            tell(mut s, .Noted)
+            s.pane.canvas.fit = false
+            s.pane.canvas.cam = Camera { x: 500.0, y: 150.0, scale: 0.8 }
+            tell(mut s, .Noted)
+            assert click_until(mut s, 0, { s => s.path() != "c.canvas" }) && s.path() == "Boat/Boat.md"
+            // It is no link to that note, so neither its links nor a card on hover know it.
+            assert s.lib.path_for("Boat/", "Den/to.md") is .None && s.lib.path_for("Boat", "Den/to.md") == .Some("Boat.md")
+        }
+    }
+}
+
+test "a workspace shows the folder it was kept with" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = face_shelf()
+            tell(mut s, view_act(.Folder { path: "Boat/Deep" }))
+            read_faces(mut s)
+            tell(mut s, desks(.Save { name: "Work" }))
+            tell(mut s, view_act(.Folder { path: "Den" }))
+            read_faces(mut s)
+            assert s.way.views.rows == [ViewRow.File { path: "Den/y.md", star: false }]
+            tell(mut s, desks(.Open { name: "Work" }))
+            read_faces(mut s)
+            assert s.way.views.folder == "Boat/Deep" && s.way.views.rows == [ViewRow.File { path: "Boat/Deep/x.md", star: false }]
+        }
+    }
+}
+
+test "a search by links knows canvases on both sides" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = face_shelf()
+            put("/e/A.md", "To [[Board.canvas]]")
+            put("/e/Board.canvas", "{\"nodes\":[{\"id\":\"a\",\"type\":\"text\",\"text\":\"[[A]] and [[b]]\",\"x\":0,\"y\":0,\"width\":300,\"height\":200}],\"edges\":[]}")
+            s.refresh(vault.list_all("/e"))
+            assert sought(mut s, "links-to:A") == "Board.canvas" && sought(mut s, "linked-from:A") == "Board.canvas"
+            assert sought(mut s, "links-to:Board.canvas") == "A.md" && sought(mut s, "linked-from:Board.canvas") == "A.md b.md"
+        }
+    }
+}
+
+test "lists of notes leave out what the settings exclude" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = face_shelf()
+            put("/e/Den/Secret/z.md", "z")
+            put("/e/Boat/Secret.md", "---\ntitle: Hidden plan\n---\ns")
+            put("/e/Boat/Later.md", "---\ntitle: Hidden plan too\n---\ns")
+            put("/e/.obsidian/app.json", "{\"userIgnoreFilters\": [\"/Secret/\"]}")
+            s.refresh(vault.list_all("/e"))
+            s.open("Boat/Secret.md", "", false)
+            turn(mut s)
+            assert s.aside.out.contains("Boat/Secret.md") && s.recent.contains("Boat/Secret.md")
+            tell(mut s, view_act(.Show { view: .Recent }))
+            read_faces(mut s)
+            assert !s.way.views.rows.any({ r => r is .File { path, .. } && path.contains("Secret") })
+            tell(mut s, view_act(.Folder { path: "Boat" }))
+            read_faces(mut s)
+            assert !s.way.views.rows.any({ r => r is .File { path, .. } && path.contains("Secret") })
+            tell(mut s, view_act(.Folder { path: "Den" }))
+            read_faces(mut s)
+            assert !s.way.views.rows.any({ r => r is .Folder { count, .. } && count > 0 })
+            assert !s.beside_items("Boat/Sail.md").any({ i => i.0.contains("Secret") })
+            // Where names are typed they come last, also by their titles.
+            tell(mut s, way(.Put { key: .Titles, to: 1 }))
+            read_faces(mut s)
+            s.search("hidden plan")
+            assert s.quick.hits == ["Boat/Later.md", "Boat/Secret.md"]
+        }
+    }
+}
+
+test "what another window did to the order shows after the watcher told of it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = order_shelf()
+            put("/e/.bloodstone-sidebar", "folder:\n  sort: hand\n  - c.md\n  - a.md\nfolder: Den\n  icon: star\n")
+            s.heard([vault.ARRANGED])
+            s.refresh(vault.list_all("/e"))
+            assert rows_now(s) == "Boat Den c.md n.md other.md a.md b.md" && s.way.arranged.room("Den") is .Some(_)
+            // A change here keeps it.
+            tell(mut s, .Folder { act: .Open { path: "Den", x: 5.0, y: 5.0 } })
+            s.want_order([.Dress { path: "Boat", icon: "moon", color: "" }])
+            tell(mut s, .Noted)
+            assert on_disk("/e/.bloodstone-sidebar") is .Some(t) && t.contains("  - c.md\n  - a.md\n") && t.contains("star") && t.contains("moon")
+        }
+    }
+}

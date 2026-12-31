@@ -48,10 +48,10 @@ test "the file reads as it was written, also with strange names and lines of a l
     a.change(.Order { path: "", names: ["- x.md", "é ש.md", "a: b/", "bad\nname.md", " led.md", "folder: x.md"] })
     a.change(.Dress { path: "Den/deep", icon: "🚲", color: "#ff0000" })
     let text = a.text()
-    assert !text.contains("bad") && !text.contains("led.md")
+    assert text.contains("  - \" led.md\"\n") && !text.contains("bad\nname")
     let b = read_arranged_text(text.replace("\n", "\r\n"))
     assert b == read_arranged_text(text) && b.text() == text
-    assert b.rooms[0].names == ["- x.md", "é ש.md", "a: b/", "folder: x.md"] && b.rooms[1].icon == "🚲" && b.rooms[1].path == "Den/deep"
+    assert b.rooms[0].names == ["- x.md", "é ש.md", "a: b/", "bad\nname.md", " led.md", "folder: x.md"] && b.rooms[1].icon == "🚲" && b.rooms[1].path == "Den/deep"
     let later = read_arranged_text("${text.replace("  icon: 🚲\n", "  icon: 🚲\n  size: 3\n")}\n")
     later.change(.Dress { path: "Den/deep", icon: "", color: "" })
     assert later.text().contains("folder: Den/deep\n  size: 3")
@@ -59,6 +59,24 @@ test "the file reads as it was written, also with strange names and lines of a l
     let two = read_arranged_text("folder: A\n - x\nfolder: B\n - b\nfolder: A\n - y\n - x\n")
     assert two.rooms.len() == 2 && two.room("A") is .Some(i) && two.rooms[i].names == ["x", "y"]
     assert two.room("B") is .Some(i) && two.rooms[i].names == ["b"]
+}
+
+test "folders whose names differ only by a space keep their own look" {
+    let names = ["A", " A", "A ", "\"A\"", "\"A", "a\\n", "\u{a0}A", "\tA", "x/ A /y"]
+    let a = Arranged {}
+    for i in 0..names.len() {
+        a.change(.Dress { path: names[i].clone(), icon: "i$i", color: "" })
+        a.change(.Sort { path: names[i].clone(), sort: "name-back" })
+        a.change(.Order { path: "", names: [n.clone() for n in names[0..i + 1]] })
+    }
+    // Written and read more than once, also by a program that ends lines as Windows does.
+    let b = a.clone()
+    for _ in 0..3 { b = read_arranged_text(b.text().replace("\n", "\r\n")) }
+    assert b == a && b.rooms.len() == names.len() + 1 && b.room("") is .Some(r) && b.rooms[r].names == names
+    for i in 0..names.len() { assert b.room(names[i]) is .Some(k) && b.rooms[k].icon == "i$i" }
+    // Lines without quotes are read as ever, and so is a quote that is none.
+    let old = read_arranged_text("folder:  A \n  icon: star\n  - x y.md\n  - \"x.md\nfolder: \"B\n  icon: moon\n")
+    assert old.room("A") is .Some(i) && old.rooms[i].icon == "star" && old.rooms[i].names == ["x y.md", "\"x.md"] && old.room("\"B") is .Some(_)
 }
 
 test "names follow when something is renamed or moved" {

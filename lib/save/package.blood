@@ -8,5 +8,5 @@ Package {
         linux: Link { c_sources: ["native/disk_linux.c"] }
     } }
     caps: [.Fs, .Clock]
-    test_caps: [.Env, .Process]
+    test_caps: [.Env, .Process, .Scheduler]
 }

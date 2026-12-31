@@ -486,13 +486,13 @@ fn State.run_folder(mut s: State, a: FolderAsk) -> bool needs { save.Notes, vaul
         kept += 1
         if vault.read_note(s.lib.root, p) is .Ok(text) { let _ = save.Notes.keep(p, text) }
     }
-    let was = s.before_throwing()
-    let outcome = save.Notes.trash_folder(path)
+    let threw = save.Notes.throw(path, true)
+    let outcome = threw.outcome.clone()
     if !outcome.is_done() {
         s.say_failed("Cannot delete this folder", outcome)
         return false
     }
-    s.has_thrown(was, path)
+    s.has_thrown(threw, path)
     for p in open { s.forget(p) }
     s.tidying.chosen = .None
     s.refresh(vault.list_all(s.lib.root))

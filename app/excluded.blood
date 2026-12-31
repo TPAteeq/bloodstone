@@ -36,9 +36,10 @@ fn State.set_aside(mut s: State) {
 fn Quick.search_with(mut q: Quick, text: str, notes: Vec<str>, recent: Vec<str>, others: Vec<Alias>, each: bool, out: std.Map<str, bool>) {
     let last = if out.is_empty() { [] } else { [p.clone() for p in notes if out.contains(p)] }
     if last.is_empty() { return q.search(text, notes, recent, others, each) }
-    q.search(text, [p.clone() for p in notes if !out.contains(p)], recent, others, each)
+    // A title or alias has the place of its note.
+    q.search(text, [p.clone() for p in notes if !out.contains(p)], recent, [o.clone() for o in others if !out.contains(o.path)], each)
     let more = Quick {}
-    more.search(text, last, recent, others, each)
+    more.search(text, last, recent, [o.clone() for o in others if out.contains(o.path)], each)
     if more.hits.is_empty() { return }
     let whole = index.bare(file_title(more.hits[0])) == index.bare(text)
     if q.hits.len() == HITS && whole { q.hits.truncate(HITS - 1) }

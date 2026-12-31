@@ -15,7 +15,7 @@ priv fn desk_with(src: str) -> State needs { std.sys.Fs, vault.Files, Ruler, Boa
 }
 
 /// Clicks every few points over a card until `done` says so.
-priv fn click_until(mut s: State, n: u64, done: State -> bool) -> bool needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+fn click_until(mut s: State, n: u64, done: State -> bool) -> bool needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
     let (w, h) = s.canvas_room(s.right)
     let r = s.pane.canvas.cam.rect(s.pane.canvas.board.nodes[n].at, w, h)
     let y: f32 = 30.0

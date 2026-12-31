@@ -50,45 +50,78 @@ fn State.twist(mut s: State, row: u64) {
 /// A link that ends in `/` leads to a folder: to its note, or to the list of what is in it. False when it is no such link.
 fn State.follow_folder(mut s: State, want: str, from: str) -> bool {
     if !want.ends_with("/") { return false }
-    let name = want[0..want.len() - 1].clone()
-    while name.starts_with("./") { name = name[2..].clone() }
-    let folder = s.folder_called(name, std.path.parent(from) ?? "") ?? {
-        s.notice = "There is no folder called $name in this vault."
+    let folder = s.lib.folder_for(want, from) ?? {
+        s.notice = "There is no folder called ${want[0..want.len() - 1]} in this vault."
         return true
     }
     if s.folder_note(folder) is .Some(path) && !s.way.keep.plain_folders { s.open(path, "", false) } else { s.show_list(folder) }
     true
 }
 
-/// The folder that a link means: from the vault's top, beside the note, or anywhere by its name.
-fn State.folder_called(s: State, name: str, beside: str) -> Option<str> {
+/// The folder that `[[Folder/]]` in the note `from` means: from the vault's top, beside the note, or anywhere by its name.
+fn Library.folder_for(lib: Library, want: str, from: str) -> Option<str> {
+    if !want.ends_with("/") { return .None }
+    let name = want[0..want.len() - 1].clone()
+    while name.starts_with("./") { name = name[2..].clone() }
     if name.is_empty() { return .None }
+    let beside = std.path.parent(from) ?? ""
     let low = std.text.lower(name)
-    let near = std.text.lower(if beside.is_empty() { name.clone() } else { "$beside/$name" })
+    let near = std.text.lower(if beside.is_empty() { name } else { "$beside/$name" })
     let found: Option<str> = .None
-    for e in s.tree.entries {
-        if !(e.kind is .Folder) { continue }
-        let p = std.text.lower(e.path)
-        if p == low { return .Some(e.path.clone()) }
-        if p == near || (found is .None && p.ends_with("/$low")) { found = .Some(e.path.clone()) }
+    for f in lib.folders {
+        let p = std.text.lower(f)
+        if p == low { return .Some(f.clone()) }
+        if p == near || (found is .None && p.ends_with("/$low")) { found = .Some(f.clone()) }
     }
     found
 }
+
+/// A folder has its new name, and its note's turn is still to come. `first` is what takes the folder back.
+pub struct Halves { from: str, to: str, was: str, wants: str, first: Renamed, told: str }
 
 /// After a folder got another name: its note goes along, and both are taken back as one step. True when files changed.
 fn State.rename_folder_note(mut s: State, from: str, to: str) -> bool needs { save.Notes, vault.Files } {
     let (old, new) = (std.path.file_name(from) ?? from, std.path.file_name(to) ?? to)
     if s.way.keep.plain_folders || old == new || !s.is_folder(to) { return false }
     let (was, wants) = ("$to/$old.md", own_note(to))
-    if s.tree.find(was) is .None || s.taken(wants, was) { return false }
-    let .Some(first) = std.mem.take(mut s.renamed) else { return false }
-    let told = s.notice.clone()
-    if !s.rename_note(was, wants, []) {
-        s.renamed = .Some(move first)
+    if s.tree.find(was) is .None { return false }
+    if s.taken(wants, was) {
+        s.notice = "${s.notice} The note $old in it keeps its name, because there is a note called $new."
         return false
     }
-    let .Some(second) = std.mem.take(mut s.renamed) else { return true }
-    s.notice = told
-    s.renamed = .Some(Renamed { from: from.clone(), to: to.clone(), notes: [], several: [move first, move second] })
-    true
+    let .Some(first) = std.mem.take(mut s.renamed) else { return false }
+    s.way.halves = .Some(Halves { from: from.clone(), to: to.clone(), was: was.clone(), wants: wants.clone(), first: move first, told: s.notice.clone() })
+    let changed = s.rename_note(was, wants, [])
+    s.join_halves(was, changed)
+    changed
+}
+
+/// The note at `was` was asked to take its new name, now or after it had to wait for a save. With the folder it makes one step back.
+fn State.join_halves(mut s: State, was: str, changed: bool) {
+    if !(s.way.halves is .Some(h) && h.was == was) || s.waits_for_half() { return }
+    let .Some(h) = std.mem.take(mut s.way.halves) else { return }
+    if !changed {
+        s.notice = "${h.told} Its note is still called ${file_title(h.was)}: ${s.reason()}."
+        s.renamed = .Some(h.first)
+        return
+    }
+    let more = " These notes could not be changed: "
+    let at = s.notice.find(more) ?? s.notice.len()
+    s.notice = "${h.told}${s.notice[at..]}"
+    let several: Vec<Renamed> = [h.first]
+    if std.mem.take(mut s.renamed) is .Some(second) { several.push(move second) }
+    s.renamed = .Some(Renamed { from: h.from, to: h.to, notes: [], several: move several })
+}
+
+priv fn State.waits_for_half(s: State) -> bool {
+    let .Some(h) = s.way.halves else { return false }
+    s.jobs.any({ j => j is .Rename { from, to, .. } && from == h.was && to == h.wants })
+}
+
+/// Undo came while the note still waited: only the folder goes back.
+fn State.drop_halves(mut s: State) {
+    let .Some(h) = std.mem.take(mut s.way.halves) else { return }
+    let (was, wants) = (h.was.clone(), h.wants.clone())
+    s.jobs.retain() { j => !(j is .Rename { from, to, .. } && from == was && to == wants) }
+    s.renamed = .Some(h.first)
 }
