@@ -156,11 +156,52 @@ priv struct Seen {
     line: Next = Next { what: "\n" }
     /// A `](` with no address behind it.
     empty: u64 = 0
+    /// Pictures whose addresses stand elsewhere in the note, in order.
+    apart: Vec<Shown> = []
 }
 
 priv fn Seen.of(s: view str) -> Seen {
-    if !s.contains("![") || !s.contains("](") { return Seen {} }
-    Seen { square: partners(s, '[', ']'), round: partners(s, '(', ')') }
+    if !s.contains("![") { return Seen {} }
+    Seen { square: partners(s, '[', ']'), round: if s.contains("](") { partners(s, '(', ')') } else { [] } }
+}
+
+/// No name of an address is longer in Markdown.
+const NAME_MAX: u64 = 999
+
+/// Finds `![label][name]`, `![name][]` and `![name]` where the note says elsewhere what the name stands for.
+priv fn Seen.look_apart(mut a: Seen, mut inl: md.Inlines, s: view str) {
+    if a.square.is_empty() { return }
+    let i: u64 = 0
+    while next_of(s, "![", i) is .Some(at) {
+        i = at + 2
+        let mid = a.square[at + 1]
+        // One with another picture in its label is left to Markdown, and so is one with its address right behind it.
+        if mid == 0 || mid - at > NAME_MAX || s.byte(at + 2) == '[' || s.byte(at + 2) == '^' { continue }
+        let next: u8 = if mid + 1 < s.len() { s.byte(mid + 1) } else { ' ' }
+        if next == '(' || a.pic.after(s, at + 2) < mid { continue }
+        let to = if next == '[' { a.square[mid + 1] } else { mid }
+        if to == 0 || to - mid > NAME_MAX { continue }
+        let t = read_inline(mut inl, unveil(s[at..to + 1]), false)
+        if t.marks.is_empty() || t.marks[0].start != 0 || t.marks[t.marks.len() - 1].end != t.plain.len() { continue }
+        let link = t.marks[0].link.clone()
+        if !t.marks.all({ m => m.link == link }) { continue }
+        let .Web { url } = link else { continue }
+        if url.is_empty() { continue }
+        let label = unveil(s[at + 2..mid])
+        let info = match next_of(label, "|", 0) { .Some(b) => label[b + 1..label.len()].trim(), .None => "" }
+        a.apart.push(Shown { start: at, end: to + 1, target: url.clone(), label, info })
+        i = to + 1
+    }
+}
+
+/// The picture at `at` whose address stands elsewhere.
+priv fn Seen.apart_at(a: Seen, at: u64) -> Option<Shown> {
+    let (lo, hi) = (0u64, a.apart.len())
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if a.apart[mid].start < at { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < a.apart.len() && a.apart[lo].start == at { .Some(a.apart[lo].clone()) } else { .None }
 }
 
 /// For each `open` in a paragraph the place of the `close` that belongs to it, or 0. Code has no brackets.
@@ -247,6 +288,7 @@ priv fn next_shown(s: view str, from: u64, to: u64, mut seen: Seen) -> Option<Sh
             continue
         }
         if c != '!' || i + 1 >= to || s.byte(i + 1) != '[' { i += 1; continue }
+        if seen.apart_at(i) is .Some(p) && p.end <= to { return .Some(p) }
         let wiki = i + 2 < to && s.byte(i + 2) == '['
         if wiki && link_shut(s[0..to], i + 1) is .Some(e) {
             let inside = unveil(s[i + 3..e])
@@ -371,6 +413,7 @@ priv fn Reader.para(mut r: Reader, b: md.Batch, span: md.Span, mut inl: md.Inlin
     }
     let first = r.blocks.len()
     let seen = Seen.of(whole)
+    seen.look_apart(mut inl, whole)
     loop {
         let shown = next_shown(whole, at, end, mut seen)
         let stop = match shown { .Some(s) => s.start, .None => end }
