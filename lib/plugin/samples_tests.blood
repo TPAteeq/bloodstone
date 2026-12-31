@@ -67,6 +67,26 @@ test "the sample for headings puts a list in and renews only that" {
     }
 }
 
+test "the sample for headings knows its remarks from examples in code" {
+    provide { std.sys.Host, FewNotes } {
+        let put = What.Command { name: "Put in or renew the list of headings" }
+        let list = "<!-- contents -->\n- [[#Topic]]\n<!-- /contents -->"
+        let old = "<!-- contents -->\nold\n<!-- /contents -->"
+        for before in [
+            "# Topic\n\n~~~html\n<!-- contents -->\nKEEP\n~~~\n\n", "# Topic\n\n~~~html\n$old\n~~~\n\n", "---\nx: \"<!-- contents -->\"\n---\n# Topic\n\n", "# Topic\n\nWrite `<!-- contents -->` first.\n\n"
+            "# Topic\n\n    <!-- contents -->\n    KEEP\n\n", "# Topic\n\n````\n```\n$old\n```\n````\n\n", "# Topic\n\n- ```\n  $old\n  ```\n\n", "# Topic\n\n> ```\n> $old\n\n", "# Topic\n\n```\n```js\n$old\n```\n\n", "# Topic\n\n<!-- contents -->\nKEEP\n\n"
+        ] {
+            let t = "$before$old\n"
+            assert after(t, sample("contents", put, on(t, 0, 0))) == "$before$list\n"
+            // With only the example, the list is new.
+            if before.contains("KEEP") || before.contains("Write") {
+                let at = before.len()
+                assert after(before, sample("contents", put, on(before, at, at))) == "$before$list\n" || before.contains("contents -->\nKEEP\n\n")
+            }
+        }
+    }
+}
+
 test "the sample for the date changes only notes that have it" {
     provide { std.sys.Host, FewNotes } {
         let save = What.Event { name: "save" }
