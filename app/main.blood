@@ -315,6 +315,7 @@ priv fn take_shot(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, st
     if show.starts_with("settings") {
         s.capture_key.may = on_mac() && s.may_edit
         s.spell.may = s.capture_key.may
+        s.mac.may = on_mac()
     }
     if show == "commands" { s.search_commands("") } else { show_box(mut s, show) }
     provide { export.Outbox.Disk(export_folder()) } {

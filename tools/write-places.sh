@@ -4,14 +4,15 @@
 # writes the one file with the look, lib/export/outbox.blood puts new web pages in the folder for downloads and never replaces a file, and
 # app/browser.blood starts the web browser and wl-paste, and lib/bridge/bridge.blood makes and takes away its own socket. lib/repo starts
 # git, lib/graphify the program that maps the vault, lib/eyes this program once more to read pictures, lib/export/press the same to make a PDF, and lib/runner the code blocks that the user clicked.
+# lib/eyes/hand_over ends such a second process when it no longer listens. lib/vault/files opens a file only to read how it begins.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 pattern='\.(write[a-z_]*|remove[a-z_]*|rename[a-z_]*|exchange|truncate|open|open_os|open_mode_os|copy_file[a-z_]*|make_dir[a-z_]*|create_dir[a-z_]*|symlink|link_os|set_times[a-z_]*|temp_[a-z_]*)\('
 writes="(Fs|std\.sys|std\.os)$pattern"
 starts='std\.sys\.(Process\.|Command|command\(|spawn|run_|exec)'
 found=$(
-    grep -rnE "$writes" app lib mcp --include='*.blood' --exclude='*_tests.blood' | grep -vE '^lib/(state/saved|state/look_file|save/save|save/disk|export/outbox|bridge/bridge)\.blood:' || true
-    grep -rnE "$starts" app lib mcp --include='*.blood' --exclude='*_tests.blood' | grep -v -E '^(app/browser|lib/repo/repo|lib/runner/runner|lib/graphify/graphify|lib/eyes/eyes|lib/export/press)\.blood:' || true
+    grep -rnE "$writes" app lib mcp --include='*.blood' --exclude='*_tests.blood' | grep -vE '^lib/(state/saved|state/look_file|save/save|save/disk|export/outbox|bridge/bridge)\.blood:' | grep -vE '^lib/vault/files\.blood:[0-9]+: +let fd = std\.sys\.Fs\.open\(path, \.Read\)\?$' || true
+    grep -rnE "$starts" app lib mcp --include='*.blood' --exclude='*_tests.blood' | grep -v -E '^(app/browser|lib/repo/repo|lib/runner/runner|lib/graphify/graphify|lib/eyes/eyes|lib/eyes/hand_over|lib/export/press)\.blood:' || true
 )
 if [ -n "$found" ]; then
     echo "$found" >&2
