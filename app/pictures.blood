@@ -26,6 +26,7 @@ pub struct Pictures { items: std.Map<str, Picture> = std.Map.new(), jobs: Vec<st
     asked: std.Map<str, bool> = std.Map.new()
     fonts: str = ""
     papers: Papers = Papers {}
+    sound: Sounds = Sounds {}
     /// Nothing moves.
     still: bool = false
     seen: Vec<Seen> = []

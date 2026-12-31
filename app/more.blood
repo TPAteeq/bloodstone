@@ -214,6 +214,16 @@ fn State.show_more(mut s: State, name: str) -> bool {
             s.more.bar.follows = true
         }
         "export" => { s.more.exports = true }
+        "sound" => {
+            // As if the first sound of the note plays.
+            for b in s.pane.reader.page.note.blocks {
+                let path = index.split_target(b.target).name
+                if is_media(b) && vault.is_heard(path) && s.pics.sound.path.is_empty() { s.pics.sound.path = path }
+            }
+            s.pics.sound.long = 754.0
+            s.pics.sound.at = 65.0
+            s.pics.sound.playing = true
+        }
         "pdf-save" => s.act_on_press(.Open { print: false })
         "pdf-made" => s.act_on_press(.Go { print: false })
         "focus" => { s.more.focus = true }

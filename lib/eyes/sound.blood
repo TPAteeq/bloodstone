@@ -1,0 +1,142 @@
+/// Plays a sound, or makes a picture of a video, in one more process of this program; see app/native/sound_mac.m.
+namespace eyes
+
+pub enum SoundNews {
+    /// It is open and this many seconds long.
+    Long { seconds: f64 }
+    At { seconds: f64, playing: bool }
+    End
+    /// It cannot be played.
+    Bad
+    Picture { small: Small, seconds: f64 }
+    NoPicture
+    /// The process ended.
+    Gone
+}
+
+pub linear struct Band { reader: Reader, child: Option<std.sys.IoChild>, got: std.bytes.Bytes }
+
+pub fn open_band(reader: Reader) -> Band { Band { reader: reader.clone(), child: .None, got: std.bytes.Bytes.new() } }
+
+pub fn Band.close(move b: Band) needs { std.sys.Process } {
+    let Band { child, .. } = move b
+    match move child { .Some(c) => (move c).abort(), .None => () }
+}
+
+priv fn Band.keep(mut b: Band, move c: Option<std.sys.IoChild>) needs { std.sys.Process } {
+    std.mem.swap(mut c, mut b.child)
+    match move c { .Some(old) => (move old).abort(), .None => () }
+}
+
+/// Sends a line. The process starts with the first one.
+pub fn Band.tell(mut b: Band, line: str) needs { std.sys.Process } {
+    if b.child is .None {
+        b.keep(start(b.reader))
+        b.got = std.bytes.Bytes.new()
+    }
+    // A path with a line break would be two commands.
+    if line.contains("\n") { return }
+    let c: Option<std.sys.IoChild> = .None
+    std.mem.swap(mut c, mut b.child)
+    let .Some(child) = move c else { return }
+    let _ = try { child.write_all(std.bytes.of_str("$line\n").view_of())? } catch { std.sys.IoError { .. } => () }
+    b.keep(.Some(move child))
+}
+
+/// The next news, or nothing when it is silent for this time.
+pub fn Band.hear(mut b: Band, wait_ns: u64) -> Option<SoundNews> needs { std.sys.Process } {
+    let c: Option<std.sys.IoChild> = .None
+    std.mem.swap(mut c, mut b.child)
+    let .Some(child) = move c else { return .Some(.Gone) }
+    let over = false
+    let news = take_news(mut b.got)
+    while news is .None && !over {
+        let silent = false
+        // A picture comes in many parts.
+        let n = try { child.read_stdout_within(mut b.got, wait_ns)? } catch {
+            std.sys.IoError { kind, .. } => {
+                if kind is .TimedOut { silent = true } else { over = true }
+                1
+            }
+        }
+        if silent { break }
+        if n == 0 || b.got.len() > 8 * 1024 * 1024 { over = true }
+        news = take_news(mut b.got)
+    }
+    if over && news is .None {
+        (move child).abort()
+        b.got = std.bytes.Bytes.new()
+        return .Some(.Gone)
+    }
+    b.keep(.Some(move child))
+    news
+}
+
+priv fn tens(t: view str) -> f64 {
+    // Numbers come as `12.34`.
+    let (whole, part, by) = (0.0f64, false, 1.0f64)
+    for i in 0..t.len() {
+        let c = t.byte(i)
+        if c == '.' { part = true } else if c >= '0' && c <= '9' {
+            whole = whole * 10.0 + (c - '0').to_f64()
+            if part { by *= 10.0 }
+        }
+    }
+    whole / by
+}
+
+/// Takes the first whole message out of what came.
+fn take_news(mut got: std.bytes.Bytes) -> Option<SoundNews> {
+    let b = got.view_of()
+    let end: u64 = 0
+    while end < b.len && b[end] != '\n' { end += 1 }
+    if end >= b.len { return .None }
+    let line = std.text.from_utf8_lossy(b[0..end])
+    let parts = line.split(" ")
+    let num = [tens(p) for p in parts]
+    let size: u64 = 0
+    let news: SoundNews = match parts[0] {
+        "L" if num.len() > 1 => .Long { seconds: num[1] }
+        "T" if num.len() > 2 => .At { seconds: num[1], playing: num[2] > 0.0 }
+        "F" => .End
+        "N" => .NoPicture
+        "V" if num.len() > 3 && num[1] <= 1280.0 && num[2] <= 1280.0 => {
+            let (w, h) = (num[1].to_u64(), num[2].to_u64())
+            size = w * h * 4
+            if b.len < end + 1 + size { return .None }
+            .Picture { small: Small { w, h, full_w: w, full_h: h, pixels: b[end + 1..end + 1 + size].to_vec() }, seconds: num[3] }
+        }
+        _ => .Bad
+    }
+    let rest = std.bytes.Bytes.new()
+    rest.push_bytes(b[end + 1 + size..b.len])
+    got = move rest
+    .Some(move news)
+}
+
+test "news come whole, one after the other" {
+    let b = std.bytes.Bytes.new()
+    b.push_str("L 90.25\nT 5.00 1\nF\nE\nV 1 2 12.50\nabcdefg")
+    assert take_news(mut b) is .Some(.Long { seconds }) && seconds == 90.25
+    assert take_news(mut b) is .Some(.At { seconds: s, playing }) && s == 5.0 && playing
+    assert take_news(mut b) is .Some(.End) && take_news(mut b) is .Some(.Bad)
+    assert take_news(mut b) is .None
+    b.push_str("hN\nT 1")
+    assert take_news(mut b) is .Some(.Picture { small, seconds: t }) && small.w == 1 && small.h == 2 && small.pixels.len() == 8 && t == 12.5
+    assert take_news(mut b) is .Some(.NoPicture) && take_news(mut b) is .None
+}
+
+test "a band that ends is started again" {
+    provide { std.sys.Host } {
+        let b = open_band(Reader { program: "/usr/bin/python3", args: ["-I", "-c", "import sys\nfor l in sys.stdin:\n  if l[0]=='x': break\n  print('L 7.5' if l=='o /a b\\n' else 'E',flush=True)"] })
+        b.tell("o /a b")
+        assert b.hear(20_000_000_000) is .Some(.Long { seconds }) && seconds == 7.5
+        assert b.hear(1_000_000) is .None
+        b.tell("x")
+        assert b.hear(20_000_000_000) is .Some(.Gone)
+        b.tell("o /b\nx")
+        b.tell("o /b")
+        assert b.hear(20_000_000_000) is .Some(.Bad)
+        (move b).close()
+    }
+}

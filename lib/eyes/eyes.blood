@@ -54,7 +54,7 @@ pub fn Eyes.rest(mut e: Eyes) needs { std.sys.Process } {
     match move was { .Some(c) => (move c).abort(), .None => () }
 }
 
-priv fn start(r: Reader) -> Option<std.sys.IoChild> needs { std.sys.Process } {
+fn start(r: Reader) -> Option<std.sys.IoChild> needs { std.sys.Process } {
     let c = std.sys.command(r.program)
     for a in r.args { std.sys.arg(mut c, a) }
     std.sys.in_dir(mut c, "/")

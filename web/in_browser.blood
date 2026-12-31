@@ -106,6 +106,11 @@ layer HeldNotes(store: u64): vault.Files {
         defer { std.hot.box_put<Store>(store, move st) }
         std.bytes.Bytes.from_vec(st.read(path)?)
     }
+    fn read_head(path: str, _most: u64) -> std.bytes.Bytes fails { std.sys.IoError } {
+        let .Some(st) = std.hot.try_box_take<Store>(store) else { fail missing(path) }
+        defer { std.hot.box_put<Store>(store, move st) }
+        std.bytes.Bytes.from_vec(st.read(path)?)
+    }
     fn resolve(path: str) -> str fails { std.sys.IoError } { path.clone() }
     /// The page does not know, so the notes stay in the order of their names.
     fn changed(path: str) -> i64 fails { std.sys.IoError } { fail missing(path) }

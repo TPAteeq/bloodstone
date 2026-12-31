@@ -11,6 +11,8 @@ fn start(args: Args, saved: state.Saved, mut sh: ui.Window) -> State needs { ui.
     s.vault = vault.read_settings(args.root)
     s.set_aside()
     s.lib.joins = s.vault.joins
+    s.pics.sound.on = on_mac()
+    s.lib.plays = on_mac()
     s.lib.look = dataview.read_look(vault.read_plugin(args.root, "dataview"))
     s.folders = coderef.folders(args.root)
     s.calendar.system = system_week()
@@ -52,6 +54,7 @@ fn ready(mut s: State, sh: ui.Window) -> bool needs { ui.WindowHost, vault.Files
         if s.run_bases() { loaded = true }
         if s.run_sketches() { loaded = true }
         if s.run_papers() { loaded = true }
+        s.want_clips()
         if s.run_queries() { loaded = true }
         s.count_note()
         if s.lay_past() { loaded = true }
@@ -277,6 +280,7 @@ priv fn take_shot(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, st
         while s.reads_facts() { let _ = ready(mut s, sh) }
         load_pictures_now(mut s, mut sh)
         load_papers_now(mut s, mut sh)
+        load_clips_now(mut s, mut sh)
     }
     let _ = ready(mut s, sh)
     if args.at is .Some(words) && s.open_draft() is .Some(i) {
@@ -333,6 +337,7 @@ priv fn take_shot(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, st
         while ready(mut s, sh) {}
         load_pictures_now(mut s, mut sh)
         load_papers_now(mut s, mut sh)
+        load_clips_now(mut s, mut sh)
         // These need the list.
         if show == "pickday" && s.tasks.pick is .None { let _ = s.edit_task(.Pick { row: .None }) }
         if show == "moving" { s.show_moving() }
@@ -383,6 +388,7 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
     let replies: std.sync.Channel<bridge.Reply> = std.sync.Channel.unbounded<bridge.Reply>()
     let line = Workers {
         sights: std.sync.Channel.unbounded<SightAsk>(), sight_ends: std.sync.Channel.unbounded<u64>(), sighted: std.sync.Channel.unbounded<SightSaid>()
+        sounds: std.sync.Channel.unbounded<SoundAsk>(), sounded: std.sync.Channel.unbounded<SoundSaid>()
         presses: std.sync.Channel.unbounded<PressAsk>(), pressed: std.sync.Channel.unbounded<PressSaid>()
         papers: std.sync.Channel.unbounded<PaperAsk>(), papered: std.sync.Channel.unbounded<PaperSaid>()
         spots: std.sync.Channel.unbounded<SpotAsk>(), spotted: std.sync.Channel.unbounded<SpotSaid>()
@@ -411,6 +417,7 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
         let paster = fork { provide { Clip.WlPaste } { serve_clip(line.clips, line.clipped) } }
         let seer = fork { serve_sight(line.sights, line.sight_ends, line.sighted, sight) }
         let drawer = fork { serve_papers(line.papers, line.sight_ends, line.papered, PaperPlace { root: root.clone(), reader: sight.reader.clone() }) }
+        let band = fork { serve_sounds(line.sounds, line.sight_ends, line.sounded, PaperPlace { root: root.clone(), reader: eyes.Reader { program: sight.reader.program.clone(), args: [PLAY_SOUND] } }) }
         let printer = fork { serve_press(line.presses, line.sight_ends, line.pressed, sight.reader.program) }
         let teller = fork { if shelf is .Some(folder) { provide { state.Shelf.Disk(folder), SpotStore.Mac(folder) } { serve_spotlight(line.spots, line.spotted, root) } } }
         let ear = fork { hear_agents(socket, calls, replies) }
@@ -419,6 +426,7 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
         line.sights.close()
         line.papers.close()
         line.presses.close()
+        line.sounds.close()
         line.spots.close()
         line.stops.close()
         line.runs.close()
@@ -432,6 +440,7 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
         seer.join_ok()
         drawer.join_ok()
         printer.join_ok()
+        band.join_ok()
         teller.join_ok()
         mapper.join_ok()
         hand.join_ok()
@@ -463,6 +472,8 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
     line.sights.release()
     line.sight_ends.release()
     line.sighted.release()
+    line.sounds.release()
+    line.sounded.release()
     line.presses.release()
     line.pressed.release()
     line.papers.release()
@@ -493,6 +504,8 @@ priv struct Workers {
     sights: std.sync.Channel<SightAsk>
     sight_ends: std.sync.Channel<u64>
     sighted: std.sync.Channel<SightSaid>
+    sounds: std.sync.Channel<SoundAsk>
+    sounded: std.sync.Channel<SoundSaid>
     presses: std.sync.Channel<PressAsk>
     pressed: std.sync.Channel<PressSaid>
     papers: std.sync.Channel<PaperAsk>
@@ -591,6 +604,10 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
             s.hear_sight(move a)
             w.invalidate()
         }
+        while line.sounded.try_recv() is .Ok(a) {
+            s.hear_sound(move a, mut sh)
+            w.invalidate()
+        }
         while line.pressed.try_recv() is .Ok(a) {
             provide { Printer.Mac } { s.hear_press(a) }
             w.invalidate()
@@ -657,6 +674,7 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
         for job in std.mem.take(mut s.graph.maps.jobs) { let _ = line.maps.send(job.clone()) }
         for a in std.mem.take(mut s.sight.asks) { let _ = line.sights.send(a.clone()) }
         if s.run_press() { w.invalidate() }
+        for a in std.mem.take(mut s.pics.sound.asks) { let _ = line.sounds.send(a.clone()) }
         for a in std.mem.take(mut s.press.asks) { let _ = line.presses.send(a.clone()) }
         for a in std.mem.take(mut s.pics.papers.asks) { let _ = line.papers.send(a.clone()) }
         s.pics.papers.tidy(mut sh)
@@ -720,7 +738,7 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
         }
         // Keys and the pointer end the wait at once. Changes on disk, pictures and agents do not, so while something is
         // going on the wait is short. When nothing has been drawn for a while the app wakes up rarely.
-        let wait: u64 = if w.wants_frame() || s.is_moving() || s.pics.papers.waits() || s.press.busy || !(owed is .Idle) { 8 } else if now < active + REST_AFTER_NS { 50 } else { 250 }
+        let wait: u64 = if w.wants_frame() || s.is_moving() || s.pics.papers.waits() || s.press.busy || !(owed is .Idle) { 8 } else if s.pics.sound.waits() { 50 } else if now < active + REST_AFTER_NS { 50 } else { 250 }
         for e in mut into { e.kind = 0u32 }
         open = sh.poll_inputs_with(wait, mut into, mut w, mut s, ui.OutlineText {}, draw, update)
         s.keys.more = into[into.len() - 1].kind != 0u32
@@ -832,6 +850,7 @@ pub fn main() -> u8 {
         keep_small()
         // Only the app itself starts it like this.
         if std.os.args() == [READ_PICTURES] { return Native.read_pictures().to_u8() }
+        if std.os.args() == [PLAY_SOUND] { return Native.play_sound().to_u8() }
         if std.os.args() == [MAKE_PDF] { return Native.make_pdf().to_u8() }
         let args = match read_args(std.os.args()) {
             .Ok(a) => a
