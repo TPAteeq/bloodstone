@@ -144,7 +144,7 @@ pub fn read_picture(root: str, path: str) -> Result<std.bytes.Bytes, str> needs 
 }
 
 /// The real place of a file. A canvas or a link may name anything, so what lies outside the vault is as good as missing.
-priv fn real_inside(root: str, path: str) -> str needs { Files } fails { std.sys.IoError } {
+pub fn real_inside(root: str, path: str) -> str needs { Files } fails { std.sys.IoError } {
     let home = Files.resolve(root)?
     let real = Files.resolve("$root/$path")?
     let steps_out = path.starts_with("/") || path.split("/").any({ p => p == ".." })

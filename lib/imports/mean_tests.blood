@@ -1,0 +1,79 @@
+/// Exports that somebody made to do harm, or that broke on their way.
+namespace imports
+
+/// Cuts, repeats and shuffles pieces of `src`. The same seed gives the same text.
+priv fn shaken(src: str, seed: u64) -> str {
+    let n = seed.wrapping_mul(0x9e3779b97f4a7c15) | 1
+    let out = ""
+    for _ in 0..14 {
+        n = n ^ (n << 13)
+        n = n ^ (n >> 7)
+        n = n ^ (n << 17)
+        let a = src.floor_char_boundary(n % (src.len() + 1))
+        let b = src.floor_char_boundary(std.num.min(a + (n >> 32) % 80, src.len()))
+        for _ in 0..if n % 5 == 0 { 9u64 } else { 1 } { out.push(src[a..b]) }
+    }
+    out
+}
+
+priv fn size_of(p: Plan) -> u64 {
+    let n: u64 = 0
+    for one in p.notes { n += one.path.len() + one.text.len() }
+    for f in p.files { n += f.path.len() }
+    n
+}
+
+priv fn paged(html: str) -> str { "<note><title>T</title><content><![CDATA[<en-note>$html</en-note>]]></content></note>" }
+
+test "a row that begins inside a cell traps nothing" {
+    assert read_enex(paged("<td>x<tr></td>")).notes.len() == 1
+    assert read_enex(paged("<tr><td>a<tr>b</td><td>c</tr></td>d<table><th></tr><td>e")).notes.len() == 1
+}
+
+test "quotes and lists in each other do not multiply a page" {
+    let n: u64 = 20000
+    for (open, one, shut) in [("<blockquote>", "<p>x</p>", "</blockquote>"), ("<ul><li>", "<li>x</li>", "</ul>"), ("<ol>", "<li>x</li>", "</ol>"), ("<table><tr><td>", "<p>x</p>", "</td></tr></table>")] {
+        let src = paged("${open.repeat(n)}${one.repeat(n)}${shut.repeat(n)}")
+        assert size_of(read_enex(src)) < 12 * src.len()
+    }
+}
+
+test "long lines, many tags and many small notes take no longer than their length" {
+    let n: u64 = 60000
+    for one in ["<b>x</b>", "<b></b>", "<b>x </b>", "<a href=\"https://x.org\">x</a>", "<a href=\"https://x.org\">", "<b>", "&", "&amp", "<i", "<en-todo/>", "[", "<!--", "<pre>", "<br>"] { assert size_of(read_enex(paged(one.repeat(n)))) < 4_000_000 }
+    let many = "<note><title>a</title><content>x</content></note>".repeat(20000)
+    let from = std.perf.now_ns()
+    assert read_enex(many).notes.len() == 20000
+    assert std.perf.now_ns() - from < 20_000_000_000
+}
+
+test "tables with long names or very many cells are refused, not multiplied" {
+    let wide = "Name,${"c".repeat(200000)}\n${"a,1\n".repeat(20000)}"
+    let p = read_notion([Leaf { path: "T.csv", text: .Some(wide) }])
+    assert size_of(p) < 60_000_000 && !p.trouble.is_empty()
+    assert read_csv(",".repeat(9_000_000), 100).is_empty()
+}
+
+test "exports cut, repeated and shuffled end, and never grow much" {
+    let enex = "<note><title>é🐢 &amp; b</title><content><![CDATA[<en-note><h1>P</h1><b>two </b><ul><li>a<ol><li>b</li></ol></li></ul><blockquote><en-todo checked=\"true\"/>c</blockquote><table><tr><td>x|y</td><th>1<br/>2</th></tr></table><pre>a *b*</pre><a href=\"https://x.org\">s</a><en-media hash=\"5d41402abc4b2a76b9719d911017c592\"/><en-crypt>z</en-crypt></en-note>]]></content><created>20260102T030405Z</created><tag>big</tag><resource><data>aGVsbG8=</data><mime>image/png</mime><resource-attributes><file-name>a.png</file-name></resource-attributes></resource></note>"
+    let kindle = "é (Ann (A.) F)\r\n- Your Highlight on page 12 | Location 170-172 | Added on Monday\r\n\r\nWaves 🐢\r\n==========\r\nSea (Ann)\r\n- Your Note on page 12 | Location 172 | Added\r\n\r\ntrue!\r\n==========\r\n"
+    let csv = "Highlight,Book Title,Book Author,Note,Tags,Location Type,Location,Document tags\n\"a, \"\"b\",Sé🐢,Ann,n,\"x,y\",page,12,water\nc,Sea,Ann,,,,,\n"
+    let page = "# é🐢\n\nStatus: todo\n\n[a](B%200123456789abcdef0123456789abcdef.md) ![](x.png) [n](https://notion.so/B-0123456789abcdef0123456789abcdef) ```\n[[x](y(z))\n"
+    for seed in 1..1200 {
+        assert size_of(read_enex(shaken(enex, seed))) < 40000 && size_of(read_enex(paged(shaken(enex, seed)))) < 40000
+        for books in [read_kindle(shaken(kindle, seed)), read_readwise(read_csv(shaken(csv, seed), 1000)), read_readwise(read_csv("$csv${shaken(csv, seed)}", 1000))] {
+            for b in books { assert b.write().len() < 20000 && b.missing(b.write()).1 == 0 }
+        }
+        let name = "B 0123456789abcdef0123456789abcdef"
+        let p = read_notion([Leaf { path: "$name.md", text: .Some(shaken(page, seed)) }, Leaf { path: "$name/${reach.name_of(shaken(page, seed + 5))}.md", text: .Some(shaken(page, seed + 9)) }, Leaf { path: "$name.csv", text: .Some(shaken(csv, seed)) }, Leaf { path: "x.png" }])
+        assert size_of(p) < 60000
+    }
+}
+
+test "very many marks in one book take no longer than their length" {
+    let src = ""
+    for i in 0..60000 { src.push("Sea (Ann)\n- Your Highlight on page $i | Added\n\nWave $i\n==========\n") }
+    let all = read_kindle(src)
+    assert all.len() == 1 && all[0].marks.len() == 60000
+    assert all[0].missing(all[0].write()) == ("", 0)
+}

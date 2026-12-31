@@ -222,7 +222,7 @@ priv fn State.add_from_link(mut s: State, w: LinkWrite) -> Result<str, str> need
         path = at
         if w.text.is_empty() {
             if s.path() != path { s.open(path, "", !s.pane.tabs.is_empty()) }
-            if new { s.may_go_back(Swept { made: [Made { path: path.clone(), print: .Some(print_all(s.says(path) ?? "")) }] }) }
+            if new { s.may_go_back(Swept { made: [Made { path: path.clone(), print: print_all(s.says(path) ?? "") }] }) }
             return .Ok(path)
         }
     }
@@ -253,7 +253,7 @@ priv fn State.make_from_link(mut s: State, w: LinkWrite) -> Result<str, str> nee
         s.refresh(vault.list_all(s.lib.root))
         s.show_in_tree(at)
         s.open(at, "", !s.pane.tabs.is_empty())
-        s.may_go_back(Swept { made: [Made { path: at.clone(), print: .Some(print_all(w.text)) }] })
+        s.may_go_back(Swept { made: [Made { path: at.clone(), print: print_all(w.text) }] })
         return .Ok(at)
     }
     .Err("There are too many notes of this name.")
