@@ -91,6 +91,23 @@ test "a click goes to the line, a drop beside the day changes nothing, and what 
     }
 }
 
+test "undo works at once after a drag while the note is written in" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            let (s, w) = plan_desk("1970-01-02.md")
+            let _ = update(mut s, .Begin, ui.Cmds.new<Msg>())
+            step_plan(mut s, mut w, .Move { x: 3.0, y: 1.0 })
+            s.data.plan.deep = 7.0 * DAY_HOUR
+            click_at(mut s, mut w, "Tea")
+            step_plan(mut s, mut w, .Move { x: 4.0, y: 1.0 })
+            plan_drag(mut s, mut w, minute_point(s, 665), minute_point(s, 605))
+            assert file_text("/v/1970-01-02.md") == PLANNED.replace("11:00 Tea", "10:00 Tea")
+            plan_undo(mut s, mut w)
+            assert file_text("/v/1970-01-02.md") == PLANNED
+        }
+    }
+}
+
 test "a line that changed meanwhile is left alone, and a day without a note offers one" {
     provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
         provide { save.Notes.Disk("/v", "/b") } {

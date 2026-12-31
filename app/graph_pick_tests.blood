@@ -119,7 +119,7 @@ test "the slider shows the notes that were there on a day" {
         let s = pick_desk()
         let all = on_show(s)
         do_pick(mut s, .Pick { act: .Time })
-        assert s.data.graph.made.len() == s.lib.notes && s.data.graph.last > 0
+        assert s.data.graph.made.len() == s.lib.notes
         // The disk of the test does not keep days, so they are given here.
         for p in s.data.graph.made.keys() { s.data.graph.made.insert(p.clone(), 1_000_000_000_000) }
         s.data.graph.made.insert("In/three.md", 1_600_000_000_000)

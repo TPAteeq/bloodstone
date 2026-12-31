@@ -45,14 +45,20 @@ fn State.act_on_data(mut s: State, act: DataAct, mut cmds: ui.Cmds<Msg>) {
         .Sift { act: what } => s.act_on_sift(what)
         .Setup { act: what } => s.act_on_setup(what)
         .Cards { act: what } => s.act_on_cards(what)
-        .Day { act: what } => s.act_on_day(what)
+        .Day { act: what } => {
+            let field = s.act_on_day(what)
+            if what is .Release { s.back_to_note() } else { field }
+        }
         .Timer { act: what } => {
             s.act_on_timer(what)
-            .None
+            s.back_to_note()
         }
     }
     if field is .Some(id) { cmds.focus(id) }
 }
+
+/// A click beside the note took the keys from it. While it is written in it gets them back, so that letters and undo go on.
+priv fn State.back_to_note(s: State) -> Option<ui.Id> { if s.pane.editing && !s.has_panel() { .Some(s.note_field()) } else { .None } }
 
 /// Shows one of these panels, and nothing else.
 fn State.open_data(mut s: State, p: DataPanel) {

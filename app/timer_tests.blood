@@ -18,6 +18,11 @@ priv fn say_timer(mut s: State, mut w: ui.Scene<Msg>, act: TimerAct) needs { vau
     step_timer(mut s, mut w, .Move { x: 3.0, y: 1.0 })
 }
 
+priv fn write_timed(mut s: State, mut w: ui.Scene<Msg>, move op: Op) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    let _ = update(mut s, .Edit { op }, ui.Cmds.new<Msg>())
+    step_timer(mut s, mut w, .Move { x: 5.0, y: 1.0 })
+}
+
 priv fn pass_minutes(n: u64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.Duration { ns: n.to_i64() * 60_000_000_000 }) }
 
 priv fn timer_desk() -> (State, ui.Scene<Msg>) needs { std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
@@ -48,19 +53,24 @@ test "a timer adds its time to its own task, also when the note changed, and one
             pass_minutes(24)
             // Lines above it, and words in it.
             go_to(mut s, "Top")
-            step_timer(mut s, mut w, .Commit { text: "New " })
-            step_timer(mut s, mut w, .Key { key: .Enter })
+            write_timed(mut s, mut w, .Type { text: "New " })
+            write_timed(mut s, mut w, .Enter)
             go_to(mut s, " 🌱")
-            step_timer(mut s, mut w, .Commit { text: "more" })
+            write_timed(mut s, mut w, .Type { text: "more" })
+            assert file_text("/v/Work.md") == "New \r\nTop\r\n- [ ] Writemore 🌱 📅 1970-02-01\r\n- [ ] Read [spent:: 1h]\r\n"
+            assert s.data.timer.on is .Some(t2) && t2.raw.contains("Writemore")
             pass_minutes(1)
             step_timer(mut s, mut w, .Move { x: 4.0, y: 1.0 })
-            // The square in the corner.
+            // The square in the corner. The note keeps the keys.
+            click_at(mut s, mut w, "more")
             let (x, y) = (s.pane_box(false).0 + s.pane_box(false).1 - 18.0, s.height - 18.0)
             if s.shows_count() { x -= rich.plain_width(s.more.count.text(), .Body, s.kind.kit.adv) * s.look.text.small.size + 26.0 }
+            if s.shows_sections() { x -= s.look.space.sections }
             step_timer(mut s, mut w, .Move { x, y })
             step_timer(mut s, mut w, .Down { x, y })
             step_timer(mut s, mut w, .Up { x, y })
-            assert s.data.timer.on is .None && s.notice.contains("Added 25m to “Writemore 🌱”")
+            assert s.data.timer.on is .None
+            assert s.notice == keys("Added 25m to “Writemore 🌱”. Ctrl+Z takes it back.")
             let want = "New \r\nTop\r\n- [ ] Writemore 🌱 [spent:: 25m] 📅 1970-02-01\r\n- [ ] Read [spent:: 1h]\r\n"
             assert file_text("/v/Work.md") == want
             step_timer(mut s, mut w, .Key { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } })
