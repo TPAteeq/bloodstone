@@ -71,7 +71,7 @@ fn read_import(at: str) -> Result<Import, str> needs { std.sys.Fs } {
     if is_folder_here(at) { return read_folder(at) }
     let end = imports.ending_of(at)
     if end == "zip" { return .Err("Unpack this file first: double-click it in the Finder. Then choose the folder.") }
-    if end != "enex" && end != "txt" && end != "csv" { return .Err("This kind of file is not known here. See what can be imported under “Import” in the handbook.") }
+    if end != "enex" && end != "txt" && end != "csv" { return .Err("This kind of file is not known here. Choose an unpacked Notion export, an .enex file, My Clippings.txt or a CSV from Readwise.") }
     let text = match read_whole(at, if end == "enex" { MOST_PACKED } else { MOST_PAGE * 3 }) { .Ok(t) => t, .Err(why) => return .Err(why) }
     match end {
         "enex" => {
@@ -347,6 +347,7 @@ priv fn import_question(it: Import, into: str) -> Tell {
 
 /// For a picture. Nothing is read.
 fn State.show_import(mut s: State, name: str) {
+    s.may_edit = true
     s.act_on_import(.Open)
     if name == "import-first" { return }
     s.hear_import(.Found { it: Import { name: "Notion", plan: imports.Plan {

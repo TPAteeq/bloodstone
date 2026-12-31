@@ -208,6 +208,11 @@
   `State.keep_outgoing` before another program's text replaces a draft's. `--show versions|versions-beside|deleted` draws them (set `XDG_STATE_HOME`).
 - **Exported pages:** `lib/export` makes one web page of a note, and its `outbox.blood` alone writes it, always as a new file, in `~/Downloads`
   or the folder in `BLOODSTONE_EXPORTS`. `--show export` writes one, so set that variable first.
+- **Other programs:** `app/reach/` has a file for each: `links.blood` (`lib/reach` reads links and web clips), `cli.blood`, `ask.blood` with `ask_run.blood`, `sync.blood`,
+  `imports.blood` (`lib/imports` only turns texts into a plan) and `cites.blood` (`lib/cite`). `reach.blood` joins their messages (`Msg.More`, `.Reach`) and state (`State.more.reach`), and draws the box they ask with (`Tell`).
+  Whatever comes from outside is shown before it is written. Never run the real `claude` or `codex` in a test: `ask_tests.blood` has a pretended one, and nothing may be passed that skips permissions.
+  Imports write through `save.Notes.create` and `attachment`, some with each frame. `Page.finish` ends a page that is only read: footnotes, then references.
+  `--show link|clip|ask|ask-first|push|import|import-first|cite|references` draws them.
 - **Find in the note:** `app/find_here.blood`. `--show here|newprop` draws the bar and the box for a new property.
 - **Blood traps met here:** `v.on_input` belongs after the node it is for, and its `e.x`, `e.y` start at that node's
   corner. A text box with room for two lines draws from the top left, so use `mark_at` or `mark_to` for one line.

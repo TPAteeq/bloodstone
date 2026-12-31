@@ -328,6 +328,7 @@ fn State.put_cite(mut s: State, i: u64, key: str) {
 
 /// For a picture.
 fn State.show_cite(mut s: State) {
+    s.may_edit = true
     let one = cite.Source { key: "field2020", title: "Tomatoes in cold places", authors: [cite.Name { family: "Field", given: "Ann" }, cite.Name { family: "Moss", given: "Bo" }], year: "2020", within: "Journal of Gardens", doi: "10.1000/182", about: "How to bring tomatoes to ripeness where summer is short." }
     s.lib.cites.insert("@field2020", move one)
     let _ = s.ask_cite("@field2020")

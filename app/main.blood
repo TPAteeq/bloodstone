@@ -92,6 +92,10 @@ fn sized(args: Args, saved: state.Saved) -> state.Saved {
 
 /// Brings up a box for a picture.
 priv fn show_box(mut s: State, name: str) needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, vault.Files } {
+    if name == "references" {
+        if s.cite_job() is .Some(job) { s.hear_cites(read_sources(job)) }
+        return
+    }
     if s.show_base(name) || s.show_sketch(name) || s.show_more(name) || s.show_folders(name) || s.show_inbox(name) { return }
     if name.starts_with("versions") || name == "deleted" { return s.show_past(name) }
     match name {

@@ -247,6 +247,12 @@ fn talk_of(turns: Vec<AskTurn>) -> str {
 priv fn State.ask_width(s: State) -> f32 { std.num.min(s.look.space.git, s.width * 0.92) }
 priv fn State.ask_view(s: State) -> f32 { std.num.max(s.height * 0.8 - 4.6 * s.look.text.hit.line, 80.0) }
 
+/// Where the last words are at the bottom, without the empty space below a note.
+priv fn State.end_of(s: State, r: Reader, view: f32) -> i64 {
+    let far = r.list.rows.total() - ui.engine.units(view + s.look.space.note_bottom - s.look.space.block)
+    if far > 0 { far } else { 0 }
+}
+
 /// Draws the answer while it grows, a few times in a second. True when there is something new.
 pub fn State.tend_ask(mut s: State) -> bool needs { vault.Files, Ruler } {
     if !s.more.reach.ask.on || s.more.reach.ask.turns.is_empty() { return false }
@@ -259,13 +265,14 @@ pub fn State.tend_ask(mut s: State) -> bool needs { vault.Files, Ruler } {
         let reader = Reader.open(read_page(talk_of(s.more.reach.ask.turns), "", s.lib), view, s.look)
         reader.now = s.now
         reader.prepare(inner, view, s.pics, s.kind, s.look)
-        let _ = reader.list.scroll_to(if s.more.reach.ask.follows { reader.list.rows.total() } else { was })
+        let _ = reader.list.scroll_to(if s.more.reach.ask.follows { s.end_of(reader, view) } else { was })
         s.more.reach.ask.pane = Pane { reader: move reader }
     }
     s.more.reach.ask.pane.reader.prepare(inner, view, s.pics, s.kind, s.look)
     if new && s.more.reach.ask.follows {
         // Rows get their true height only when they are near.
-        let _ = s.more.reach.ask.pane.reader.list.scroll_to(s.more.reach.ask.pane.reader.list.rows.total())
+        let end = s.end_of(s.more.reach.ask.pane.reader, view)
+        let _ = s.more.reach.ask.pane.reader.list.scroll_to(end)
         s.more.reach.ask.pane.reader.prepare(inner, view, s.pics, s.kind, s.look)
     }
     new
