@@ -1,0 +1,70 @@
+/// Days in plain words, as they are typed: "tomorrow", "next friday", "in 3 weeks", "12 may".
+namespace note
+
+/// Some words and the day they mean.
+@derive(Eq, Show)
+pub struct DayWords { words: str, day: i64 }
+
+/// The days whose words begin with `typed`, the likeliest first. `start` is the first day of the week, 0 for Sunday.
+pub fn days_like(typed: str, today: i64, start: i64) -> Vec<DayWords> {
+    let out: Vec<DayWords> = []
+    if typed.is_empty() || typed.starts_with(" ") || typed.contains("  ") { return out }
+    let all: Vec<DayWords> = [DayWords { words: "today", day: today }, DayWords { words: "tomorrow", day: today + 1 }, DayWords { words: "yesterday", day: today - 1 }]
+    let week = today - (weekday(today) - start + 7) % 7
+    for i in 1i64..8 { all.push(DayWords { words: std.text.lower(date_text((today + i) * 86400, "dddd")), day: today + i }) }
+    // "Next friday" is the one of next week, which is not always the coming one. The list shows the date.
+    for i in 0i64..7 { all.push(DayWords { words: "next ${std.text.lower(date_text((week + 7 + i) * 86400, "dddd"))}", day: week + 7 + i }) }
+    for i in 1i64..8 { all.push(DayWords { words: "last ${std.text.lower(date_text((today - i) * 86400, "dddd"))}", day: today - i }) }
+    for (name, by) in [("next", 1i64), ("last", -1)] {
+        all.push(DayWords { words: "$name week", day: today + 7 * by })
+        if months_on(today, by) is .Some(d) { all.push(DayWords { words: "$name month", day: d }) }
+        if months_on(today, 12 * by) is .Some(d) { all.push(DayWords { words: "$name year", day: d }) }
+    }
+    all.push(DayWords { words: "end of month", day: month_beside(today, 1) - 1 })
+    counted(typed, today, mut all)
+    named_days(typed, today, mut all)
+    if typed.len() == 10 && read_day(typed) is .Some(d) { all.push(DayWords { words: typed.clone(), day: d }) }
+    for a in all { if a.words.starts_with(typed) && !out.any({ o => o.words == a.words }) { out.push(a.clone()) } }
+    // What was typed in full comes first.
+    out.sort_by() { a, b => (if a.words == typed { 0u64 } else { 1 }).cmp(if b.words == typed { 0u64 } else { 1 }) }
+    out
+}
+
+/// The number at the start of `text` and what follows it.
+priv fn number_first(text: str) -> Option<(i64, str)> {
+    let i: u64 = 0
+    while i < text.len() && std.text.is_ascii_digit(text.byte(i)) { i += 1 }
+    if i == 0 || i > 4 { return .None }
+    try { .Some((std.num.parse_i64(text[0..i].clone())?, text[i..].clone())) } catch { std.Malformed { .. } => .None, std.Overflow { .. } => .None }
+}
+
+/// "in 3 days" and "3 days ago".
+priv fn counted(typed: str, today: i64, mut all: Vec<DayWords>) {
+    let ahead = typed.starts_with("in ")
+    let (n, _) = number_first(if ahead { typed[3..].clone() } else { typed.clone() }) ?? return
+    let s = if n == 1 { "" } else { "s" }
+    let by = if ahead { n } else { 0 - n }
+    for (unit, day) in [("day", Option.Some(today + by)), ("week", Option.Some(today + 7 * by)), ("month", months_on(today, by)), ("year", months_on(today, 12 * by))] {
+        if day is .Some(d) && d >= 0 { all.push(DayWords { words: if ahead { "in $n $unit$s" } else { "$n $unit$s ago" }, day: d }) }
+    }
+}
+
+/// "12 may", "may 12" and "12 may 2028". Without a year it is the coming one.
+priv fn named_days(typed: str, today: i64, mut all: Vec<DayWords>) {
+    let (this, _, _) = date_of(today)
+    let parts = typed.split(" ")
+    for m in 0u64..12 {
+        let long = std.text.lower(MONTHS[m])
+        for month in [long.clone(), long[0..3].clone()] {
+            // May is long and short at once.
+            let (day, tail, first) = if number_first(typed) is .Some((n, rest)) && (rest.is_empty() || " $month".starts_with(rest) || rest.starts_with(" $month ")) { (n, if rest.len() > month.len() + 2 { rest[month.len() + 2..].clone() } else { "" }, true) }
+            else if typed.starts_with("$month ") && parts.len() > 1 && number_first(parts[1]) is .Some((n, rest)) && rest.is_empty() { (n, if parts.len() > 2 { parts[2].clone() } else { "" }, false) } else { continue }
+            let head = if first { "$day $month" } else { "$month $day" }
+            if !tail.is_empty() {
+                if tail.len() == 4 && number_first(tail) is .Some((year, more)) && more.is_empty() && day_number(year, m.to_i64() + 1, day) is .Some(d) { all.push(DayWords { words: "$head $tail", day: d }) }
+                continue
+            }
+            for year in this..this + 9 { if day_number(year, m.to_i64() + 1, day) is .Some(d) && d >= today { all.push(DayWords { words: head.clone(), day: d }); break } }
+        }
+    }
+}
