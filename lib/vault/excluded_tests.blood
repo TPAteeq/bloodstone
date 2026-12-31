@@ -1,12 +1,17 @@
 namespace vault
 
+priv fn has(filters: Vec<str>, path: str) -> bool {
+    let x = Excluded.new(filters, [])
+    !x.sift([path.clone()]).is_empty()
+}
+
 test "excluded files are the starts of paths and patterns, whatever the capitals" {
-    let x = Excluded.new(["Archive/", "  ", "Notes/Old.md", "/draft-\\d+/", "/^Tmp\\//", "/(/", "//", "/", "Ünter"])
-    for p in ["Archive/a.md", "archive/deep/b.md", "Notes/old.md", "Work/Draft-12.md", "tmp/x.md", "ünter uns.md"] { assert x.has(p) }
-    for p in ["Archives.md", "Work/Archive/a.md", "Notes/Older.md", "draft.md", "Work/tmp/x.md", "a.md"] { assert !x.has(p) }
-    assert !Excluded.new([]).has("a.md")
+    let x: Vec<str> = ["Archive/", "  ", "Notes/Old.md", "/draft-\\d+/", "/^Tmp\\//", "/(/", "//", "/", "Ünter"]
+    for p in ["Archive/a.md", "archive/deep/b.md", "Notes/old.md", "Work/Draft-12.md", "tmp/x.md", "ünter uns.md"] { assert has(x, p) }
+    for p in ["Archives.md", "Work/Archive/a.md", "Notes/Older.md", "draft.md", "Work/tmp/x.md", "a.md"] { assert !has(x, p) }
+    assert !has([], "a.md")
     // One that would grow without end is refused or runs quickly.
-    let _ = Excluded.new(["/((a{99}){99}){99}/", "/(a+)+$/"]).has("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!")
+    let _ = has(["/((a{99}){99}){99}/", "/(a+)+$/"], "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!")
 }
 
 test "Obsidian's list is read, and a damaged one is none" {
@@ -17,4 +22,26 @@ test "Obsidian's list is read, and a damaged one is none" {
             assert read_settings("/v").excluded.len() == want
         }
     }
+}
+
+test "a pattern with too much work is left out and told, and the others stay" {
+    let long = "/${std.text.join(["a" for _ in 0..600], "|")}/"
+    let filters: Vec<str> = ["/(a?){200000}/", "Old/", "/^draft/", "/(\\w?){900}/", "/(/", long.clone()]
+    let x = Excluded.new(filters, [])
+    assert x.sift(["Old/a.md", "Draft 1.md", "a.md"]) == ["Old/a.md", "Draft 1.md"]
+    assert x.slow == [filters[0].clone(), filters[3].clone(), long.clone()]
+    let y = Excluded.new(["Old$i/" for i in 0..250], [])
+    assert y.slow.len() == 50 && y.sift(["old199/a", "old200/a"]) == ["old199/a"]
+}
+
+test "a pattern that takes too long in a large vault is given up, with all it found" {
+    let slow = "/^A|(\\w?){480}[^ -~]/"
+    let paths: Vec<str> = ["${if i == 0 { "A" } else { "B" }} folder with a name/and a rather long note $i.md" for i in 0..5000]
+    paths.push("Old/b.md")
+    let x = Excluded.new([slow.clone(), "/^old/", "/^(x|y)|note 7\\.md$/", "/.*?note 8\\.md/"], [])
+    let found = x.sift(paths)
+    assert found.len() == 3 && found[2] == "Old/b.md" && x.slow == [slow.clone()]
+    // It is not tried again for a file that is new.
+    let again = Excluded.new([slow.clone()], x.slow)
+    assert again.sift(["A.md"]).is_empty() && again.slow == [slow]
 }

@@ -2,30 +2,69 @@
 /// anywhere in it. Capitals make no difference, and a pattern that cannot be read is passed over, as in Obsidian.
 namespace vault
 
-pub struct Excluded { starts: Vec<str> = [], patterns: Vec<regex.Matcher> = [] }
+/// A pattern, and about how much work each byte of a path is for it.
+priv struct Sieve { text: str, cost: u64, m: regex.Matcher }
 
-/// Longer patterns and more filters than these are passed over.
+pub struct Excluded { starts: Vec<str> = [], patterns: Vec<Sieve> = []
+    /// Filters that take too much work. They exclude nothing.
+    pub slow: Vec<str> = []
+}
+
+/// Longer filters, those with more parts and more filters than these are left out.
 const FILTER_BYTES: u64 = 1000
+const FILTER_PARTS: u64 = 2000
 const FILTERS_MOST: u64 = 200
+/// Below this much work a pattern is never slow, however busy the computer is.
+const SURE_WORK: u64 = 10_000_000
+/// The longest that all patterns together may take for the files of a vault.
+const SIFT_NS: u64 = 2_000_000_000
 
-pub fn Excluded.new(filters: Vec<str>) -> Excluded {
+/// `slow` has the filters that took too long before.
+pub fn Excluded.new(filters: Vec<str>, slow: Vec<str>) -> Excluded {
     let x = Excluded {}
-    for f in filters[0..std.num.min(filters.len(), FILTERS_MOST)] {
-        let text = f.trim()
-        if text.is_empty() || text.len() > FILTER_BYTES { continue }
-        if text.len() > 2 && text.starts_with("/") && text.ends_with("/") {
-            try { x.patterns.push(regex.Matcher.compile("(?i)${text[1..text.len() - 1]}", regex.CompileOptions { budget: .Runtime })?) } catch { regex.Refused { .. } => () }
+    for i in 0..filters.len() {
+        let text = filters[i].trim()
+        if text.is_empty() { continue }
+        let wild = text.len() > 2 && text.starts_with("/") && text.ends_with("/")
+        let cost = if wild { index.pattern_cost(text[1..text.len() - 1]) } else { 0 }
+        if i >= FILTERS_MOST || text.len() > FILTER_BYTES || cost > FILTER_PARTS || slow.contains(text) {
+            if !x.slow.contains(text) { x.slow.push(text.clone()) }
+            continue
+        }
+        if wild {
+            try { x.patterns.push(Sieve { text: text.clone(), cost, m: regex.Matcher.compile("(?i)${text[1..text.len() - 1]}", regex.CompileOptions { budget: .Runtime })? }) } catch { regex.Refused { .. } => () }
         } else { x.starts.push(std.text.lower(text)) }
     }
+    x.patterns.sort_by { a, b => std.Ord.cmp(a.cost, b.cost) }
     x
 }
 
-/// Whether the file at `path`, inside the vault, is excluded.
-pub fn Excluded.has(x: Excluded, path: str) -> bool {
+/// Those of `paths`, inside the vault, that are excluded. A pattern that takes too long is given up, with all it found.
+pub fn Excluded.sift(mut x: Excluded, paths: Vec<str>) -> Vec<str> {
+    let hit = [false for _ in paths]
     if !x.starts.is_empty() {
-        let low = std.text.lower(path)
-        if x.starts.any({ s => low.starts_with(s) }) { return true }
+        for i in 0..paths.len() {
+            let low = std.text.lower(paths[i])
+            hit[i] = x.starts.any({ s => low.starts_with(s) })
+        }
     }
-    for m in x.patterns { if m.captures_at(path, 0) is .Some(_) { return true } }
-    false
+    // Each may use half of what is left, and the simple ones come first.
+    let left = SIFT_NS
+    for p in x.patterns {
+        let mine: Vec<u64> = []
+        let from = std.perf.now_ns()
+        let (work, late) = (0u64, false)
+        for i in 0..paths.len() {
+            if hit[i] { continue }
+            if work > SURE_WORK && std.perf.now_ns() - from > left / 2 {
+                late = true
+                break
+            }
+            if regex.is_match(p.m, paths[i]) { mine.push(i) }
+            work += (paths[i].len() + 1) * p.cost
+        }
+        left -= std.num.min(std.perf.now_ns() - from, left)
+        if late { x.slow.push(p.text.clone()) } else { for i in mine { hit[i] = true } }
+    }
+    [paths[i].clone() for i in 0..paths.len() if hit[i]]
 }
