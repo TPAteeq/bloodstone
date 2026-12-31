@@ -63,6 +63,7 @@ fn State.grow(mut s: State, from: str, name: str, spot: Option<LinkSpot>) -> boo
         }
         want = n
     }
+    if s.follow_folder(want, from) { return false }
     // It may have come in the meantime.
     if s.lib.path_for(want, from) is .Some(p) {
         if !vault.is_picture(p) { s.open(p, "", false) }
