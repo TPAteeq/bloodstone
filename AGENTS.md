@@ -39,11 +39,13 @@
   one line, so that line numbers hold. Moving a control never changes the file; "Save as default" writes `//=` lines.
 - **Plugins:** `docs/plugins.md` says what they can do and lists the ways to cheat. `lib/plugin/run.blood` runs one with Psychoscript and checks every wish against what the user allowed: never trust
   the prelude for that. `lib/plugin/home.blood` alone reads and writes `~/.config/bloodstone/plugins/`, `plugins.json` and `commands.json`; the code that runs is the text whose hash was compared.
+  `real_folder` there turns an entry of the list into the folder to act on, and refuses links; nothing builds such a path itself. A file that is there and cannot be read is never written over. `Home.code` reads anew
+  before and after each run whether the plugin is on. Every end of a run is a `PlugSaid.Ran` or `.Stopped`, as only these clear `busy`.
   `app/plug_run.blood` works on a thread of its own, `app/plug.blood` does what a plugin wants (all or nothing, one undo step, other notes through the inbox), and `app/plug_panel.blood` draws. A new
   function for plugins needs a permission in `run.blood`, a line in the docs and a test that it fails without. A change of what exists raises `API`. Never read a plugin from a vault. The samples in `examples/plugins/` are run by `samples_tests.blood`.
   `--show plugins|plugin|plugin-ask|plugin-panel|ownkeys|ownkey|macros|macro|press` draws made-up ones.
 - **Own keys, macros, buttons:** `app/own_keys.blood` keeps them by `Command.lasting`, the name that stays the same whatever is open; when a command's name changes, add the old one there. A button in a note (`app/note_buttons.blood`)
-  does only what `HARMLESS` lists without a question: no command that changes, deletes or runs something may stand there.
+  does only what `HARMLESS` lists without a question: no command that changes a file or starts something may stand there; a test runs each one. A macro's step says that it failed with `State.fail_step`, or changes nothing in `State.marks`: a new kind of step that writes belongs in `aim_of`.
 - **Agents:** a request goes from `mcp/` over the socket in `lib/bridge` to `app/agent.blood`, which answers between frames.
   A change names the version it was made for, is one undo step, and gets a mark. Agents can never run code blocks.
 - **Changes by agents:** `app/inbox.blood` lists them. In a note on screen a change is made at once and listed as `applied`; in any other note it

@@ -310,8 +310,8 @@ These are in the command palette (`Cmd+P`).
   after every change of its code. What it does to the open note is one Undo, and changes of other notes wait in "Changes by agents". A plugin that fails three times is turned off.
   Five to try are in [examples/plugins](examples/plugins), and [docs/plugins.md](docs/plugins.md) says how to write one. Plugins for Obsidian do not run here.
 - **Your own keys**: in the palette, give any command another key, those of plugins and macros included. A key that is taken is named, and "usual key" brings the old one back.
-- **Macros**: a list of commands that run one after another, with a name in the palette and a key if you like. Keys and macros are in `~/.config/bloodstone/commands.json`.
-- **Buttons in notes**: a `button` block in the format of the Buttons plugin runs a command, opens a note or a web page, or puts in a template. Commands that could change or delete something ask first, with their real name.
+- **Macros**: a list of commands that run one after another, with a name in the palette and a key if you like. A macro goes on only when the step before did what it says; else it stops and names that step. Keys and macros are in `~/.config/bloodstone/commands.json`.
+- **Buttons in notes**: a `button` block in the format of the Buttons plugin runs a command, opens a note or a web page, or puts in a template. Only commands that change no file and start nothing do so at once. All others ask first, with their real name.
 - Nine looks: Blood, dark, light, sepia, meadow, frost, forest, fjord and high contrast. **Follow the Mac** in the settings changes between two of them when the Mac becomes light or dark.
 - `Cmd+,` opens the settings: colours, text size, line width, the sidebar's side, the first day of the week, movement, spell check, and what is on or off. They apply
   at once. What Obsidian's own settings decide is listed there to read, with the file it comes from.
