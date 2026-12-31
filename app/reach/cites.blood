@@ -122,6 +122,8 @@ fn State.hear_cites(mut s: State, move said: CitesSaid) needs { vault.Files } {
         if !map.contains(name) { map.insert(name, one.clone()) }
     }
     s.lib.cites = move map
+    // The source in the box is gone.
+    if s.more.reach.cites.on is .Some(name) && s.lib.source(name) is .None { s.more.reach.cites.on = .None }
     s.recite()
     if s.other is .Some(_) {
         s.flip()
@@ -279,11 +281,12 @@ fn State.act_on_cite(mut s: State, act: CiteAct) {
         .Note => {
             let name = s.more.reach.cites.on.clone() ?? return
             if !s.may_edit || !s.tell_read() { return }
+            // Just what was shown.
+            let written = s.more.reach.told.text.clone()
             s.more.reach.cites.on = .None
-            let one = s.lib.source(name) ?? return
             let home = s.new_place()
             let path = "${if home.is_empty() { "" } else { "$home/" }}$name.md"
-            s.jobs.push(.Vault { job: .FromLink { what: LinkWrite { path, text: source_note(one), add: false, only: true } } })
+            s.jobs.push(.Vault { job: .FromLink { what: LinkWrite { path, text: written, add: false, only: true } } })
         }
         .Web => {
             let name = s.more.reach.cites.on.clone() ?? return

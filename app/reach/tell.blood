@@ -1,5 +1,5 @@
 /// The box that links, imports, sources and the panel for questions ask with. What would be written is all in it: when it has not enough room it can be moved, it says
-/// how long the text is, and yes counts only after the end was on show.
+/// how long the text is, and yes counts only after each row of it was on show.
 namespace bloodsidian
 
 /// The words and the buttons. What would be written comes from `State.tell_text`.
@@ -16,6 +16,8 @@ const TELL_WORDS: u64 = 8
 pub struct Told {
     /// For which box, and for which room.
     key: str = ""
+    /// What yes writes, as it is and not as it is drawn.
+    text: str = ""
     w: f32 = 0.0
     h: f32 = 0.0
     words: Vec<str> = []
@@ -25,7 +27,8 @@ pub struct Told {
     /// How many rows have room, and the first one of them.
     fit: u64 = TELL_CODE
     at: f32 = 0.0
-    /// The end was on show.
+    /// The rows before this one were all on show, in a picture that got to the display.
+    shown: u64 = 0
     seen: bool = false
 }
 
@@ -33,10 +36,17 @@ fn Told.most(t: Told) -> u64 { t.rows.len() - std.num.min(t.rows.len(), t.fit) }
 
 fn Told.first(t: Told) -> u64 { std.num.min(t.at.to_u64(), t.most()) }
 
-fn Told.roll(mut t: Told, by: f32) {
-    let most = t.most().to_f32()
-    t.at = std.num.clamp(t.at + by, 0.0, most)
-    if t.at >= most { t.seen = true }
+/// It never goes past a row that was not on show, so nothing is skipped: until all were, a leap ends at the first that is new.
+fn Told.roll(mut t: Told, by: f32) { t.at = std.num.clamp(t.at + by, 0.0, std.num.min(t.most(), t.shown).to_f32()) }
+
+/// A picture of it got to the display.
+fn State.tell_was_shown(mut s: State) {
+    let key = s.tell_key()
+    if key.is_empty() || s.more.reach.told.key != key { return }
+    let t = s.more.reach.told
+    let shown = std.num.min(std.num.max(t.shown, t.first() + t.fit), t.rows.len())
+    s.more.reach.told.shown = shown
+    s.more.reach.told.seen = shown == s.more.reach.told.rows.len()
 }
 
 /// Breaks words into lines of `room`. A word that is longer than a line is broken too.
@@ -91,13 +101,18 @@ fn seen_text(text: str) -> str {
     out
 }
 
-/// Which box is open, or nothing. Another question has another name.
+/// Which box is open, or nothing. Another question has another name, and so has one that says something else now.
 priv fn State.tell_key(s: State) -> str {
     let r = s.more.reach
     if r.links.on is .Some(_) { return "link ${r.links.since} ${r.links.asked}" }
     if r.ask.on { return if r.ask.tell() is .Some(_) { "ask ${r.ask.who.name()}" } else { "" } }
-    if r.imports.on { return "import ${r.imports.it is .Some(_)} ${r.imports.reading} ${r.imports.trouble}" }
-    if r.cites.on is .Some(name) { return "cite $name" }
+    if r.imports.on { return "import ${r.imports.nth} ${r.imports.it is .Some(_)} ${r.imports.reading} ${r.imports.trouble}" }
+    if r.cites.on is .Some(name) {
+        // Its list may be read again while the box is open.
+        let words = match s.cite_tell(name) { .Some(t) => "${t.title}\n${std.text.join(t.lines, "\n")}", .None => "" }
+        let (long, print) = print_all("$words\n${s.tell_text()}")
+        return "cite $name $long $print"
+    }
     ""
 }
 
@@ -120,7 +135,7 @@ priv fn State.tell_text(s: State) -> str {
     ""
 }
 
-/// Whether yes may count: this box is laid out, and all of it was on show.
+/// Whether yes may count: this box is laid out, all of it was on show, and it still says the same.
 fn State.tell_read(s: State) -> bool { s.more.reach.told.key == s.tell_key() && s.more.reach.told.seen }
 
 priv fn State.tell_wide(s: State) -> f32 { std.num.min(s.look.space.quick, s.width * 0.92) }
@@ -139,10 +154,10 @@ fn State.lay_tell(mut s: State) {
     let t = s.tell_now() ?? return
     let inner = s.tell_wide() - 2.0 * s.look.space.quick_pad
     let small = tell_small(s.look)
-    let out = Told { key, w: s.width, h: s.height, seen: same && s.more.reach.told.seen }
+    let out = Told { key, w: s.width, h: s.height, text: s.tell_text() }
     for l in t.lines { out.words.append_move(wrapped(seen_text(l), small.size, inner - 28.0, s.kind)) }
     while out.words.len() > TELL_WORDS { out.rows.push(out.words.remove(TELL_WORDS) ?? break) }
-    let text = seen_text(s.tell_text())
+    let text = seen_text(out.text)
     if !text.is_empty() {
         let size = s.look.text.diff
         for _ in text.chars() { out.letters += 1 }
@@ -154,8 +169,12 @@ fn State.lay_tell(mut s: State) {
     let foot = s.button_spots(t.buttons, inner)
     let used = 2.0 * s.look.space.quick_pad + s.look.text.hit.line * 2.0 + foot[foot.len() - 1].y + (out.words.len() + 2).to_f32() * small.line + 40.0
     out.fit = std.num.clamp(std.num.max((s.height * 0.88 - used) / s.look.text.diff.line, 0.0).to_u64(), 3, TELL_CODE)
-    if same { out.at = std.num.min(s.more.reach.told.at, out.most().to_f32()) }
-    if out.most() == 0 { out.seen = true }
+    // In another room the rows are other ones. When not all were seen it starts again.
+    if same && s.more.reach.told.seen {
+        out.at = std.num.min(s.more.reach.told.at, out.most().to_f32())
+        out.shown = out.rows.len()
+        out.seen = true
+    }
     s.more.reach.told = move out
 }
 
@@ -194,7 +213,7 @@ fn draw_tell_keys(s: State, mut v: ui.View<Msg>) {
 fn Told.says(t: Told) -> str {
     let long = if t.lines > 0 { "${count_of(t.lines, "line")}, ${count_of(t.letters, "letter")}." } else { "" }
     let below = t.rows.len() - std.num.min(t.first() + t.fit, t.rows.len())
-    (if below == 0 { long } else if t.seen { "$long ${count_of(below, "more row")} below." } else { "$long ${count_of(below, "more row")} below: scroll or press End. Yes counts when you have seen the end." }).trim()
+    (if below == 0 { long } else if t.seen { "$long ${count_of(below, "more row")} below." } else { "$long ${count_of(below, "more row")} below: scroll or hold End. Yes counts when you have seen all of it." }).trim()
 }
 
 fn draw_tell(key: str, s: State, t: Tell, mut v: ui.View<Msg>) {

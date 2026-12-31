@@ -134,6 +134,44 @@ test "a list is read only when a text names a source, and the names that were wa
     }
 }
 
+test "a source that changes while its box is open is shown again, and what is written is what was shown" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            put("/e/My.bib", "@book{k,title={Old}}")
+            let s = desk("One [@k]\n")
+            s.refresh(vault.list_all("/e"))
+            let w = reach_scene(mut s)
+            reach_step(mut s, mut w)
+            let .Some(job) = s.cite_job() else { assert false }
+            s.hear_cites(read_sources(job))
+            assert s.ask_cite("@k")
+            reach_step(mut s, mut w)
+            reach_step(mut s, mut w)
+            assert s.tell_read()
+            put("/e/My.bib", "@book{k,title={New},abstract={${"word ".repeat(400)}UNREVIEWED}}")
+            s.cites_heard(["My.bib"])
+            let .Some(again) = s.cite_job() else { assert false }
+            s.hear_cites(read_sources(again))
+            // The click was on its way already.
+            s.act_on_cite(.Note)
+            reach_step(mut s, mut w)
+            assert reach_click(mut s, mut w, "cite box foot b0 on")
+            assert s.more.reach.cites.on is .Some(_) && on_disk("/e/@k.md") is .None
+            assert reach_hold_end(mut s, mut w) > 0
+            let shown = s.more.reach.told.text.clone()
+            assert reach_click(mut s, mut w, "cite box foot b0 on")
+            assert on_disk("/e/@k.md") == .Some(shown.clone()) && shown.contains("New") && shown.contains("UNREVIEWED")
+            // Without the source there is no box.
+            assert s.ask_cite("@k")
+            put("/e/My.bib", "@book{j,title={J}}")
+            s.cites_heard(["My.bib"])
+            let .Some(last) = s.cite_job() else { assert false }
+            s.hear_cites(read_sources(last))
+            assert s.more.reach.cites.on is .None
+        }
+    }
+}
+
 test "a list that is too much is named, with its line, and the others are used" {
     provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
         put("/e/bad.bib", "@book{a,title={A}}\n@string{x={${"x".repeat(15000)}}}\n@book{b,title=x # x}\n")

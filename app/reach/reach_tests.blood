@@ -21,6 +21,7 @@ fn reach_step(mut s: State, mut w: ui.Scene<Msg>) needs { vault.Files, Ruler, Bo
     w.invalidate()
     let shell = ui.FakeShell {}
     let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+    s.was_shown()
 }
 
 fn reach_key(mut s: State, mut w: ui.Scene<Msg>, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
@@ -28,10 +29,24 @@ fn reach_key(mut s: State, mut w: ui.Scene<Msg>, key: ui.KeyIn, mods: ui.Mods = 
     reach_step(mut s, mut w)
 }
 
-/// Goes through all of the text in the open box.
+/// Goes through all of the text in the open box, page by page, as if each were drawn.
 fn reach_end(mut s: State) {
-    s.lay_tell()
-    s.more.reach.told.roll(100000.0)
+    for _ in 0..10000 {
+        s.lay_tell()
+        s.was_shown()
+        if s.tell_read() { return }
+        s.more.reach.told.roll(100000.0)
+    }
+}
+
+/// Holds End until the box moves no more. How often it had to be pressed.
+fn reach_hold_end(mut s: State, mut w: ui.Scene<Msg>) -> u64 needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    for n in 0..10000 {
+        let t = s.more.reach.told
+        if t.at.to_u64() >= t.most() { return n }
+        reach_key(mut s, mut w, .End)
+    }
+    10000
 }
 
 /// Clicks on what lies at `path` in the window, such as `link box foot b0 on`. False when it is not there.

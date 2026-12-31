@@ -48,7 +48,7 @@ test "the next question starts at its own beginning, and in a small window the b
             let told = s.more.reach.told
             assert !told.seen && told.fit >= 3 && std.text.join(told.rows, "") == long.replace("\u{202e}", "‹8238›")
             for r in told.rows { assert s.kind.kit.width(r, s.look.text.diff.size, .Code) <= 390.0 }
-            reach_key(mut s, mut w, .End)
+            assert reach_hold_end(mut s, mut w) > 1
             assert s.tell_read()
             // Another one comes in its place.
             s.want_write(LinkWrite { path: "n.md", text: long, add: true })
@@ -56,7 +56,7 @@ test "the next question starts at its own beginning, and in a small window the b
             reach_step(mut s, mut w)
             assert !s.tell_read() && s.more.reach.told.first() == 0
             reach_key(mut s, mut w, .PageDown)
-            reach_key(mut s, mut w, .End)
+            let _ = reach_hold_end(mut s, mut w)
             assert reach_click(mut s, mut w, "link box foot b0 on") && s.more.reach.links.on is .None && (s.says("n.md") ?? "").contains("木")
         }
     }
@@ -72,8 +72,82 @@ test "an import names everything that it would make" {
             reach_step(mut s, mut w)
             s.act_on_import(.Yes)
             assert s.more.reach.imports.at is .None && s.more.reach.told.rows.len() == 500 && s.more.reach.told.rows[499] == "Evernote/A499.md"
-            reach_key(mut s, mut w, .End)
+            assert reach_hold_end(mut s, mut w) >= 500 / 12
             assert reach_click(mut s, mut w, "import box foot b0 on") && s.more.reach.imports.at is .Some(_)
         }
+    }
+}
+
+test "a line in the middle has to be on show too, whatever way one takes to the end" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, state.Shelf.Disk("/s") } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            for way in ["end", "wheel", "many wheels", "page"] {
+                put("/e/Inbox.md", "in\n")
+                let s = desk("One\n")
+                s.refresh(vault.list_all("/e"))
+                let w = reach_scene(mut s)
+                s.hear_link("bloodstone://append?file=Inbox&content=${"ok%0A".repeat(40)}UNREVIEWED%0A${"ok%0A".repeat(40)}")
+                assert s.tend_links()
+                reach_step(mut s, mut w)
+                reach_step(mut s, mut w)
+                let (n, met) = (0u64, false)
+                while !s.tell_read() && n < 100 {
+                    n += 1
+                    // Yes means nothing before.
+                    reach_key(mut s, mut w, .Enter, ui.Mods { cmd: true })
+                    assert reach_click(mut s, mut w, "link box foot b0 on") && s.more.reach.links.on is .Some(_) && on_disk("/e/Inbox.md") == .Some("in\n")
+                    match way {
+                        "end" => reach_key(mut s, mut w, .End)
+                        "page" => reach_key(mut s, mut w, .PageDown)
+                        "wheel" => wheel_on(mut s, mut w, 5000.0)
+                        _ => {
+                            // Several between two pictures.
+                            for _ in 0..5 { w.input_with(mut s, .Wheel { x: s.width / 2.0, y: s.height * 0.1 + 80.0, dy: 200.0 }, draw, update) }
+                            reach_step(mut s, mut w)
+                        }
+                    }
+                    let t = s.more.reach.told
+                    for i in 0..t.fit { if t.rows[t.first() + i] == "UNREVIEWED" { met = true } }
+                }
+                assert met && n >= 6 && n < 100
+                assert reach_click(mut s, mut w, "link box foot b0 on") && (on_disk("/e/Inbox.md") ?? "").contains("UNREVIEWED")
+            }
+        }
+    }
+}
+
+test "a page that was laid out and never got to the display was not on show" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = desk("One\n")
+        s.want_write(LinkWrite { path: "n.md", text: "x\n".repeat(30), add: true })
+        for _ in 0..50 {
+            s.lay_tell()
+            s.more.reach.told.roll(100000.0)
+        }
+        assert !s.tell_read() && s.more.reach.told.first() == 0
+        // Also when all of it has room.
+        s.want_write(LinkWrite { path: "n.md", text: "x", add: true })
+        s.lay_tell()
+        assert !s.tell_read()
+        s.was_shown()
+        assert s.tell_read()
+    }
+}
+
+test "a new size of the window starts again, unless all was seen" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = desk("One\n")
+        s.want_write(LinkWrite { path: "n.md", text: "many words ".repeat(300), add: true })
+        s.lay_tell()
+        s.was_shown()
+        s.more.reach.told.roll(9.0)
+        s.resize(390.0, 600.0)
+        s.lay_tell()
+        assert s.more.reach.told.first() == 0 && s.more.reach.told.shown == 0
+        reach_end(mut s)
+        s.resize(800.0, 600.0)
+        assert s.tell_read()
+        s.lay_tell()
+        assert s.tell_read()
     }
 }
