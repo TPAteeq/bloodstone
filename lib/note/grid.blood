@@ -64,7 +64,8 @@ priv fn grid_line(src: view str, from: u64, lead: u64, to: u64, eol: str) -> Opt
         i = b + 1
     }
     if !shut {
-        cells.push(words[i..].clone())
+        // Blanks at the end are a part of an open cell.
+        cells.push("${words[i..]}${src[end..to]}")
         at.push(start + i)
     }
     // What is not cut as the note is read is left alone.
@@ -73,7 +74,7 @@ priv fn grid_line(src: view str, from: u64, lead: u64, to: u64, eol: str) -> Opt
     md.split_table_row(bytes.view_of(), mut same)
     if same.len() != cells.len() { return .None }
     for c in 0..cells.len() { if std.text.from_utf8_lossy(same[c].slice(bytes.view_of())) != cells[c].trim_view() { return .None } }
-    .Some(GridLine { lead: src[from..start].clone(), open, cells: move cells, at: move at, shut, tail: src[end..to].clone(), eol: eol.clone() })
+    .Some(GridLine { lead: src[from..start].clone(), open, cells: move cells, at: move at, shut, tail: if shut { src[end..to].clone() } else { "" }, eol: eol.clone() })
 }
 
 /// The table with byte `at`. Nothing when it is not cut into cells here as it is when the note is read.
@@ -126,6 +127,9 @@ pub fn Grid.cell(g: Grid, line: u64, col: u64) -> (u64, u64) {
     let from = start + text.len() - text.trim_start_view().len()
     (from, from + text.trim_view().len())
 }
+
+/// Where a cell starts and ends with all its blanks, between its bars.
+pub fn Grid.edges(g: Grid, line: u64, col: u64) -> (u64, u64) { (g.lines[line].at[col], g.lines[line].at[col] + g.lines[line].cells[col].len()) }
 
 /// Whether the line has this cell. A short line has fewer than the table.
 pub fn Grid.has(g: Grid, line: u64, col: u64) -> bool { line < g.lines.len() && col < g.lines[line].cells.len() }

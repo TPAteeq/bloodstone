@@ -47,6 +47,7 @@ priv fn write_at_random(mut d: Lots, start: str) -> str needs { std.sys.Fs, vaul
             12 => Op.Go { way: if d.below(2) == 0 { .Up } else { .Down }, extend, word: false }
             _ => Op.Go { way: if d.below(2) == 0 { .Left } else { .Right }, extend, word: d.below(3) == 0 }
         }
+        let table = s.drafts[i].grid() is .Some(_)
         act(mut s, op)
         let now = draft_text(s)
         let sel = s.drafts[i].sel
@@ -57,8 +58,11 @@ priv fn write_at_random(mut d: Lots, start: str) -> str needs { std.sys.Fs, vaul
         assert now.count("\r") == now.count("\r\n") && (!was.contains("\r") || was.count("\n") > was.count("\r\n") || now.count("\n") == now.count("\r\n"))
         let left = "${was[0..low]}${was[high..]}"
         let fits = match op {
-            .Type { text } => now == "${was[0..low]}$text${was[high..]}"
+            // In a table Enter only goes on, and bars that are typed or erased are looked after: see cells_tests.
+            .Enter | .Indent { .. } if table => letters(now) == letters(was)
             .Go { .. } => now == was
+            _ if table => true
+            .Type { text } => now == "${was[0..low]}$text${was[high..]}"
             .Enter => letters(now) == letters(left)
             .Indent { .. } => letters(now) == letters(was) || low != high || now.len() > was.len()
             .Erase { .. } => {

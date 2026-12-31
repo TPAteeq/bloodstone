@@ -2,7 +2,7 @@
 namespace bloodsidian
 
 /// How the place with the cursor is shown: as a block that shows only the signs the cursor touches, or as it is written.
-enum Writing { Live { live: note.Live }, Raw { from: u64, to: u64 } }
+enum Writing { Live { live: note.Live }, Raw { from: u64, to: u64 }, Cell { open: CellOpen } }
 
 /// What tells one such view of the same text from another.
 @derive(Copy, Eq)
@@ -21,6 +21,7 @@ fn Draft.live(d: Draft, at: u64) -> Option<note.Live> {
 fn Draft.writing(d: Draft) -> Writing {
     let at = if d.has_selection() { d.sel.anchor } else { d.sel.caret }
     if d.live(at) is .Some(l) { return .Live { live: l } }
+    if d.open_cell() is .Some(open) { return .Cell { open } }
     // A line begun under a heading or under code belongs to nothing yet.
     if d.note.piece_at(at) is .Err(p) && p > 0 {
         let done = match d.kind_of(p - 1, true) {
@@ -52,6 +53,12 @@ fn Draft.settle(mut d: Draft) {
     if d.live(at) is .Some(l) && !l.on {
         let to = d.note.stop_near(d.doc.text(), at, false, at)
         if to != at { d.sel = ui.doc.Selection { anchor: to, caret: to } }
+        return
+    }
+    if d.cell_at(at) is .Some((g, line, col, from, to)) {
+        let (a, z) = g.edges(line, col)
+        let near = if at < a { from } else if at > z { to } else { at }
+        if near != at { d.sel = ui.doc.Selection { anchor: near, caret: near } }
     }
 }
 
@@ -66,6 +73,7 @@ fn Draft.over_gap(d: Draft, at: u64, back: bool) -> u64 {
             if back { if next > 0 { d.note.pieces[next - 1].end } else { at } } else if next < d.note.pieces.len() { d.note.pieces[next].start } else { at }
         }
     }
+    if d.over_bars(to, back) is .Some(x) { return x }
     if d.live(to) is .None { return to }
     d.note.stop_near(d.doc.text(), to, back, d.sel.caret)
 }

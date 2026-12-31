@@ -88,7 +88,9 @@ fn State.offer_more(mut s: State, i: u64) {
     s.names.on = false
     if s.drafts[i].typed_after('/', true) is .Some((from, typed)) && !typed.starts_with(" ") {
         let want = std.text.lower(typed)
-        s.offer(i, .Slash, from, [e.name.clone() for e in entries() if fits(e, want)])
+        // A block or a heading would break the table that the cursor is in.
+        let table = s.drafts[i].grid() is .Some(_)
+        s.offer(i, .Slash, from, [e.name.clone() for e in entries() if fits(e, want) && !(table && e.piece is .Sign { .. } | .Block { .. } | .Templates)])
         return
     }
     let (from, typed) = s.drafts[i].typed_after('#', false) ?? return

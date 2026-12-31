@@ -44,6 +44,8 @@ priv struct Source { group: u64, path: str }
 pub struct Page { path: str = "", note: note.Note = note.Note {}, sources: Vec<Source> = [], asks: Vec<Asked> = [], ticks: Vec<TickSpot> = []
     /// The block with the cursor, and where each byte of its text stands in the file.
     live: Option<(u64, Vec<u64>)> = .None
+    /// The table with the cursor, the cell that is shown as it is written, and where its bytes stand.
+    cell: Option<(u64, u64, Vec<u64>)> = .None
 }
 
 /// The note a block was written in.
@@ -237,7 +239,7 @@ priv fn raw_block(n: note.Note, raw: RawPart, first: Option<u64>, count: u64) ->
 }
 
 /// Makes the page for a note that was read before.
-pub fn make_page(n: note.Note, path: str, lib: Library, raw: Option<RawPart>, mut inside: std.Map<str, note.Note>, live: Option<note.Live> = .None, strict: bool = false) -> Page needs { vault.Files } {
+pub fn make_page(n: note.Note, path: str, lib: Library, raw: Option<RawPart>, mut inside: std.Map<str, note.Note>, live: Option<note.Live> = .None, strict: bool = false, cell: Option<CellPart> = .None) -> Page needs { vault.Files } {
     let page = Page { path: path.clone(), note: note.Note { groups: n.groups.clone(), front: n.front, cut: n.cut } }
     let waiting = raw is .Some(_)
     // The blocks that the raw part stands for.
@@ -296,6 +298,7 @@ pub fn make_page(n: note.Note, path: str, lib: Library, raw: Option<RawPart>, mu
         }
         fill_inline(mut page, mut b.text, path, lib)
         for c in mut b.cells { fill_inline(mut page, mut c, path, lib) }
+        if cell is .Some(c) && b.kind is .Table && c.holds(b) && c.show(mut b) is .Some((nth, places)) { page.cell = .Some((page.note.blocks.len(), nth, places.clone())) }
         if !(b.kind is .Embed) {
             page.note.blocks.push(move b)
             continue
