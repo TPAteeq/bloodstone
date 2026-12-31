@@ -362,7 +362,7 @@ fn draw_helper(s: State, mut v: ui.View<Msg>) {
                 }
             }
             v.stack("foot", ui.Box { h: .Fixed(line) }) { mut v =>
-                let says = if a.busy { if a.doing.is_empty() { "Answering…" } else { a.doing } } else if a.found is .None { "Looking for claude and codex…" } else if a.bare && !a.turns.is_empty() { "It could only read: another window has the way for agents." } else if a.turns.is_empty() { "Return asks. Notes it reads go to ${a.who.company()}." } else { "" }
+                let says = if a.busy { if a.doing.is_empty() { "Answering…" } else { a.doing } } else if a.found is .None { "Looking for claude and codex…" } else if a.bare && !a.turns.is_empty() { "It could only read: its way into the app is missing." } else if a.turns.is_empty() { "Return asks. Notes it reads go to ${a.who.company()}." } else { "" }
                 let done = !a.busy && s.last_answer() is .Some(_)
                 let room = if a.busy { 76.0 } else if done { 220.0 } else { 8.0 }
                 let _ = v.paint_text(s.kind.kit.cut(says, look.text.small.size, .Body, inner - 24.0 - room), mark_at(12.0, inner - 12.0 - room, theme.TextSize { size: look.text.small.size, line }, rgb(c.muted), .Body))
