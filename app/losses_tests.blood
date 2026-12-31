@@ -195,3 +195,41 @@ test "nothing that is done to the columns of a base loses a word" {
     // Most of it is done, and not refused.
     assert done > 5000 && refused * 3 < done
 }
+
+test "a card of a base that goes to another lane loses no word of its note" {
+    let d = Dice { at: 901 }
+    let (done, refused) = (0u64, 0u64)
+    for _ in 0..1500 {
+        d.words = 0
+        let src = if d.below(9) == 0 { "" } else { "---\n" }
+        if !src.is_empty() {
+            for k in 0..1 + d.below(5) {
+                let name = if d.below(3) == 0 { "lane" } else { "k$k" }
+                match d.below(9) {
+                    0 => src.push("$name: ${d.word()} # ${d.word()}\n")
+                    1 => src.push("$name: '${d.word()}: x'   # ${d.word()}\n")
+                    2 => src.push("$name: [${d.word()},  \"${d.word()}\"]\n")
+                    3 => src.push("$name:\n  - ${d.word()}\n  # ${d.word()}\n  - ${d.word()}\n")
+                    4 => src.push("$name: |\n  ${d.word()}\n  ${d.word()}\n")
+                    5 => src.push("$name: # ${d.word()}\n")
+                    6 => src.push("$name:\n")
+                    7 => src.push("# ${d.word()}\n$name: 12\n")
+                    _ => src.push("$name: {${d.word()}: ${d.word()}}\n")
+                }
+            }
+            src.push("---\n")
+        }
+        src.push("Text ${d.word()} é 🌱\n\n---\nlane: ${d.word()}\n")
+        if d.below(3) == 0 { src = src.replace("\n", "\r\n") }
+        let old = [p.value.shown() for p in note.read_props(src, note.front_end(src)) if p.name == "lane"]
+        for (text, bare) in [("Next", false), ("a: b # c", false), ("7", true), ("", true)] {
+            let .Ok(new) = note.put_prop(src, "lane", text, bare) else { refused += 1; continue }
+            done += 1
+            if new == src { continue }
+            assert there_and_back("n.md", src, [only_change(src, new)]) == new
+            assert lost(src, new, if old.is_empty() { "" } else { old[0] }) == ""
+            assert new.contains("\r\n") == src.contains("\r\n") && (!src.contains("\r\n") || !new.replace("\r\n", "").contains("\n"))
+        }
+    }
+    assert done > 3000 && refused > 100
+}

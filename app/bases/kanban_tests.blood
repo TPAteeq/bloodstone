@@ -1,0 +1,235 @@
+/// Boards made of a base, moved with a real pointer.
+namespace bloodsidian
+
+priv const KAN_PLAN: str = "# mine\nviews:\n  - type: table\n    name: All # keep\n    order: [file.name]\n  - type: kanban\n    name: Plan\n    filters: file.inFolder(\"K\")\n    groupBy:\n      property: status\n      direction: ASC\n    order: [file.name, status, due, link]\n    odd: [1, {a: b}]\n"
+
+/// A shelf whose base has a board, with the notes in `all`.
+priv fn kan_desk(plan: str, all: Vec<(str, str)>) -> State needs { std.sys.Fs, vault.Files } {
+    for (name, text) in all { put("/v/K/$name", text) }
+    put("/v/Plan.base", plan)
+    let s = base_shelf()
+    s.refresh(vault.list_all("/v"))
+    s.open("Plan.base", "Plan", false)
+    s
+}
+
+priv fn kan_cards() -> Vec<(str, str)> {
+    [("a.md", "---\r\nstatus: Doing # now\r\ntags: [x,  y]\r\n---\r\n🌱 a\r\n"), ("b.md", "---\nstatus: 'Doing'\ndue: 2026-05-01\n---\nb\n"), ("c.md", "---\nstatus: Done\nlink: \"[[a]]\"\n---\nc\n"), ("d.md", "d, no properties\n"), ("e.md", "---\nstatus:\n  - Doing\n---\ne\n")]
+}
+
+priv fn step_kan(mut s: State, mut w: ui.Scene<Msg>, move input: ui.Input) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    w.input_with(mut s, input, draw, update)
+    settle_base(mut s)
+    s.now += 1_000_000_000
+    w.invalidate()
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+}
+
+priv fn undo_kan(mut s: State, mut w: ui.Scene<Msg>) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } { step_kan(mut s, mut w, .Key { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } }) }
+
+/// Where a point of the board is in the window.
+priv fn kan_point(s: State, x: f32, y: f32) -> (f32, f32) { (s.pane_box(false).0 + s.base_side(false) + x, s.look.space.tabs + s.bases.sheets[0].top + y) }
+
+/// Takes a card and lets it go in front of the card `at` of lane `to`. Its own handling, from the press on, is that of the window.
+priv fn kan_drag(mut s: State, mut w: ui.Scene<Msg>, lane: u64, card: u64, to: u64, at: u64, drop: bool = true) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    let a = s.bases.sheets[0].kan.card_at(lane, card)
+    let b = s.bases.sheets[0].kan.card_at(to, at)
+    let (x, y) = kan_point(s, a.x + 20.0, a.y + 14.0)
+    step_kan(mut s, mut w, .Move { x, y })
+    step_kan(mut s, mut w, .Down { x, y })
+    step_kan(mut s, mut w, .Move { x: x + 9.0, y })
+    let (goal_x, goal_y) = kan_point(s, b.x + b.w / 2.0, b.y + 2.0)
+    step_kan(mut s, mut w, .Move { x: goal_x, y: goal_y })
+    if drop { step_kan(mut s, mut w, .Up { x: goal_x, y: goal_y }) }
+}
+
+/// The names in each lane.
+priv fn kan_said(s: State) -> str {
+    let q = s.bases.sheets.get_view(0) ?? return "none"
+    std.text.join(["${l.name}: ${std.text.join([base.bare_name(s.bases.world.files[q.table.rows[q.shown.order[k]].file].path) for k in l.from..l.to], " ")}" for l in q.kan.lanes], " | ")
+}
+
+priv fn kan_texts(all: Vec<(str, str)>) -> str needs { std.sys.Fs } { std.text.join([file_text("/v/K/${n.0}") for n in all], "\u{1}") }
+
+test "a card dragged to another lane changes one value, and one step takes it back" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            let all = kan_cards()
+            let s = kan_desk(KAN_PLAN, all)
+            let w = ui.Scene.new<Msg>(1200.0, 800.0)
+            w.prefer(.Instant)
+            step_kan(mut s, mut w, .Move { x: 1.0, y: 1.0 })
+            // A list with one word is not the same as the word.
+            assert kan_said(s) == "Doing: a b | Done: c | Doing: e | None: d"
+            let before = kan_texts(all)
+            kan_drag(mut s, mut w, 0, 0, 1, 0, false)
+            // Nothing is written before the button is let go, and Escape is not needed to see where it goes.
+            assert s.bases.sheets[0].kan.held is .Some(h) && h.moves && kan_texts(all) == before
+            let (x, y) = kan_point(s, s.bases.sheets[0].kan.card_at(1, 0).x + 30.0, 60.0)
+            step_kan(mut s, mut w, .Up { x, y })
+            assert file_text("/v/K/a.md") == "---\r\nstatus: Done # now\r\ntags: [x,  y]\r\n---\r\n🌱 a\r\n"
+            assert kan_said(s) == "Doing: b | Done: a c | Doing: e | None: d"
+            // Its quotes stay, and out of all lanes means no value.
+            kan_drag(mut s, mut w, 0, 0, 1, 0)
+            assert file_text("/v/K/b.md") == "---\nstatus: 'Done'\ndue: 2026-05-01\n---\nb\n"
+            assert kan_said(s) == "Done: a b c | Doing: e | None: d"
+            kan_drag(mut s, mut w, 0, 2, 2, 0)
+            assert file_text("/v/K/c.md") == "---\nstatus: \nlink: \"[[a]]\"\n---\nc\n"
+            // A note without properties gets them.
+            assert kan_said(s) == "Done: a b | Doing: e | None: c d"
+            kan_drag(mut s, mut w, 2, 1, 0, 0)
+            assert file_text("/v/K/d.md") == "---\nstatus: Done\n---\nd, no properties\n"
+            assert file_text("/v/Plan.base") == KAN_PLAN
+            for _ in 0..4 { undo_kan(mut s, mut w) }
+            assert kan_texts(all) == before && kan_said(s) == "Doing: a b | Done: c | Doing: e | None: d" && !s.may_undo_cell()
+        }
+    }
+}
+
+test "a card that cannot be moved says why, and nothing is written" {
+    let made = kan_fixed()
+    for (plan, lane, card, to, want) in made {
+        provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+            provide { save.Notes.Disk("/v", "/b") } {
+                let all = kan_cards()
+                put("/v/K/pic.png", "x")
+                let s = kan_desk(plan, all)
+                let w = ui.Scene.new<Msg>(1200.0, 800.0)
+                w.prefer(.Instant)
+                step_kan(mut s, mut w, .Move { x: 1.0, y: 1.0 })
+                let before = kan_texts(all)
+                s.notice = ""
+                kan_drag(mut s, mut w, lane, card, to, 0)
+                assert s.notice.contains(want)
+                assert kan_texts(all) == before && s.bases.undo.is_empty() && s.bases.sheets[0].kan.held is .None
+            }
+        }
+    }
+}
+
+priv fn kan_fixed() -> Vec<(str, u64, u64, u64, str)> {
+    [
+        (KAN_PLAN, 2, 0, 0, "status is a list in e")
+        (KAN_PLAN, 0, 0, 2, "stands for no single value")
+        (KAN_PLAN, 3, 1, 0, "pic is no note")
+        (KAN_PLAN, 0, 0, 0, "")
+        (KAN_PLAN.replace("property: status", "property: file.folder"), 0, 0, 0, "come from the files themselves")
+        ("formulas:\n  f: status\n${KAN_PLAN.replace("property: status", "property: formula.f")}", 0, 0, 1, "worked out by the formula f")
+        (KAN_PLAN.replace("    groupBy:\n      property: status\n      direction: ASC\n", ""), 0, 0, 0, "no groupBy")
+    ]
+}
+
+test "a click on a card opens it, on a link follows it, and on a property changes it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            let s = kan_desk(KAN_PLAN, kan_cards())
+            let w = ui.Scene.new<Msg>(1200.0, 800.0)
+            w.prefer(.Instant)
+            step_kan(mut s, mut w, .Move { x: 1.0, y: 1.0 })
+            let press = [(0u64, 0u64, 14.0f32, "K/a.md"), (1, 0, CARD_PAD + s.look.text.comment.line + 1.5 * s.card_line(), "A.md")]
+            for (lane, card, down, want) in press {
+                let r = s.bases.sheets[0].kan.card_at(lane, card)
+                let (x, y) = kan_point(s, r.x + CARD_PAD + (if lane == 1 { 90.0 } else { 6.0 }), r.y + down)
+                step_kan(mut s, mut w, .Move { x, y })
+                step_kan(mut s, mut w, .Down { x, y })
+                step_kan(mut s, mut w, .Up { x, y })
+                assert s.path() == want
+                do_base(mut s, .Travel { back: true })
+                step_kan(mut s, mut w, .Move { x: 1.0, y: 1.0 })
+                assert s.path() == "Plan.base" && s.bases.sheets[0].view == 1
+            }
+            let r = s.bases.sheets[0].kan.card_at(0, 1)
+            let (x, y) = kan_point(s, r.x + CARD_PAD + 110.0, r.y + CARD_PAD + s.look.text.comment.line + 1.5 * s.card_line())
+            step_kan(mut s, mut w, .Down { x, y })
+            step_kan(mut s, mut w, .Up { x, y })
+            assert s.ask.on is .Some(.Cell { name, .. }) && name == "due" && s.ask.text == "2026-05-01"
+        }
+    }
+}
+
+test "cards ordered by hand keep their place, with few notes changed and one step back" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            let all: Vec<(str, str)> = [("${n}.md", "---\nstatus: ${if n == "z" { "B" } else { "A" }}\n---\n$n\n") for n in ["a", "b", "c", "d", "z"]]
+            let s = kan_desk(KAN_PLAN, all)
+            let w = ui.Scene.new<Msg>(1200.0, 800.0)
+            w.prefer(.Instant)
+            step_kan(mut s, mut w, .Move { x: 1.0, y: 1.0 })
+            kan_drag(mut s, mut w, 0, 2, 0, 0)
+            assert s.notice.contains("sorted by") && kan_said(s) == "A: a b c d | B: z"
+            assert s.may_order_by_hand()
+            assert s.commands().any({ c => c.name == "Order the cards of this board by hand" })
+            do_base(mut s, .Base { block: .None, act: .ByHand })
+            assert file_text("/v/Plan.base").replace("    sort:\n      - property: order\n        direction: ASC\n", "") == KAN_PLAN && !s.may_order_by_hand()
+            step_kan(mut s, mut w, .Move { x: 1.0, y: 1.0 })
+            // To the top: only this one gets a number.
+            kan_drag(mut s, mut w, 0, 2, 0, 0)
+            assert kan_said(s) == "A: c a b d | B: z" && file_text("/v/K/c.md") == "---\nstatus: A\norder: 1\n---\nc\n" && !file_text("/v/K/a.md").contains("order")
+            // Behind cards without a number: they get one too.
+            let before = kan_texts(all)
+            kan_drag(mut s, mut w, 0, 0, 0, 3)
+            assert kan_said(s) == "A: a b c d | B: z" && s.notice.contains("2 other cards")
+            undo_kan(mut s, mut w)
+            assert kan_texts(all) == before && kan_said(s) == "A: c a b d | B: z"
+            // To a place in another lane: both properties, in one step.
+            kan_drag(mut s, mut w, 0, 1, 1, 1)
+            assert kan_said(s) == "A: c b d | B: z a" && file_text("/v/K/a.md") == "---\nstatus: B\norder: 2\n---\na\n" && file_text("/v/K/z.md").contains("order: 1")
+            undo_kan(mut s, mut w)
+            assert kan_texts(all) == before
+            // While a search hides cards, they keep their places.
+            do_base(mut s, .Base { block: .None, act: .Find { text: "d.md" } })
+            assert kan_said(s) == "A: d | B: "
+            kan_drag(mut s, mut w, 0, 0, 1, 0)
+            do_base(mut s, .Base { block: .None, act: .FindClose })
+            assert kan_said(s) == "A: c a b | B: d z" && !file_text("/v/K/z.md").contains("order")
+        }
+    }
+}
+
+test "a note that another program changed is not written over, and then none is" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            let all: Vec<(str, str)> = [("${n}.md", "---\nstatus: A\norder: 1\n---\n$n\n") for n in ["a", "b", "c"]]
+            let s = kan_desk("$KAN_PLAN    sort: [order]\n", all)
+            let w = ui.Scene.new<Msg>(1200.0, 800.0)
+            w.prefer(.Instant)
+            step_kan(mut s, mut w, .Move { x: 1.0, y: 1.0 })
+            // Between b and c, which have the same number, so one of them would have to change as well.
+            put("/v/K/c.md", "---\nstatus: A\norder: 7\n---\nchanged\n")
+            put("/v/K/b.md", "---\nstatus: A\norder: 7\n---\nchanged\n")
+            let before = kan_texts(all)
+            kan_drag(mut s, mut w, 0, 0, 0, 2)
+            assert s.notice.contains("in the meantime") && kan_texts(all) == before && s.bases.undo.is_empty()
+            // Undo leaves a note alone that changed since.
+            s.bases.heard("")
+            settle_base(mut s)
+            step_kan(mut s, mut w, .Move { x: 1.0, y: 1.0 })
+            kan_drag(mut s, mut w, 0, 2, 0, 0)
+            assert kan_said(s) == "A: c a b"
+            let i = s.draft_at("K/c.md") ?? 99
+            s.drafts[i].change([index.Edit { from: s.drafts[i].doc.len(), to: s.drafts[i].doc.len(), text: "more\n" }])
+            undo_kan(mut s, mut w)
+            assert s.notice.contains("changed since then") && s.drafts[i].doc.to_str().contains("order: 0") && s.drafts[i].doc.to_str().ends_with("more\n")
+        }
+    }
+}
+
+test "a board in a note shows some cards of each lane, and moves none" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            let all: Vec<(str, str)> = [("n$n.md", "---\nstatus: A\n---\n") for n in 10..30]
+            put("/v/Emb.md", "Top\n\n![[Plan.base#Plan]]\n\nEnd\n")
+            let s = kan_desk(KAN_PLAN, all)
+            s.open("Emb.md", "", false)
+            settle_base(mut s)
+            let i = s.bases.sheets.find_index({ q => !q.id.is_empty() }) ?? 99
+            let q = s.bases.sheets[i]
+            assert q.kan.on && q.kan.lanes[0].to == EMBEDDED_CARDS && q.kan.cut && q.tall > q.kan.high && q.lines.any({ l => l is .More { n } && n == 20 })
+            assert q.look() is .Some(v) && s.why_fixed(q, v, 0) is .Some(why) && why.contains("tab of its own")
+            let block = s.pane.reader.page.note.blocks.find_index({ b => is_base(b) })
+            do_base(mut s, .Base { block, act: .More })
+            assert s.bases.sheets[i].kan.lanes[0].to == 20
+        }
+    }
+}
