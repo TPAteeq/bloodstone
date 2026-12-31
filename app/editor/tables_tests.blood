@@ -1,0 +1,96 @@
+/// Tables under real keys.
+namespace bloodsidian
+
+const GRID: str = "Before\n\n| a | b |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |\n\nAfter"
+
+/// A click at the start of some words, as it comes from the window.
+fn click_at(mut s: State, mut w: ui.Scene<Msg>, words: str) needs { vault.Files, Ruler, Board } {
+    let shell = ui.FakeShell {}
+    w.invalidate()
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+    let (x, y) = spot_of(mut s, words)
+    let at = (s.pane_box(false).0 + s.note_side(false) + x + 1.0, s.look.space.tabs + y)
+    w.input_with(mut s, .Down { x: at.0, y: at.1 }, draw, update)
+    w.input_with(mut s, .Up { x: at.0, y: at.1 }, draw, update)
+    turn(mut s)
+    w.invalidate()
+}
+
+test "Tab and Enter go from cell to cell, and a new row comes at the end" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = desk(GRID)
+        turn(mut s)
+        let w = ui.Scene.new<Msg>(1200.0, 800.0)
+        click_at(mut s, mut w, "a |")
+        let (plain, shift) = (ui.Mods {}, ui.Mods { shift: true })
+        for words in [" |\n|---", " | 2", " |\n| 3", " | 4", " |\n\nAfter"] {
+            strike(mut s, mut w, .Tab, plain)
+            assert ahead(s, words.len()) == words
+        }
+        assert draft_text(s) == GRID && !s.drafts[0].may_undo()
+        strike(mut s, mut w, .Tab, plain)
+        w.input_with(mut s, .Commit { text: "new" }, draw, update)
+        turn(mut s)
+        assert draft_text(s) == GRID.replace("| 4 |", "| 4 |\n| new  |   |")
+        // The table was tidy, so it is again, and the cursor is behind the 4.
+        strike(mut s, mut w, .Tab, shift)
+        assert draft_text(s) == "Before\n\n| a   | b |\n|-----|---|\n| 1   | 2 |\n| 3   | 4 |\n| new |   |\n\nAfter" && ahead(s, 4) == " |\n|"
+        click_at(mut s, mut w, "b |")
+        strike(mut s, mut w, .Enter, plain)
+        assert ahead(s, 5) == " |\n| "
+        strike(mut s, mut w, .Tab, shift)
+        assert ahead(s, 6) == "   | 2"
+        for _ in 0..6 { strike(mut s, mut w, .Char { ch: 'z' }, ui.Mods { cmd: true }) }
+        assert draft_text(s) == GRID
+    }
+}
+
+test "an empty last row ends the table" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        for (rest, end) in [("", "\n"), ("\n\nAfter", "\n"), ("\r\n\r\nAfter", "\r\n")] {
+            let src = "| a | b |$end|---|---|$end| 1 | 2 |$rest"
+            let s = desk(src)
+            turn(mut s)
+            tap(mut s, "2 |", 1)
+            act(mut s, .Enter)
+            assert draft_text(s).contains("| 1 | 2 |$end|   |   |")
+            act(mut s, .Enter)
+            act(mut s, .Type { text: "x" })
+            assert draft_text(s) == "| a | b |$end|---|---|$end| 1 | 2 |$end${end}x$rest"
+            act(mut s, .Undo)
+            act(mut s, .Undo)
+            act(mut s, .Undo)
+            assert draft_text(s) == src
+        }
+    }
+}
+
+test "the palette changes rows and columns, each with one undo" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = desk(GRID)
+        turn(mut s)
+        assert !by_name(mut s, "Table: add a row below")
+        tap(mut s, "1 |", 1)
+        for (name, new) in [
+            ("Table: add a row below", "| a | b |\n|---|---|\n| 1 | 2 |\n|   |   |\n| 3 | 4 |")
+            ("Table: move this row down", "| a | b |\n|---|---|\n| 3 | 4 |\n| 1 | 2 |")
+            ("Table: move this column to the right", "| b | a |\n|---|---|\n| 2 | 1 |\n| 4 | 3 |")
+            ("Table: add a column to the left", "|   | a | b |\n|---|---|---|\n|   | 1 | 2 |\n|   | 3 | 4 |")
+            ("Table: delete this column", "| b |\n|---|\n| 2 |\n| 4 |")
+            ("Table: delete this row", "| a | b |\n|---|---|\n| 3 | 4 |")
+            ("Table: align this column to the right", "| a | b |\n|--:|---|\n| 1 | 2 |\n| 3 | 4 |")
+            ("Table: delete the whole table", "")
+        ] {
+            assert by_name(mut s, name)
+            assert draft_text(s) == "Before\n\n$new\n\nAfter"
+            act(mut s, .Undo)
+            assert draft_text(s) == GRID && ahead(s, 1) == "1"
+        }
+        act(mut s, .Shift { way: .Down, alone: false })
+        assert draft_text(s).contains("| 3 | 4 |\n| 1 | 2 |") && ahead(s, 1) == "1"
+        tap(mut s, "a |", 1)
+        assert by_name(mut s, "Table: delete this row") && s.notice.contains("names the columns")
+        act(mut s, .Shift { way: .Up, alone: false })
+        assert draft_text(s).starts_with("| a | b |") && draft_text(s).contains("| 1 | 2 |\n\nBefore")
+    }
+}

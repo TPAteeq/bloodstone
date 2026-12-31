@@ -1,0 +1,100 @@
+/// Writing in tables: from cell to cell with Tab and Enter, and rows and columns from the palette.
+namespace bloodsidian
+
+/// The table with the cursor, and its line and column there. The chosen text must be in it as a whole.
+fn Draft.grid(d: Draft) -> Option<(note.Grid, u64, u64)> {
+    let g = d.note.grid_at(d.doc.text(), d.sel.caret) ?? return .None
+    if d.low() < g.from || d.high() > g.to { return .None }
+    let (line, col) = g.find(d.sel.caret)
+    .Some((move g, line, col))
+}
+
+/// Writes the table as it is in `g`, if that is something else, and puts the cursor in a cell: `into` letters behind its start,
+/// or behind its words.
+priv fn Draft.put_grid(mut d: Draft, g: note.Grid, line: u64, col: u64, into: Option<u64> = .None) {
+    let e = index.between(d.doc.text()[g.from..g.to].clone(), g.text())
+    let changed = e.from < e.to || !e.text.is_empty()
+    if changed { d.swap(g.from + e.from, g.from + e.to, e.text) }
+    let now = d.note.grid_at(d.doc.text(), g.from) ?? return
+    let (from, to) = now.cell(line, col)
+    d.go(match into { .Some(n) => std.num.min(from + n, to), .None => to }, false)
+    if changed { d.trail[d.trail.len() - 1].after = d.sel }
+}
+
+/// Tab and Shift+Tab: the next cell or the one before. Behind the last one comes a new row. False outside of tables.
+fn Draft.tab_in_table(mut d: Draft, back: bool) -> bool {
+    let (g, line, col) = d.grid() ?? return false
+    g.look(.Some((line, col)))
+    // The line with the dashes is no row.
+    let (l, c) = if !back {
+        if line != 1 && col + 1 < g.cols { (line, col + 1) } else { (std.num.max(line + 1, 2), 0u64) }
+    } else if line != 1 && col > 0 { (line, std.num.min(col, g.cols) - 1) } else if line > 0 { (if line <= 2 { 0u64 } else { line - 1 }, g.cols - 1) } else { (0u64, 0u64) }
+    g.go(l, c)
+    d.put_grid(g, l, c)
+    true
+}
+
+/// Enter: the cell below. Below the last row comes a new one, and an empty last row ends the table, as an empty item ends a list.
+fn Draft.enter_in_table(mut d: Draft) -> bool {
+    let (g, line, col) = d.grid() ?? return false
+    if line >= 2 && line + 1 == g.count() && g.is_empty_line(line) {
+        g.drop_last()
+        let end = d.line_break()
+        // What is typed next would be a row without an empty line above it.
+        let e = index.between(d.doc.text()[g.from..g.to].clone(), "${g.text()}$end$end")
+        d.swap(g.from + e.from, g.from + e.to, e.text)
+        d.go(g.from + g.text().len() + 2 * end.len(), false)
+        d.trail[d.trail.len() - 1].after = d.sel
+        return true
+    }
+    g.look(.Some((line, col)))
+    let (to, c) = (std.num.max(line + 1, 2), std.num.min(col, g.cols - 1))
+    g.go(to, c)
+    d.put_grid(g, to, c)
+    true
+}
+
+/// Changes the rows or columns with the cursor or the chosen text, and says why when it does not.
+fn Draft.change_table(mut d: Draft, act: note.GridAct) -> str {
+    let (g, line, col) = d.grid() ?? return "The cursor is not in a table."
+    let (first, last) = (std.num.min(g.find(d.low()).0, line), std.num.max(g.find(d.high()).0, line))
+    let into = d.sel.caret - std.num.min(g.cell(line, col).0, d.sel.caret)
+    let stays = act is .RowUp | .RowDown | .ColumnBack | .ColumnOn | .Align { .. }
+    g.look(.None)
+    match g.act(act, first, last, col) {
+        .Ok((l, c)) => {
+            d.put_grid(g, l, c, if stays { .Some(into) } else { .None })
+            ""
+        }
+        .Err(why) => why
+    }
+}
+
+/// Deletes the table with the cursor as a whole.
+fn Draft.drop_table(mut d: Draft) {
+    let (g, _, _) = d.grid() ?? return
+    d.swap(g.from, g.to, "")
+    d.go(g.from, false)
+}
+
+fn State.table_commands(s: State, mut out: Vec<Command>) {
+    if !s.pane.editing { return }
+    let i = s.open_draft() ?? return
+    if s.drafts[i].grid() is .None { return }
+    for (name, act) in [
+        ("Table: add a row below", note.GridAct.RowBelow)
+        ("Table: add a row above", note.GridAct.RowAbove)
+        ("Table: add a column to the right", note.GridAct.ColumnAfter)
+        ("Table: add a column to the left", note.GridAct.ColumnBefore)
+        ("Table: move this row up", note.GridAct.RowUp)
+        ("Table: move this row down", note.GridAct.RowDown)
+        ("Table: move this column to the left", note.GridAct.ColumnBack)
+        ("Table: move this column to the right", note.GridAct.ColumnOn)
+        ("Table: align this column to the left", note.GridAct.Align { to: .Left })
+        ("Table: center this column", note.GridAct.Align { to: .Center })
+        ("Table: align this column to the right", note.GridAct.Align { to: .Right })
+        ("Table: delete this row", note.GridAct.RowDrop)
+        ("Table: delete this column", note.GridAct.ColumnDrop)
+    ] { out.push(command(name, if act is .RowUp { "Ctrl+Alt+↑" } else if act is .RowDown { "Ctrl+Alt+↓" } else { "" }, .Edit { op: .Table { act } })) }
+    out.push(command("Table: delete the whole table", "", .Edit { op: .DropTable }))
+}

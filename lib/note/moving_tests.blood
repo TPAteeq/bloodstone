@@ -1,0 +1,173 @@
+/// Moving items and paragraphs: what goes along, what stays, and what is refused.
+namespace note
+
+/// The note after a move, with `‸` at the cursor, or two of them around the chosen text. `!` and why when nothing was done.
+priv fn after(text: str, way: Shift, alone: bool = false) -> str {
+    let parts = text.split("‸")
+    let src = text.replace("‸", "")
+    let a = parts[0].len()
+    let c = if parts.len() > 2 { a + parts[1].len() } else { a }
+    match read(src).shift(src, a, c, way, alone) {
+        .Err(why) => "!$why"
+        .Ok(m) => {
+            let s = "${src[0..m.from]}${m.text}${src[m.to..]}"
+            if m.anchor == m.caret { "${s[0..m.caret]}‸${s[m.caret..]}" } else { "${s[0..m.anchor]}‸${s[m.anchor..m.caret]}‸${s[m.caret..]}" }
+        }
+    }
+}
+
+test "an item takes along what is under it, and passes all of its neighbour" {
+    assert after("- a\n  - a1\n- b‸\n  - b1\n- c", .Up) == "- b‸\n  - b1\n- a\n  - a1\n- c"
+    assert after("- a‸\n  - a1\n- b\n  - b1\n- c", .Down) == "- b\n  - b1\n- a‸\n  - a1\n- c"
+    assert after("- a\n\t- a1\n\t- ‸a2\n- c", .Up) == "- a\n\t- ‸a2\n\t- a1\n- c"
+    // The last line of the file has no line break, and keeps none.
+    assert after("- a\r\n- b‸", .Up) == "- b‸\r\n- a"
+    assert after("- a\r\n- b‸\r\n", .Up) == "- b‸\r\n- a\r\n"
+    // More paragraphs, code and empty lines of an item stay with it.
+    assert after("- a‸\n\n  more\n\n  ```\n  - x\n  ```\n\n- b\n\nend", .Down) == "- b\n\n- a‸\n\n  more\n\n  ```\n  - x\n  ```\n\nend"
+    // The cursor in a later line of the item.
+    assert after("- a\n- b\n  mo‸re\n  - b1", .Up) == "- b\n  mo‸re\n  - b1\n- a"
+    assert after("> - a\n> - ‸b\n>   - b1\n>\n> end", .Up) == "> - ‸b\n>   - b1\n> - a\n>\n> end"
+    assert after("- [ ] ü 😀\n- [x] שלום‸ x", .Up) == "- [x] שלום‸ x\n- [ ] ü 😀"
+}
+
+test "at the end of its list an item goes to the next one beside its parent, or stays" {
+    assert after("- a\n  - a1\n- b\n  - ‸b1\n  - b2", .Up) == "- a\n  - a1\n  - ‸b1\n- b\n  - b2"
+    assert after("- a\n  - a1‸\n- b\n  - b1", .Down) == "- a\n- b\n  - a1‸\n  - b1"
+    assert after("- a\n- b\n  - ‸b1", .Up) == "- a\n  - ‸b1\n- b"
+    assert after("- a\n  - ‸a1\n  - a2", .Up) == "!Halt.End"
+    assert after("- a\n  - ‸a1", .Down) == "!Halt.End"
+    assert after("‸- a\n- b", .Up) == "!Halt.End" && after("- a\n- b‸", .Down) == "!Halt.End"
+    // Lists that go in by different steps.
+    assert after("- a\n    - a1\n- b\n  - ‸b1", .Up) == "- a\n    - a1\n    - ‸b1\n- b"
+}
+
+test "an item leaves its list for the one behind a heading" {
+    let day = "## Today\n- a\n- b\n\n## Tomorrow\n- c\n"
+    assert after(day.replace("- b", "- b‸"), .Down) == "## Today\n- a\n\n## Tomorrow\n- b‸\n- c\n"
+    assert after(day.replace("- c", "- ‸c"), .Up) == "## Today\n- a\n- b\n- ‸c\n\n## Tomorrow\n"
+    assert after("text\n\n- a‸\n  - a1\n- b\n\nend", .Up) == "- a‸\n  - a1\n\ntext\n\n- b\n\nend"
+    assert after("- a\n- b‸\n\ntext\n\nend", .Down) == "- a\n\ntext\n\n- b‸\n\nend"
+    assert after("- a\n- b‸\n\ntext", .Down) == "- a\n\ntext\n\n- b‸"
+    assert after("# H\n- a‸", .Up) == "- a‸\n\n# H"
+    assert after("1. a\n2. b‸\n\n## H\n\n1. c\n2. d", .Down) == "1. a\n\n## H\n\n1. b‸\n2. c\n3. d"
+    // What a list is called stays with the list.
+    assert after("- a\n- b‸\n\n^name", .Up) == "- b‸\n- a\n\n^name"
+}
+
+test "numbers count on, and what is under a longer number moves in" {
+    assert after("1. a\n2. ‸b\n3. c", .Up) == "1. ‸b\n2. a\n3. c"
+    assert after("5) a‸\n6) b", .Down) == "5) b\n6) a‸"
+    assert after("1. a\n1. b‸\n1. c", .Up) == "1. b‸\n1. a\n1. c"
+    assert after("9. a‸\n   - x\n     - y\n\n   more\n10. b", .Down) == "9. b\n10. a‸\n    - x\n      - y\n\n    more"
+    assert after("1. a\n2. b‸\n   1. x\n3. c", .Down) == "1. a\n2. c\n3. b‸\n   1. x"
+    assert after("1. [ ] a\n2. [x] b‸", .Up) == "1. [x] b‸\n2. [ ] a"
+    // Other lists of the note are left alone, however they are numbered.
+    assert after("1. a\n2. b‸\n   3. x\n   7. y", .Up) == "1. b‸\n   3. x\n   7. y\n2. a"
+}
+
+test "only the item moves, and what was under it finds another parent" {
+    assert after("- a\n  - a1\n- b‸\n  - b1\n- c", .Up, true) == "- b‸\n- a\n  - a1\n  - b1\n- c"
+    assert after("- a\n- b‸\n  - b1\n- c\n  - c1", .Down, true) == "- a\n  - b1\n- c\n  - c1\n- b‸"
+    // Nothing above can take it, so it comes out.
+    assert after("- b‸\n  - b1\n    - b2\n- c", .Down, true) == "- b1\n  - b2\n- c\n- b‸"
+    assert after("- b‸\n  - b1", .Up, true) == "!Halt.End" && after("- b‸\n  - b1", .Down, true) == "!Halt.End"
+    assert after("- a\n- b‸", .Up, true) == "- b‸\n- a"
+    assert after("1. a\n2. b‸\n   1. x\n3. c", .Down, true) == "1. a\n   1. x\n2. c\n3. b‸"
+    // The words behind the item under it would change hands.
+    assert after("- a\n- b‸\n  - b1\n\n  words\n- c", .Up, true) == "!Halt.End"
+}
+
+test "in and out, with what is under it or without" {
+    assert after("- a\n- b‸\n  - b1\n- c", .In) == "- a\n  - b‸\n    - b1\n- c"
+    assert after("- a\n- b‸\n  - b1\n- c", .In, true) == "- a\n  - b‸\n  - b1\n- c"
+    assert after("- a\n\t- a1\n- b‸\n\t- b1", .In) == "- a\n\t- a1\n\t- b‸\n\t\t- b1"
+    assert after("- a\n\t- a1\n- b‸\n  - b1", .In, true) == "- a\n\t- a1\n\t- b‸\n\t- b1"
+    assert after("1. a\n2. b‸\n3. c", .In) == "1. a\n   1. b‸\n2. c"
+    assert after("1. a\n   1. x\n2. b‸\n3. c", .In) == "1. a\n   1. x\n   2. b‸\n2. c"
+    assert after("- a\n  - b‸\n    - b1\n  - c\n- d", .Out) == "- a\n- b‸\n  - b1\n  - c\n- d"
+    assert after("1. a\n   1. b‸\n   2. c\n2. d", .Out) == "1. a\n2. b‸\n   1. c\n3. d"
+    assert after("- a\n  1. b‸\n  2. c", .Out) == "- a\n1. b‸\n   1. c"
+    assert after("- ‸a\n- b", .In) == "!Halt.End" && after("- ‸a\n- b", .Out) == "!Halt.End" && after("te‸xt", .In) == "!Halt.End"
+    // Chosen items go together.
+    assert after("- a\n- ‸b\n- c‸\n- d", .In) == "- a\n  - ‸b\n  - c‸\n- d"
+}
+
+test "chosen items and paragraphs move together" {
+    assert after("- a\n- ‸b\n  - b1\n- c‸\n- d", .Down) == "- a\n- d\n- ‸b\n  - b1\n- c‸"
+    assert after("- a\n  - ‸a1\n- b‸\n- c", .Down) == "- c\n- a\n  - ‸a1\n- b‸"
+    assert after("one\n\n‸two\n\n- three‸\n\nfour", .Up) == "‸two\n\n- three‸\n\none\n\nfour"
+    // A choice up to the start of a line has nothing of that line.
+    assert after("- ‸a\n‸- b\n- c", .Down) == "- b\n- ‸a‸\n- c"
+}
+
+test "paragraphs, headings, tables and code go past each other whole" {
+    assert after("one\nmore\n\ntwo‸\n\n\nthree", .Up) == "two‸\n\none\nmore\n\n\nthree"
+    assert after("one‸\n\n- a\n- b\n\n", .Down) == "- a\n- b\n\none‸\n\n"
+    assert after("one‸\n\n| a |\n|---|\n| 1 |", .Down) == "| a |\n|---|\n| 1 |\n\none‸"
+    assert after("---\nk: v\n---\none\n\ntwo‸", .Up) == "---\nk: v\n---\ntwo‸\n\none"
+    assert after("---\nk: v\n---\none‸\n\ntwo", .Up) == "!Halt.End"
+    // Without an empty line they would become one.
+    assert after("# H\none\n\ntwo\n# K‸", .Up) == "# H\none\n\n# K‸\ntwo"
+    assert after("one\n# H‸\ntwo", .Down) == "one\n\ntwo\n\n# H‸"
+    // A line at the top of the file would become properties.
+    assert after("one\n\n---‸\n\nk: v\n\n---", .Up) == "!Halt.Unsafe"
+    // Text four spaces in is code, and behind a list it would be a part of it.
+    assert after("- a\n\none‸\n\n    code", .Down) == "!Halt.Unsafe"
+}
+
+test "a line of code moves inside its block" {
+    assert after("```\na\nb‸\nc\n```", .Up) == "```\nb‸\na\nc\n```"
+    assert after("```\n‸a\nb‸\nc\n```\n\nx", .Down) == "```\nc\n‸a\nb‸\n```\n\nx"
+    assert after("```\na‸\nb\n```", .Up) == "```\na‸\nb\n```"
+    assert after("x\n\n```‸\na\n```", .Up) == "```‸\na\n```\n\nx"
+}
+
+/// A list made at random, with loose parts, numbers, tasks and lines that go on.
+priv fn some_list(mut r: Dice) -> str {
+    let out = ""
+    let deep: Vec<str> = [""]
+    for i in 0..3 + r.below(9) {
+        let to = std.num.min(r.below(deep.len() + 1), deep.len() - 1)
+        deep.truncate(to + 1)
+        let lead = deep[to].clone()
+        let sign = match r.below(4) { 0 => "1. ", 1 => "- [ ] ", _ => "- " }
+        out.push("$lead${sign}w$i\n")
+        let under = if sign == "1. " { "$lead   " } else { "$lead  " }
+        if r.below(6) == 0 { out.push("${under}more$i\n") }
+        if r.below(9) == 0 { out.push("\n${under}para$i\n\n") }
+        deep.push(under)
+    }
+    out
+}
+
+priv fn words_in(s: str) -> Vec<str> {
+    let all = [w.clone() for w in s.replace("\n", " ").split(" ") if w.len() > 1 && !w.ends_with(".")]
+    all.sort()
+    all
+}
+
+test "at random no word is lost, and the cursor stays at its words" {
+    let r = Dice { state: 20261231 }
+    let moved: u64 = 0
+    let unsafe: u64 = 0
+    for _ in 0..1500 {
+        let src = "Top\n\n${some_list(mut r)}\n# Part\n\n${some_list(mut r)}\nEnd\n"
+        let n = read(src)
+        let at = r.below(src.len())
+        let way = match r.below(4) { 0 => Shift.Up, 1 => Shift.Down, 2 => Shift.In, _ => Shift.Out }
+        let only = r.below(3) == 0
+        let got = n.shift(src, at, at, way, only)
+        if got is .Err(.Unsafe) { unsafe += 1 }
+        let .Ok(m) = got else { continue }
+        moved += 1
+        let new = "${src[0..m.from]}${m.text}${src[m.to..]}"
+        assert words_in(new) == words_in(src)
+        assert m.caret <= new.len() && new.is_char_boundary(m.caret)
+        let (a, z) = line_around(src, at)
+        let here = src[a..z].trim().replace("- ", "").replace("1. ", "")
+        let (b, y) = line_around(new, m.caret)
+        assert new[b..y].trim_view().ends_with(here)
+    }
+    assert moved > 700 && unsafe < 20
+}

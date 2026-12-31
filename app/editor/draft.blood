@@ -596,7 +596,7 @@ pub fn Draft.wrap(mut d: Draft, sign: str) {
 }
 
 /// Whether `sign` ends at `at`, and is not a part of a longer one.
-priv fn ends_in(src: view str, at: u64, sign: str) -> bool {
+fn ends_in(src: view str, at: u64, sign: str) -> bool {
     let n = sign.len()
     if at < n || !src.is_char_boundary(at - n) || src[at - n..at] != sign { return false }
     n > 1 || at < 2 || src.byte(at - 2) != src.byte(at - 1)

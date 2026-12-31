@@ -17,6 +17,13 @@ pub enum Op {
     Enter
     Erase { back: bool, word: bool }
     Indent { back: bool }
+    /// Moves what the cursor is in, or list items in or out. `alone` leaves what is under an item.
+    Shift { way: note.Shift, alone: bool }
+    /// Changes the rows and columns of the table with the cursor.
+    Table { act: note.GridAct }
+    DropTable
+    /// Makes the chosen line a heading, or a smaller one, or text again.
+    NextHeading
     Wrap { sign: str }
     /// Erases to the start or the end of the line on screen.
     EraseLine { back: bool }
@@ -74,7 +81,7 @@ pub enum Op {
 /// Whether it changes the text, and needs to know nothing about where letters are on the screen.
 fn Op.is_writing(op: Op) -> bool {
     match op {
-        .Type { .. } | .Commit { .. } | .EndCompose | .Late { .. } | .Enter | .Erase { .. } | .Kill | .Indent { .. } | .Wrap { .. } | .Check | .DropLines | .Link | .Cut | .Paste | .Undo | .Redo | .Tick { .. } | .SetProp { .. } | .AddProp { .. } | .DropProp { .. } | .Replace { .. } | .Put { .. } | .KeepValues { .. } | .Rewrite { .. } | .AddBlock { .. } | .Fill { .. } => true
+        .Type { .. } | .Commit { .. } | .EndCompose | .Late { .. } | .Enter | .Erase { .. } | .Kill | .Indent { .. } | .Shift { .. } | .Table { .. } | .DropTable | .NextHeading | .Wrap { .. } | .Check | .DropLines | .Link | .Cut | .Paste | .Undo | .Redo | .Tick { .. } | .SetProp { .. } | .AddProp { .. } | .DropProp { .. } | .Replace { .. } | .Put { .. } | .KeepValues { .. } | .Rewrite { .. } | .AddBlock { .. } | .Fill { .. } => true
         _ => false
     }
 }
@@ -95,7 +102,7 @@ pub layer Board.Window(host: u64): Board needs { ui.WindowHost } {
 
 /// Which text and which raw part the reader shows.
 @derive(Copy, Eq)
-pub struct Shown { rev: Option<u64> = .None, raw: Option<(u64, u64)> = .None, live: Option<Opened> = .None }
+pub struct Shown { rev: Option<u64> = .None, raw: Option<(u64, u64)> = .None, live: Option<Opened> = .None, cell: Option<CellOpen> = .None }
 
 @derive(Copy)
 pub struct Press {
@@ -148,6 +155,7 @@ priv fn name_op(s: State, key: ui.KeyIn, m: ui.Mods) -> Option<Op> {
 
 /// The keys that work in a note. Ctrl arrives as `cmd`. On a Mac, Option goes by words and Command by lines.
 fn op_for(key: ui.KeyIn, m: ui.Mods, mac: bool) -> Option<Op> {
+    if m.opt && m.cmd && !m.ctrl && !m.shift && key is .Up | .Down { return .Some(.Shift { way: if key is .Up { .Up } else { .Down }, alone: false }) }
     // Elsewhere Alt belongs to the window: back and forward.
     if m.opt && (!mac || m.cmd) { return .None }
     if mac && m.ctrl { return if m.opt || m.cmd { .None } else { control_op(key, m.shift) } }
@@ -292,13 +300,13 @@ fn State.show_draft(mut s: State, i: u64, always: bool) needs { vault.Files } {
     if sheet_of(s.drafts[i].path) is .Canvas { return s.show_board(s.drafts[i].path.clone(), s.drafts[i].doc.to_str()) }
     // Nothing opens or closes under a pointer that is held down.
     if s.pane.press.held && s.pane.shown.rev == .Some(s.drafts[i].doc.rev()) && !always { return }
-    let (want, part, live) = s.view_of(i)
+    let (want, part, live, cell) = s.view_of(i)
     if want == s.pane.shown && !always { return }
     // A place that was searched for is only known in the text it was found in.
     if want.rev != s.pane.shown.rev { s.pane.found = .None }
     let props = note.read_props(s.drafts[i].doc.to_str(), s.drafts[i].note.front)
     s.pane.shown = want
-    let page = make_page(s.drafts[i].note, s.drafts[i].path, s.lib, part, mut s.inside, live)
+    let page = make_page(s.drafts[i].note, s.drafts[i].path, s.lib, part, mut s.inside, live, false, cell)
     let view = s.note_view()
     if page.words_when_bare() is .Some(why) {
         let path = s.drafts[i].path.clone()
@@ -312,12 +320,13 @@ fn State.show_draft(mut s: State, i: u64, always: bool) needs { vault.Files } {
 }
 
 /// How draft `i` is to be shown now.
-priv fn State.view_of(s: State, i: u64) -> (Shown, Option<RawPart>, Option<note.Live>) {
+priv fn State.view_of(s: State, i: u64) -> (Shown, Option<RawPart>, Option<note.Live>, Option<CellPart>) {
     let rev = s.drafts[i].doc.rev()
-    if !s.pane.editing { return (Shown { rev: .Some(rev) }, .None, .None) }
+    if !s.pane.editing { return (Shown { rev: .Some(rev) }, .None, .None, .None) }
     match s.drafts[i].writing() {
-        .Live { live } => (Shown { rev: .Some(rev), live: .Some(Opened { block: live.block, open: live.open, kind: live.kind }) }, .None, .Some(live))
-        .Raw { from, to } => (Shown { rev: .Some(rev), raw: .Some((from, to)) }, .Some(RawPart { from, to, text: s.drafts[i].text()[from..to].clone() }), .None)
+        .Live { live } => (Shown { rev: .Some(rev), live: .Some(Opened { block: live.block, open: live.open, kind: live.kind }) }, .None, .Some(live), .None)
+        .Raw { from, to } => (Shown { rev: .Some(rev), raw: .Some((from, to)) }, .Some(RawPart { from, to, text: s.drafts[i].text()[from..to].clone() }), .None, .None)
+        .Cell { open } => (Shown { rev: .Some(rev), cell: .Some(open) }, .None, .None, .Some(CellPart { start: open.start, cell: open.cell, from: open.from, text: s.drafts[i].text()[open.from..open.to].clone() }))
     }
 }
 
@@ -456,6 +465,7 @@ priv fn State.run_op(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, B
         .StepName { down } => s.names.list.step(down)
         .NoNames => { s.names.quiet = .Some(s.names.from) }
         .Templates => s.offer_templates(i)
+        .Fill { .. } if s.drafts[i].grid() is .Some(_) => { s.notice = "A template does not fit into a table. Choose a place outside of it." }
         .Fill { text } => { if !s.drafts[i].fill(text) { s.notice = "This note has properties of its own, so those of the template were left out." } }
         .Press { x, y, clicks, extend } => {
             s.lay_draft(i)
@@ -492,17 +502,22 @@ priv fn State.run_op(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, B
             s.drafts[i].end_composing()
         }
         .Late { text, done } => s.drafts[i].hear_late(text, done)
-        .Kill => s.drafts[i].kill()
+        .Kill => { if !s.drafts[i].erase_cell(false) { s.drafts[i].kill() } }
         .Go { way, extend, word } => s.go(i, way, extend, word)
         .Type { text } | .Commit { text } => {
             s.drafts[i].composing = ""
-            s.drafts[i].type_text(text)
+            if !s.drafts[i].type_in_cell(text, false) { s.drafts[i].type_text(text) }
         }
-        .Enter => s.drafts[i].enter()
-        .Erase { back, word } => s.drafts[i].erase(back, if word { .Word } else { .Letter })
-        .Indent { back } => s.drafts[i].indent(back)
-        .Wrap { sign } => s.drafts[i].wrap(sign)
+        .Enter => { if !s.drafts[i].enter_in_table() { s.drafts[i].enter() } }
+        .Erase { back, word } => { if !s.drafts[i].erase_in_cell(back, if word { .Word } else { .Letter }) { s.drafts[i].erase(back, if word { .Word } else { .Letter }) } }
+        .Indent { back } => { if !s.drafts[i].tab_in_table(back) { s.drafts[i].indent(back) } }
+        .Shift { way, alone } => s.say_why(s.drafts[i].shift(way, alone))
+        .Table { act } => s.say_why(s.drafts[i].change_table(act))
+        .DropTable => s.drafts[i].drop_table()
+        .NextHeading => s.drafts[i].next_heading()
+        .Wrap { sign } => { if s.drafts[i].in_one_cell() { s.drafts[i].wrap(sign) } }
         .EraseLine { back } => {
+            if s.drafts[i].erase_cell(back) { return s.after_op(i, rev, false) }
             let (was, steps) = (s.drafts[i].sel, s.drafts[i].trail.len())
             if !s.drafts[i].has_selection() { s.go(i, if back { .Start } else { .End }, true, false) }
             // At the line's border there is only the border left to erase.
@@ -510,9 +525,12 @@ priv fn State.run_op(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, B
             // Undo brings the cursor back, and not the choice made here.
             if s.drafts[i].trail.len() > steps { s.drafts[i].trail[steps].before = was }
         }
+        // A row of a table is no task.
+        .Check if s.drafts[i].grid() is .Some(_) => {}
+        .DropLines if s.drafts[i].grid() is .Some(_) => s.say_why(s.drafts[i].change_table(.RowDrop))
         .Check => { if !(s.drafts[i].on_task() && s.turn_repeating(i, s.drafts[i].sel.caret)) { s.drafts[i].check() } }
         .DropLines => s.drafts[i].drop_lines()
-        .Link => s.drafts[i].link()
+        .Link => { if s.drafts[i].in_one_cell() { s.drafts[i].link() } }
         .All => {
             let end = s.drafts[i].doc.len()
             s.drafts[i].go(0, false)
@@ -522,15 +540,15 @@ priv fn State.run_op(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, B
         .Cut => {
             if s.drafts[i].has_selection() {
                 Board.write(s.drafts[i].selected())
-                s.drafts[i].cut()
+                if !s.drafts[i].erase_in_cell(true, .Letter) { s.drafts[i].cut() }
             }
         }
         .Paste => {
             let text = Board.read()
             // Without text there may be a picture, which takes a moment to fetch.
-            if text.is_empty() { s.errands.picture = .Some(ClipAsk { path: s.drafts[i].path.clone(), right: s.right }) } else if !s.drafts[i].paste_link(text) { s.drafts[i].paste(text) }
+            if text.is_empty() { s.errands.picture = .Some(ClipAsk { path: s.drafts[i].path.clone(), right: s.right }) } else if !(s.drafts[i].in_one_cell() && s.drafts[i].paste_link(text)) && !s.drafts[i].type_in_cell(text, true) { s.drafts[i].paste(text) }
         }
-        .Put { text } => s.drafts[i].paste(text)
+        .Put { text } => { if !s.drafts[i].type_in_cell(text, true) { s.drafts[i].paste(text) } }
         .Replace { edits, rev: of } => { if of == rev { s.drafts[i].change(edits) } }
         .Select { from, to } => {
             s.pane.editing = true
@@ -595,6 +613,11 @@ priv fn State.run_op(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, B
         }
         .Save => { s.drafts[i].due_ns = 1 }
     }
+    s.after_op(i, rev, offers)
+}
+
+/// Notes that the text changed, and offers names for what was typed.
+priv fn State.after_op(mut s: State, i: u64, rev: u64, offers: bool) needs { vault.Files, Ruler } {
     if s.drafts[i].doc.rev() != rev {
         s.renamed = .None
         s.drafts[i].touch(s.now)
@@ -603,6 +626,9 @@ priv fn State.run_op(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, B
     }
     if offers { s.offer_names(i) }
 }
+
+/// Says why something was not done, when there is a reason worth telling.
+priv fn State.say_why(mut s: State, why: str) { if !why.is_empty() { s.notice = why.clone() } }
 
 priv fn State.go(mut s: State, i: u64, way: Way, extend: bool, word: bool) needs { vault.Files, Ruler } {
     let at = s.drafts[i].sel.caret

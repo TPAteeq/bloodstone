@@ -1,0 +1,32 @@
+/// Moves paragraphs, list items and rows of tables, with the keyboard or from the palette.
+namespace bloodsidian
+
+/// Says why it did not work, if there is more to say than that nothing is further on. In a table the row moves, and with the
+/// names of its columns the table.
+fn Draft.shift(mut d: Draft, way: note.Shift, alone: bool) -> str {
+    if way is .Up | .Down && d.grid() is .Some((g, line, _)) && std.num.min(line, g.find(d.low()).0) >= 2 { return d.change_table(if way is .Up { .RowUp } else { .RowDown }) }
+    match d.note.shift(d.doc.to_str(), d.sel.anchor, d.sel.caret, way, alone) {
+        .Err(why) => return if why is .Unsafe { "This was left where it is: there it would be read as something else." } else { "" }
+        .Ok(m) => {
+            if d.doc.text()[m.from..m.to] == m.text { return "" }
+            d.swap(m.from, m.to, m.text)
+            d.sel = ui.doc.Selection { anchor: m.anchor, caret: m.caret }
+            d.trail[d.trail.len() - 1].after = d.sel
+        }
+    }
+    ""
+}
+
+/// Commands that work where the cursor is.
+fn State.moving_commands(s: State, mut out: Vec<Command>) {
+    if !s.pane.editing || s.open_draft() is .None { return }
+    for (name, key, way, alone) in [
+        ("Move this paragraph or list item up", "Ctrl+Alt+↑", note.Shift.Up, false)
+        ("Move this paragraph or list item down", "Ctrl+Alt+↓", note.Shift.Down, false)
+        ("Move only this list item up, not what is under it", "", note.Shift.Up, true)
+        ("Move only this list item down, not what is under it", "", note.Shift.Down, true)
+        ("Indent this list item with what is under it", "", note.Shift.In, false)
+        ("Indent only this list item, not what is under it", "", note.Shift.In, true)
+        ("Outdent this list item with what is under it", "", note.Shift.Out, false)
+    ] { out.push(command(name, key, .Edit { op: .Shift { way, alone } })) }
+}

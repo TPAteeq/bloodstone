@@ -595,6 +595,7 @@ pub fn State.prepare(mut s: State) needs { Ruler } {
     s.pane.reader.now = s.now
     s.pane.reader.prepare(width, view, s.pics, s.kind, s.look)
     s.mark_draft()
+    s.follow_bar()
     s.pane.reader.want_pictures(mut s.pics)
     s.pane.reader.want_scripts(mut s.pics)
     s.take_off(bare)
@@ -996,6 +997,7 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             if op is .Press { .. } { s.pane.press.held = true } else if op is .Release { s.pane.press.held = false }
             if op is .Leave { cmds.focus(ui.Id.none()) }
             if op is .Undo && s.undo_rename() { return cmds }
+            s.bar_hears(op, mut cmds)
             s.add_op(op)
         }
         .Begin => {
@@ -1360,6 +1362,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             }
         }
         if s.names.on && s.pane.editing && s.open_clash() is .None { draw_names(s, s.names, mut v) }
+        draw_chosen_bar(s, mut v)
         if s.here.on && !s.has_panel() { draw_here(s, s.here, mut v) }
         if s.graph.on { draw_graph(s, s.graph, mut v) }
         if s.looks.on { draw_look(s, s.looks, mut v) }

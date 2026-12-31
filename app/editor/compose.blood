@@ -221,6 +221,11 @@ fn Draft.kill(mut d: Draft) {
 /// What one, two or three clicks at `at` choose: a place, a word or a line.
 fn Draft.unit_at(d: Draft, at: u64, clicks: u32) -> (u64, u64) {
     if clicks < 2 { return (at, at) }
+    // In a table a cell takes the place of the line.
+    if d.cell_at(at) is .Some((_, _, _, from, to)) {
+        let (a, z) = d.word_at(at)
+        return if clicks > 2 || a < from || z > to { (from, to) } else { (a, z) }
+    }
     if clicks == 2 { return d.word_at(at) }
     let src = d.doc.text()
     let (from, to) = note.line_around(src, at)

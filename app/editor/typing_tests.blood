@@ -62,7 +62,8 @@ test "a click puts the cursor at the clicked letter, and only that block opens" 
             tap(mut s, words, 1)
             assert ahead(s, words.len()) == words
             let raw = s.pane.reader.page.note.blocks.filter() { b => b.kind is .Raw { .. } }.len()
-            assert raw == (if words == "x1" || words == "y1" { 1 } else { 0 }) && (raw == 1) != (s.pane.reader.page.live is .Some(_))
+            // A table stays drawn, with one cell as it is written.
+            assert raw == 0 && (s.pane.reader.page.cell is .Some(_)) == (words == "x1" || words == "y1") && (s.pane.reader.page.cell is .Some(_)) != (s.pane.reader.page.live is .Some(_))
             // The same click again, now with its signs on show, changes nothing.
             tap(mut s, words, 1)
             assert ahead(s, words.len()) == words

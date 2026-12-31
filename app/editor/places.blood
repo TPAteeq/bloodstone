@@ -40,6 +40,7 @@ priv fn Reader.fields(r: Reader, at: u64, look: theme.Theme) -> Vec<Field> {
 priv fn Reader.words(r: Reader, at: u64, f: Field, src: view str) -> (str, Vec<u64>) {
     let b = r.page.note.blocks.get_view(r.rows[at].block) ?? return ("", [0])
     if r.page.live is .Some((live, places)) && live == r.rows[at].block { return (b.text.plain.clone(), places.clone()) }
+    if r.page.cell is .Some((table, cell, places)) && table == r.rows[at].block && cell == f.cell { return (b.cells[cell].plain.clone(), places.clone()) }
     if b.kind is .Raw { .. } {
         let from: u64 = 0
         for _ in 0..f.placed { from = note.next_line(b.text.plain, from) }

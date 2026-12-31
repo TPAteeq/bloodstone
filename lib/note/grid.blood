@@ -1,0 +1,340 @@
+/// A table as it is written, line by line and cell by cell, and the changes of its rows and columns. What stands in a cell is
+/// only moved, never read.
+namespace note
+
+/// One line of a table. `cells` hold all that stands between the bars, blanks as well, and `at` says where each one starts.
+priv struct GridLine { lead: str, open: bool, cells: Vec<str>, at: Vec<u64>, shut: bool, tail: str, eol: str }
+
+/// A table in the lines `from..to`. Line 0 names the columns, and line 1 has the dashes below them.
+pub struct Grid { from: u64, to: u64, cols: u64, priv lines: Vec<GridLine>, priv neat: Option<Neat> = .None }
+
+/// How wide each column of a tidy table is, and whether letters that take two places count twice.
+priv struct Neat { widths: Vec<u64>, wide: bool }
+
+@derive(Copy, Eq, Show)
+pub enum GridAct { RowAbove, RowBelow, RowUp, RowDown, RowDrop, ColumnBefore, ColumnAfter, ColumnBack, ColumnOn, ColumnDrop, Align { to: Align } }
+
+/// Where the bars between the cells of a line are: not those behind a backslash, nor those in code.
+fn bars_in(line: view str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let i: u64 = 0
+    while i < line.len() {
+        let c = line.byte(i)
+        if c == '\\' { i += 2; continue }
+        if c == '|' { out.push(i) }
+        if c == '`' {
+            let n: u64 = 1
+            while i + n < line.len() && line.byte(i + n) == '`' { n += 1 }
+            i = past_code(line, i + n, n) ?? i + n
+            continue
+        }
+        i += 1
+    }
+    out
+}
+
+/// Behind the code that `n` backticks opened in front of `from`.
+priv fn past_code(line: view str, from: u64, n: u64) -> Option<u64> {
+    let i = from
+    while i < line.len() {
+        if line.byte(i) != '`' { i += 1; continue }
+        let run: u64 = 1
+        while i + run < line.len() && line.byte(i + run) == '`' { run += 1 }
+        i += run
+        if run == n { return .Some(i) }
+    }
+    .None
+}
+
+priv fn grid_line(src: view str, from: u64, lead: u64, to: u64, eol: str) -> Option<GridLine> {
+    let words = src[from + lead..to].trim_end_view()
+    let start = from + lead
+    let end = start + words.len()
+    if words.is_empty() { return .None }
+    let bars = bars_in(words)
+    let open = !bars.is_empty() && bars[0] == 0
+    let shut = !bars.is_empty() && bars[bars.len() - 1] + 1 == words.len() && (bars.len() > 1 || !open)
+    let cells: Vec<str> = []
+    let at: Vec<u64> = []
+    let i: u64 = if open { 1 } else { 0 }
+    for b in bars {
+        if b < i { continue }
+        cells.push(words[i..b].clone())
+        at.push(start + i)
+        i = b + 1
+    }
+    if !shut {
+        // Blanks at the end are a part of an open cell.
+        cells.push("${words[i..]}${src[end..to]}")
+        at.push(start + i)
+    }
+    // What is not cut as the note is read is left alone.
+    let same: Vec<md.Span> = []
+    let bytes = std.bytes.of_str(words)
+    md.split_table_row(bytes.view_of(), mut same)
+    if same.len() != cells.len() { return .None }
+    for c in 0..cells.len() { if std.text.from_utf8_lossy(same[c].slice(bytes.view_of())) != cells[c].trim_view() { return .None } }
+    .Some(GridLine { lead: src[from..start].clone(), open, cells: move cells, at: move at, shut, tail: if shut { src[end..to].clone() } else { "" }, eol: eol.clone() })
+}
+
+/// The table with byte `at`. Nothing when it is not cut into cells here as it is when the note is read.
+pub fn Note.grid_at(n: Note, src: view str, at: u64) -> Option<Grid> {
+    for i in 0..n.blocks.len() {
+        let b = n.blocks.get_view(i) ?? break
+        let .Table { cols } = b.kind else { continue }
+        if b.start > src.len() || cols == 0 { continue }
+        let from = line_around(src, b.start).0
+        if from > at { break }
+        let count = b.cells.len() / cols + 1
+        let line = from
+        let lines: Vec<GridLine> = []
+        for k in 0..count {
+            let (_, to) = line_around(src, line)
+            let lead = if k == 0 { std.num.max(lead_of(src[line..to]), b.start - line) } else { lead_of(src[line..to]) }
+            let next = next_line(src, line)
+            lines.push(grid_line(src, line, lead, to, if k + 1 < count { src[to..next].clone() } else { "" }) ?? break)
+            if k + 1 == count { line = to } else { line = next }
+        }
+        if lines.len() < count { if at <= b.end { return .None } else { continue } }
+        if at > line { continue }
+        if lines[1].cells.len() != cols || lines[0].cells.len() != cols { return .None }
+        return .Some(Grid { from, to: line, cols, lines: move lines })
+    }
+    .None
+}
+
+pub fn Grid.count(g: Grid) -> u64 { g.lines.len() }
+
+/// The line and the column of a place. In front of the first bar it is the first cell, and behind the last one the last.
+pub fn Grid.find(g: Grid, at: u64) -> (u64, u64) {
+    let line: u64 = 0
+    for i in 0..g.lines.len() { if g.lines[i].at[0] - g.lines[i].lead.len() - (if g.lines[i].open { 1 } else { 0 }) <= at { line = i } }
+    let col: u64 = 0
+    for c in 0..g.lines[line].at.len() { if g.lines[line].at[c] <= at { col = c } }
+    (line, col)
+}
+
+/// Where the words of a cell are. An empty one has a place behind its first blank.
+pub fn Grid.cell(g: Grid, line: u64, col: u64) -> (u64, u64) {
+    let l = std.num.min(line, g.lines.len() - 1)
+    let c = std.num.min(col, g.lines[l].cells.len() - 1)
+    let text = g.lines[l].cells[c].clone()
+    let start = g.lines[l].at[c]
+    if text.trim_view().is_empty() {
+        let at = start + std.num.min(text.len(), 1)
+        return (at, at)
+    }
+    let from = start + text.len() - text.trim_start_view().len()
+    (from, from + text.trim_view().len())
+}
+
+/// Where a cell starts and ends with all its blanks, between its bars.
+pub fn Grid.edges(g: Grid, line: u64, col: u64) -> (u64, u64) { (g.lines[line].at[col], g.lines[line].at[col] + g.lines[line].cells[col].len()) }
+
+/// Whether the line has this cell. A short line has fewer than the table.
+pub fn Grid.has(g: Grid, line: u64, col: u64) -> bool { line < g.lines.len() && col < g.lines[line].cells.len() }
+
+pub fn Grid.is_empty_line(g: Grid, line: u64) -> bool { g.lines[line].cells.all({ c => c.trim_view().is_empty() }) }
+
+/// How many places a text takes: marks on letters none, and those of Chinese, Japanese and Korean and small pictures two if `wide`.
+priv fn places_of(text: view str, wide: bool) -> u64 {
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        let a = text.byte(i).to_u32()
+        let len: u64 = if a < 0x80 { 1 } else if a < 0xe0 { 2 } else if a < 0xf0 { 3 } else { 4 }
+        let c = a
+        if len == 2 { c = a & 0x1f } else if len == 3 { c = a & 0xf } else if len == 4 { c = a & 7 }
+        for k in 1..len { c = c * 64 + (text.byte(i + k).to_u32() & 0x3f) }
+        i += len
+        let none = (c >= 0x300 && c < 0x370) || c == 0x200d || c == 0xfe0f
+        let two = (c >= 0x1100 && c < 0x1160) || (c >= 0x2e80 && c < 0xd7a4) || (c >= 0xf900 && c < 0xfb00) || (c >= 0xfe30 && c < 0xfe70) || (c >= 0xff00 && c < 0xff61) || (c >= 0x1f300 && c < 0x1fb00)
+        if !none { n += if wide && two { 2 } else { 1 } }
+    }
+    n
+}
+
+/// Looks whether all bars stand below each other. The cell at `skip` was just written in, so it may be longer or shorter.
+pub fn Grid.look(mut g: Grid, skip: Option<(u64, u64)>) {
+    g.neat = .None
+    if g.lines.any({ l => !l.open || !l.shut || l.cells.len() != g.cols || !l.tail.is_empty() }) { return }
+    for wide in [true, false] {
+        let widths: Vec<u64> = []
+        for c in 0..g.cols {
+            let all = [places_of(g.lines[l].cells[c], wide) for l in 0..g.lines.len() if skip != .Some((l, c))]
+            if !all.all({ w => w == all[0] }) { break }
+            widths.push(all[0])
+        }
+        if widths.len() == g.cols {
+            g.neat = .Some(Neat { widths: move widths, wide })
+            return
+        }
+    }
+}
+
+priv fn align_of(cell: view str) -> (bool, bool) { let t = cell.trim_view(); (t.starts_with(":"), t.len() > 1 && t.ends_with(":")) }
+
+/// Dashes as wide as `width`, with blanks around them if there were some.
+priv fn dashes(left: bool, right: bool, width: u64, blank: bool) -> str {
+    let taken: u64 = (if left { 1 } else { 0 }) + (if right { 1 } else { 0 }) + if blank { 2 } else { 0 }
+    let line = "${if left { ":" } else { "" }}${std.text.repeat("-", std.num.max(width, taken + 1) - taken)}${if right { ":" } else { "" }}"
+    if blank { " $line " } else { line }
+}
+
+/// A cell as wide as its column, with its words where the column wants them.
+priv fn Grid.padded(g: Grid, line: u64, col: u64, width: u64, wide: bool) -> str {
+    let cell = g.lines[line].cells[col].clone()
+    let (left, right) = align_of(g.lines[1].cells[col])
+    if line == 1 { return dashes(left, right, width, cell.starts_with(" ")) }
+    let words = cell.trim()
+    let room = width - std.num.min(places_of(words, wide), width)
+    // Beside the bars there is a blank where the table has them.
+    let edge: u64 = if room > 0 && g.lines[1].cells[col].starts_with(" ") || g.lines.any({ l => l.cells[col].starts_with(" ") && !l.cells[col].trim_view().is_empty() }) { std.num.min(room, 1) } else { 0 }
+    let before = if left && right { std.num.max(room / 2, edge) } else if right { room - edge } else { edge }
+    "${std.text.repeat(" ", before)}$words${std.text.repeat(" ", room - before)}"
+}
+
+/// Makes a table that was tidy tidy again. Columns only grow. Cells that fit are left as they are.
+fn Grid.settle(mut g: Grid) {
+    let .Some(neat) = g.neat.clone() else { return }
+    for c in 0..g.cols {
+        // Blanks beside the bars are kept where the table has them.
+        let blank: u64 = if g.lines.any({ l => l.cells[c].starts_with(" ") }) { 2 } else { 0 }
+        let width = neat.widths[c]
+        for l in 0..g.lines.len() { if l != 1 { width = std.num.max(width, places_of(g.lines[l].cells[c].trim_view(), neat.wide) + blank) } }
+        for l in 0..g.lines.len() { if places_of(g.lines[l].cells[c], neat.wide) != width { g.lines[l].cells[c] = g.padded(l, c, width, neat.wide) } }
+    }
+}
+
+/// The lines of the table.
+pub fn Grid.text(g: Grid) -> str {
+    let out = ""
+    for l in g.lines {
+        out.push(l.lead)
+        if l.open { out.push("|") }
+        out.push(std.text.join(l.cells, "|"))
+        if l.shut { out.push("|") }
+        out.push(l.tail)
+        out.push(l.eol)
+    }
+    out
+}
+
+/// Gives a line all its bars, and cells up to `count`.
+priv fn GridLine.fill(mut l: GridLine, count: u64) {
+    if !l.open {
+        l.open = true
+        if !l.cells[0].starts_with(" ") { l.cells[0] = " ${l.cells[0]}" }
+    }
+    if !l.shut {
+        l.shut = true
+        let last = l.cells.len() - 1
+        if !l.cells[last].ends_with(" ") { l.cells[last] = "${l.cells[last]} " }
+    }
+    while l.cells.len() < count { l.cells.push("  ") }
+}
+
+/// Puts an empty row in front of line `at`, which is not one of the first two.
+priv fn Grid.add_row(mut g: Grid, at: u64) {
+    let nl = g.lines[0].eol.clone()
+    let cells: Vec<str> = [if g.neat is .Some(k) { std.text.repeat(" ", k.widths[c]) } else { "  " } for c in 0..g.cols]
+    let last = at == g.lines.len()
+    if last { g.lines[at - 1].eol = nl.clone() }
+    let line = GridLine { lead: g.lines[1].lead.clone(), open: true, cells: move cells, at: [], shut: true, tail: "", eol: if last { "" } else { nl } }
+    let _ = try { g.lines.insert(at, move line)? } catch { std.NotFound { .. } => return }
+}
+
+/// Goes on to another cell. The row is added when it is not there yet, and a table that was tidy is tidied.
+pub fn Grid.go(mut g: Grid, line: u64, col: u64) {
+    if line == g.lines.len() { g.add_row(line) }
+    if line < g.lines.len() && col >= g.lines[line].cells.len() { g.lines[line].fill(col + 1) }
+    g.settle()
+}
+
+/// Takes away the last row.
+pub fn Grid.drop_last(mut g: Grid) {
+    g.lines.truncate(g.lines.len() - 1)
+    g.lines[g.lines.len() - 1].eol = ""
+}
+
+/// Changes rows or columns around the lines `line..=last` and column `col`, and gives the cell where the cursor goes. Or says
+/// why that is not done; nothing is said when there is nothing further on.
+pub fn Grid.act(mut g: Grid, act: GridAct, line: u64, last: u64, col: u64) -> Result<(u64, u64), str> {
+    let c = std.num.min(col, g.cols - 1)
+    let n = g.lines.len()
+    match act {
+        .RowAbove | .RowBelow => {
+            let at = std.num.max(if act is .RowAbove { line } else { last + 1 }, 2)
+            g.add_row(at)
+            return .Ok((at, if act is .RowAbove | .RowBelow { c } else { 0 }))
+        }
+        .RowUp | .RowDown => {
+            if line < 2 { return .Err("The first row names the columns, so it stays at the top.") }
+            let up = act is .RowUp
+            if up && line == 2 || !up && last + 1 >= n { return .Err("") }
+            // The neighbour goes to the other side.
+            let (from, to) = if up { (line - 1, last) } else { (last + 1, line) }
+            let ends = [l.eol.clone() for l in g.lines]
+            let moved = g.lines.try_remove(from) ?? return .Err("")
+            let _ = try { g.lines.insert(to, move moved)? } catch { std.NotFound { .. } => return .Err("") }
+            for i in 0..n { g.lines[i].eol = ends[i].clone() }
+            return .Ok((if up { line - 1 } else { line + 1 }, col))
+        }
+        .RowDrop => {
+            if line < 2 { return .Err("The first row names the columns, so it cannot be deleted alone.") }
+            for _ in line..=last { let _ = g.lines.try_remove(line) }
+            g.lines[g.lines.len() - 1].eol = ""
+            // Behind the last row, the one above it is next; the line with the dashes is no row.
+            let at = std.num.min(line, g.lines.len() - 1)
+            return .Ok((if at == 1 { 0 } else { at }, col))
+        }
+        .ColumnBefore | .ColumnAfter => {
+            let at = if act is .ColumnBefore { c } else { c + 1 }
+            for i in 0..n {
+                g.lines[i].fill(at)
+                let blank = g.lines[1].cells[0].starts_with(" ")
+                let cell = if i == 1 { dashes(false, false, if blank { 5 } else { 3 }, blank) } else if g.neat is .Some(_) { std.text.repeat(" ", if blank { 5 } else { 3 }) } else { "  " }
+                let _ = try { g.lines[i].cells.insert(at, cell)? } catch { std.NotFound { .. } => return .Err("") }
+            }
+            if g.neat is .Some(k) {
+                let widths = [w for w in k.widths[0..at]]
+                widths.push(places_of(g.lines[1].cells[at], k.wide))
+                for w in k.widths[at..] { widths.push(w) }
+                g.neat = .Some(Neat { widths, wide: k.wide })
+            }
+            g.cols += 1
+            g.settle()
+            return .Ok((line, at))
+        }
+        .ColumnBack | .ColumnOn => {
+            let to = if act is .ColumnOn { c + 1 } else if c == 0 { return .Err("") } else { c - 1 }
+            if to >= g.cols { return .Err("") }
+            for i in 0..n {
+                g.lines[i].fill(std.num.max(c, to) + 1)
+                g.lines[i].cells.swap(c, to)
+            }
+            return .Ok((line, to))
+        }
+        .ColumnDrop => {
+            if g.cols == 1 { return .Err("This is the only column. Delete the whole table instead.") }
+            for i in 0..n {
+                if c >= g.lines[i].cells.len() { continue }
+                // A line of one cell would have none.
+                g.lines[i].fill(std.num.max(c + 1, 2))
+                let _ = g.lines[i].cells.try_remove(c)
+            }
+            g.cols -= 1
+            return .Ok((line, std.num.min(c, g.cols - 1)))
+        }
+        .Align { to } => {
+            let cell = g.lines[1].cells[c].clone()
+            let blank = cell.starts_with(" ")
+            let least: u64 = if blank { 5 } else { 3 }
+            let width = if g.neat is .Some(k) { k.widths[c] } else { std.num.max(cell.len(), least) }
+            g.lines[1].cells[c] = dashes(!(to is .Right), !(to is .Left), width, blank)
+            // In a tidy table the words go where the column wants them as well.
+            if g.neat is .Some(k) { for i in 0..n { if i != 1 { g.lines[i].cells[c] = g.padded(i, c, k.widths[c], k.wide) } } }
+            return .Ok((line, col))
+        }
+    }
+}

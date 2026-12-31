@@ -1,0 +1,219 @@
+/// Writing inside a drawn table. Only the cell with the cursor is shown as it is written. The bars cannot be seen, so nothing
+/// that is typed or erased here takes one away.
+namespace bloodsidian
+
+/// The cell that is being written in: the table's first byte, the cell's number in the block, and its text from byte `from` on.
+pub struct CellPart { start: u64, cell: u64, from: u64, text: str }
+
+/// What tells one view of a cell from another.
+@derive(Copy, Eq)
+pub struct CellOpen { start: u64, cell: u64, from: u64, to: u64 }
+
+/// The table around `at` and the words of the cell there, if it can be drawn while it is written in.
+fn Draft.cell_at(d: Draft, at: u64) -> Option<(note.Grid, u64, u64, u64, u64)> {
+    let g = d.note.grid_at(d.doc.text(), at) ?? return .None
+    let (line, col) = g.find(at)
+    // The line with the dashes and what is behind the last column are never drawn.
+    if line == 1 || col >= g.cols { return .None }
+    let (from, to) = g.cell(line, col)
+    .Some((move g, line, col, from, to))
+}
+
+/// The cell to show as it is written. While text is chosen, the place where that began stays as it was.
+fn Draft.open_cell(d: Draft) -> Option<CellOpen> {
+    let at = if d.has_selection() { d.sel.anchor } else { d.sel.caret }
+    let (g, line, col, from, to) = d.cell_at(at) ?? return .None
+    // Blanks that were just typed behind the words are on show too.
+    if !d.has_selection() && at >= g.edges(line, col).0 && at <= g.edges(line, col).1 {
+        from = std.num.min(from, at)
+        to = std.num.max(to, at)
+    }
+    .Some(CellOpen { start: g.from, cell: (if line == 0 { 0 } else { line - 1 }) * g.cols + col, from, to })
+}
+
+fn CellPart.holds(c: CellPart, b: note.Block) -> bool { b.start <= c.from && c.from <= b.end && b.start >= c.start }
+
+/// Puts the cell in its table as it is written, and says where its bytes stand.
+fn CellPart.show(c: CellPart, mut b: note.Block) -> Option<(u64, Vec<u64>)> {
+    if c.cell >= b.cells.len() { return .None }
+    let (shown, places) = note.raw_line(c.text, c.from)
+    b.cells[c.cell] = note.Text { marks: note.mark_raw(shown, false), plain: shown }
+    .Some((c.cell, places))
+}
+
+/// Keeps the cursor inside the words of a cell when it comes to a bar or to the dashes: it goes on to the next cell or back to
+/// the one before. Nothing when `at` is in no drawn table.
+fn Draft.over_bars(d: Draft, at: u64, back: bool) -> Option<u64> {
+    let g = d.note.grid_at(d.doc.text(), at) ?? return .None
+    let (line, col) = g.find(at)
+    if line != 1 && col < g.cols {
+        let (from, to) = g.cell(line, col)
+        if at >= from && at <= to { return .Some(at) }
+        if back && at > to { return .Some(to) }
+        if !back && at < from { return .Some(from) }
+    }
+    if back {
+        if line != 1 && col > 0 { return .Some(g.cell(line, std.num.min(col, g.cols) - 1).1) }
+        if line > 0 { let up = if line <= 2 { 0 } else { line - 1 }; return .Some(g.cell(up, g.cols - 1).1) }
+        return .Some(if g.from <= d.note.front { g.cell(0, 0).0 } else { d.over_gap(g.from - 1, true) })
+    }
+    if line != 1 && col + 1 < g.cols && g.has(line, col + 1) { return .Some(g.cell(line, col + 1).0) }
+    let down = std.num.max(line + 1, 2)
+    if down < g.count() { return .Some(g.cell(down, 0).0) }
+    .Some(if g.to >= d.doc.len() { g.cell(g.count() - 1, g.cols - 1).1 } else { d.over_gap(std.num.min(g.to + 1, d.doc.len()), false) })
+}
+
+/// Whether the chosen text, or the cursor, is in one cell. True outside of tables as well.
+fn Draft.in_one_cell(d: Draft) -> bool {
+    let (a, z) = (d.note.grid_at(d.doc.text(), d.low()), d.note.grid_at(d.doc.text(), d.high()))
+    if a is .None && z is .None { return true }
+    a is .Some(g) && z is .Some(h) && g.from == h.from && g.find(d.low()) == g.find(d.high())
+}
+
+/// Whether the line has as many cells as before when `text` takes the place of the bytes `from..to`.
+fn Draft.keeps_bars(d: Draft, from: u64, to: u64, text: view str) -> bool {
+    let src = d.doc.text()
+    let (a, z) = note.line_around(src, from)
+    to <= z && note.bars_in("${src[a..from]}$text${src[to..z]}").len() == note.bars_in(src[a..z]).len()
+}
+
+/// Empties the chosen part of each cell, when there are several. The bars between them stay.
+priv fn Draft.clear_cells(mut d: Draft) -> bool {
+    if !d.has_selection() || d.in_one_cell() { return false }
+    let (low, high) = (d.low(), d.high())
+    let g = d.note.grid_at(d.doc.text(), low) ?? return false
+    // The whole table can be deleted like any other text.
+    if high > g.to || low <= g.from && high == g.to { return false }
+    let edits: Vec<index.Edit> = []
+    for l in 0..g.count() {
+        if l == 1 { continue }
+        for c in 0..g.cols {
+            if !g.has(l, c) { continue }
+            let (from, to) = g.cell(l, c)
+            let (a, z) = (std.num.max(from, low), std.num.min(to, high))
+            if a < z { edits.push(index.Edit { from: a, to: z, text: "" }) }
+        }
+    }
+    d.change(edits)
+    let at = d.over_bars(low, false) ?? low
+    d.go(at, false)
+    if !edits.is_empty() { d.trail[d.trail.len() - 1].after = d.sel }
+    true
+}
+
+/// A bar in the words of a cell goes together with the backslash before it.
+priv fn Draft.whole_bars(d: Draft, from: u64, to: u64) -> (u64, u64) {
+    if d.keeps_bars(from, to, "") { return (from, to) }
+    let src = d.doc.text()
+    let a = if from > 0 && src.byte(from - 1) == '\\' { from - 1 } else { from }
+    let z = if to < src.len() && src.byte(to) == '|' { to + 1 } else { to }
+    for (low, high) in [(from, z), (a, to), (a, z)] { if d.keeps_bars(low, high, "") { return (low, high) } }
+    (from, to)
+}
+
+/// Backspace and Delete in a table: they stop at the borders of the cell. False when the usual way is right.
+fn Draft.erase_in_cell(mut d: Draft, back: bool, by: Reach) -> bool {
+    if d.has_selection() {
+        if d.clear_cells() { return true }
+        if d.cell_at(d.low()) is .None { return false }
+        let (a, z) = d.whole_bars(d.low(), d.high())
+        if (a, z) == (d.low(), d.high()) { return false }
+        d.begin(.Nothing)
+        d.put(a, z, "")
+        return true
+    }
+    let at = d.sel.caret
+    let (g, line, col, from, to) = d.cell_at(at) ?? return false
+    let stop = if back { from } else { to }
+    if back && at <= stop || !back && at >= stop { return true }
+    let (a, z) = g.edges(line, col)
+    if at < a || at > z { return true }
+    let next = d.beside(at, back, by)
+    next = if back { std.num.max(next, stop) } else { std.num.min(next, stop) }
+    let (low, high) = d.whole_bars(std.num.min(at, next), std.num.max(at, next))
+    d.begin(if by is .Word { .Nothing } else { .Erasing })
+    d.put(low, high, "")
+    true
+}
+
+/// Erases to the start or the end of the cell.
+fn Draft.erase_cell(mut d: Draft, back: bool) -> bool {
+    if d.has_selection() { return d.clear_cells() }
+    let (_, _, _, from, to) = d.cell_at(d.sel.caret) ?? return false
+    let at = d.sel.caret
+    let (a, z) = if back { (from, at) } else { (at, to) }
+    if a < z {
+        let (low, high) = d.whole_bars(a, z)
+        d.begin(.Nothing)
+        d.put(low, high, "")
+    }
+    true
+}
+
+/// Text as it can stand in a cell: line breaks are `<br>`, and bars have a backslash.
+priv fn cell_words(text: str) -> str {
+    let plain = text.replace("\r\n", "\n").replace("\r", "\n").replace("\u{0}", "").trim()
+    let lines = [l.trim() for l in plain.split("\n")]
+    let all = std.text.join(lines, "<br>")
+    let out: str = ""
+    for i in 0..all.len() { if !all.is_char_boundary(i) { continue }
+        let to = i + 1
+        while !all.is_char_boundary(to) { to += 1 }
+        let slashes: u64 = 0
+        while slashes < i && all.byte(i - 1 - slashes) == '\\' { slashes += 1 }
+        if all.byte(i) == '|' && slashes % 2 == 0 { out.push("\\") }
+        out.push(all[i..to])
+    }
+    out
+}
+
+/// Letters typed or pasted in a drawn table. False when they can go in like anywhere else.
+fn Draft.type_in_cell(mut d: Draft, text: str, pasted: bool) -> bool {
+    if text.is_empty() { return false }
+    let steps = d.trail.len()
+    let cleared = d.clear_cells()
+    let (g, line, col, from, to) = d.cell_at(d.low()) ?? return cleared
+    if d.high() > g.to { return false }
+    let at = d.low()
+    let src = d.doc.text()
+    if text == "|" && !pasted && !d.has_selection() {
+        // Who writes a table by hand types the bars too: one behind a blank ends the cell, and the first one is there already.
+        if from == to && col == 0 { return true }
+        if at > 0 && src.byte(at - 1) == ' ' && at >= to {
+            if col + 1 < g.cols { let _ = d.tab_in_table(false) }
+            return true
+        }
+    }
+    let new = if pasted || text.contains("|") || text.contains("\n") { cell_words(text) } else { text.clone() }
+    let (low, high) = (d.low(), d.high())
+    if text == "`" && !d.keeps_bars(low, high, text) {
+        // It would make code of all up to a sign in another cell. So both signs come at once, and the second is passed over.
+        if low == high && low < src.len() && src.byte(low) == '`' {
+            d.go(low + 1, false)
+            return true
+        }
+        if d.keeps_bars(low, high, "``") {
+            d.begin(.Nothing)
+            d.put(low, high, "``")
+            d.go(low + 1, false)
+            d.trail[d.trail.len() - 1].after = d.sel
+            return true
+        }
+    }
+    // A backslash in front of what is typed, or a bar behind it, can change what a bar means.
+    if !d.keeps_bars(low, high, new) {
+        for other in ["$new ", "$new\\", if new.starts_with("\\|") { new[1..].clone() } else { "\\$new" }] {
+            if d.keeps_bars(low, high, other) {
+                new = other.clone()
+                break
+            }
+        }
+    }
+    if new == text && !cleared { return false }
+    if new.is_empty() { return true }
+    if pasted || cleared { d.begin(.Nothing) } else { d.begin(.Typing) }
+    d.put(d.low(), d.high(), new)
+    // What was chosen and what took its place are one step.
+    if cleared { for i in steps..d.trail.len() { d.trail[i].group = d.group } }
+    true
+}

@@ -222,15 +222,9 @@ priv fn cell_range(src: view str, from: u64, to: u64, col: u64) -> (u64, u64) {
     let i = from
     while i < to && (is_blank(src.byte(i)) || src.byte(i) == '>') { i += 1 }
     if i < to && src.byte(i) == '|' { i += 1 }
-    let n: u64 = 0
-    while i < to && n < col {
-        if src.byte(i) == '\\' { i += 1 } else if src.byte(i) == '|' { n += 1 }
-        i += 1
-    }
-    let end = std.num.min(i, to)
-    while end < to && src.byte(end) != '|' { end += if src.byte(end) == '\\' { 2 } else { 1 } }
-    end = std.num.min(end, to)
-    let start = std.num.min(i, end)
+    let bars = bars_in(src[i..to])
+    let end = if col < bars.len() { i + bars[col] } else { to }
+    let start = if col == 0 { i } else if col <= bars.len() { i + bars[col - 1] + 1 } else { to }
     while start < end && is_blank(src.byte(start)) { start += 1 }
     while end > start && is_blank(src.byte(end - 1)) { end -= 1 }
     (start, end)

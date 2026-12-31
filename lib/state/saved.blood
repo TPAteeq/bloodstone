@@ -43,6 +43,8 @@ pub struct Saved {
     /// Notes with a star, and whether the count of words is hidden.
     stars: Vec<str> = []
     uncounted: bool = false
+    /// No bar comes over chosen words.
+    no_bar: bool = false
     /// The user said that the vault's git repository is their own.
     git_mine: bool = false
     /// The key for a line from other apps is on in this vault.

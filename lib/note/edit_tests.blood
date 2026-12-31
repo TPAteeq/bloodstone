@@ -263,3 +263,10 @@ test "words end in front of what is hidden behind them, and an address on show h
     let at = read(src).blocks[0].trace(src, 0)
     assert at[0] == 27 && at[12] == 39 && at[13] == 41
 }
+
+test "a letter behind code with a bar is found in its cell" {
+    let src = "| a | b |\n|---|---|\n| `x|y` | word |"
+    let b = read(src).blocks[0].clone()
+    assert b.cells[3].plain == "word" && b.trace(src, 3)[0] == (src.find("word") ?? 0)
+    assert b.trace(src, 2)[0] == (src.find("x|y") ?? 0)
+}

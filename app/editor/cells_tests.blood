@@ -1,0 +1,168 @@
+/// Writing in a drawn table. The bars cannot be seen there, so they have to survive everything.
+namespace bloodsidian
+
+const FANCY: str = "Before\n\n| name | **bold** | x |\n|---|---|---|\n| a \\| b | `c|d` | [[n\\|m]] |\n| one | two | |\n\nAfter"
+
+priv fn is_drawn(s: State) -> bool {
+    s.pane.reader.page.cell is .Some(_) && !s.pane.reader.page.note.blocks.any({ b => b.kind is .Raw { .. } })
+}
+
+/// How many bars stand between cells, over all lines.
+priv fn cells_of(s: State) -> Vec<u64> {
+    let n = note.read(draft_text(s))
+    [b.cells.len() for b in n.blocks if b.kind is .Table { .. }]
+}
+
+test "a clicked cell shows its signs, and the table stays drawn" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = desk(FANCY)
+        turn(mut s)
+        let w = ui.Scene.new<Msg>(1200.0, 800.0)
+        click_at(mut s, mut w, "old**")
+        assert is_drawn(s) && ahead(s, 3) == "old"
+        let .Some((table, nth, _)) = s.pane.reader.page.cell else { assert false }
+        assert nth == 1 && s.pane.reader.page.note.blocks[table].cells[1].plain == "**bold**"
+        assert s.pane.reader.page.note.blocks[table].cells[4].plain == "c|d"
+        w.input_with(mut s, .Commit { text: "X" }, draw, update)
+        turn(mut s)
+        assert draft_text(s) == FANCY.replace("bold", "bXold") && is_drawn(s)
+        click_at(mut s, mut w, "two")
+        assert ahead(s, 3) == "two" && is_drawn(s)
+        // An empty cell can be clicked as well, through Tab here.
+        strike(mut s, mut w, .Tab, ui.Mods {})
+        w.input_with(mut s, .Commit { text: "z" }, draw, update)
+        turn(mut s)
+        assert draft_text(s).contains("| one | two | z|") || draft_text(s).contains("| one | two | z |")
+        strike(mut s, mut w, .Char { ch: 'z' }, ui.Mods { cmd: true })
+        strike(mut s, mut w, .Char { ch: 'z' }, ui.Mods { cmd: true })
+        assert draft_text(s) == FANCY
+    }
+}
+
+test "erasing stops at the borders of a cell" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = desk(GRID)
+        turn(mut s)
+        tap(mut s, "2 |", 1)
+        for op in [Op.Erase { back: true, word: false }, Op.Erase { back: true, word: true }, Op.EraseLine { back: true }] {
+            act(mut s, op.clone())
+            assert draft_text(s) == GRID && ahead(s, 1) == "2"
+        }
+        act(mut s, .Go { way: .Right, extend: false, word: false })
+        for op in [Op.Erase { back: false, word: false }, Op.Erase { back: false, word: true }, Op.EraseLine { back: false }, Op.Kill] {
+            act(mut s, op.clone())
+            assert draft_text(s) == GRID
+        }
+        act(mut s, .Erase { back: true, word: false })
+        assert draft_text(s) == GRID.replace("| 2 |", "|  |") && is_drawn(s)
+        act(mut s, .Erase { back: true, word: false })
+        assert draft_text(s) == GRID.replace("| 2 |", "|  |")
+        act(mut s, .Undo)
+        // Over several cells only their words go.
+        let at = GRID.find("1 | 2") ?? 0
+        act(mut s, .Select { from: at, to: at + 12 })
+        act(mut s, .Erase { back: true, word: false })
+        assert cells_of(s) == [6] && draft_text(s).contains("|  |  |\n|  | 4 |")
+        act(mut s, .Undo)
+        assert draft_text(s) == GRID
+        act(mut s, .Select { from: at, to: at + 12 })
+        act(mut s, .Type { text: "new" })
+        assert cells_of(s) == [6] && draft_text(s).contains("| new |  |\n|  | 4 |")
+        act(mut s, .Undo)
+        assert draft_text(s) == GRID
+        act(mut s, .Select { from: at, to: at + 12 })
+        act(mut s, .Wrap { sign: "**" })
+        act(mut s, .Link)
+        assert draft_text(s) == GRID
+    }
+}
+
+test "bars and lines that are typed or pasted stay in the cell" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = desk(GRID)
+        turn(mut s)
+        tap(mut s, "2 |", 1)
+        act(mut s, .Type { text: "|" })
+        assert draft_text(s) == GRID.replace("2 |", "\\|2 |") && ahead(s, 1) == "2"
+        act(mut s, .Undo)
+        act(mut s, .Put { text: "a|b\r\n\r\nc \\| d\n" })
+        assert draft_text(s) == GRID.replace("2 |", "a\\|b<br><br>c \\| d2 |") && cells_of(s) == [6]
+        act(mut s, .Undo)
+        assert draft_text(s) == GRID
+        act(mut s, .Fill { text: "# x\n\ny" })
+        assert draft_text(s) == GRID && s.notice.contains("template")
+        // A row that is written by hand, with its bars.
+        tap(mut s, "4 |", 1)
+        act(mut s, .Enter)
+        act(mut s, .Go { way: .Left, extend: false, word: false })
+        for t in ["|", " ", "5", " ", "|", "6"] { act(mut s, .Type { text: t.clone() }) }
+        assert cells_of(s) == [8]
+    }
+}
+
+test "arrows go from cell to cell and out of the table" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = desk(GRID)
+        turn(mut s)
+        tap(mut s, "efore", 1)
+        let seen = ""
+        for _ in 0..30 {
+            act(mut s, .Go { way: .Right, extend: false, word: false })
+            seen.push(std.text.replace(ahead(s, 1), "\n", "/"))
+        }
+        assert !seen.contains("-") && seen.contains("a") && seen.contains("4") && seen.contains("A")
+        let back = ""
+        for _ in 0..30 {
+            act(mut s, .Go { way: .Left, extend: false, word: false })
+            back.push(std.text.replace(ahead(s, 1), "\n", "/"))
+        }
+        assert !back.contains("-") && back.contains("4") && back.contains("a") && back.contains("B")
+        assert draft_text(s) == GRID
+    }
+}
+
+test "at random no key breaks a table" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        for seed in 1u64..7 {
+            let s = desk(FANCY)
+            turn(mut s)
+            tap(mut s, "two", 1)
+            let x = seed * 7919
+            for _ in 0..60 {
+                x = (x * 1103515245 + 12345) % 2147483648
+                let k = x / 65536 % 12
+                let op: Op = if k == 0 { .Type { text: "|" } } else if k == 1 { .Type { text: "w" } } else if k == 2 { .Type { text: " " } } else if k == 3 { .Erase { back: true, word: false } } else if k == 4 { .Erase { back: false, word: true } } else if k == 5 { .Go { way: .Left, extend: x % 3 == 0, word: false } } else if k == 6 { .Go { way: .Right, extend: x % 3 == 0, word: false } } else if k == 7 { .Indent { back: x % 2 == 0 } } else if k == 8 { .Type { text: "\\" } } else if k == 9 { .Put { text: "p|q\nr" } } else if k == 10 { .Go { way: .Up, extend: false, word: false } } else { .Go { way: .Down, extend: false, word: false } }
+                let was = "${draft_text(s)}@${s.drafts[0].sel.anchor}-${caret(s)} k$k"
+                act(mut s, op)
+                if cells_of(s).len() != 1 || cells_of(s)[0] % 3 != 0 || cells_of(s)[0] < 9 { assert was == draft_text(s) }
+                assert s.drafts[0].note == note.read(draft_text(s))
+                let all = cells_of(s)
+                assert all.len() == 1 && all[0] % 3 == 0 && all[0] >= 9
+            }
+            for _ in 0..90 { act(mut s, .Undo) }
+            assert draft_text(s) == FANCY
+        }
+    }
+}
+
+test "code in one cell never runs into the next, and an escaped bar goes as a whole" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let src = "| a | b |\n|---|---|\n| one | `two` |\n| x\\|y | 4 |"
+        let s = desk(src)
+        turn(mut s)
+        tap(mut s, "one", 1)
+        for t in ["`", "c", "`"] {
+            act(mut s, .Type { text: t.clone() })
+            assert cells_of(s) == [6] && is_drawn(s)
+        }
+        assert draft_text(s) == src.replace("one", "`c`one") && ahead(s, 3) == "one"
+        act(mut s, .Undo)
+        tap(mut s, "|y", 1)
+        act(mut s, .Erase { back: true, word: false })
+        assert draft_text(s).contains("| xy | 4 |") && ahead(s, 1) == "y"
+        act(mut s, .Undo)
+        tap(mut s, "|y", 1)
+        act(mut s, .Type { text: "w" })
+        assert cells_of(s) == [6] && draft_text(s).contains("w\\|y")
+    }
+}

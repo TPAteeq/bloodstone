@@ -59,7 +59,9 @@ On one Apple silicon laptop, with the 39 demo notes:
 
 - Screen readers cannot read the notes in the Mac app yet.
 - No Obsidian plugins, themes or sync. Tasks, boards, a calendar, bases and canvases are built in instead.
-- Tables, embeds, formulas, diagrams, queries and code open as plain text when you click in them.
+- Embeds, formulas, diagrams, queries and code open as plain text when you click in them. A table stays drawn, and only the cell with the cursor shows its signs. A table that the app cannot cut into cells safely opens as plain text.
+- Moving an item is refused, with a message, when the result would be read as something else.
+- The bar over chosen words comes only for a choice inside one paragraph, heading, list item or table cell.
 - On USB sticks and other disks formatted as ExFAT or FAT, do not let two programs change the same note at the same moment: one of the two changes can be lost.
 - Deleting a folder cannot be undone with `Cmd+Z`. It goes to `.trash` in the vault, and can be moved back from there.
 - Repeating tasks know the common rules (`every 2 weeks`, `every month on the 15th`, `every weekday`, `when done`). With any other rule the task is ticked and the app says that no next one was made.
@@ -76,7 +78,7 @@ On one Apple silicon laptop, with the 39 demo notes:
   What a query asks for beyond that is named in its place. No more than 1,000 results are shown, and a query that takes too long is stopped.
 - In the light look, letters on a half-transparent dark box in a Mermaid diagram can be hard to read.
 - The browser version uses the keys of the Linux app, also on a Mac.
-- While writing, tables, embeds, formulas, diagrams, queries and the lines around code open as plain Markdown, and the page can shift there.
+- While writing, embeds, formulas, diagrams, queries and the lines around code open as plain Markdown, and the page can shift there.
 - Built and tested on Apple silicon only. The Linux code is still here, but this port has not been tested there.
 
 ## Features
@@ -233,6 +235,10 @@ These are in the command palette (`Cmd+P`).
 - Undo and redo, bold and italic, list indentation, find and replace, property editing, `[[` note-name completion with aliases and
   pasted pictures. After `[[Note#` the note's headings are offered, and after `[[Note#^` its named blocks.
 - Type `/` for a menu of blocks, dates and templates, and `#` for the vault's tags. Pasting a web address over chosen text makes a link.
+- Paragraphs, list items and table rows move up and down with two keys. An item takes what is under it along, and numbers are counted anew.
+  The palette also moves or indents only the item itself.
+- Tables are written in place: `Tab` and `Enter` go from cell to cell and add rows, and the palette adds, moves, aligns and deletes rows and columns.
+- A small bar over words chosen with the pointer makes them bold, italic, highlighted, a link or a heading. The palette turns it off.
 - Headings and list items fold; what is folded is remembered by the app and never written into the note.
 - Footnotes are numbered, shown at the end, and lead there and back.
 - Stars keep notes above the file tree, beside Obsidian's own bookmarks, which are only read.
@@ -310,6 +316,8 @@ These are in the command palette (`Cmd+P`).
 | `Ctrl+A`, `Ctrl+E`, `Ctrl+K` | While writing: start and end of the line, delete to its end, and the Mac's other Ctrl keys (`B F P N H D`) |
 | `Cmd+B`, `Cmd+I`, `Cmd+K`, `Cmd+/` | Bold, italic, link, comment |
 | `Cmd+L`, `Cmd+D` | While writing: check or uncheck a task; delete the line |
+| `Cmd+Alt+Up`, `Cmd+Alt+Down` | Move the paragraph, list item or table row |
+| `Tab`, `Shift+Tab`, `Enter` in a table | Next cell, previous cell, the cell below; at the end a new row |
 | `Cmd+S`, `Cmd+Alt+F` | Save now; find and replace in the open note |
 | `Cmd+;` | Add a property |
 | `Cmd+Shift+V` | Next view of the open base |
