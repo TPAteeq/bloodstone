@@ -2,7 +2,7 @@
 namespace bloodsidian
 
 fn read_faces(mut s: State) needs { vault.Files } {
-    for _ in 0..50 { if !s.run_glances() { break } }
+    for _ in 0..500 { if !s.run_glances() { break } }
     for _ in 0..3 { let _ = s.run_views() }
 }
 

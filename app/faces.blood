@@ -30,15 +30,17 @@ pub struct Glances {
 /// So much of a note's text is looked at.
 const GLANCE_BYTES: u64 = 3000
 const GLANCE_WORDS: u64 = 160
+/// How long one frame may read.
+const GLANCES_NS: u64 = 4_000_000
 
 fn Glances.heard(mut g: Glances, path: str) {
-    g.check = true
     if path.is_empty() {
+        g.check = true
         g.known = std.Map.new()
         return
     }
-    if g.known.is_empty() { return }
-    for p in g.known.keys() { if p == path || p.starts_with("$path/") { let _ = g.known.remove(p) } }
+    // One note is read again without a look at all others, because every saving comes here.
+    if g.known.remove(path) is .Some(_) { g.unread.push(path.clone()) } else { g.check = true }
 }
 
 fn glance_at(src: str) -> Gist {
@@ -98,18 +100,18 @@ fn State.run_glances(mut s: State) -> bool needs { vault.Files } {
         s.way.glances.unread = move unread
     }
     if s.way.glances.unread.is_empty() { return false }
-    let (size, n) = (0u64, 0u64)
-    while size < READ_AT_ONCE && n < NOTES_AT_ONCE && !s.way.glances.unread.is_empty() {
+    let (n, until) = (0u64, std.perf.now_ns() + GLANCES_NS)
+    while (n == 0 || std.perf.now_ns() < until) && !s.way.glances.unread.is_empty() {
         let path = s.way.glances.unread.pop() ?? break
         if s.way.glances.known.contains(path) { continue }
         let text = match vault.read_note(s.lib.root, path) { .Ok(t) => t, .Err(_) => "" }
-        size += text.len()
         n += 1
         let g = glance_at(text)
         if s.way.glances.tagged { g.tags = note.tags_of(text, note.front_end(text)) }
         g.changed = try { vault.Files.changed("${s.lib.root}/$path")? } catch { std.sys.IoError { .. } => 0 }
         s.way.glances.known.insert(path, g)
     }
+    if s.way.glances.unread.is_empty() { s.way.views.stale = true }
     true
 }
 
