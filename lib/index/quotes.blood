@@ -72,8 +72,9 @@ priv fn words_beside(text: str, l: LinkAt) -> str {
         for line in text[a..b].clone().split("\n") {
             let bare = line.trim()
             while bare.starts_with(">") { bare = bare[1..].trim() }
-            if bare.starts_with("[!") { continue }
-            bare = without_links(bare).replace("()", "").trim()
+            if bare.starts_with("[!") && !bare.starts_with("[![") { continue }
+            // Where a link stood there is only one gap.
+            bare = std.text.join([w.clone() for w in without_links(bare).replace("()", "").split(" ") if !w.is_empty()], " ").trim()
             if bare.is_empty() { continue }
             words = if words.is_empty() { bare } else { "$words $bare" }
         }
@@ -88,8 +89,10 @@ priv fn words_beside(text: str, l: LinkAt) -> str {
 priv fn without_links(text: str) -> str {
     let out = ""
     let at: u64 = 0
-    for l in links_at(text) {
-        // A picture in a link is a link in a link.
+    // A picture in a link is a link in a link, and the outer one goes first.
+    let all = links_at(text)
+    all.sort_by { a, b => std.Ord.cmp(a.start, b.start) }
+    for l in all {
         if l.start >= at { out.push(text[at..l.start]) }
         at = std.num.max(at, l.end)
     }

@@ -28,7 +28,7 @@ test "a line with several links, quotes and highlights is read whole" {
     let x = Index.new(["Book.pdf", "a.md", "x.md"])
     let link = "[[Book.pdf#page=1&rect=0,0,10,10]]"
     assert paper_quotes("> [[x]] $link", "a.md", x, "Book.pdf")[0].words == ""
-    assert paper_quotes("> [[x]] Sow [[x]] $link beans $link [[x|now]]", "a.md", x, "Book.pdf")[0].words == "Sow  beans"
+    assert paper_quotes("> [[x]] Sow [[x]] $link beans $link [[x|now]]", "a.md", x, "Book.pdf")[0].words == "Sow beans"
     // A picture in a link is a link in a link.
     assert paper_quotes("> [![p](x.md)](x.md) Peas $link", "a.md", x, "Book.pdf")[0].words == "Peas"
 }
