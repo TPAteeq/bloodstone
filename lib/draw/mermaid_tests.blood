@@ -1,0 +1,123 @@
+/// The kinds of Mermaid diagram that the app places itself.
+namespace draw
+
+priv fn made(src: str, room: f32 = 900.0) -> Drawing {
+    let d = good(mermaid_picture(src, room, kit()))
+    assert d.w > 0.0 && d.w <= room + 0.5 && d.h > 0.0
+    d
+}
+
+priv fn why(src: str) -> str { trouble(mermaid_picture(src, 900.0, kit())) }
+
+priv fn level(d: Drawing, name: str) -> f32 {
+    for s in d.shapes { if s.name == name && s.form is .Line { a, .. } { return a.y } }
+    -1.0
+}
+
+priv fn bar(d: Drawing, name: str) -> Area {
+    for s in d.shapes { if s.name == name && s.form is .Box { at, .. } { return at } }
+    Area {}
+}
+
+const TALK: str = "sequenceDiagram\n  autonumber\n  title A talk\n  participant A as Alice<br/>Gardener\n  actor B as Bob\n  A->>+B: Hello Bob, how are you?\n  B-->>-A: Great! #35;1\n  loop Every day\n    A->>A: Water\n    alt is dry\n      A-xB: Help\n    else is wet\n      B--)A: Rest\n    end\n  end\n  Note over A,B: Both rest\n  Note right of B: Tired\n  rect rgb(200, 220, 255)\n    A->B: Bye\n  end\n  create participant C\n  B->>C: Welcome\n  destroy C\n  C--xB: Gone\n"
+
+test "a talk has its people, its messages and its frames" {
+    let d = made(TALK)
+    let w = words(d)
+    for text in ["Alice", "Gardener", "Bob", "Hello Bob, how are you?", "Great! #1", "loop", "[Every day]", "alt", "[is wet]", "Both rest", "Tired", "Welcome", "1", "8"] { assert w.contains(text) }
+    let n = names(d)
+    assert n.contains("message A to B 1 line") && n.contains("message B to A 2 line") && n.contains("part 1") && n.contains("actor C") && fits(d)
+    // Who speaks later stands lower.
+    assert level(d, "message A to B 1 line") < level(d, "message B to A 1 line") && level(d, "message B to A 1 line") < level(d, "message A to A 1 out")
+    // The names stay when something is said in front.
+    let more = names(made(TALK.replace("  loop Every", "  B->>A: New\n  loop Every")))
+    for name in n { if name.starts_with("actor") { assert more.contains(name) } }
+    assert made(TALK, 300.0).w <= 300.5
+}
+
+test "what a talk does not know is named by its line" {
+    assert why("sequenceDiagram\n  A->>B: x\n  A ~~ B") == "Line 3: This line is not understood."
+    assert why("sequenceDiagram\n  loop x\n  A->>B: x") == "Line 2: `loop` has no `end`."
+    assert why("sequenceDiagram\n  A->>B: x\n  end") == "Line 3: This `end` closes nothing."
+    assert why("sequenceDiagram\n  A->>B") .starts_with("Line 2: A message is written")
+    assert why("sequenceDiagram\n  opt x\n  else y\n  end").starts_with("Line 3:")
+    assert why("sequenceDiagram\n  Note near A: x").starts_with("Line 2:")
+    assert why("sequenceDiagram") == "This diagram is empty."
+}
+
+const PLAN: str = "gantt\n  title Beds\n  dateFormat YYYY-MM-DD\n  excludes weekends\n  section Soil\n  Dig :done, dig, 2026-03-02, 3d\n  Rake :active, rake, after dig, 5d\n  section Plants\n  Sow :crit, sow, after rake, 2026-03-20\n  First leaf :milestone, 2026-03-22, 0d\n  Rest : 1w\n"
+
+test "a plan has a bar for each task, as long as its days" {
+    let d = made(PLAN)
+    let (dig, rake, sow) = (bar(d, "task dig"), bar(d, "task rake"), bar(d, "task sow"))
+    assert dig.w > 0.0 && std.f32.abs(dig.right() - rake.x) < 0.5 && std.f32.abs(rake.right() - sow.x) < 0.5 && dig.y < rake.y && rake.y < sow.y
+    // Five days of work from Thursday on last a week, because nobody works on the weekend.
+    assert std.f32.abs(rake.w / dig.w - 7.0 / 3.0) < 0.02
+    let w = words(d)
+    for text in ["Beds", "Soil", "Plants", "Dig", "First leaf"] { assert w.contains(text) }
+    assert fits(d) && d.spots[0].lines[1] == "2 Mar 2026 – 4 Mar 2026"
+    assert fits(made(PLAN, 340.0)) && made(PLAN, 340.0).w <= 340.5
+}
+
+test "what a plan does not know is named by its line" {
+    assert why("gantt\n  A : a, 2026-13-01, 3d").starts_with("Line 2: “2026-13-01” is no date")
+    assert why("gantt\n  A : a, after b, 3d") == "Line 2: No task above is called “b”."
+    assert why("gantt\n  A : a, 2026-01-01, 3x").starts_with("Line 2:")
+    assert why("gantt\n  A : 3d") == "Line 2: The first task needs a start."
+    assert why("gantt\n  A : a, 2026-01-05, 2026-01-01") == "Line 2: This task ends before it starts."
+    assert why("gantt\n  nonsense") == "Line 2: This line is not understood."
+}
+
+test "dates are read and written in many forms" {
+    assert day_number(1970, 1, 1) == 0 && day_number(2000, 3, 1) == 11017 && date_of(11016) == (2000, 2, 29) && date_of(-1) == (1969, 12, 31)
+    assert date_in("2026-02-29", "YYYY-MM-DD") is .None && date_in("29.2.24", "D.M.YY") == .Some(day_number(2024, 2, 29) * 86400)
+    assert date_in("Mar 3 2026 14:05", "MMM D YYYY HH:mm") == .Some(day_number(2026, 3, 3) * 86400 + 50700)
+    assert time_words(day_number(2026, 3, 3) * 86400 + 50700, "%a %e %b %Y %H:%M 100%%") == "Tue 3 Mar 2026 14:05 100%"
+}
+
+const STATES: str = "stateDiagram-v2\n  direction LR\n  [*] --> Still\n  Still --> Moving : push\n  state \"On the move\" as Moving {\n    [*] --> Slow\n    Slow --> Fast\n    --\n    [*] --> Loud\n  }\n  Moving --> [*]\n  state f <<fork>>\n  Still --> f\n  Still : Nothing happens\n  Still : at all\n  note right of Still\n    One\n    Two\n  end note\n"
+
+test "states, classes and tables have their boxes and signs" {
+    let s = made(STATES)
+    for text in ["Nothing happens", "at all", "On the move", "Slow", "push", "One", "Two"] { assert words(s).contains(text) }
+    let n = names(s)
+    assert n.contains("node start_all") && n.contains("node stop_all") && n.contains("frame s_Moving") && n.contains("node s_f") && !words(s).contains("*") && !words(s).contains(".")
+    assert n.any({ x => x.starts_with("arrow s_Still to s_Moving end") })
+    let c = made("classDiagram\n  class Animal~T~ {\n    <<interface>>\n    +List~int~ ids\n    +run() void\n  }\n  Animal <|-- Duck : is\n  Pond \"1\" *-- \"0..5\" Duck\n  Duck : +swim()\n  Fish o-- Duck\n  note for Duck \"It <b>quacks</b>\"")
+    for text in ["«interface»", "Animal<T>", "+List<int> ids", "+run() void", "+swim()", "1", "0..5", "is", "It <b>quacks</b>"] { assert words(c).contains(text) }
+    // The hollow end stands at the general class, and the filled one at the whole.
+    assert names(c).contains("arrow c_Animal to c_Duck start side 0") && names(c).contains("arrow c_Pond to c_Duck start side 3") && names(c).contains("node c_Animal cut 3")
+    let e = made("erDiagram\n  A ||--o{ \"Order item\" : holds\n  A {\n    int id PK\n    string name \"the name\"\n  }\n  p[Person] }|..|| A : \"works at\"")
+    for text in ["Order item", "Person", "int id PK", "string name – the name", "works at"] { assert words(e).contains(text) }
+    let m = names(e)
+    assert m.contains("arrow e_A to e_Order_32item start must") && m.contains("arrow e_A to e_Order_32item end may") && m.contains("arrow e_A to e_Order_32item end many left")
+}
+
+test "lines that are not understood stop the whole picture" {
+    assert why("stateDiagram-v2\n  A --> B\n  A => B") == "Line 3: This line is not understood."
+    assert why("stateDiagram-v2\n  state A {\n  B") == "Line 2: This state has no `}`."
+    assert why("stateDiagram-v2\n  note right of A\n  B") == "Line 2: This note has no `end note`."
+    assert why("classDiagram\n  class A {\n  +x") == "Line 2: This class has no `}`."
+    assert why("classDiagram\n  A <|-- B\n  what is this") == "Line 3: This line is not understood."
+    assert why("erDiagram\n  A ||--o{ B : x\n  A |--| B") == "Line 3: This line is not understood."
+    for kind in ["stateDiagram-v2", "classDiagram", "erDiagram", "gantt"] { assert !why(kind).is_empty() }
+}
+
+test "thoughts grow to both sides, and times stand in order" {
+    let src = "mindmap\n  root((Middle))\n    A\n      A1\n      A2\n    B[Second one]\n    C\n    ::icon(x)\n    D(\"Q (r)\")"
+    let d = made(src)
+    let mid = bar(d, "branch Middle")
+    assert bar(d, "branch A").x > mid.right() && bar(d, "branch D")  == Area {} && bar(d, "branch Q (r)").right() < mid.x && bar(d, "branch A1").x > bar(d, "branch A").right()
+    assert fits(d) && fits(made(src, 200.0))
+    // No two thoughts cover each other.
+    let all: Vec<Area> = []
+    for s in d.shapes { if s.form is .Box { at, .. } { assert !all.any({ a => a.meets(at) }); all.push(at) } }
+    assert all.len() == 7
+    assert why("mindmap\n  A\n  B").starts_with("Line 3: Only one thought") && why("mindmap") == "This diagram is empty."
+    let t = "timeline\n  title T\n  section One\n  2002 : LinkedIn\n  2004 : Facebook : Google\n       : Third\n  section Two\n  2005 : 10:30 is a time"
+    let e = made(t)
+    assert bar(e, "time 2002").x < bar(e, "time 2004").x && bar(e, "time 2004 what 1").y < bar(e, "time 2004 what 2").y && words(e).contains("10:30 is a time") && fits(e)
+    let low = made(t, 300.0)
+    assert bar(low, "time 2002").y < bar(low, "time 2005").y && fits(low)
+    assert why("timeline\n  : x").starts_with("Line 2:")
+}

@@ -1,0 +1,424 @@
+/// Mermaid's `stateDiagram`, `classDiagram` and `erDiagram`, read into boxes and lines.
+namespace draw
+
+/// Lines that only change colours, or that do something when they are clicked.
+fn is_dressing(word: str) -> bool { word == "classDef" || word == "style" || word == "class" || word == "cssClass" || word == "click" || word == "link" || word == "callback" || word == "linkStyle" || word == "accTitle:" || word == "accTitle" || word == "accDescr:" || word == "accDescr" || word == "scale" || word == "hide" }
+
+priv fn direction_in(rest: str, at: u64) -> Result<str, Trouble> {
+    if rest == "LR" || rest == "RL" || rest == "TB" || rest == "TD" || rest == "BT" { .Ok(rest.clone()) } else { .Err(wrong(at, "a direction is LR, RL, TB or BT")) }
+}
+
+/// `A:::looks` without its looks.
+priv fn bare(id: str) -> str { match find(id, ":::", 0) { .Some(i) => id[0..i].trim(), .None => id.trim() } }
+
+priv fn is_word(s: str) -> bool { !s.is_empty() && !s.contains(" ") && !s.contains("\t") }
+
+/// The box of a state. `[*]` is the start or the end of the frame it stands in.
+priv fn Boxes.state(mut b: Boxes, id: str, frame: Option<u64>, ends: bool) -> str {
+    if id == "[*]" {
+        let place = match frame { .Some(f) => b.frames[f].key.clone(), .None => "all" }
+        let key = "${if ends { "stop" } else { "start" }}_$place"
+        if !b.nodes.any({ n => n.key == key }) { b.nodes.push(Node { key: key.clone(), lines: ["."], look: if ends { .Ring } else { .Dot }, frame }) }
+        return key
+    }
+    let key = key_for("s", id)
+    if b.frames.any({ f => f.key == key }) || b.nodes.any({ n => n.key == key }) { return key }
+    b.nodes.push(Node { key: key.clone(), lines: [id.clone()], frame })
+    key
+}
+
+priv fn Boxes.describe(mut b: Boxes, key: str, words: str, first: bool) {
+    let lines = label_lines(words)
+    for f in mut b.frames { if f.key == key { f.title = lines[0].clone(); return } }
+    for n in mut b.nodes {
+        if n.key != key { continue }
+        if first { n.lines = lines } else {
+            if n.cuts.is_empty() { n.head = n.lines.len(); n.cuts = [n.head] }
+            for l in lines { n.lines.push(l.clone()) }
+        }
+        return
+    }
+}
+
+fn read_states(lines: Vec<Line>) -> Result<Boxes, Trouble> {
+    let b = Boxes {}
+    // The frames that are open, with the line each began at, and whether it is only a part of the frame around it.
+    let open: Vec<(u64, u64, bool)> = []
+    let told: std.Map<str, bool> = std.Map.new()
+    let notes: u64 = 0
+    let i: u64 = 1
+    while i < lines.len() {
+        let line = lines[i]
+        i += 1
+        if b.nodes.len() + b.wires.len() > 1500 { return .Err(Trouble { line: line.at, why: "This diagram is too large to draw." }) }
+        let frame: Option<u64> = if open.is_empty() { .None } else { .Some(open[open.len() - 1].0) }
+        let (word, rest) = head_of(line.text)
+        if word == "direction" {
+            let way = direction_in(rest, line.at)?
+            match frame { .Some(f) => { b.frames[f].way = way }, .None => { b.way = way } }
+            continue
+        }
+        if line.text == "}" {
+            while !open.is_empty() && open[open.len() - 1].2 { open.truncate(open.len() - 1) }
+            if open.is_empty() { return .Err(wrong(line.at, "this `}` closes nothing")) }
+            open.truncate(open.len() - 1)
+            continue
+        }
+        if line.text == "--" {
+            // What stands side by side in a state, each in a frame of its own.
+            let .Some(f) = frame else { return .Err(wrong(line.at, "`--` stands only inside a state")) }
+            let part = open[open.len() - 1].2
+            let around = if part { b.frames[f].parent ?? f } else { f }
+            if !part {
+                let own = b.frames.len()
+                b.frames.push(Frame { key: "${b.frames[f].key}_part_$own", title: "", parent: .Some(f) })
+                let old = "_${b.frames[f].key}"
+                for n in mut b.nodes { if n.frame == .Some(f) { n.frame = .Some(own) } }
+                for n in 0..own { if n != own && b.frames[n].parent == .Some(f) { b.frames[n].parent = .Some(own) } }
+                // The start in it is that of the part now, so that the next part gets its own.
+                let new = "_${b.frames[own].key}"
+                for n in mut b.nodes { if n.key == "start$old" { n.key = "start$new" } else if n.key == "stop$old" { n.key = "stop$new" } }
+                for w in mut b.wires {
+                    if w.from == "start$old" { w.from = "start$new" }
+                    if w.to == "stop$old" { w.to = "stop$new" }
+                }
+            } else { open.truncate(open.len() - 1) }
+            b.frames.push(Frame { key: "${b.frames[around].key}_part_${b.frames.len()}", title: "", parent: .Some(around) })
+            open.push((b.frames.len() - 1, line.at, true))
+            continue
+        }
+        if std.text.lower(word) == "note" {
+            let low = std.text.lower(rest)
+            let start: u64 = if low.starts_with("right of ") { 9 } else if low.starts_with("left of ") { 8 } else { return .Err(wrong(line.at, "a note stands `right of` or `left of` a state")) }
+            let (id, words) = match find(rest, ":", 0) { .Some(c) => (rest[start..c].trim(), rest[c + 1..].trim()), .None => (rest[start..].trim(), "") }
+            if find(rest, ":", 0) is .None {
+                let closed = false
+                while i < lines.len() {
+                    i += 1
+                    if std.text.lower(lines[i - 1].text) == "end note" { closed = true; break }
+                    if !words.is_empty() { words.push("\n") }
+                    words.push(lines[i - 1].text)
+                }
+                if !closed { return .Err(wrong(line.at, "this note has no `end note`")) }
+            }
+            let key = b.state(id, frame, false)
+            notes += 1
+            b.nodes.push(Node { key: "note_$notes", lines: label_lines(words), head: 1000, look: .Note, frame })
+            b.wires.push(Wire { from: key, to: "note_$notes", dash: true })
+            continue
+        }
+        if word == "state" {
+            let opens = rest.ends_with("{")
+            let what = if opens { rest[0..rest.len() - 1].trim() } else { rest.clone() }
+            let look: Look = if what.ends_with("<<fork>>") || what.ends_with("<<join>>") || what.ends_with("[[fork]]") || what.ends_with("[[join]]") { .Bar } else if what.ends_with("<<choice>>") || what.ends_with("[[choice]]") { .Choice } else { .Plain }
+            if look != .Plain { what = what[0..(find(what, "<<", 0) ?? find(what, "[[", 0) ?? what.len())].trim() }
+            let name: Option<str> = .None
+            if what.starts_with("\"") {
+                let end = find(what, "\"", 1) ?? return .Err(wrong(line.at, "a quote is not closed"))
+                name = .Some(what[1..end].clone())
+                let more = what[end + 1..].trim()
+                what = if more.starts_with("as ") { more[3..].trim() } else { what[1..end].clone().replace(" ", "_") }
+            }
+            what = bare(what)
+            if !is_word(what) { return .Err(wrong(line.at, "a state needs a name of one word")) }
+            let key = key_for("s", what)
+            if opens {
+                let title = what.clone()
+                // It may have been named by an arrow before.
+                for n in b.nodes { if n.key == key { title = n.lines[0].clone() } }
+                if name is .Some(given) { title = given.clone() }
+                b.nodes.retain() { n => n.key != key }
+                b.frames.push(Frame { key: key.clone(), title: title.clone(), parent: frame })
+                open.push((b.frames.len() - 1, line.at, false))
+                if open.len() > 7 { return .Err(wrong(line.at, "states stand too deep in each other")) }
+                continue
+            }
+            let _ = b.state(what, frame, false)
+            for n in mut b.nodes { if n.key == key { n.look = look } }
+            if name is .Some(w) { b.describe(key, w, true); told.insert(key, true) }
+            continue
+        }
+        if is_dressing(word) { continue }
+        if find(line.text, "-->", 0) is .Some(at) {
+            let right = line.text[at + 3..].trim()
+            let words: str = ""
+            let from: u64 = if find(right, ":::", 0) is .Some(c) { c + 3 } else { 0 }
+            if find(right, ":", from) is .Some(c) {
+                words = right[c + 1..].trim()
+                right = right[0..c].trim()
+            }
+            let (a, z) = (bare(line.text[0..at].trim()), bare(right))
+            if !is_word(a) || !is_word(z) { return .Err(wrong(line.at, "an arrow needs one state on both sides")) }
+            let (from, to) = (b.state(a, frame, false), b.state(z, frame, true))
+            b.wires.push(Wire { from, to, words, end: .Tip { tip: .Full } })
+            continue
+        }
+        if find(line.text, ":", 0) is .Some(c) && !line.text.contains(":::") {
+            let id = line.text[0..c].trim()
+            if !is_word(id) { return .Err(wrong(line.at, "this line is not understood")) }
+            let key = b.state(id, frame, false)
+            b.describe(key, line.text[c + 1..].trim(), !told.contains(key))
+            told.insert(key, true)
+            continue
+        }
+        let id = bare(line.text)
+        if !is_word(id) || !(std.text.is_ascii_alnum(id.byte(0)) || id.byte(0) >= 128 || id.byte(0) == '_') { return .Err(wrong(line.at, "this line is not understood")) }
+        let _ = b.state(id, frame, false)
+    }
+    for o in open { if !o.2 { return .Err(wrong(o.1, "this state has no `}`")) } }
+    // A state without anything in it is a box.
+    for f in 0..b.frames.len() {
+        if !b.nodes.any({ n => n.frame == .Some(f) }) && !b.frames.any({ x => x.parent == .Some(f) }) {
+            b.nodes.push(Node { key: "${b.frames[f].key}_empty", lines: [" "], frame: .Some(f), look: .Gone })
+        }
+    }
+    .Ok(b)
+}
+
+// Classes.
+
+/// `List~int~` is written `List<int>`.
+priv fn generic(s: str) -> str {
+    let out: str = ""
+    let opened = false
+    let parts = s.split("~")
+    for i in 0..parts.len() {
+        out.push(parts[i])
+        if i + 1 == parts.len() { break }
+        out.push(if opened { ">" } else if i + 2 == parts.len() { "~" } else { "<" })
+        opened = !opened
+    }
+    out
+}
+
+struct Kind { key: str, id: str, name: str, kind: str = "", fields: Vec<str> = [], acts: Vec<str> = [], frame: Option<u64> = .None }
+
+priv fn kind_of(mut all: Vec<Kind>, written: str, frame: Option<u64>) -> u64 {
+    let id = bare(written).replace("`", "")
+    let name = generic(id)
+    if find(id, "[", 0) is .Some(i) && id.ends_with("]") {
+        name = unquote(id[i + 1..id.len() - 1].clone())
+        id = id[0..i].trim()
+    }
+    // `List~int~` and `List` are the same class.
+    let plain = match find(id, "~", 0) { .Some(i) => id[0..i].clone(), .None => id.clone() }
+    let key = key_for("c", plain)
+    if all.find_index({ k => k.key == key }) is .Some(i) {
+        if id != plain || name != generic(id) { all[i].name = name }
+        return i
+    }
+    all.push(Kind { key, id: plain, name, frame })
+    all.len() - 1
+}
+
+priv fn Kind.add(mut k: Kind, member: str) {
+    let m = member.trim()
+    if m.starts_with("<<") && m.ends_with(">>") { k.kind = m[2..m.len() - 2].trim(); return }
+    if m.ends_with("$") || m.ends_with("*") { m = m[0..m.len() - 1].trim() }
+    if m.is_empty() { return }
+    if m.contains("(") { k.acts.push(generic(m)) } else { k.fields.push(generic(m)) }
+}
+
+/// The place of `--` or `..` outside of quotes.
+priv fn line_sign(t: str) -> Option<u64> {
+    let (quoted, i) = (false, 0u64)
+    while i + 1 < t.len() {
+        let c = t.byte(i)
+        if c == '"' || c == '`' { quoted = !quoted }
+        if !quoted && (c == '-' || c == '.') && t.byte(i + 1) == c { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+/// Takes `"1"` off the end or the start of one side of a line.
+priv fn with_count(side: str, last: bool) -> (str, str) {
+    let s = side.trim()
+    if last && s.ends_with("\"") && s.len() > 1 { if find(s, "\"", 0) is .Some(i) && i + 1 < s.len() { return (s[0..i].trim(), s[i + 1..s.len() - 1].clone()) } }
+    if !last && s.starts_with("\"") { if find(s, "\"", 1) is .Some(i) { return (s[i + 1..].trim(), s[1..i].clone()) } }
+    (s, "")
+}
+
+fn read_classes(lines: Vec<Line>) -> Result<Boxes, Trouble> {
+    let b = Boxes {}
+    let all: Vec<Kind> = []
+    let inside: Option<(u64, u64)> = .None
+    let space: Option<(u64, u64)> = .None
+    let notes: u64 = 0
+    for i in 1..lines.len() {
+        let line = lines[i]
+        if all.len() + b.wires.len() > 1500 { return .Err(Trouble { line: line.at, why: "This diagram is too large to draw." }) }
+        if inside is .Some((k, _)) {
+            if line.text == "}" { inside = .None } else { all[k].add(line.text) }
+            continue
+        }
+        let frame: Option<u64> = match space { .Some((f, _)) => .Some(f), .None => .None }
+        let (word, rest) = head_of(line.text)
+        if line.text == "}" {
+            if space is .None { return .Err(wrong(line.at, "this `}` closes nothing")) }
+            space = .None
+            continue
+        }
+        if word == "direction" { b.way = direction_in(rest, line.at)?; continue }
+        if word == "namespace" {
+            let name = if rest.ends_with("{") { rest[0..rest.len() - 1].trim() } else { rest }
+            if space is .Some(_) || name.is_empty() { return .Err(wrong(line.at, "a namespace needs a name, and stands in no other one")) }
+            b.frames.push(Frame { key: key_for("n", name), title: name })
+            space = .Some((b.frames.len() - 1, line.at))
+            continue
+        }
+        if word == "class" {
+            let what = rest.clone()
+            let more: Option<str> = .None
+            if find(rest, "{", 0) is .Some(c) { what = rest[0..c].trim(); more = .Some(rest[c + 1..].trim()) }
+            let kind: str = ""
+            if find(what, "<<", 0) is .Some(c) && what.ends_with(">>") { kind = what[c + 2..what.len() - 2].trim(); what = what[0..c].trim() }
+            // `class A,B looks` gives looks to classes.
+            if more is .None && !what.contains("[") && !what.contains("`") && what.contains(" ") { continue }
+            if what.is_empty() { return .Err(wrong(line.at, "a class needs a name")) }
+            let k = kind_of(mut all, what, frame)
+            if frame is .Some(_) { all[k].frame = frame }
+            if !kind.is_empty() { all[k].kind = kind }
+            if more is .Some(m) {
+                if m.ends_with("}") { for part in m[0..m.len() - 1].clone().split(";") { all[k].add(part) } } else {
+                    if !m.is_empty() { all[k].add(m) }
+                    inside = .Some((k, line.at))
+                }
+            }
+            continue
+        }
+        if word == "note" {
+            let (on, words) = if rest.starts_with("for ") { head_of(rest[4..].trim()) } else { ("", rest) }
+            notes += 1
+            let lines = label_lines(unquote(words))
+            if !on.is_empty() {
+                let k = kind_of(mut all, on, frame)
+                b.wires.push(Wire { from: all[k].key.clone(), to: "note_$notes", dash: true })
+            }
+            b.nodes.push(Node { key: "note_$notes", lines, head: 1000, look: .Note })
+            continue
+        }
+        if word == "title" { b.title = signs_in(rest); continue }
+        if is_dressing(word) { continue }
+        if word.starts_with("<<") && find(line.text, ">>", 0) is .Some(e) {
+            let k = kind_of(mut all, line.text[e + 2..].trim(), frame)
+            all[k].kind = line.text[2..e].trim()
+            continue
+        }
+        let colon: Option<u64> = match find(line.text, " :", 0) { .Some(c) => .Some(c), .None => find(line.text, ": ", 0) }
+        let sign = line_sign(line.text)
+        if sign is .Some(at) && (colon is .None || (colon ?? 0) > at) {
+            let dash = line.text.byte(at) == '.'
+            let (left, right) = (line.text[0..at].clone(), line.text[at + 2..].clone())
+            let words: str = ""
+            if find(right, ":", 0) is .Some(c) { words = right[c + 1..].trim(); right = right[0..c].clone() }
+            let (start, end) = (Tip.None, Tip.None)
+            for (mark, tip) in [("<|", Tip.Hollow), ("*", Tip.Diamond), (" o", Tip.HollowDiamond), ("\"o", Tip.HollowDiamond), ("<", Tip.Open), ("()", Tip.Circle)] {
+                if start is .None && left.ends_with(mark) { start = tip; left = left[0..left.len() - (if tip is .HollowDiamond { 1 } else { mark.len() })].clone() }
+            }
+            for (mark, tip) in [("|>", Tip.Hollow), ("*", Tip.Diamond), ("o ", Tip.HollowDiamond), ("o\"", Tip.HollowDiamond), (">", Tip.Open), ("()", Tip.Circle)] {
+                if end is .None && right.starts_with(mark) { end = tip; right = right[(if tip is .HollowDiamond { 1 } else { mark.len() })..].clone() }
+            }
+            let (a, near) = with_count(left, true)
+            let (z, far) = with_count(right, false)
+            if a.is_empty() || z.is_empty() || (a.contains(" ") && !a.contains("`")) || (z.contains(" ") && !z.contains("`")) { return .Err(wrong(line.at, "a line needs one class on both sides")) }
+            let (from, to) = (kind_of(mut all, a, frame), kind_of(mut all, z, frame))
+            b.wires.push(Wire { from: all[from].key.clone(), to: all[to].key.clone(), words, dash, start: .Tip { tip: start }, end: .Tip { tip: end }, near: signs_in(near), far: signs_in(far) })
+            continue
+        }
+        if find(line.text, ":", 0) is .Some(c) && is_word(line.text[0..c].trim()) {
+            let k = kind_of(mut all, line.text[0..c].trim(), frame)
+            all[k].add(line.text[c + 1..].clone())
+            continue
+        }
+        return .Err(wrong(line.at, "this line is not understood"))
+    }
+    if inside is .Some((_, at)) { return .Err(wrong(at, "this class has no `}`")) }
+    if space is .Some((_, at)) { return .Err(wrong(at, "this namespace has no `}`")) }
+    for k in all {
+        let lines: Vec<str> = []
+        if !k.kind.is_empty() { lines.push("«${k.kind}»") }
+        lines.push(k.name.clone())
+        let head = lines.len()
+        let cuts: Vec<u64> = [head]
+        if k.fields.is_empty() { lines.push(" ") }
+        for f in k.fields { lines.push(f.clone()) }
+        if !k.acts.is_empty() {
+            if k.fields.is_empty() { lines.truncate(lines.len() - 1) } else { cuts.push(lines.len()) }
+            for a in k.acts { lines.push(a.clone()) }
+        } else if k.fields.is_empty() {
+            lines.truncate(head)
+            cuts = []
+        }
+        b.nodes.push(Node { key: k.key.clone(), lines, head, cuts, frame: k.frame })
+    }
+    .Ok(b)
+}
+
+// Tables of a database and how they belong together.
+
+/// The name at the start of `t`, which may stand in quotes, and what follows.
+priv fn thing_at(t: str) -> (str, str) {
+    if t.starts_with("\"") { if find(t, "\"", 1) is .Some(i) { return (t[1..i].clone(), t[i + 1..].trim()) } }
+    head_of(t)
+}
+
+/// `p[Person]`: the short name, and the one to show.
+priv fn alias_in(id: str) -> (str, str) {
+    if find(id, "[", 0) is .Some(i) && id.ends_with("]") { return (id[0..i].clone(), unquote(id[i + 1..id.len() - 1].clone())) }
+    (id.clone(), "")
+}
+
+priv fn Boxes.table(mut b: Boxes, written: str) -> str {
+    let (id, name) = alias_in(written)
+    let key = key_for("e", id)
+    for n in mut b.nodes { if n.key == key { if !name.is_empty() { n.lines[0] = name }; return key } }
+    b.nodes.push(Node { key: key.clone(), lines: [if name.is_empty() { id } else { name }] })
+    key
+}
+
+fn read_tables(lines: Vec<Line>) -> Result<Boxes, Trouble> {
+    let b = Boxes {}
+    let inside: Option<(str, u64)> = .None
+    for i in 1..lines.len() {
+        let line = lines[i]
+        if b.nodes.len() + b.wires.len() > 1500 { return .Err(Trouble { line: line.at, why: "This diagram is too large to draw." }) }
+        if inside is .Some((key, _)) {
+            if line.text == "}" { inside = .None; continue }
+            let (kind, rest) = head_of(line.text)
+            if rest.is_empty() { return .Err(wrong(line.at, "a field is written `type name`")) }
+            let words = "$kind $rest"
+            if find(rest, "\"", 0) is .Some(q) { words = "$kind ${rest[0..q].trim()} – ${unquote(rest[q..].clone())}" }
+            for n in mut b.nodes { if n.key == key {
+                if n.cuts.is_empty() { n.cuts = [1] }
+                n.lines.push(signs_in(words))
+            } }
+            continue
+        }
+        let (word, rest) = head_of(line.text)
+        if word == "direction" { b.way = direction_in(rest, line.at)?; continue }
+        if word == "title" { b.title = signs_in(rest); continue }
+        if is_dressing(word) { continue }
+        let (left, more) = thing_at(line.text)
+        if more.is_empty() && left.ends_with("{") && left.len() > 1 { left = left[0..left.len() - 1].clone(); more = "{" }
+        if more.is_empty() { let _ = b.table(left); continue }
+        if more == "{" { inside = .Some((b.table(left), line.at)); continue }
+        if more.starts_with("{") && more.ends_with("}") { let _ = b.table(left); continue }
+        let (sign, after) = head_of(more)
+        let marks: Option<(Mark, Mark)> = .None
+        if sign.len() == 6 && sign.is_char_boundary(2) && sign.is_char_boundary(4) {
+            let start: Option<Mark> = match sign[0..2].clone() { "||" => .Some(.One), "|o" => .Some(.Maybe), "}|" => .Some(.Many), "}o" => .Some(.Any), _ => .None }
+            let end: Option<Mark> = match sign[4..6].clone() { "||" => .Some(.One), "o|" => .Some(.Maybe), "|{" => .Some(.Many), "o{" => .Some(.Any), _ => .None }
+            if start is .Some(s) && end is .Some(e) && (sign[2..4] == "--" || sign[2..4] == "..") { marks = .Some((s, e)) }
+        }
+        let .Some((start, end)) = marks else { return .Err(wrong(line.at, "this line is not understood")) }
+        let (right, words) = thing_at(after)
+        if right.ends_with(":") { right = right[0..right.len() - 1].clone(); words = ": $words" }
+        if right.is_empty() { return .Err(wrong(line.at, "a line needs a name on both sides")) }
+        if !words.is_empty() && !words.starts_with(":") { return .Err(wrong(line.at, "the words on a line follow a `:`")) }
+        let (from, to) = (b.table(left), b.table(right))
+        b.wires.push(Wire { from, to, words: if words.is_empty() { "" } else { unquote(words[1..].clone()) }, dash: sign.byte(2) == '.', start, end })
+    }
+    if inside is .Some((_, at)) { return .Err(wrong(at, "this table has no `}`")) }
+    .Ok(b)
+}

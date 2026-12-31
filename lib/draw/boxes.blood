@@ -1,0 +1,241 @@
+/// Diagrams that are boxes with lines between them: `stateDiagram`, `classDiagram` and `erDiagram`. The boxes are placed like those of a
+/// flowchart, and then get the looks of their kind.
+namespace draw
+
+/// How a line ends at a box: like an arrow, or with the signs for how many of a thing there are.
+@derive(Copy, Eq, Show)
+enum Mark { Tip { tip: Tip }, One, Maybe, Many, Any }
+
+/// What a box looks like.
+@derive(Copy, Eq, Show)
+enum Look { Plain, Dot, Ring, Bar, Choice, Note, Gone }
+
+/// One box. `lines` has the title in front of `head`, and the parts below it are cut by lines at `cuts`.
+@derive(Eq, Show)
+struct Node { key: str, lines: Vec<str>, head: u64 = 1, cuts: Vec<u64> = [], look: Look = .Plain, frame: Option<u64> = .None }
+
+@derive(Eq, Show)
+struct Wire { from: str, to: str, words: str = "", dash: bool = false, start: Mark = .Tip { tip: .None }, end: Mark = .Tip { tip: .None }, near: str = "", far: str = "" }
+
+@derive(Eq, Show)
+struct Frame { key: str, title: str, parent: Option<u64> = .None, way: str = "" }
+
+@derive(Eq, Show)
+struct Boxes { title: str = "", way: str = "TB", nodes: Vec<Node> = [], wires: Vec<Wire> = [], frames: Vec<Frame> = [] }
+
+/// A name that a flowchart can use for a box, and that stays the same for the same thing.
+fn key_for(kind: str, id: str) -> str {
+    let out = "${kind}_"
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        if c < 128 && std.text.is_ascii_alnum(c) || c == '_' { out.push_byte(c) } else { out.push("_$c") }
+    }
+    out
+}
+
+priv fn quoted(t: str) -> str { "\"${t.replace("&", "#amp;").replace("\"", "#quot;").replace("<", "#lt;").replace(">", "#gt;").replace("`", "#96;")}\"" }
+
+priv fn Boxes.write_frame(b: Boxes, i: Option<u64>, deep: u64, mut out: str) {
+    if deep > 8 { return }
+    for n in b.nodes {
+        if n.frame != i { continue }
+        let words: str = ""
+        for l in 0..n.lines.len() {
+            if l > 0 { words.push("<br>") }
+            let q = quoted(if n.lines[l].is_empty() { " " } else { n.lines[l].clone() })
+            words.push(q[1..q.len() - 1])
+        }
+        out.push(match n.look { .Choice => "${n.key}{\" \"}\n", .Dot | .Ring | .Bar | .Gone => "${n.key}[\".\"]\n", _ => "${n.key}[\"$words\"]\n" })
+    }
+    for f in 0..b.frames.len() {
+        let frame = b.frames[f].clone()
+        if frame.parent != i { continue }
+        out.push("subgraph ${frame.key} [${quoted(if frame.title.is_empty() { " " } else { frame.title.clone() })}]\n")
+        if !frame.way.is_empty() { out.push("direction ${frame.way}\n") }
+        b.write_frame(.Some(f), deep + 1, mut out)
+        out.push("end\n")
+    }
+}
+
+priv fn Boxes.source(b: Boxes) -> str {
+    let out = "flowchart ${b.way}\n"
+    b.write_frame(.None, 0, mut out)
+    for w in b.wires { out.push("${w.from} ${if w.dash { "-.-" } else { "---" }}${if w.words.is_empty() { "" } else { "|${quoted(w.words)}|" }} ${w.to}\n") }
+    out
+}
+
+/// The place of a box or a frame.
+priv fn place_of(d: Drawing, key: str) -> Option<Area> {
+    for s in d.shapes { if (s.name == "node $key" || s.name == "frame $key") && s.form is .Box { at, .. } { return .Some(at) } }
+    // A choice is no plain box: all of its lines together.
+    let out: Option<Area> = .None
+    for s in d.shapes {
+        if !s.name.starts_with("node $key line") || !(s.form is .Line { .. }) { continue }
+        if s.form is .Line { a, b, .. } {
+            let (l, t, r, u) = match out { .Some(o) => (o.x, o.y, o.right(), o.bottom()), .None => (a.x, a.y, a.x, a.y) }
+            let x = std.f32.min(l, std.f32.min(a.x, b.x))
+            let y = std.f32.min(t, std.f32.min(a.y, b.y))
+            out = .Some(Area { x, y, w: std.f32.max(r, std.f32.max(a.x, b.x)) - x, h: std.f32.max(u, std.f32.max(a.y, b.y)) - y })
+        }
+    }
+    out
+}
+
+/// How far a point is from the edge of a box.
+priv fn off(p: Pt, a: Area) -> f32 {
+    let dx = std.f32.max(std.f32.max(a.x - p.x, p.x - a.right()), 0.0)
+    let dy = std.f32.max(std.f32.max(a.y - p.y, p.y - a.bottom()), 0.0)
+    let inside = std.f32.min(std.f32.min(std.f32.abs(p.x - a.x), std.f32.abs(a.right() - p.x)), std.f32.min(std.f32.abs(p.y - a.y), std.f32.abs(a.bottom() - p.y)))
+    if dx > 0.0 || dy > 0.0 { std.f32.sqrt(dx * dx + dy * dy) } else { inside }
+}
+
+/// Where a line meets a box, and a point on the line a little before that.
+priv fn meeting(d: Drawing, name: str, box: Area) -> Option<(Pt, Pt)> {
+    let out: Option<(Pt, Pt)> = .None
+    let best: f32 = 1.0e9
+    for s in d.shapes {
+        if !s.name.starts_with("$name line ") { continue }
+        let (a, b, by_a, by_b) = match s.form {
+            .Line { a, b, .. } => (a, b, b, a)
+            .Curve { a, by, b, .. } => (a, b, by, by)
+            _ => continue
+        }
+        for (p, from) in [(a, by_a), (b, by_b)] {
+            let far = off(p, box)
+            if far < best && (p.x != from.x || p.y != from.y) {
+                best = far
+                out = .Some((p, from))
+            }
+        }
+    }
+    out
+}
+
+/// Draws the end of a line at `at`.
+priv fn put_mark(mut d: Drawing, name: str, at: Pt, from: Pt, m: Mark, c: theme.Colors) {
+    let (color, ground) = (ink(c.muted), ink(c.ground))
+    if m is .Tip { tip } { d.tip(name, at, from, tip, color, ground); return }
+    let far = std.f32.sqrt((at.x - from.x) * (at.x - from.x) + (at.y - from.y) * (at.y - from.y))
+    if far < 0.01 { return }
+    let (ux, uy) = ((at.x - from.x) / far, (at.y - from.y) / far)
+    let pen = Pen { ink: color, width: 1.4 }
+    let across = m is .One | .Maybe
+    if across { d.line("$name one", behind(at, ux, uy, 7.0, 6.0), behind(at, ux, uy, 7.0, -6.0), pen) }
+    else {
+        for (n, side) in [("left", 7.0f32), ("right", -7.0f32)] { d.line("$name many $n", behind(at, ux, uy, 11.0, 0.0), behind(at, ux, uy, 0.0, side), pen) }
+    }
+    if m is .One | .Many { d.line("$name must", behind(at, ux, uy, 13.0, 6.0), behind(at, ux, uy, 13.0, -6.0), pen) }
+    else {
+        let o = behind(at, ux, uy, 16.0, 0.0)
+        d.add("$name may", .Box { at: Area { x: o.x - 4.5, y: o.y - 4.5, w: 9.0, h: 9.0 }, fill: ground, border: pen, corner: 4.5 })
+    }
+}
+
+/// Where the line goes on to when the thing in a box is smaller than the box.
+priv fn reach(look: Look, box: Area, p: Pt, along: bool) -> Pt {
+    let mid = Pt { x: box.x + box.w / 2.0, y: box.y + box.h / 2.0 }
+    match look {
+        .Dot | .Ring => {
+            let (dx, dy) = (p.x - mid.x, p.y - mid.y)
+            let far = std.f32.max(std.f32.sqrt(dx * dx + dy * dy), 0.01)
+            Pt { x: mid.x + dx / far * 9.0, y: mid.y + dy / far * 9.0 }
+        }
+        .Bar => if along { Pt { x: mid.x + (if p.x < mid.x { -4.0 } else { 4.0 }), y: p.y } } else { Pt { x: p.x, y: mid.y + (if p.y < mid.y { -4.0 } else { 4.0 }) } }
+        _ => p
+    }
+}
+
+/// Places the boxes and gives everything its look.
+fn Boxes.picture(given: Boxes, room: f32, k: Kit) -> Result<Drawing, Trouble> {
+    let b = given.clone()
+    // Lines are broken here, so that the numbers of the lines stay known.
+    for n in mut b.nodes {
+        if n.cuts.is_empty() {
+            let all: Vec<str> = []
+            for l in n.lines.clone() { if l.is_empty() || l == " " || l == "." { all.push(l.clone()) } else { for part in k.wrap(l, FLOW_TEXT, 230.0, 40) { all.push(part.clone()) } } }
+            n.lines = all
+            if n.head < 1000 { n.head = n.lines.len() }
+        } else { for l in mut n.lines { if l != " " { l = k.cut(l, FLOW_TEXT, .Body, 420.0) } } }
+    }
+    if b.nodes.is_empty() && b.frames.is_empty() { return .Err(Trouble { why: "This diagram is empty." }) }
+    let src = b.source()
+    let sideways = b.way == "LR" || b.way == "RL"
+    let d = placed(src, room, false, k, 5000.0)?
+    // Turned when that needs less shrinking.
+    if d.w * 0.8 > room && placed(src, room, true, k, 5000.0) is .Ok(turned) && turned.w < d.w {
+        d = turned.clone()
+        sideways = !sideways
+    }
+    let c = k.look.color
+    let out = Drawing { w: d.w, h: d.h }
+    let ends = Drawing {}
+    let seen: std.Map<str, u64> = std.Map.new()
+    for w in b.wires {
+        let base = "arrow ${w.from} to ${w.to}"
+        let n = (seen.get_cloned(base) ?? 0) + 1
+        seen.insert(base.clone(), n)
+        let name = if n == 1 { base } else { "$base again $n" }
+        for (key, mark, words, part) in [(w.from.clone(), w.start, w.near.clone(), "start"), (w.to.clone(), w.end, w.far.clone(), "end")] {
+            let look: Look = match b.nodes.find({ n => n.key == key }) { .Some(n) => n.look, .None => .Plain }
+            let box = place_of(d, key) ?? continue
+            let (at, from) = meeting(d, name, box) ?? continue
+            let to = reach(look, box, at, sideways)
+            if to != at {
+                ends.line("$name $part reach", at, to, Pen { ink: ink(c.muted), width: 1.25 })
+                from = at
+            }
+            put_mark(mut ends, "$name $part", to, from, mark, c)
+            if !words.is_empty() {
+                let size: f32 = 13.0
+                let wide = k.width(words, size, .Body) + 2.0
+                let level = std.f32.abs(at.x - from.x) > std.f32.abs(at.y - from.y)
+                let x = if level { if at.x > from.x { at.x - wide - 20.0 } else { at.x + 20.0 } } else { at.x + 13.0 }
+                let y = if level { at.y - 20.0 } else if at.y > from.y { at.y - 19.0 } else { at.y + 1.0 }
+                let x = std.f32.max(std.f32.min(x, d.w - wide), 0.0)
+                ends.label("$name $part words", Area { x, y, w: wide, h: 18.0 }, words, size, .Left, ink(c.muted))
+            }
+        }
+    }
+    for s in d.shapes {
+        // The names of the shapes of a box begin with its key.
+        let parts = s.name.split(" ")
+        let node: Option<Node> = if parts.len() > 1 && parts[0] == "node" { match b.nodes.find({ n => n.key == parts[1] }) { .Some(n) => .Some(n.clone()), .None => .None } } else { .None }
+        let .Some(n) = node else { out.shapes.push(s.clone()); continue }
+        if n.look is .Gone { continue }
+        let box = place_of(d, n.key) ?? Area {}
+        let mid = Pt { x: box.x + box.w / 2.0, y: box.y + box.h / 2.0 }
+        match s.form {
+            .Box { at, border, corner, .. } => match n.look {
+                .Dot | .Ring => {
+                    out.add(s.name, .Box { at: Area { x: mid.x - 8.0, y: mid.y - 8.0, w: 16.0, h: 16.0 }, fill: if n.look is .Dot { ink(c.text) } else { ink(c.ground) }, border: Pen { ink: ink(c.text), width: 1.5 }, corner: 8.0 })
+                    if n.look is .Ring { out.fill_box("${s.name} inside", Area { x: mid.x - 4.0, y: mid.y - 4.0, w: 8.0, h: 8.0 }, ink(c.text), 4.0) }
+                }
+                .Bar => out.fill_box(s.name, if sideways { Area { x: mid.x - 4.0, y: at.y, w: 8.0, h: at.h } } else { Area { x: at.x, y: mid.y - 4.0, w: at.w, h: 8.0 } }, ink(c.text), 2.0)
+                .Note => out.add(s.name, .Box { at, fill: ink(c.panel), border: Pen { ink: ink(c.rule), width: 1.0 }, corner: 4.0 })
+                _ => out.add(s.name, .Box { at, fill: ink(c.ground), border, corner: std.f32.max(corner, 5.0) })
+            }
+            .Label { at, text, size, side, ink: color, .. } if parts.len() == 4 && parts[2] == "text" => {
+                if n.look is .Dot | .Ring | .Bar | .Choice { continue }
+                let i = (number(parts[3]) ?? 0.0).to_u64()
+                if n.cuts.contains(i) { out.line("node ${n.key} cut $i", Pt { x: box.x, y: at.y - 1.0 }, Pt { x: box.right(), y: at.y - 1.0 }, Pen { ink: ink(c.strong_rule), width: 1.0 }) }
+                // An empty part of a box is only its line.
+                if text == " " { continue }
+                if i >= n.head { out.add(s.name, .Label { at: Area { x: box.x + 12.0, w: box.w - 20.0, ..at }, text: text.clone(), size, face: .Body, side: .Left, ink: color }) }
+                else {
+                    let bold = !n.cuts.is_empty() && !text.starts_with("«") && k.width(text, size, .Bold) <= box.w - 8.0
+                    out.add(s.name, .Label { at: if bold { Area { x: box.x + 4.0, w: box.w - 8.0, ..at } } else { at }, text: text.clone(), size, face: if bold { .Bold } else { .Body }, side: if bold { .Center } else { side }, ink: color })
+                }
+            }
+            _ => out.shapes.push(s.clone())
+        }
+    }
+    for s in ends.shapes { out.shapes.push(s.clone()) }
+    if !b.title.is_empty() {
+        let t = k.look.text.chart_title
+        let moved = Drawing { w: std.f32.max(out.w, std.f32.min(k.width(b.title, t.size, .Bold) + 2.0, room)), h: out.h + t.line + 8.0 }
+        let _ = moved.head(b.title, [], k)
+        for s in out.shapes { moved.shapes.push(s.moved(0.0, t.line + 8.0)) }
+        out = moved
+    }
+    .Ok(if out.w > room { out.scaled(room / out.w) } else { out })
+}

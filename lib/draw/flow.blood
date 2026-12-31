@@ -22,7 +22,7 @@ priv fn rgba(rgb: u32, alpha: u32) -> color.Rgba { color.from_rgba_u32(rgb * 256
 priv fn ink_of(c: color.Rgba) -> Ink { Ink { rgb: color.to_rgba_u32(c) / 256, alpha: c.a } }
 
 /// What is seen where a colour lies over the ground.
-priv fn over(fill: Ink, ground: u32) -> u32 {
+fn over(fill: Ink, ground: u32) -> u32 {
     let out: u32 = 0
     for part in [65536u32, 256u32, 1u32] {
         let (a, b) = ((fill.rgb / part % 256).to_f32(), (ground / part % 256).to_f32())
@@ -37,14 +37,14 @@ priv fn letters_on(fill: Ink, c: theme.Colors) -> Ink {
     ink(if theme.contrast(c.ground, seen) > theme.contrast(c.text, seen) { c.ground } else { c.text })
 }
 
-priv fn flow_style(k: Kit, room: f32) -> mermaid.Style {
+priv fn flow_style(k: Kit, room: f32, wrap: f32) -> mermaid.Style {
     let c = k.look.color
     mermaid.Style {
         text: rgba(c.text, 255), muted: rgba(c.muted, 255), surface: rgba(c.ground, 255), surface_border: rgba(c.ground, 255)
         node_fill: rgba(c.ground, 255), node_border: rgba(c.strong_rule, 255), line: rgba(c.muted, 255)
         cluster_fill: rgba(c.code_ground, 255), cluster_border: rgba(c.rule, 255), label_bg: rgba(c.ground, 0)
         font_pt: FLOW_TEXT, edge_font_pt: FLOW_LABEL, title_font_pt: k.look.text.table.size
-        max_width: room, padding: 2.0, rank_spacing: 58.0, node_pad_x: 18.0, node_pad_y: 11.0, wrap_width: 230.0
+        max_width: room, padding: 2.0, rank_spacing: 58.0, node_pad_x: 18.0, node_pad_y: 11.0, wrap_width: wrap
         stroke_width: 1.25, thick_stroke_width: 2.5
     }
 }
@@ -249,10 +249,10 @@ pub fn flowchart(src: str, room: f32, k: Kit) -> Result<Drawing, Trouble> {
 }
 
 /// Places a flowchart at its natural size. With `turn`, one that goes down goes to the right, and the other way round.
-priv fn placed(src: str, room: f32, turn: bool, k: Kit) -> Result<Drawing, Trouble> {
+priv fn placed(src: str, room: f32, turn: bool, k: Kit, wrap: f32 = 230.0) -> Result<Drawing, Trouble> {
     let scene = try {
         let .Flowchart(chart) = mermaid.parse(with_key(src, k.look))?
-        let style = flow_style(k, room)
+        let style = flow_style(k, room, wrap)
         if turn {
             chart.dir = match chart.dir { .Down | .Up => .Right, .Right | .Left => .Down }
             style.auto_turn = false

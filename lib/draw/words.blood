@@ -1,0 +1,126 @@
+/// Words in diagrams: line breaks, signs that are written as numbers, and arrow heads that several kinds of diagram share.
+namespace draw
+
+/// The lines of a label. `<br>` and `\n` break it, and `#35;` or `#quot;` stand for signs.
+fn label_lines(text: str) -> Vec<str> {
+    let t = text.replace("<br/>", "\n").replace("<br>", "\n").replace("<br />", "\n").replace("\\n", "\n")
+    [signs_in(l.trim()) for l in t.split("\n")]
+}
+
+fn signs_in(text: str) -> str {
+    if !text.contains("#") && !text.contains("&") { return text.clone() }
+    let out: str = ""
+    let i: u64 = 0
+    while i < text.len() {
+        let c = text.byte(i)
+        if (c == '#' || c == '&') && find(text, ";", i) is .Some(end) && end - i <= 9 {
+            let name = text[i + 1..end].clone().replace("#", "")
+            let sign: Option<str> = match name {
+                "quot" => .Some("\"")
+                "amp" => .Some("&")
+                "lt" => .Some("<")
+                "gt" => .Some(">")
+                "nbsp" => .Some(" ")
+                _ => match number(name) {
+                    .Some(n) if n >= 32.0 && n < 1114112.0 => match std.text.Char.check(n.to_u32()) {
+                        .Some(ch) => {
+                            let s: str = ""
+                            s.push_char(ch)
+                            .Some(s)
+                        }
+                        .None => .None
+                    }
+                    _ => .None
+                }
+            }
+            if sign is .Some(s) {
+                out.push(s)
+                i = end + 1
+                continue
+            }
+        }
+        let next = i + 1
+        while next < text.len() && !text.is_char_boundary(next) { next += 1 }
+        out.push(text[i..next])
+        i = next
+    }
+    out
+}
+
+/// Every line of a label, broken where it is wider than `room`.
+fn Kit.fold_words(k: Kit, text: str, size: f32, room: f32) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in label_lines(text) { if l.is_empty() { out.push("") } else { for part in k.wrap(l, size, room, 12) { out.push(part.clone()) } } }
+    out
+}
+
+fn Kit.widest(k: Kit, lines: Vec<str>, size: f32, face: rich.Face) -> f32 {
+    let w: f32 = 0.0
+    for l in lines { w = std.f32.max(w, k.width(l, size, face)) }
+    w
+}
+
+/// Lines of text under each other, the first one at the top of `at`.
+fn Drawing.words(mut d: Drawing, name: str, at: Area, lines: Vec<str>, size: f32, step: f32, face: rich.Face, side: Side, color: Ink) {
+    for i in 0..lines.len() {
+        d.add("$name $i", .Label { at: Area { y: at.y + i.to_f32() * step, h: step, ..at }, text: lines[i].clone(), size, face, side, ink: color })
+    }
+}
+
+/// The end of an arrow at `at` that comes from `from`.
+@derive(Copy, Eq, Show)
+enum Tip { None, Full, Open, Cross, Hollow, Diamond, HollowDiamond, Circle }
+
+priv fn behind(at: Pt, ux: f32, uy: f32, len: f32, side: f32) -> Pt { Pt { x: at.x - ux * len - uy * side, y: at.y - uy * len + ux * side } }
+
+fn Drawing.tip(mut d: Drawing, name: str, at: Pt, from: Pt, kind: Tip, color: Ink, ground: Ink) {
+    let (dx, dy) = (at.x - from.x, at.y - from.y)
+    let far = std.f32.sqrt(dx * dx + dy * dy)
+    if far < 0.01 || kind is .None { return }
+    let (ux, uy) = (dx / far, dy / far)
+    let pen = Pen { ink: color, width: 1.5 }
+    match kind {
+        .None => ()
+        .Full => d.fill(name, [Tri { a: at, b: behind(at, ux, uy, 10.0, 5.0), c: behind(at, ux, uy, 10.0, -5.0) }], color)
+        .Open => {
+            d.line("$name up", behind(at, ux, uy, 9.0, 5.0), at, pen)
+            d.line("$name down", behind(at, ux, uy, 9.0, -5.0), at, pen)
+        }
+        .Cross => {
+            d.line("$name up", behind(at, ux, uy, 10.0, 5.0), behind(at, ux, uy, 0.0, -5.0), pen)
+            d.line("$name down", behind(at, ux, uy, 10.0, -5.0), behind(at, ux, uy, 0.0, 5.0), pen)
+        }
+        .Circle => d.add(name, .Box { at: Area { x: behind(at, ux, uy, 6.0, 0.0).x - 5.0, y: behind(at, ux, uy, 6.0, 0.0).y - 5.0, w: 10.0, h: 10.0 }, fill: ground, border: pen, corner: 5.0 })
+        .Hollow => {
+            d.fill(name, [Tri { a: at, b: behind(at, ux, uy, 15.0, 8.0), c: behind(at, ux, uy, 15.0, -8.0) }], ground)
+            let ends = [at, behind(at, ux, uy, 15.0, 8.0), behind(at, ux, uy, 15.0, -8.0)]
+            for i in 0..3 { d.line("$name side $i", ends[i], ends[(i + 1) % 3], pen) }
+        }
+        .Diamond | .HollowDiamond => {
+            let all = [at, behind(at, ux, uy, 9.0, 6.0), behind(at, ux, uy, 18.0, 0.0), behind(at, ux, uy, 9.0, -6.0)]
+            d.fill(name, [Tri { a: all[0], b: all[1], c: all[2], inner: 4 }, Tri { a: all[0], b: all[2], c: all[3], inner: 1 }], if kind is .Diamond { color } else { ground })
+            for i in 0..4 { d.line("$name side $i", all[i], all[(i + 1) % 4], pen) }
+        }
+    }
+}
+
+/// `rgb(1, 2, 3)`, `rgba(1, 2, 3, 0.5)` or `#aabbcc`, or nothing for a colour that is written in another way.
+fn color_in(text: str) -> Option<Ink> {
+    let t = std.text.lower(text.trim())
+    if t.starts_with("#") && t.len() == 7 {
+        let v: u32 = 0
+        for i in 1..7 {
+            let c = t.byte(i)
+            let d: u32 = if c >= '0' && c <= '9' { (c - '0').to_u32() } else if c >= 'a' && c <= 'f' { (c - 'a').to_u32() + 10 } else { return .None }
+            v = v * 16 + d
+        }
+        return .Some(ink(v))
+    }
+    let open = find(t, "(", 0) ?? return .None
+    if !t.starts_with("rgb") || !t.ends_with(")") { return .None }
+    let parts = t[open + 1..t.len() - 1].clone().split(",")
+    if parts.len() < 3 { return .None }
+    let v: u32 = 0
+    for i in 0..3 { v = v * 256 + std.num.clamp(number(parts[i]) ?? return .None, 0.0, 255.0).to_u32() }
+    .Some(Ink { rgb: v, alpha: if parts.len() > 3 { std.num.clamp(number(parts[3]) ?? 1.0, 0.0, 1.0).to_f32() } else { 1.0 } })
+}

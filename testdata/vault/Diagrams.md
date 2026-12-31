@@ -67,11 +67,139 @@ quadrantChart
     Sort the seeds: [0.2, 0.3]
 ```
 
-## Not drawn yet
+## A talk
 
 ```mermaid
 sequenceDiagram
-    Gardener->>Bed: water
+    autonumber
+    actor Gardener
+    participant Bed
+    participant Sky as The sky<br/>above
+    Gardener->>+Bed: Are you dry?
+    Bed-->>-Gardener: Very dry.
+    loop Every evening
+        Gardener->>Gardener: Fill the can
+        alt it rains
+            Sky-)Bed: Rain
+        else it is dry
+            Gardener->>Bed: Water
+        end
+    end
+    Note over Gardener,Bed: Both can rest
+    Note right of Sky: Clouds
+    rect rgb(80, 120, 255)
+        Gardener-xSky: Stop!
+    end
+```
+
+## A plan
+
+```mermaid
+gantt
+    title Beds in spring
+    dateFormat YYYY-MM-DD
+    excludes weekends
+    section Soil
+    Clear the roots :done, clear, 2026-03-02, 4d
+    Add compost :active, compost, after clear, 5d
+    section Plants
+    Sow beans :crit, sow, after compost, 3d
+    First leaf :milestone, leaf, 2026-03-28, 0d
+    Water every day :water, after sow, 2w
+```
+
+## States
+
+```mermaid
+stateDiagram-v2
+    [*] --> Seed
+    Seed --> Growing : water
+    state Growing {
+        [*] --> Leaf
+        Leaf --> Flower
+        Flower --> [*]
+    }
+    state ripe <<choice>>
+    Growing --> ripe
+    ripe --> Eaten : ripe
+    ripe --> Compost : too old
+    Eaten --> [*]
+    Compost --> [*]
+    note right of Seed
+        Keep it dry
+        until spring
+    end note
+```
+
+## Classes
+
+```mermaid
+classDiagram
+    class Plant {
+        <<abstract>>
+        +String name
+        +int height
+        +grow(days int) void
+    }
+    Plant <|-- Bean
+    Plant <|-- Herb : is a
+    Bed "1" *-- "many" Plant : holds
+    Bed ..> Water : needs
+    Bean : +climb()
+    class Water
+```
+
+## Tables
+
+```mermaid
+erDiagram
+    BED ||--o{ PLANT : holds
+    PLANT }|..|{ GARDENER : "is watered by"
+    PLANT {
+        int id PK
+        string name "as on the packet"
+        date sown
+    }
+    GARDENER |o--|| SHED : has
+```
+
+## Thoughts
+
+```mermaid
+mindmap
+  root((The garden))
+    Beds
+      Beans
+      Herbs
+        Thyme
+        Mint, in a pot
+    Water
+      Rain barrel
+      ::icon(fa fa-tint)
+      Can
+    Friends
+      ("Bees and<br>butterflies")
+```
+
+## Times
+
+```mermaid
+timeline
+    title A year of beans
+    section Spring
+        March : Dig the bed : Buy seeds
+        April : Sow
+    section Summer
+        June : Water : Tie them up
+        August : Pick
+             : Eat
+```
+
+## Not drawn yet
+
+```mermaid
+gitGraph
+    commit
 ```
 
 ```mermaid
