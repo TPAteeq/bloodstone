@@ -34,16 +34,37 @@ priv fn put_word(text: str, was: view str, bare: bool) -> str {
     written(text, was, false)
 }
 
-/// `src` with the list `name` holding `items`. What is a single word there, or not there at all, becomes a list.
-pub fn put_items(src: str, name: str, items: Vec<str>) -> Result<str, str> {
+/// `src` with the list `name` holding `items`, each with whether it is bare as in `put_prop`. A single word there becomes a list, and one that is
+/// not there is added. Items are values: a comma in one is only a letter.
+pub fn put_items(src: str, name: str, items: Vec<(str, bool)>) -> Result<str, str> {
     let front = front_end(src)
-    for one in items { if one.is_empty() || one.contains(",") || one.contains("\n") { return .Err("“$one” cannot be written into a list here") } }
     let low = std.text.lower(name)
     let all = read_props(src, front)
-    let k = all.find_index({ p => std.text.lower(p.name) == low }) ?? return .Err("$name is not there any more")
+    let at = all.find_index({ p => p.name == name })
+    if at is .None { at = all.find_index({ p => std.text.lower(p.name) == low }) }
+    let .Some(k) = at else {
+        let put = match add_prop(src, front, name, "") { .Ok(p) => p, .Err(why) => return .Err(why) }
+        let colon = put.text.rfind(":") ?? return .Err("$name cannot be added")
+        let rest = put.text[colon + 1..].clone()
+        // One item on each line, as Obsidian does it.
+        let below = std.text.join(["${break_of(src)}  - ${item_written(text, bare, true)}" for (text, bare) in items], "")
+        let tail = rest.find("\r") ?? rest.find("\n") ?? rest.len()
+        return .Ok("${src[0..put.from]}${put.text[0..colon + 1]}${if items.is_empty() { " []" } else { below }}${rest[tail..]}${src[put.to..]}")
+    }
     let p = all[k].clone()
-    if !(p.value is .List { .. }) { return .Err("$name is no list there") }
-    match p.write(src, std.text.join(items, ", ")) { .Ok(text) => .Ok("${src[0..p.start]}$text${src[p.end..]}"), .Err(why) => .Err(why) }
+    let was = src[p.start..p.end]
+    let text: str = match p.value {
+        .List { items: old } => {
+            if items.any({ i => i.0.is_empty() && !old.contains("") }) { return .Err("an empty item cannot be written into $name") }
+            match p.write_items(src, items) { .Ok(t) => t, .Err(why) => return .Err(why) }
+        }
+        .Text { text: one } => {
+            let gap: str = if p.start > 0 && src.byte(p.start - 1) == ':' { " " } else { "" }
+            "$gap[${std.text.join([if t == one { written(t, was, true) } else { item_written(t, bare, false) } for (t, bare) in items], ", ")}]${if was.is_empty() && p.end < src.len() && src.byte(p.end) == '#' { " " } else { "" }}"
+        }
+        _ => return .Err("$name is no list there")
+    }
+    .Ok("${src[0..p.start]}$text${src[p.end..]}")
 }
 
 /// `src` with one day written instead of another in the property `name`. A time after it, quotes and a comment stay. Nothing when it is not written like that.

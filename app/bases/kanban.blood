@@ -480,8 +480,8 @@ priv fn State.with_writes(s: State, path: str, src: str, writes: Vec<KanWrite>) 
             continue
         }
         if one.to is .List { all } {
-            let words: Vec<str> = []
-            for item in all { if base.lane_word(item) is .Some((word, _)) { words.push(word) } else { return .Err("${one.name} holds something that cannot be written again") } }
+            let words: Vec<(str, bool)> = []
+            for item in all { if base.lane_word(item) is .Some(word) { words.push(word) } else { return .Err("${one.name} holds something that cannot be written again") } }
             text = match note.put_items(text, one.name, words) { .Ok(t) => t, .Err(why) => return .Err("$why, in ${file_title(path)}") }
             continue
         }
