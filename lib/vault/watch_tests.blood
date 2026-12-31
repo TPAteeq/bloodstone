@@ -1,0 +1,56 @@
+/// What the watcher tells, with real files.
+namespace vault
+
+/// Whether `want` is told within some seconds.
+priv fn is_told(told: std.sync.Channel<str>, want: str) -> bool needs { std.sys.Clock } {
+    for _ in 0..500 {
+        while told.try_recv() is .Ok(p) { if p == want { return true } }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    false
+}
+
+priv fn write_quietly(at: str, text: str) needs { std.sys.Fs } { try { std.sys.write_text(at, text)? } catch { std.sys.IoError { .. } => () } }
+
+/// What went wrong, or nothing.
+priv fn look_at_told(root: str, told: std.sync.Channel<str>) -> str needs { std.sys.Fs, std.sys.Clock } {
+    // It takes a moment until it looks.
+    let ready = false
+    for i in 0..50 {
+        write_quietly("$root/n$i.md", "n")
+        std.sys.Clock.sleep(std.time.millis(100))
+        if told.try_recv() is .Ok(_) {
+            ready = true
+            break
+        }
+    }
+    if !ready { return "it never looks" }
+    write_quietly("$root/.git/index", "x")
+    write_quietly("$root/.spare", "folder: A\n")
+    // As another window of the app does it.
+    try { std.sys.Fs.rename("$root/.spare", "$root/$ARRANGED")? } catch { std.sys.IoError { .. } => return "no rename" }
+    if !is_told(told, ARRANGED) { return "a new file is not told" }
+    std.sys.Clock.sleep(std.time.millis(300))
+    while told.try_recv() is .Ok(p) { if p.starts_with(".") && p != ARRANGED { return "$p is told" } }
+    write_quietly("$root/$ARRANGED", "folder: B\n")
+    if is_told(told, ARRANGED) { "" } else { "a change is not told" }
+}
+
+test "the watcher tells of notes and of the sidebar's own file, and of nothing else that is hidden" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let base = std.sys.Fs.resolve(std.sys.Env.var_non_empty("TMPDIR") ?? "/tmp")?
+        let (process, number) = std.sys.Fs.temp_seed("w")
+        let root = "$base/bloodstone-watch-$process-$number"
+        defer { try { std.sys.Fs.remove_tree(root)? } catch { std.sys.IoError { .. } => () } }
+        std.sys.Fs.make_dir_all("$root/.git")?
+        let told: std.sync.Channel<str> = std.sync.Channel.unbounded<str>()
+        scope {
+            let eye = fork { watch_vault(root, told) }
+            let trouble = look_at_told(root, told)
+            told.close()
+            let _ = eye.join_ok()
+            assert trouble == ""
+        }
+        told.release()
+    }
+}

@@ -8,6 +8,7 @@
 ///       - Boat/
 ///       - Plan.md
 ///
+/// A name that begins or ends with a space, begins with `"` or has signs that no line holds stands in quotes, as in JSON: `folder: " A"`.
 /// The vault itself is `folder:` without a name. Lines that are not known here stay as they are.
 namespace vault
 
@@ -52,7 +53,7 @@ pub fn read_arranged_text(text: str) -> Arranged {
         let line = l.trim()
         if line.is_empty() || line == ARRANGED_HEAD { continue }
         if line == "folder:" || line.starts_with("folder: ") {
-            let path = line[7..].trim()
+            let path = bare_name(line[7..].trim())
             // A sync that joined two versions may name a folder twice. The first one counts, and names that only the second has are added.
             let _ = a.room_for(path)
             let at = a.room(path) ?? continue
@@ -69,7 +70,7 @@ pub fn read_arranged_text(text: str) -> Arranged {
         }
         let i = a.rooms.len() - 1
         if line.starts_with("- ") {
-            let name = line[2..].clone()
+            let name = bare_name(line[2..].clone())
             if !a.rooms[i].names.contains(name) { a.rooms[i].names.push(name) }
         } else if line.starts_with("sort: ") { a.rooms[i].sort = line[6..].trim() } else if line.starts_with("icon: ") { a.rooms[i].icon = line[6..].trim() } else if line.starts_with("color: ") { a.rooms[i].color = line[7..].trim() } else { a.rooms[i].rest.push(line) }
     }
@@ -81,12 +82,12 @@ pub fn Arranged.text(a: Arranged) -> str {
     for l in a.head { out.push("$l\n") }
     for r in a.rooms {
         if r.sort.is_empty() && r.icon.is_empty() && r.color.is_empty() && r.names.is_empty() && r.rest.is_empty() { continue }
-        out.push(if r.path.is_empty() { "\nfolder:\n" } else { "\nfolder: ${r.path}\n" })
+        out.push(if r.path.is_empty() { "\nfolder:\n" } else { "\nfolder: ${in_line(r.path)}\n" })
         if !r.sort.is_empty() { out.push("  sort: ${r.sort}\n") }
         if !r.icon.is_empty() { out.push("  icon: ${r.icon}\n") }
         if !r.color.is_empty() { out.push("  color: ${r.color}\n") }
         for l in r.rest { out.push("  $l\n") }
-        for n in r.names { out.push("  - $n\n") }
+        for n in r.names { out.push("  - ${in_line(n)}\n") }
     }
     out
 }
@@ -98,17 +99,24 @@ pub fn Arranged.knows(a: Arranged, from: str, to: str, folder: bool) -> bool {
     b != a
 }
 
-/// Names that a line cannot hold are left out, and so stand beside their neighbour by name.
-priv fn may_stand(name: str) -> bool {
-    for i in 0..name.len() { if name.byte(i) < 32 { return false } }
-    name.trim_view() == name && !name.is_empty()
+/// A name as a line holds it, with every space.
+priv fn in_line(name: str) -> str {
+    let quoted = name.starts_with("\"") || name.trim_view() != name
+    for i in 0..name.len() { if name.byte(i) < 32 { quoted = true } }
+    if quoted { std.json.encode<str>(name) } else { name.clone() }
+}
+
+/// The name in a line. Quotes that are not whole belong to it.
+priv fn bare_name(text: str) -> str {
+    if !text.starts_with("\"") { return text.clone() }
+    try { std.json.decode<str>(text)? } catch { std.json.Bad { .. } => text.clone() }
 }
 
 pub fn Arranged.change(mut a: Arranged, op: ArrangeOp) {
     match op {
         .Order { path, names } => {
             let i = a.room_for(path)
-            a.rooms[i].names = [n.clone() for n in names if may_stand(n)]
+            a.rooms[i].names = [n.clone() for n in names if !n.is_empty()]
             a.rooms[i].sort = "hand"
         }
         .Sort { path, sort } => {
