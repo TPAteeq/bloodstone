@@ -1,0 +1,43 @@
+namespace index
+
+priv fn shelf_of(all: Vec<(str, str)>) -> Books {
+    let l = Books {}
+    for (path, text) in all { l.add(path, text, note.tags_of(text, note.front_end(text))) }
+    l
+}
+
+priv fn garden() -> Vec<(str, str)> {
+    let all: Vec<(str, str)> = [("n$i.md", "Common words about nothing much, number $i") for i in 0..60]
+    all.append_move([
+        ("a.md", "Common words. The pergola carries wisteria. Größe zählt. [[Soil|earth]] #plan/deep"), ("words.md", "Common words: a PERGOLA and some Wisteria"), ("one.md", "Common words with one pergola")
+        ("link.md", "See [[Yard/Soil#Clay]] for more"), ("tag.md", "Only #plan/deep"), ("umlaut.md", "Grosse Größe zählt hier"), ("none.md", "Common words about nothing much")
+    ])
+    all
+}
+
+test "related notes share what is rare, and say what it is" {
+    let l = shelf_of(garden())
+    let found = l.kin_of("a.md")
+    let paths = [r.path.clone() for r in found]
+    paths.sort_by() { a, b => std.text.cmp(a, b) }
+    assert paths == ["link.md", "tag.md", "umlaut.md", "words.md"]
+    let said = [(r.path.clone(), r.shares.clone()) for r in found]
+    for (path, shares) in said {
+        if path == "link.md" { assert shares == [(Shared.Link, "soil")] }
+        if path == "tag.md" { assert shares == [(Shared.Tag, "plan/deep")] }
+        if path == "words.md" { assert shares.len() == 2 && shares.contains((Shared.Word, "pergola")) && shares.contains((Shared.Word, "wisteria")) }
+    }
+    assert l.kin_of("n1.md").is_empty() && l.kin_of("gone.md").is_empty() && Books {}.kin_of("a.md").is_empty()
+}
+
+test "the same is found in small parts, also when a note goes away between them" {
+    let all = garden()
+    let l = shelf_of(all)
+    let k = Kin.begin(l, "a.md") ?? Kin.none("")
+    let turns: u64 = 0
+    while !k.work(l, 0) {
+        turns += 1
+        if turns == 3 { l.drop("n5.md") }
+    }
+    assert turns > 5 && k.found == l.kin_of("a.md") && k.found.len() == 4
+}

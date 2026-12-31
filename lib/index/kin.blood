@@ -1,0 +1,189 @@
+/// Notes that are related to one: they share words that are rare in the vault, tags, or links to the same place. Nothing leaves this Mac,
+/// and the work can be done in small parts.
+namespace index
+
+@derive(Copy, Eq, Show)
+pub enum Shared { Word, Tag, Link }
+
+/// Something the note has, and in how many notes it is.
+priv struct Feature { kind: Shared, text: str, notes: u64 = 0 }
+
+/// A related note, with what both share, the rarest first.
+@derive(Eq, Show)
+pub struct Relative { path: str, shares: Vec<(Shared, str)> }
+
+priv struct Met { doc: u64, all: Vec<u64>, words: u64 }
+
+pub struct Kin {
+    path: str = ""
+    priv features: Vec<Feature> = []
+    priv ids: std.Map<u64, u64> = std.Map.new()
+    /// The last note in which each of them was seen.
+    priv seen: Vec<u64> = []
+    priv met: Vec<Met> = []
+    priv at: u64 = 0
+    priv count: u64 = 0
+    pub found: Vec<Relative> = []
+    pub done: bool = false
+}
+
+/// How many different words of a note are looked at, and how many related notes are named.
+const KIN_WORDS: u64 = 4000
+const KIN_MOST: u64 = 8
+
+priv fn start_of(kind: Shared) -> u64 { match kind { .Word => 1469598103934665603, .Tag => 7809847782465536322, .Link => 3202034522624059733 } }
+
+priv fn mixed(h: u64, c: u8) -> u64 { (h ^ c.to_u64()).wrapping_mul(1099511628211) }
+
+priv fn hash_of(kind: Shared, text: str) -> u64 {
+    let h = start_of(kind)
+    for i in 0..text.len() { h = mixed(h, text.byte(i)) }
+    h
+}
+
+priv fn kin_letter(c: u8) -> bool { std.text.is_ascii_alnum(c) || c >= 128 }
+
+priv fn Kin.add(mut k: Kin, kind: Shared, text: str) {
+    let h = hash_of(kind, text)
+    if k.ids.contains(h) { return }
+    k.ids.insert(h, k.features.len())
+    k.features.push(Feature { kind, text: text.clone() })
+    k.seen.push(0)
+}
+
+/// The name a link leads to, without its part and its folder.
+priv fn link_end(name: str) -> str {
+    let low = plain(split_target(name).name)
+    let at = low.rfind("/") ?? return low
+    low[at + 1..].clone()
+}
+
+/// The empty answer for a note.
+pub fn Kin.none(path: str) -> Kin { Kin { path: path.clone(), done: true } }
+
+/// Begins with the note at `path`. Nothing when it is not in the books.
+pub fn Kin.begin(l: Books, path: str) -> Option<Kin> {
+    let i = l.docs.find_index({ d => d.path == path }) ?? return .None
+    let k = Kin { path: path.clone(), count: l.docs.len() }
+    // A tag and a link are words of the text as well, and count only once.
+    let named: Vec<str> = []
+    for t in l.docs[i].tags {
+        let tag = std.text.lower(t.replace("#", ""))
+        named.push(plain(tag))
+        k.add(.Tag, tag)
+    }
+    for one in l.docs[i].links {
+        named.push(link_end(one))
+        k.add(.Link, link_end(one))
+    }
+    let taken: std.Map<str, bool> = std.Map.new()
+    for one in named { for part in one.replace("/", " ").replace("-", " ").replace("_", " ").split(" ") { taken.insert(part.clone(), true) } }
+    let low = l.docs[i].low.clone()
+    let at: u64 = 0
+    while at < low.len() && k.features.len() < KIN_WORDS {
+        if !kin_letter(low.byte(at)) { at += 1; continue }
+        let from = at
+        let letters = false
+        while at < low.len() && kin_letter(low.byte(at)) {
+            if !std.text.is_ascii_digit(low.byte(at)) { letters = true }
+            at += 1
+        }
+        if letters && at - from >= 4 && at - from <= 60 && !taken.contains(low[from..at].clone()) { k.add(.Word, low[from..at].clone()) }
+    }
+    .Some(k)
+}
+
+/// Goes on until `until`, a moment of the clock that counts nanoseconds. True when it is done, and then `found` has the answer.
+pub fn Kin.work(mut k: Kin, l: Books, until: u64) -> bool {
+    if k.done { return true }
+    // Notes came or went: what was counted is of no use any more.
+    if k.count != l.docs.len() {
+        match Kin.begin(l, k.path) { .Some(fresh) => { k = fresh }, .None => { k.done = true; return true } }
+    }
+    while k.at < l.docs.len() {
+        k.look_into(l, k.at)
+        k.at += 1
+        if k.at % 8 == 0 && std.perf.now_ns() > until { return false }
+    }
+    k.judge(l)
+    k.done = true
+    true
+}
+
+priv fn Kin.look_into(mut k: Kin, l: Books, i: u64) {
+    let stamp = i + 1
+    let all: Vec<u64> = []
+    let words: u64 = 0
+    let low: view str = l.docs[i].low
+    let h = start_of(.Word)
+    let long: u64 = 0
+    for at in 0..low.len() + 1 {
+        if at < low.len() && kin_letter(low.byte(at)) {
+            h = mixed(h, low.byte(at))
+            long += 1
+            continue
+        }
+        if long >= 4 {
+            words += 1
+            if k.ids.get_cloned(h) is .Some(id) && k.seen[id] != stamp {
+                k.seen[id] = stamp
+                all.push(id)
+            }
+        }
+        if long > 0 { h = start_of(.Word) }
+        long = 0
+    }
+    for t in l.docs[i].tags { k.meet(hash_of(.Tag, std.text.lower(t.replace("#", ""))), stamp, mut all) }
+    for one in l.docs[i].links { k.meet(hash_of(.Link, link_end(one)), stamp, mut all) }
+    for id in all { k.features[id].notes += 1 }
+    if l.docs[i].path != k.path && !all.is_empty() { k.met.push(Met { doc: i, all, words }) }
+}
+
+priv fn Kin.meet(mut k: Kin, h: u64, stamp: u64, mut all: Vec<u64>) {
+    let id = k.ids.get_cloned(h) ?? return
+    if k.seen[id] == stamp { return }
+    k.seen[id] = stamp
+    all.push(id)
+}
+
+/// Gives each note its points: the rarer a thing that both have, the more. Long notes share much by chance, so they get less for it.
+priv fn Kin.judge(mut k: Kin, l: Books) {
+    let n = l.docs.len().to_f64()
+    let most = std.num.max(l.docs.len() / 12, 6)
+    let worth: Vec<f64> = []
+    for f in k.features {
+        let rare = f.notes >= 2 && (f.notes <= most || !(f.kind is .Word) && f.notes * 3 <= l.docs.len())
+        let w = if rare { std.f64.ln((n + 1.0) / f.notes.to_f64()) } else { 0.0 }
+        worth.push(match f.kind { .Word => w * w, _ => w * w * 2.5 })
+    }
+    let best: Vec<(f64, u64)> = []
+    for m in 0..k.met.len() {
+        let (sum, words, strong) = (0.0f64, 0u64, false)
+        for id in k.met[m].all {
+            if worth[id] <= 0.0 { continue }
+            sum += worth[id]
+            if k.features[id].kind is .Word { words += 1 } else { strong = true }
+        }
+        // One word alone is chance.
+        if words < 2 && !strong { continue }
+        best.push((sum / (std.f64.sqrt(k.met[m].words.to_f64()) + 10.0), m))
+    }
+    best.sort_by() { a, b => if a.0 != b.0 { if a.0 > b.0 { .Less } else { .Greater } } else { std.text.cmp(l.docs[k.met[a.1].doc].path, l.docs[k.met[b.1].doc].path) } }
+    k.found = []
+    for (_, m) in best[0..std.num.min(best.len(), KIN_MOST)] {
+        let own = [id for id in k.met[m].all if worth[id] > 0.0]
+        own.sort_by() { a, b => if worth[a] != worth[b] { if worth[a] > worth[b] { .Less } else { .Greater } } else if a < b { .Less } else { .Greater } }
+        k.found.push(Relative { path: l.docs[k.met[m].doc].path.clone(), shares: [(k.features[id].kind, k.features[id].text.clone()) for id in own[0..std.num.min(own.len(), 5)]] })
+    }
+    k.met = []
+    k.features = []
+    k.ids = std.Map.new()
+    k.seen = []
+}
+
+/// The same all at once.
+pub fn Books.kin_of(l: Books, path: str) -> Vec<Relative> {
+    let k = Kin.begin(l, path) ?? return []
+    while !k.work(l, 18_000_000_000_000_000_000) {}
+    k.found.clone()
+}

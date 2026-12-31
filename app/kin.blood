@@ -1,0 +1,53 @@
+/// Related notes in the links panel. They are looked for between frames, and only while that part of the panel is open.
+namespace bloodsidian
+
+/// How long one frame may look.
+priv const KIN_NS: u64 = 3_000_000
+
+/// True while there is more to do, or something new to draw.
+fn State.run_kin(mut s: State) -> bool {
+    if !s.shows_around() || !(s.around.tab is .Links) || s.around.shut[KIN] || s.around.reading || s.around.path.is_empty() || s.books.docs.is_empty() { return false }
+    let path = s.around.path.clone()
+    if s.data.kin.path != path {
+        s.data.kin = index.Kin.begin(s.books, path) ?? index.Kin.none(path)
+        s.around.width = 0.0
+        return true
+    }
+    if s.data.kin.done { return false }
+    s.find.used = s.now
+    if s.data.kin.work(s.books, std.perf.now_ns() + KIN_NS) { s.around.width = 0.0 }
+    true
+}
+
+/// Those that no link connects yet: the others stand in the lists above.
+fn State.kin_rows(s: State) -> Vec<AroundRow> {
+    let out: Vec<AroundRow> = [.Head { part: KIN, count: 0 }]
+    let k = s.data.kin
+    let mine = k.path == s.around.path && k.done
+    let shown = [i for i in 0..k.found.len() if mine && !s.around.back.any({ h => h.path == k.found[i].path }) && !s.around.ways.any({ w => w.path is .Some(p) && p == k.found[i].path })]
+    out[0] = .Head { part: KIN, count: shown.len() }
+    if s.around.shut[KIN] { return out }
+    if shown.is_empty() { out.push(.Say { text: if mine { "No other note is like this one." } else { "Looking…" } }) }
+    for at in shown { out.push(.Kin { at }) }
+    out
+}
+
+/// Why a note is there, in plain words.
+fn kin_said(r: index.Relative) -> str {
+    let words = [t.1.clone() for t in r.shares if t.0 is .Word]
+    let out = ["#${t.1}" for t in r.shares if t.0 is .Tag]
+    for t in r.shares { if t.0 is .Link { out.push("both link to ${t.1}") } }
+    if !words.is_empty() { out.push("both say ${std.text.join(words, ", ")}") }
+    std.text.join(out, " · ")
+}
+
+/// The height of the line with the reason.
+const KIN_WHY: f32 = 20.0
+
+fn draw_kin(s: State, at: u64, left: f32, w: f32, line: f32, mut v: ui.View<Msg>) {
+    let one = s.data.kin.found.get_cloned(at) ?? return
+    let c = s.look.color
+    let size = s.look.text.small.size
+    let _ = v.paint_text(file_title(one.path), mark_at(left, w - left - 8.0, theme.TextSize { size: s.look.text.section.size, line }, rgb(c.link), .Body))
+    put_text(s.kind.kit.cut(kin_said(one), size, .Body, w - left - 12.0), ui.Rect { x: left, y: line - 5.0, w: w - left - 6.0, h: KIN_WHY }, size, c.muted, .Body, .Left, mut v)
+}

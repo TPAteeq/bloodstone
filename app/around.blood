@@ -21,10 +21,11 @@ pub enum AroundAct {
     Unlink
 }
 
-/// The three parts of the links.
+/// The parts of the links.
 const BACK: u64 = 0
 const SAID: u64 = 1
 const WAYS: u64 = 2
+const KIN: u64 = 3
 
 @derive(Eq, Show)
 pub enum AroundRow {
@@ -32,6 +33,8 @@ pub enum AroundRow {
     Note { part: u64, hit: u64 }
     Line { part: u64, hit: u64, line: u64 }
     Way { at: u64 }
+    /// A related note, in `kin.blood`.
+    Kin { at: u64 }
     Tag { at: u64 }
     Say { text: str }
 }
@@ -52,7 +55,7 @@ pub struct Around {
     ways: Vec<index.Way> = []
     tags: Vec<index.TagRow> = []
     /// The parts and the tags that are folded.
-    shut: [bool; 3] = [false, false, false]
+    shut: [bool; 4] = [false, false, false, false]
     folded: Vec<str> = []
     rows: Vec<AroundRow> = []
     /// The lines of text, at the same places as `rows`.
@@ -151,6 +154,7 @@ priv fn State.pick_around(mut s: State, row: u64, tab: bool) -> bool {
             let w = s.around.ways[at].clone()
             match w.path { .Some(p) => s.open(p, "", tab), .None => s.jobs.push(.Grow { from: s.around.path.clone(), name: w.name, spot: .None }) }
         }
+        .Kin { at } => s.open((s.data.kin.found.get_cloned(at) ?? return false).path, "", tab)
         .Note { part, hit } => s.open_hit(part, hit, 0, tab)
         .Line { part, hit, line } => s.open_hit(part, hit, line, tab)
         .Say { .. } => return false
@@ -329,6 +333,7 @@ priv fn State.lay_around(mut s: State) needs { Ruler } {
             if s.around.ways.is_empty() { s.around.rows.push(.Say { text: "This note links to no other." }) }
             for i in 0..s.around.ways.len() { s.around.rows.push(.Way { at: i }) }
         }
+        for r in s.kin_rows() { s.around.rows.push(r.clone()) }
     }
     s.around.placed = []
     let heights: Vec<i64> = []
@@ -343,6 +348,7 @@ priv fn State.lay_around(mut s: State) needs { Ruler } {
                 let p = place(text, line_setting(look), room, s.kind)
                 (p.height() + 3.0 * sp.tight, .Some(p))
             }
+            .Kin { .. } => (line + KIN_WHY, .None)
             _ => (line, .None)
         }
         heights.push(ui.engine.units(h))
@@ -475,7 +481,7 @@ priv fn draw_around_row(s: State, i: u64, w: f32, h: f32, mut v: ui.View<Msg>) {
         v.stack("on", ui.Box { w: .Fixed(w), h: .Fixed(h), style }) { mut v =>
             match row {
                 .Head { part, count } => {
-                    let name = if part == BACK { "Links to this note" } else if part == SAID { "Named, but not linked" } else { "Links from this note" }
+                    let name = if part == BACK { "Links to this note" } else if part == SAID { "Named, but not linked" } else if part == KIN { "Related notes" } else { "Links from this note" }
                     let top = h - line
                     let mark = mark_at(left, w - left - 40.0, size, rgb(c.text), .Bold)
                     let _ = v.paint_text(name, ui.PaintText { at: ui.Rect { y: mark.at.y + top, ..mark.at }, ..mark })
@@ -499,6 +505,7 @@ priv fn draw_around_row(s: State, i: u64, w: f32, h: f32, mut v: ui.View<Msg>) {
                     if gone { let _ = v.paint_text(if s.may_edit { "make it" } else { "missing" }, mark_to(w - 74.0, 66.0, small, rgb(c.muted), .Body, .Right)) }
                     else if way.count > 1 { let _ = v.paint_text("${way.count}", mark_to(w - 32.0, 24.0, small, rgb(c.muted), .Body, .Right)) }
                 }
+                .Kin { at } => draw_kin(s, at, left, w, line, mut v)
                 .Tag { at } => {
                     let t = s.around.tags[at].clone()
                     let x = left + t.depth.to_f32() * sp.row_indent

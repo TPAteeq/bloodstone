@@ -1,0 +1,49 @@
+/// Related notes in the links panel.
+namespace bloodsidian
+
+priv fn kin_shown(s: State) -> Vec<str> {
+    let at = s.around.rows.find_index({ r => r is .Head { part: KIN, .. } }) ?? return ["no part"]
+    [match r { .Head { count, .. } => "= $count", .Kin { at } => "${s.data.kin.found[at].path}: ${kin_said(s.data.kin.found[at])}", .Say { text } => text.clone(), _ => "?" } for r in s.around.rows[at..]]
+}
+
+priv fn settle_kin(mut s: State) needs { vault.Files, Ruler } {
+    for _ in 0..400 {
+        let a = s.run_around()
+        let b = s.run_kin()
+        if !a && !b { return }
+    }
+    assert false
+}
+
+test "related notes stand in the links panel with the reason, without those that are linked" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        for i in 0..40 { put("/k/n$i.md", "Common words about nothing $i") }
+        put("/k/a.md", "Pergola with wisteria. [[linked]] #plan")
+        put("/k/b.md", "A pergola, and wisteria")
+        put("/k/c.md", "#plan only")
+        put("/k/linked.md", "Pergola with wisteria")
+        let kind = Type { kit: draw.Kit { adv: rich.Advances.fixed(0.5), look: theme.Theme.plain() }, rise: [0.3 for _ in 0..rich.FACES] }
+        let s = State.new("/k", vault.list_all("/k"), move kind, 1400.0, 800.0)
+        s.now = 1_000_000_000
+        s.open("a.md", "", false)
+        beat(mut s)
+        // Without the panel nothing is looked for.
+        assert !s.run_kin() && s.data.kin.path.is_empty()
+        ask_for(mut s, .Around { act: .Show { tab: .Links } })
+        settle_kin(mut s)
+        let shown = kin_shown(s)
+        shown.sort_by() { a, b => std.text.cmp(a, b) }
+        assert shown == ["= 2", "b.md: both say pergola, wisteria", "c.md: #plan"]
+        let row = s.around.rows.find_index({ r => r is .Kin { at } && s.data.kin.found[at].path == "b.md" }) ?? 0
+        ask_for(mut s, .Around { act: .Pick { row, tab: false } })
+        assert s.path() == "b.md"
+        // Folded, it does nothing for the next note.
+        settle_kin(mut s)
+        let head = s.around.rows.find_index({ r => r is .Head { part: KIN, .. } }) ?? 0
+        ask_for(mut s, .Around { act: .Pick { row: head, tab: false } })
+        s.open("c.md", "", false)
+        beat(mut s)
+        settle_kin(mut s)
+        assert s.data.kin.path == "b.md" && kin_shown(s).len() == 1
+    }
+}

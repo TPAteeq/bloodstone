@@ -17,7 +17,7 @@ priv fn shelf() -> State needs { std.sys.Fs, vault.Files, Ruler, Board } {
 
 priv fn settle(mut s: State) needs { vault.Files, Ruler } { while s.run_around() {} }
 
-/// The panel, one short line for each row.
+/// The panel, one short line for each row. Related notes have a test of their own.
 priv fn told(s: State) -> Vec<str> {
     [match r {
         .Head { count, .. } => "= $count"
@@ -26,7 +26,8 @@ priv fn told(s: State) -> Vec<str> {
         .Way { at } => s.around.ways[at].name.clone()
         .Tag { at } => "${s.around.tags[at].name} ${s.around.tags[at].count}"
         .Say { text } => text.clone()
-    } for r in s.around.rows]
+        .Kin { at } => s.data.kin.found[at].path.clone()
+    } for r in s.around.rows[0..s.around.rows.find_index({ r => r is .Head { part: KIN, .. } }) ?? s.around.rows.len()]]
 }
 
 priv fn row_at(s: State, text: str) -> u64 { told(s).find_index() { t => t.contains(text) } ?? 999 }

@@ -23,6 +23,7 @@ pub struct Data {
     /// What the note will get whose name is being typed.
     fresh: Option<FreshPlan> = .None
     cards: Cards = Cards {}
+    kin: index.Kin = index.Kin.none("")
 }
 
 fn data(act: DataAct) -> Msg { .Data { act: act.clone() } }
@@ -52,7 +53,8 @@ fn State.close_data(mut s: State) { s.data.on = .None }
 /// Brings them up to date before a frame. True when there is something new to draw.
 fn State.run_data(mut s: State) -> bool needs { vault.Files, Ruler } {
     s.list_sift()
-    s.run_cards()
+    let more = s.run_kin()
+    s.run_cards() || more
 }
 
 /// The keys of the open panel. False when none is open.
