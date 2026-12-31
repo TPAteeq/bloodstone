@@ -10,12 +10,15 @@ pub struct Citing {
     /// The files are to be looked for again, or read again.
     check: bool = true
     again: bool = false
+    /// A text on show names a source, or one is being written. Until then no list is read.
+    wanted: bool = false
     files: Vec<str> = []
     /// The source that is shown in a box.
     on: Option<str> = .None
 }
 
 const MOST_LISTS: u64 = 20
+/// All lists together.
 const MOST_LIST: u64 = 40_000_000
 
 fn citing(move act: CiteAct) -> Msg { reaching(.Cite { act }) }
@@ -48,16 +51,34 @@ fn serve_cites(jobs: std.sync.Channel<CiteJob>, said: std.sync.Channel<Vec<cite.
 
 fn read_sources(job: CiteJob) -> Vec<cite.Source> needs { std.sys.Fs } {
     let out: Vec<cite.Source> = []
+    let room = MOST_LIST
     for f in job.files {
-        let text = match read_whole("${job.root}/$f", MOST_LIST) { .Ok(t) => t, .Err(_) => continue }
+        let text = match read_whole("${job.root}/$f", room) { .Ok(t) => t, .Err(_) => continue }
+        room -= text.len()
         for s in if std.text.lower(f).ends_with(".bib") { cite.read_bib(text) } else { cite.read_csl(text) } { out.push(s.clone()) }
     }
     out
 }
 
-/// What to read now, if anything. A vault without such a file costs one look at its list of files.
+/// Whether a page has words that could name a source.
+priv fn Pane.names_sources(p: Pane) -> bool {
+    if p.sheet() is .Canvas { return true }
+    p.reader.page.note.blocks.any({ b => b.text.plain.contains("@") || b.cells.any({ c => c.plain.contains("@") }) })
+}
+
+/// What to read now, if anything. A vault without such a file costs one look at its list of files, and one with it a look at the open page
+/// until a source is named there.
 fn State.cite_job(mut s: State) -> Option<CiteJob> {
     if !s.more.reach.cites.check { return .None }
+    if !s.more.reach.cites.wanted {
+        if !s.lib.hidden.any({ p => is_source_list(p) }) {
+            s.more.reach.cites.check = false
+            return .None
+        }
+        let named = s.pane.names_sources() || (match s.open_draft() { .Some(i) => s.drafts[i].cite_start() is .Some(_), .None => false }) || (match s.other { .Some(o) => o.names_sources(), .None => false })
+        if !named { return .None }
+        s.more.reach.cites.wanted = true
+    }
     s.more.reach.cites.check = false
     let files = [p.clone() for p in s.lib.hidden if is_source_list(p)]
     files.truncate(MOST_LISTS)
@@ -88,6 +109,8 @@ fn State.hear_cites(mut s: State, move all: Vec<cite.Source>) needs { vault.File
         s.recite()
         s.flip()
     }
+    // Somebody writes a name, and waits.
+    if s.pane.editing && !s.names.on && s.open_draft() is .Some(i) { let _ = s.offer_cites(i) }
 }
 
 /// Draws the open note again when it names sources.

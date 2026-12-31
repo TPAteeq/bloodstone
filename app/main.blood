@@ -93,6 +93,7 @@ fn sized(args: Args, saved: state.Saved) -> state.Saved {
 /// Brings up a box for a picture.
 priv fn show_box(mut s: State, name: str) needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, vault.Files } {
     if name == "references" {
+        s.more.reach.cites.wanted = true
         if s.cite_job() is .Some(job) { s.hear_cites(read_sources(job)) }
         return
     }

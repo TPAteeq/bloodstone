@@ -8,6 +8,9 @@ priv fn cite_desk(text: str) -> State needs { std.sys.Fs, vault.Files } {
     put("/e/data.json", "[1]")
     let s = desk(text)
     s.refresh(vault.list_all("/e"))
+    // Only a text that names a source makes the app read the list.
+    assert s.cite_job() is .None && s.lib.cites.len() == 0
+    s.more.reach.cites.wanted = true
     if s.cite_job() is .Some(job) {
         assert job.files == ["lib/My.bib"]
         s.hear_cites(read_sources(job))
@@ -98,6 +101,34 @@ test "a source has a card, a box, and a new note that its name then opens" {
             // The mark of the app does not count for a link that leads nowhere.
             let t = note.Text { plain: "a @x b", marks: [note.Inline { start: 2, end: 4, link: .Note { target: "@x" } }, note.Inline { start: 5, end: 6, link: .Missing }] }
             assert made_marks(t, 1) == 1 && made_marks(t, 0) == 0
+        }
+    }
+}
+
+test "a list is read only when a text names a source, and the names that were waited for are offered then" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            put("/e/My.bib", LIST)
+            let s = desk("One two\n")
+            s.refresh(vault.list_all("/e"))
+            let w = reach_scene(mut s)
+            reach_step(mut s, mut w)
+            assert s.cite_job() is .None
+            s.pane.editing = true
+            let end = s.drafts[0].text().len()
+            s.add_op(.Select { from: end, to: end })
+            for l in ["[", "@", "f"] { s.add_op(.Type { text: l.clone() }) }
+            reach_step(mut s, mut w)
+            let .Some(job) = s.cite_job() else { assert false }
+            assert !s.names.on
+            s.hear_cites(read_sources(job))
+            assert s.names.on && s.names.list.labels.len() == 1
+            put("/e/n.md", "One [@field2020]\n")
+            let t = desk("One [@field2020]\n")
+            t.refresh(vault.list_all("/e"))
+            let v = reach_scene(mut t)
+            reach_step(mut t, mut v)
+            assert t.cite_job() is .Some(_) && t.cite_job() is .None
         }
     }
 }
