@@ -320,7 +320,6 @@ priv fn draw_pick_month(s: State, p: DayPick, wide: f32, mut v: ui.View<Msg>) {
     let line: f32 = if s.is_slim() { 38.0 } else { 30.0 }
     let small = look.text.small
     let cell = wide / 7.0
-    let iso = note.is_iso(s.vault.week.format)
     let quiet = v.style(ui.Style { radius: look.space.row_corner, hover_bg: .Some(rgb(c.chosen)) })
     v.row("head", ui.Box { h: .Fixed(line) }) { mut v =>
         v.stack("name", ui.Box { w: .Fixed(wide - 2.0 * line), h: .Fixed(line) }) { mut v => let _ = v.paint_text(note.date_text(p.first * 86400, "MMMM YYYY"), mark_at(8.0, wide - 2.0 * line - 8.0, theme.TextSize { size: look.text.section.size, line }, rgb(c.text), .Bold)) }
@@ -333,11 +332,11 @@ priv fn draw_pick_month(s: State, p: DayPick, wide: f32, mut v: ui.View<Msg>) {
     }
     v.stack("days", ui.Box { h: .Fixed(20.0) }) { mut v =>
         for d in 0u64..7 {
-            let letter = ["S", "M", "T", "W", "T", "F", "S"][(d + if iso { 1 } else { 0 }) % 7].clone()
+            let letter = s.day_letter(d)
             let _ = v.paint_text(letter, mark_to(d.to_f32() * cell, cell, theme.TextSize { size: 11.0, line: 20.0 }, rgb(c.muted), .Body, .Center))
         }
     }
-    let weeks = note.weeks_of(p.first, iso)
+    let weeks = note.weeks_of(p.first, s.week_start())
     for w in 0u64..6 {
         // Always six weeks high, so that nothing jumps under the pointer.
         v.row("w$w", ui.Box { h: .Fixed(line) }) { mut v =>

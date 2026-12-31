@@ -53,6 +53,11 @@ int64_t bloodstone_choose_folder(uint8_t *into, size_t cap) {
     }
 }
 
+// The first day of the week, as set under Language & Region: 1 is Sunday.
+int64_t bloodstone_first_weekday(void) {
+    @autoreleasepool { return (int64_t)NSCalendar.currentCalendar.firstWeekday; }
+}
+
 // Main thread only: the input method forgets its unfinished letters, and so does Blood's view. 1 when there were any.
 int64_t bloodstone_end_letters(void) {
     if (![NSThread isMainThread]) return -1;

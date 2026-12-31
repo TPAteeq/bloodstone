@@ -110,6 +110,34 @@ test "the month shows the days with notes, and opens or makes them" {
     }
 }
 
+test "weeks start on the Mac's day or the chosen one, and weekly notes keep the names of their format" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            // 16 December 2026 is a Wednesday, in ISO week 51, and in week 51 of weeks from Sunday as well.
+            for (format, name) in [("GGGG-[W]WW", "2026-W51"), ("gggg-[W]ww", "2026-W51")] {
+                put("/e/.obsidian/periodic-notes.json", "{\"weekly\": {\"format\": \"$format\"}}")
+                put("/e/$name.md", "Here")
+                let s = desk("One")
+                s.vault = vault.read_settings("/e")
+                s.days = Days { today: TODAY, looked: 1_000_000_000_000 }
+                for (word, system, letter, first) in [("system", 0i64, "S", "2026-11-29"), ("system", 1, "M", "2026-11-30"), ("system", 6, "S", "2026-11-28"), ("monday", 0, "M", "2026-11-30"), ("sunday", 1, "S", "2026-11-29")] {
+                    s.calendar.system = .Some(system)
+                    assert s.change_look("You", [theme.Change { name: "calendar.week_start", value: word.clone() }]) is .Ok(_)
+                    s.calendar.stale = true
+                    day_step(mut s, .Noted)
+                    assert note.day_text(s.calendar.weeks[0]) == first && s.day_letter(0) == letter
+                    // One row has the note, it is the one with today, and its number opens that note.
+                    let at = s.calendar.weeks.find_index({ d => d + 7 > TODAY }) ?? 99
+                    assert s.calendar.have_week[at] && [h for h in s.calendar.have_week if h].len() == 1
+                    s.open("n.md", "", false)
+                    day_step(mut s, .Calendar { act: .Week { day: note.named_week(s.calendar.weeks[at], note.is_iso(format)) } })
+                    assert s.path() == "$name.md"
+                }
+            }
+        }
+    }
+}
+
 test "daily notes with any of Obsidian's formats are found and made, and none gets a wrong name" {
     provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
         provide { save.Notes.Disk("/e", "/b") } {

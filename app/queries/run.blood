@@ -53,7 +53,7 @@ fn State.tie_queries(mut s: State) needs { vault.Files } {
     s.queries.known.place = [s.queries.slots.get_cloned(f.path) ?? dataview.NONE for f in s.bases.world.files]
     s.queries.known.notes = std.num.min(s.lib.notes, s.bases.world.files.len())
     s.queries.known.zone = s.bases.zone
-    s.queries.known.sunday = !note.is_iso(s.vault.week.format)
+    s.queries.known.sunday = s.week_start() == 0
     s.queries.known.look = s.lib.look.clone()
     match dataview.read_states(vault.read_plugin(s.lib.root, "obsidian-tasks-plugin")) {
         .Ok(all) => { s.queries.known.states = all; s.queries.unclear = "" }

@@ -14,6 +14,8 @@ pub struct Calendar {
     /// The day it was made for. Another day, or changes in the vault, make it again.
     today: i64 = 0
     stale: bool = true
+    /// The first day of the week in the Mac's own settings.
+    system: Option<i64> = .None
 }
 
 @derive(Copy, Eq, Show)
@@ -29,6 +31,18 @@ fn diary_path(d: vault.Diary, day: i64) -> str {
     if d.folder.is_empty() { name } else { "${d.folder}/$name" }
 }
 
+/// The day on which weeks start, where 0 is Sunday: as set, or as this Mac has it. Elsewhere the format of the weekly notes decides.
+fn State.week_start(s: State) -> i64 {
+    match s.look.layout.week {
+        .Monday => 1
+        .Sunday => 0
+        .System => s.calendar.system ?? if note.is_iso(s.vault.week.format) { 1 } else { 0 }
+    }
+}
+
+/// The letters above the days of a week.
+fn State.day_letter(s: State, at: u64) -> str { ["S", "M", "T", "W", "T", "F", "S"][(at + s.week_start().to_u64()) % 7].clone() }
+
 priv fn month_of(day: i64) -> i64 { day - note.day_parts(day).2 + 1 }
 
 /// Brings the month up to date before a frame. True when it changed.
@@ -42,11 +56,11 @@ pub fn State.run_calendar(mut s: State) -> bool {
     let there: std.Map<str, bool> = std.Map.new()
     for i in 0..s.lib.notes { there.insert(s.lib.index.paths[i].clone(), true) }
     let iso = note.is_iso(s.vault.week.format)
-    s.calendar.weeks = note.weeks_of(s.calendar.first, iso)
+    s.calendar.weeks = note.weeks_of(s.calendar.first, s.week_start())
     s.calendar.have = []
     s.calendar.have_week = []
     for w in s.calendar.weeks {
-        s.calendar.have_week.push(there.contains(diary_path(s.vault.week, w)))
+        s.calendar.have_week.push(there.contains(diary_path(s.vault.week, note.named_week(w, iso))))
         for d in 0i64..7 { s.calendar.have.push(there.contains(diary_path(s.vault.day, w + d))) }
     }
     s.calendar.used = false
@@ -86,7 +100,7 @@ priv fn State.open_day(mut s: State, week: bool, day: i64) {
     s.jobs.push(.Diary { week, day: .Some(day) })
 }
 
-priv fn State.wants_calendar(s: State) -> bool { s.calendar.wish ?? s.calendar.used }
+fn State.wants_calendar(s: State) -> bool { s.calendar.wish ?? s.calendar.used }
 
 /// The heights of the month's name, of the letters for the days, and of a week.
 const MONTH_HEAD: f32 = 34.0
@@ -140,18 +154,19 @@ fn draw_calendar(s: State, width: f32, mut v: ui.View<Msg>) {
         }
         v.stack("days", ui.Box { h: .Fixed(MONTH_DAYS) }) { mut v =>
             for d in 0u64..7 {
-                let letter = ["S", "M", "T", "W", "T", "F", "S"][(d + if iso { 1 } else { 0 }) % 7].clone()
+                let letter = s.day_letter(d)
                 let _ = v.paint_text(letter, mark_to(side + d.to_f32() * cell, cell, theme.TextSize { size: 11.0, line: MONTH_DAYS }, rgb(c.muted), .Body, .Center))
             }
         }
         for w in 0..s.calendar.weeks.len() {
             let from = s.calendar.weeks[w]
+            let named = note.named_week(from, iso)
             v.row("w$w", ui.Box { h: .Fixed(line) }) { mut v =>
                 let known = s.calendar.have_week[w]
-                let open = known && here == diary_path(s.vault.week, from)
+                let open = known && here == diary_path(s.vault.week, named)
                 v.stack("n", ui.Box { w: .Fixed(side), h: .Fixed(line), style: quiet }) { mut v =>
-                    let _ = v.paint_text("${note.week_number(from, iso)}", mark_to(0.0, side, theme.TextSize { size: 11.0, line }, rgb(if open { c.text } else if known { c.link } else { c.strong_rule }), if known { .Bold } else { .Body }, .Center))
-                    v.on_click(.Calendar { act: .Week { day: from } })
+                    let _ = v.paint_text("${note.week_number(named, iso)}", mark_to(0.0, side, theme.TextSize { size: 11.0, line }, rgb(if open { c.text } else if known { c.link } else { c.strong_rule }), if known { .Bold } else { .Body }, .Center))
+                    v.on_click(.Calendar { act: .Week { day: named } })
                 }
                 for d in 0u64..7 {
                     let day = from + d.to_i64()
