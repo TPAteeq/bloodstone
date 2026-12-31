@@ -77,7 +77,7 @@ priv fn State.readings(s: State, end: u64, raw: bool) -> Readings needs { vault.
         if n.cut is .Some(_) { out.unsure = true }
         for (src, mine) in [(text.clone(), true), (n.disguised(text), false)] {
             let said = if raw { src } else { note.without_remarks(src, true) }
-            let fact = base.Fact { size: was.size, made: was.made, changed: was.changed, ..base.read_note(was.path, said.replace("\u{2}", " "), at) }
+            let fact = base.Fact { size: was.size, made: was.made, changed: was.changed, ..base.read_note(was.path, said.replace("\u{2}", " "), at, .Some(s.bases.world.zones.clone())) }
             let one = Reading { at, leaf: dataview.read_leaf(said, at, s.bases.zone), fact: move fact }
             if mine { out.own.push(move one) } else { out.other.push(move one) }
         }

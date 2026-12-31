@@ -1,0 +1,29 @@
+/// The times of files where the clocks change for summer.
+namespace bloodsidian
+
+/// Stands at 31 December 2026, 10:00 UTC, in a place with summer time from 29 March to 25 October.
+priv layer SummerClock: std.sys.Clock {
+    fn now() -> u64 { 0 }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 1_798_711_200_000_000_000 } }
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { let s = t.ns / 1_000_000_000; if s >= 1_774_746_000 && s < 1_792_890_000 { 10800 } else { 7200 } }
+    fn sleep(_d: std.time.Duration) {}
+}
+
+test "a file changed in summer has the time of summer" {
+    provide { std.sys.MemFs, SummerClock, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            assert zones_here() == base.Zones { from: [0, 1_774_746_000_000, 1_792_890_000_000], shift: [7_200_000, 10_800_000, 7_200_000] }
+            let s = base_shelf()
+            put("/v/T.base", "views:\n  - type: table\n    name: T\n    order: [file.name, file.mtime, due]\n    filters: file.name == \"A.md\"\n")
+            put("/v/A.md", "---\ndue: 2026-07-01T10:00:00+02:00\n---\n")
+            // 30 June, 21:30 UTC: half past midnight here.
+            try { std.sys.Fs.set_times("/v/A.md", .At { value: std.time.Timestamp { ns: 1_782_855_000_000_000_000 } }, .At { value: std.time.Timestamp { ns: 1_782_855_000_000_000_000 } })? } catch { std.sys.IoError { .. } => assert false }
+            s.refresh(vault.list_all("/v"))
+            s.open("T.base", "", false)
+            settle_base(mut s)
+            let row = s.bases.sheets[0].table.rows[0].cells.clone()
+            assert s.bases.world.cell_text(row[1]) == "2026-07-01 00:30:00"
+            assert s.bases.world.cell_text(row[2]) == "2026-07-01 11:00:00"
+        }
+    }
+}

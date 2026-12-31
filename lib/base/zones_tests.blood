@@ -1,0 +1,40 @@
+/// Summer time, and dates with a zone behind them.
+namespace base
+
+/// Bucharest in 2026: summer time from 29 March to 25 October, both at 01:00 UTC.
+fn bucharest() -> Zones { Zones { from: [0, 1774746000000, 1792890000000], shift: [7200000, 10800000, 7200000] } }
+
+priv fn here(text: str) -> str { match read_moment(text, .Some(bucharest())) { .Some((at, timed)) => date_shown(at, timed), .None => "none" } }
+
+test "every time has the clocks of its own half of the year" {
+    let z = bucharest()
+    for (utc, want) in [("2026-07-01T09:00Z", "12:00"), ("2026-12-31T10:00Z", "12:00"), ("2026-03-29T00:59Z", "02:59"), ("2026-03-29T01:00Z", "04:00"), ("2026-10-25T00:59Z", "03:59"), ("2026-10-25T01:00Z", "03:00")] {
+        let at = z.local(read_instant(utc) ?? 0)
+        assert "$utc ${date_shown(at, true)[11..16]}" == "$utc $want"
+    }
+    assert Zones {}.at(5) == 0 && z.at(-5) == 7200000
+}
+
+test "a date with a zone is a date, as the clocks here have it" {
+    for (text, want) in [
+        ("2026-07-01T10:00:00+02:00", "2026-07-01 11:00:00"), ("2026-07-01T10:00:00Z", "2026-07-01 13:00:00"), ("2026-12-01T10:00:00.250Z", "2026-12-01 12:00:00"), ("2026-07-01 23:30:00 -0330", "2026-07-02 06:00:00")
+        ("2026-07-01T10:00+02", "2026-07-01 11:00:00"), ("2026-07-01T10:00", "2026-07-01 10:00:00"), ("2026-07-01", "2026-07-01")
+        ("2026-07-01Z", "none"), ("2026-07-01+02:00", "none"), ("2026-07-01T10:00+15:00", "none"), ("2026-07-01T10:00+02:60", "none"), ("2026-07-01T10:00+2:00", "none"), ("2026-07-01T10:00 CET", "none"), ("2026-07-01T10:00:00+02:00.md", "none")
+        ("0001-01-01T00:00+14:00", "none"), ("🌱2026-07-01T10:00Z", "none")
+    ] { assert "$text = ${here(text)}" == "$text = $want" }
+}
+
+test "notes, filters and formulas read a date with a zone" {
+    let src = "---\ndue: 2026-07-01T10:00:00+02:00\nquoted: \"2026-07-01T08:00:00Z\"\nmany: [2026-07-01T08:00:00Z]\n---\n"
+    let w = World { files: [read_note("a.md", src, 0, .Some(bucharest()))], index: index.Index.new(["a.md"]), zones: bucharest(), now: day_number(2026, 7, 2) * DAY }
+    for (e, want) in [
+        ("due.year", "2026"), ("due.format(\"dddd\")", "Wednesday"), ("due.hour", "11"), ("(now() - due).hours", "13"), ("due == quoted", "true"), ("due > \"2026-07-01T07:59:59Z\"", "true"), ("due == date(\"2026-07-01T08:00:00Z\")", "true")
+        ("many[0].hour", "11"), ("due > \"2026-07-01 11:30\"", "false")
+    ] {
+        let read = match read_expr(e, [], false) { .Ok(x) => x, .Err(why) => { assert why == ""; continue } }
+        let s = Spot { row: 0, this: 0 }
+        assert "$e = ${w.text(w.eval(Formulas {}, mut s, [], read))}" == "$e = $want"
+    }
+    // Nobody said where this is, so it stays as it is written.
+    assert read_note("a.md", src, 0).props[0].1 is .Text { .. }
+}

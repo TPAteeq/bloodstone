@@ -1,0 +1,49 @@
+/// How far the clocks of a place were from UTC, at every time: summer time comes and goes.
+namespace base
+
+/// From `from[i]` on, in milliseconds of UTC, the clocks here showed `shift[i]` milliseconds more. Without any they show UTC.
+@derive(Eq, Show)
+pub struct Zones { from: Vec<i64> = [], shift: Vec<i64> = [] }
+
+/// How much later than UTC the clocks here are at a time of UTC.
+pub fn Zones.at(z: Zones, utc: i64) -> i64 {
+    if z.from.is_empty() { return 0 }
+    let (low, high) = (0u64, z.from.len())
+    // The first one also stands for all time before it.
+    while high - low > 1 {
+        let half = (low + high) / 2
+        if z.from[half] <= utc { low = half } else { high = half }
+    }
+    z.shift[low]
+}
+
+/// A time of UTC as the clocks here show it.
+pub fn Zones.local(z: Zones, utc: i64) -> i64 { utc + z.at(utc) }
+
+/// Reads a date with a zone behind its time, such as `2026-07-01T10:00:00+02:00` or one with a `Z`. Gives milliseconds of UTC.
+pub fn read_instant(text: str) -> Option<i64> {
+    let s = text.trim()
+    let n = s.len()
+    if n < 17 || n > 36 { return .None }
+    let (end, by) = if s.byte(n - 1) == 'Z' || s.byte(n - 1) == 'z' { (n - 1, 0i64) } else {
+        // The sign of the zone is the last one, and stands behind the time.
+        let at = n - 1
+        while at > 15 && s.byte(at) != '+' && s.byte(at) != '-' { at -= 1 }
+        if at < 16 { return .None }
+        let long = n - at
+        if long != 3 && long != 5 && !(long == 6 && s.byte(at + 3) == ':') { return .None }
+        let hours = digits(s, at + 1, 2) ?? return .None
+        let minutes = if long == 3 { 0i64 } else { digits(s, n - 2, 2) ?? return .None }
+        if hours > 14 || minutes > 59 { return .None }
+        (at, (hours * 60 + minutes) * 60000 * (if s.byte(at) == '-' { -1 } else { 1 }))
+    }
+    let (at, timed) = read_date(s[0..end].clone()) ?? return .None
+    if timed && may_show(at - by) { .Some(at - by) } else { .None }
+}
+
+/// A date with a time in it, as the clocks here show it. One with a zone needs to know where here is.
+pub fn read_moment(text: str, zones: Option<Zones>) -> Option<(i64, bool)> {
+    if read_date(text) is .Some(plain) { return .Some(plain) }
+    let z = zones ?? return .None
+    .Some((z.local(read_instant(text)?), true))
+}

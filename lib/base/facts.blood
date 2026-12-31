@@ -2,10 +2,10 @@
 namespace base
 
 /// Reads a note that is file `home` of the vault.
-pub fn read_note(path: str, text: str, home: u64) -> Fact {
+pub fn read_note(path: str, text: str, home: u64, zones: Option<Zones> = .None) -> Fact {
     let front = note.front_end(text)
     let f = Fact { path: path.clone(), size: text.len() }
-    for p in note.read_props(text, front) { f.props.push((p.name.clone(), read_prop(p, text, home))) }
+    for p in note.read_props(text, front) { f.props.push((p.name.clone(), read_prop(p, text, home, zones))) }
     for t in note.tags_of(text, front) {
         add_once(mut f.tags, "#$t")
     }
