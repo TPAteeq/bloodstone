@@ -12,6 +12,8 @@ pub enum ImportSaid { Found { it: Import }, Trouble { why: str } }
 
 pub struct Importing {
     on: bool = false
+    /// How many there were, so that the box of one is not taken for that of another.
+    nth: u64 = 0
     /// The window for choosing is wanted, and somebody reads.
     picks: bool = false
     reading: bool = false
@@ -63,7 +65,7 @@ fn serve_imports(jobs: std.sync.Channel<str>, said: std.sync.Channel<ImportSaid>
 priv fn read_whole(path: str, most: u64) -> Result<str, str> needs { std.sys.Fs } {
     let st = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => return .Err("${std.path.file_name(path) ?? path} cannot be read.") }
     if !(st.kind is .File) { return .Err("This is not a plain file.") }
-    if st.len > most { return .Err("${std.path.file_name(path) ?? path} is larger than ${most / 1000000} MB. That is too much for one import.") }
+    if st.len > most { return .Err("${std.path.file_name(path) ?? path} is larger than ${most / 1000000} MB.") }
     try { .Ok(std.sys.Fs.read_text(path)?) } catch { std.sys.IoError { .. } | std.Malformed { .. } => .Err("${std.path.file_name(path) ?? path} is not text in UTF-8.") }
 }
 
@@ -87,7 +89,9 @@ fn read_import(at: str) -> Result<Import, str> needs { std.sys.Fs } {
             .Ok(Import { name: "Kindle", books })
         }
         _ => {
-            let rows = imports.read_csv(text, 200000)
+            let table = imports.read_csv(text, 200000)
+            if !table.trouble.is_empty() { return .Err(table.trouble) }
+            let rows = table.rows
             if rows.is_empty() || !imports.is_readwise(rows[0]) { return .Err("This table is not from Readwise. For Notion, choose the whole folder.") }
             let books = imports.read_readwise(rows)
             if books.is_empty() { return .Err("Nothing is marked in this table.") }
@@ -145,7 +149,7 @@ fn State.act_on_import(mut s: State, act: ImportAct) {
                 return
             }
             s.close_panels()
-            s.more.reach.imports = Importing { on: true }
+            s.more.reach.imports = Importing { on: true, nth: s.more.reach.imports.nth + 1 }
         }
         .Pick => { if s.more.reach.imports.on && !s.more.reach.imports.reading { s.more.reach.imports.picks = true } }
         .Yes => {

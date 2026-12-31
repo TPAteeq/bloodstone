@@ -3,5 +3,5 @@ Package {
     name: "imports"
     version: "0.1.0"
     caps: []
-    deps: [Dep { name: "reach" }]
+    deps: [Dep { name: "note" }, Dep { name: "reach" }]
 }
