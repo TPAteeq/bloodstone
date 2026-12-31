@@ -189,6 +189,10 @@ priv fn put_note(mut page: Page, host: note.Block, path: str, part: str, lib: Li
             put_answer(mut page, b, path, lib)
             continue
         }
+        if strict && is_base(b) {
+            put_base(mut page, b, path, lib)
+            continue
+        }
         fill_inline(mut page, mut b.text, path, lib)
         for c in mut b.cells { fill_inline(mut page, mut c, path, lib) }
         if b.kind is .Embed {
@@ -292,6 +296,10 @@ pub fn make_page(n: note.Note, path: str, lib: Library, raw: Option<RawPart>, mu
         for c in mut b.cells { check_links(mut c, path, lib) }
         if is_query(b) {
             put_answer(mut page, b, path, lib)
+            continue
+        }
+        if strict && is_base(b) {
+            put_base(mut page, b, path, lib)
             continue
         }
         fill_inline(mut page, mut b.text, path, lib)

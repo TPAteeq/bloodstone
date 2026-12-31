@@ -354,7 +354,7 @@ priv fn Reader.lay_bases(mut r: Reader) {
 }
 
 /// The text of a base that is a file.
-priv fn State.base_text(s: State, file: str) -> Result<str, str> needs { vault.Files } {
+fn State.base_text(s: State, file: str) -> Result<str, str> needs { vault.Files } {
     // A change of its columns counts before it is saved.
     if s.draft_at(file) is .Some(i) && s.drafts[i].is_dirty() { return .Ok(s.drafts[i].doc.to_str()) }
     match vault.read_note(s.lib.root, file) {

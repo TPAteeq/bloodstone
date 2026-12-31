@@ -151,7 +151,7 @@ priv fn State.work_out_all(mut s: State, asks: Vec<Asked>, books: index.Books, e
             }
             if !begun {
                 begun = true
-                answer = if a.kind == "query" { .Some(searched(a, books)) } else { s.begin_query(a, s.bases.rev) }
+                answer = if a.kind.starts_with("base") { .Some(s.base_answer(a)) } else if a.kind == "query" { .Some(searched(a, books)) } else { s.begin_query(a, s.bases.rev) }
                 continue
             }
             let job: Option<QueryJob> = .None
@@ -169,5 +169,5 @@ priv fn State.work_out_all(mut s: State, asks: Vec<Asked>, books: index.Books, e
 /// What the page says in the place of an answer that was given up.
 priv fn too_late(a: Asked) -> dataview.Answer {
     if a.kind == "=" { return dataview.Answer { blocks: [dataview.say("not answered here, because it took too long")] } }
-    dataview.refused("This query took too long, so it is not answered in this page.", note.Block { kind: .Code, start: 0, end: 0, text: note.Text { plain: a.src.clone() }, info: a.kind.clone() })
+    dataview.refused("This query took too long, so it is not answered in this page.", note.Block { kind: .Code, start: 0, end: 0, text: note.Text { plain: a.src.clone() }, info: if a.kind == "base file" { "base" } else { a.kind.clone() } })
 }

@@ -1,0 +1,52 @@
+/// Bases in exported pages. There they are tables and lists made of what the notes say to others, never of private remarks.
+namespace bloodsidian
+
+/// What a base in a page asks for: `base` with its text, or `base file` with what the note embeds.
+fn put_base(mut page: Page, host: note.Block, path: str, lib: Library) {
+    let b = host.clone()
+    if b.kind is .Embed {
+        b.info = "base file"
+        b.text = note.Text { plain: b.target.clone() }
+    }
+    put_answer(mut page, b, path, lib)
+}
+
+/// The view that the app shows, or the one that is named, or the first. `s.bases` holds what the notes say to others while this runs.
+fn State.base_answer(mut s: State, a: Asked) -> dataview.Answer needs { vault.Files } {
+    let file = a.kind == "base file"
+    let to = if file { index.split_target(a.src) } else { index.Target { name: "", part: "" } }
+    let code = note.Block { kind: .Code, start: 0, end: 0, text: note.Text { plain: a.src.clone() }, info: "base" }
+    let src = a.src.clone()
+    let ids: Vec<str> = [a.src.clone()]
+    if file {
+        let path = s.lib.path_for(to.name, a.path) ?? return dataview.Answer { blocks: [dataview.say("There is no file called ${to.name} in this vault.")] }
+        src = match s.base_text(path) { .Ok(t) => t, .Err(why) => return dataview.Answer { blocks: [dataview.say(why)] } }
+        ids.push(if to.part.is_empty() { path } else { "$path#${to.part}" })
+    }
+    let why = ""
+    match base.read_base(src) {
+        .Err(t) => { why = t.text() }
+        .Ok(b) => {
+            let (at, sort): (Option<u64>, Option<(u64, bool)>) = (if to.part.is_empty() { .Some(0) } else { b.views.find_index({ v => v.name == to.part }) }, .None)
+            if s.bases.sheets.find_index({ q => q.path == s.path() && q.right == s.right && ids.contains(q.id) && q.src == src }) is .Some(i) && s.bases.sheets[i].trouble.is_empty() {
+                at = .Some(s.bases.sheets[i].view)
+                sort = s.bases.sheets[i].sort
+            }
+            match at {
+                .Some(k) if k < b.views.len() => match b.views[k].trouble {
+                    .Some(t) => { why = t.text() }
+                    .None => {
+                        if b.needs_links() {
+                            s.bases.world.tie()
+                            // What the app shows has other links.
+                            s.bases.tied = 0
+                        }
+                        return s.queries.known.show_base(s.bases.world, b, b.views[k], sort, s.bases.at.get_cloned(a.path) ?? 0)
+                    }
+                }
+                _ => { why = "This base has no view called ${to.part}." }
+            }
+        }
+    }
+    if file { dataview.Answer { blocks: [dataview.say("This base cannot be shown: $why")] } } else { dataview.refused("This base cannot be shown: $why", code) }
+}
