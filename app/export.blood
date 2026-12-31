@@ -109,7 +109,10 @@ priv fn State.art_for(s: State, shown: note.Note) -> export.Art needs { vault.Fi
     for i in 0..shown.blocks.len() {
         let b = shown.blocks[i].clone()
         let ready = ""
-        if draws_picture(b) {
+        if b.info == "math" && b.kind is .Code && !b.tag.is_empty() {
+            // The number is no part of the drawing, which would get small with it in a narrow window.
+            if draw.math_picture(note.bare_formula(b.text.plain), PAGE_WIDE - 60.0, kit) is .Ok(d) { ready = "<div class=\"eq\">${export.svg(d, b.text.plain, "")}<span>${export.escaped(b.tag)}</span></div>" }
+        } else if draws_picture(b) {
             // One that cannot be drawn shows its code, as in the app.
             if picture_of(shown, i, PAGE_WIDE, kit) is .Ok(d) { ready = export.svg(d, if b.info == "math" { b.text.plain } else { b.info }, "") }
         } else if b.kind is .Embed && !b.target.is_empty() {
