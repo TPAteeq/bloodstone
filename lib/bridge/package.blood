@@ -2,6 +2,6 @@
 Package {
     name: "bridge"
     ffi: .Some { value: Ffi { symbols: [] } }
-    caps: [.Clock, .Env, .Fs, .Net]
+    caps: [.Clock, .Env, .Fs, .Net, .Random]
     test_caps: [.Clock, .Env, .Fs, .Net, .Random, .Process, .Stdio, .Scheduler]
 }

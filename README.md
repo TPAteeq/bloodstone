@@ -412,7 +412,7 @@ These are in the command palette (`Cmd+P`).
 ### Join it with other programs
 
 - **Links:** `bloodstone://` links from Raycast, Alfred, Shortcuts or a bookmark open a vault, note, heading, block, search or today's note, and make
-  notes or add text to them. All that a link would write is shown first, and nothing is written until you have seen its end and say yes; the settings can trust links for one vault.
+  notes or add text to them. All that a link would write is shown first, and nothing is written until all of it was on show and you say yes (a long text moves by a page at most until then); the settings can trust links for one vault.
   Only vaults you opened before are opened. **Copy link to this note** is in the command palette. `obsidian://open` links inside your notes open here.
   See [docs/links.md](docs/links.md).
 - **Save web pages:** **Copy the bookmarklet** in the palette gives a bookmark that sends a page's title, address and the text you chose into a new note in
@@ -420,10 +420,13 @@ These are in the command palette (`Cmd+P`).
 - **In the terminal:** `bloodstone search|open|new|append|today|tasks|links|tags|read`, with `--json`, with or without a window. See [docs/cli.md](docs/cli.md).
 - **Ask about your notes:** the palette opens a panel that asks your own installed `claude` or `codex` about the open note or all notes. It can only read, and
   a change it proposes waits in the review list until you accept it, also in the open note. Before the first question in a vault it tells you that notes go to that program's company, and asks.
+  Each question gets a way into Bloodstone that only it can use; when that cannot be made, nothing is asked.
 - **Import** (palette): an unpacked Notion export, an Evernote `.enex`, a Kindle's `My Clippings.txt` or a Readwise CSV. You see what would be made and where,
   everything goes into a new folder, and `Cmd+Z` takes it back. Books get one note each in `Books`, and importing again adds only what is new, wherever you moved the note: it is known by its property `book-id`.
+  A file that is too large, or has a table that is too long, is refused as a whole, with the line.
 - **Sources:** put a `.bib` file or a CSL JSON file (`references.json`, `library.json`, `citations.json`, `bibliography.json` or `NAME.csl.json`), as Zotero exports them, anywhere in the vault.
   `[@` then offers its sources, resting on one shows it, a click makes a note for it, and pages that are read or exported end with the references.
+  A list that cannot be read, or is far too long, is left out as a whole, and you are told which line it is.
 
 ### Write faster
 

@@ -1,12 +1,12 @@
 /// BibTeX, as Zotero, JabRef and others write it.
 namespace cite
 
-/// The words that `@string` names can stand in very many places, and in each other. Of all these together no more than this is taken, and
-/// no more than this for one value.
+/// The words that `@string` names can stand in very many places, and in each other. A list where all these together are longer than this and
+/// four times the list, or longer than this in one value, is refused.
 const MOST_NAMED: u64 = 2_000_000
 const MOST_VALUE: u64 = 20_000
 
-priv struct Bib { src: str, i: u64 = 0, words: std.Map<str, str> = std.Map.new(), named: u64 = 0, accents: std.Map<str, str> = accents_known() }
+priv struct Bib { src: str, i: u64 = 0, words: std.Map<str, str> = std.Map.new(), named: u64 = 0, trouble: str = "", accents: std.Map<str, str> = accents_known() }
 
 priv fn Bib.skip(mut b: Bib) { while b.i < b.src.len() && b.src.byte(b.i) <= ' ' { b.i += 1 } }
 priv fn Bib.at(b: Bib, c: u8) -> bool { b.i < b.src.len() && b.src.byte(b.i) == c }
@@ -26,6 +26,7 @@ priv fn Bib.name(mut b: Bib) -> str {
 /// What stands in `{…}` or `"…"`, or a number or word, joined with `#`.
 priv fn Bib.value(mut b: Bib) -> str {
     let out = ""
+    let mine: u64 = 0
     loop {
         b.skip()
         if b.at('{') || b.at('"') {
@@ -53,7 +54,12 @@ priv fn Bib.value(mut b: Bib) -> str {
             let word = b.name()
             if b.words.get_cloned(std.text.lower(word)) is .Some(w) {
                 b.named += w.len()
-                if b.named <= MOST_NAMED && out.len() + w.len() <= MOST_VALUE { out.push(w) }
+                mine += w.len()
+                if b.named > MOST_NAMED + 4 * b.src.len() || mine > MOST_VALUE {
+                    b.trouble = "the @string words make this list far too long"
+                    return out
+                }
+                out.push(w)
             } else { out.push(word) }
         }
         b.skip()
@@ -62,12 +68,14 @@ priv fn Bib.value(mut b: Bib) -> str {
     }
 }
 
-pub fn read_bib(src: str) -> Vec<Source> {
+pub fn read_bib(src: str) -> Sources {
     let out: Vec<Source> = []
     let b = Bib { src: src.clone() }
-    while out.len() < MOST_SOURCES {
+    loop {
+        if !b.trouble.is_empty() { return refused(src, b.i, b.trouble) }
         while b.i < b.src.len() && b.src.byte(b.i) != '@' { b.i += 1 }
         if b.i >= b.src.len() { break }
+        let start = b.i
         b.i += 1
         let kind = std.text.lower(b.name())
         b.skip()
@@ -107,6 +115,7 @@ pub fn read_bib(src: str) -> Vec<Source> {
             }
             b.i += 1
             let raw = b.value()
+            if !b.trouble.is_empty() { break }
             match field {
                 "author" => { s.authors = names_in(raw, b.accents) }
                 "editor" => { editors = names_in(raw, b.accents) }
@@ -125,13 +134,19 @@ pub fn read_bib(src: str) -> Vec<Source> {
             }
         }
         if s.authors.is_empty() { s.authors = editors }
-        if is_key(s.key) { out.push(s) }
+        if s.key.len() > MOST_KEY { return refused(src, start, TOO_LONG) }
+        if !is_key(s.key) { continue }
+        if out.len() >= MOST_SOURCES { return refused(src, start, TOO_MANY) }
+        out.push(s)
     }
-    out
+    Sources { all: out }
 }
 
+const MOST_KEY: u64 = 200
+const TOO_LONG: str = "this name of a source has more than $MOST_KEY letters"
+
 fn is_key(key: str) -> bool {
-    if key.is_empty() || key.len() > 200 { return false }
+    if key.is_empty() { return false }
     for i in 0..key.len() { if !is_key_letter(key.byte(i)) { return false } }
     true
 }

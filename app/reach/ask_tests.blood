@@ -18,7 +18,7 @@ priv fn pretend(who: Who, says: str, code: u8, stop: bool = false) -> (Vec<AskSa
     let ends: std.sync.Channel<u64> = std.sync.Channel.unbounded<u64>()
     let said: std.sync.Channel<AskSaid> = std.sync.Channel.unbounded<AskSaid>()
     if stop { let _ = ends.send(5) }
-    let c = ask_command(who, "/bin/sh", "/usr/bin:/bin", "$room/my vault", room, "/x/bloodstone-mcp", "/x/ask-1", "What é?\n")
+    let c = ask_command(who, "/bin/sh", "/usr/bin:/bin", "$room/my vault", room, "/x/bloodstone-mcp", bridge.OwnWay { folder: "/x/ask-1", path: "/x/ask-1/bloodstone.sock", word: "w0rd" }, "What é?\n")
     // The pretended program is a script, so the shell gets its name first.
     let args: Vec<str> = [c.args[0].clone(), c.args[1].clone(), "$room/fake"]
     for i in 2..c.args.len() { args.push(c.args[i].clone()) }
@@ -52,7 +52,7 @@ test "claude is asked with nothing but reading, and its words come as they are s
         assert said.contains(.Doing { id: 5, what: "Reading…" }) && said[said.len() - 1] == .End { id: 5, why: "" }
         let all = args.lines()
         for must in ["--restricted", "Read,Grep,Glob", "dontAsk", "--strict-mcp-config", "--no-session-persistence", "ROOM/my vault"] { assert all.contains(must) }
-        assert args.contains("\"env\":{\"XDG_RUNTIME_DIR\":\"/x/ask-1\"}")
+        assert args.contains("\"env\":{\"XDG_RUNTIME_DIR\":\"/x/ask-1\",\"BLOODSTONE_WORD\":\"w0rd\"}")
         assert args.contains("mcp__bloodstone__read_note,") && args.ends_with("ROOM\nWhat é?\n")
         for never in ["dangerously", "bypass", "acceptEdits", "Bash", "Write", "Web", "open_note", "change_look"] { assert !args.contains(never) }
     }
@@ -64,7 +64,7 @@ test "codex is asked in a sandbox that only reads" {
         let (said, args) = pretend(.Codex, says, 0u8)?
         assert said.contains(.Text { id: 5, text: "\n\nTwo\nlines" }) && said[said.len() - 1] == .End { id: 5, why: "" }
         assert args.contains("--sandbox\nread-only\n") && args.contains("--ephemeral") && args.contains("--ignore-user-config") && args.contains("enabled_tools=[\"get_context\"")
-        assert args.contains("mcp_servers.bloodstone.env={XDG_RUNTIME_DIR=\"/x/ask-1\"}")
+        assert args.contains("mcp_servers.bloodstone.env={XDG_RUNTIME_DIR=\"/x/ask-1\",BLOODSTONE_WORD=\"w0rd\"}")
         for never in ["dangerously", "bypass", "danger-full", "workspace-write", "full-auto", "approve-for-me"] { assert !args.contains(never) }
     }
 }
@@ -179,46 +179,87 @@ test "what the asked program changes waits for the user, also in the open note, 
     }
 }
 
-test "each question has a socket of its own, and its program is told where it is" {
+/// A window that asks one question. Its pretended program is in the folder `name`, notes down how it was started, and takes a moment.
+/// What is said comes back, and what the program got: nothing when it never ran.
+priv fn ask_in_window(room: str, name: str, socket: str) -> (Vec<AskSaid>, str) needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Unix, std.sys.Random, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
+    let own = "$room/$name"
+    std.sys.Fs.make_dir_all(own)?
+    std.sys.Fs.write("$own/bloodstone-mcp", std.bytes.of_str("x"))?
+    std.sys.Fs.write("$own/claude", std.bytes.of_str("#!/bin/sh\nfor a in \"$$@\"; do echo \"$$a\" >> '$own/args'; done\nls -l '$room'/ask-* >> '$own/args'\nsleep 1\necho '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Hm\"}}}'\necho '{\"type\":\"result\",\"is_error\":false}'\n"))?
+    let c = std.sys.command("chmod")
+    for a in ["755", "$own/claude"] { std.sys.arg(mut c, a) }
+    let _ = std.sys.run_bytes(c, 1000)?
+    let jobs: std.sync.Channel<AskJob> = std.sync.Channel.unbounded<AskJob>()
+    let said: std.sync.Channel<AskSaid> = std.sync.Channel.unbounded<AskSaid>()
+    let runs: std.sync.Channel<runner.Job> = std.sync.Channel.unbounded<runner.Job>()
+    let news: std.sync.Channel<runner.News> = std.sync.Channel.unbounded<runner.News>()
+    let ends: std.sync.Channel<u64> = std.sync.Channel.unbounded<u64>()
+    let calls: std.sync.Channel<bridge.Call> = std.sync.Channel.unbounded<bridge.Call>()
+    let replies: std.sync.Channel<bridge.Reply> = std.sync.Channel.unbounded<bridge.Reply>()
+    let around = AskPlaces { programs: [own.clone(), "/usr/bin", "/bin"], shelf: .Some("$own/shelf"), helper: "$own/bloodstone-mcp", socket: .Some(socket.clone()) }
+    let _ = jobs.send(.Go { id: 3, who: .Claude, root: own.clone(), prompt: "Why?" })
+    jobs.close()
+    scope {
+        let hand = fork { runner.serve(runs, ends, news) }
+        let asker = fork { serve_asks(jobs, runs, news, said, calls, replies, around) }
+        asker.join_ok()
+        runs.close()
+        ends.close()
+        hand.join_ok()
+    }
+    let out: Vec<AskSaid> = []
+    while said.try_recv() is .Ok(m) { out.push(m) }
+    jobs.release()
+    said.release()
+    runs.release()
+    news.release()
+    ends.release()
+    calls.release()
+    replies.release()
+    (out, if std.sys.Fs.exists("$own/args")? { std.sys.Fs.read_text("$own/args")? } else { "" })
+}
+
+priv fn asked_or_not(room: str, name: str, socket: str) -> (Vec<AskSaid>, str) needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Unix, std.sys.Random, std.os.Libc, std.tasks.Tasks } {
+    let none: Vec<AskSaid> = []
+    try { ask_in_window(room, name, socket)? } catch { std.sys.IoError { .. } | std.Malformed { .. } => (none, "") }
+}
+
+/// The folder that the program was told.
+priv fn told_folder(args: str) -> str { (args.split("\"XDG_RUNTIME_DIR\":\"").get(1) ?? "").split("\"")[0].clone() }
+
+test "two windows that ask at the same moment each have a socket of their own" {
     provide { std.sys.Host, std.os.Libc, std.tasks.Tasks = std.tasks.PoolTasks } {
-        let room = "/tmp/bs-own-${std.perf.now_ns()}"
-        std.sys.Fs.make_dir_all("$room/vault")?
-        std.sys.Fs.write("$room/bloodstone-mcp", std.bytes.of_str("x"))?
-        std.sys.Fs.write("$room/claude", std.bytes.of_str("#!/bin/sh\nfor a in \"$$@\"; do echo \"$$a\" >> '$room/args'; done\nls '$room/ask-1' >> '$room/args'\necho '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Hm\"}}}'\necho '{\"type\":\"result\",\"is_error\":false}'\n"))?
-        let c = std.sys.command("chmod")
-        for a in ["755", "$room/claude"] { std.sys.arg(mut c, a) }
-        let _ = std.sys.run_bytes(c, 1000)?
-        let jobs: std.sync.Channel<AskJob> = std.sync.Channel.unbounded<AskJob>()
-        let said: std.sync.Channel<AskSaid> = std.sync.Channel.unbounded<AskSaid>()
-        let runs: std.sync.Channel<runner.Job> = std.sync.Channel.unbounded<runner.Job>()
-        let news: std.sync.Channel<runner.News> = std.sync.Channel.unbounded<runner.News>()
-        let ends: std.sync.Channel<u64> = std.sync.Channel.unbounded<u64>()
-        let calls: std.sync.Channel<bridge.Call> = std.sync.Channel.unbounded<bridge.Call>()
-        let replies: std.sync.Channel<bridge.Reply> = std.sync.Channel.unbounded<bridge.Reply>()
-        let around = AskPlaces { programs: [room.clone(), "/usr/bin", "/bin"], shelf: .Some("$room/shelf"), helper: "$room/bloodstone-mcp", socket: .Some("$room/bloodstone.sock") }
-        let _ = jobs.send(.Go { id: 3, who: .Claude, root: "$room/vault", prompt: "Why?" })
-        jobs.close()
+        let room = "/tmp/bs-two-${std.perf.now_ns()}"
+        std.sys.Fs.make_dir_all(room)?
+        let socket = "$room/bloodstone.sock"
+        let got: Vec<(Vec<AskSaid>, str)> = []
         scope {
-            let hand = fork { runner.serve(runs, ends, news) }
-            let asker = fork { serve_asks(jobs, runs, news, said, calls, replies, around) }
-            asker.join_ok()
-            runs.close()
-            ends.close()
-            hand.join_ok()
+            let a = fork { asked_or_not(room, "a", socket) }
+            let b = fork { asked_or_not(room, "b", socket) }
+            got.push(a.join_ok())
+            got.push(b.join_ok())
         }
-        let begun = said.try_recv() is .Ok(m) && m == .Begun { id: 3, tools: true }
-        jobs.release()
-        said.release()
-        runs.release()
-        news.release()
-        ends.release()
-        calls.release()
-        replies.release()
-        assert begun
-        let args = std.sys.Fs.read_text("$room/args")?
-        assert args.contains("\"XDG_RUNTIME_DIR\":\"$room/ask-1\"") && args.contains("bloodstone.sock\n")
-        // Nothing stays behind.
-        assert !std.sys.Fs.exists("$room/ask-1")?
+        let (a, b) = (told_folder(got[0].1), told_folder(got[1].1))
+        assert got[0].0[0] == .Begun { id: 3, tools: true } && got[1].0[0] == .Begun { id: 3, tools: true }
+        assert a.starts_with("$room/ask-") && b.starts_with("$room/ask-") && a != b
+        // Nobody can know the name before, only this user can open it, and nothing stays behind.
+        assert a.len() > "$room/ask-".len() + 12 && got[0].1.contains("srw-------")
+        assert !std.sys.Fs.exists(a)? && !std.sys.Fs.exists(b)?
+        std.sys.Fs.remove_tree(room)?
+    }
+}
+
+test "without a socket of its own the question is not asked" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let room = "/tmp/bs-not-${std.perf.now_ns()}"
+        std.sys.Fs.make_dir_all(room)?
+        std.sys.Fs.write("$room/file", std.bytes.of_str("x"))?
+        // No folder can be made in a file, and no socket has so long a name.
+        for (n, socket) in [("a", "$room/file/bloodstone.sock"), ("b", "$room/${"long".repeat(30)}/bloodstone.sock")] {
+            let (said, args) = ask_in_window(room, n, socket)?
+            assert args == ""
+            assert said.len() == 1 && said[0] is .End { id, why } && id == 3 && why.contains("not asked")
+        }
         std.sys.Fs.remove_tree(room)?
     }
 }

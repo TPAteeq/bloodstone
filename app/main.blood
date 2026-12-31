@@ -367,6 +367,8 @@ priv fn take_shot(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, st
         if show == "day-moving" { s.show_day_moving() }
         if show == "newtask" && !s.tasks.adding { let _ = s.edit_task(.New) }
     }
+    // As after the first picture in a window.
+    let _ = s.was_shown()
     let kind = scene.step_host_with(s, mut sh, draw)
     let _ = sh.present_offscreen(mut scene, kind, false)
     sh.screenshot(args.shot)
@@ -379,7 +381,7 @@ const SAVE_AFTER_NS: u64 = 1_000_000_000
 const REST_AFTER_NS: u64 = 2_000_000_000
 const TRIM_AFTER_NS: u64 = 10_000_000_000
 
-priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, std.sys.Unix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, std.tasks.Tasks, vault.Files, state.Shelf, Turns, state.LookFile, save.Notes, Browser, Heap, Native, CaptureKey, Speller, SpotClicks, SpotIndex, LinkCalls, Daylight, MacCalls, Ringer } {
+priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, std.sys.Random, std.sys.Unix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, std.tasks.Tasks, vault.Files, state.Shelf, Turns, state.LookFile, save.Notes, Browser, Heap, Native, CaptureKey, Speller, SpotClicks, SpotIndex, LinkCalls, Daylight, MacCalls, Ringer } {
     let name = state.name_for(args.root)
     let saved = sized(args, state.load(name))
     let from = std.perf.now_ns()
@@ -425,7 +427,7 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
         papers: std.sync.Channel.unbounded<PaperAsk>(), papered: std.sync.Channel.unbounded<PaperSaid>()
         spots: std.sync.Channel.unbounded<SpotAsk>(), spotted: std.sync.Channel.unbounded<SpotSaid>()
         brings: std.sync.Channel.unbounded<str>(), brought: std.sync.Channel.unbounded<ImportSaid>()
-        cite_jobs: std.sync.Channel.unbounded<CiteJob>(), cited: std.sync.Channel.unbounded<Vec<cite.Source>>()
+        cite_jobs: std.sync.Channel.unbounded<CiteJob>(), cited: std.sync.Channel.unbounded<CitesSaid>()
         asks: std.sync.Channel.unbounded<AskJob>(), ask_ends: std.sync.Channel.unbounded<u64>(), asked: std.sync.Channel.unbounded<AskSaid>()
         ask_runs: std.sync.Channel.unbounded<runner.Job>(), ask_news: std.sync.Channel.unbounded<runner.News>()
         ask_calls: std.sync.Channel.unbounded<bridge.Call>(), ask_replies: std.sync.Channel.unbounded<bridge.Reply>()
@@ -586,7 +588,7 @@ priv struct Workers {
     brings: std.sync.Channel<str>
     brought: std.sync.Channel<ImportSaid>
     cite_jobs: std.sync.Channel<CiteJob>
-    cited: std.sync.Channel<Vec<cite.Source>>
+    cited: std.sync.Channel<CitesSaid>
     asks: std.sync.Channel<AskJob>
     ask_ends: std.sync.Channel<u64>
     asked: std.sync.Channel<AskSaid>
@@ -862,7 +864,7 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
                 let _ = sh.present(mut w, owed, pace.drew(now, w.wants_frame() || s.is_moving()))
                 pace.gave(std.perf.now_ns() - since)
             }
-            s.was_shown()
+            if s.was_shown() { w.invalidate() }
             owed = .Idle
             frames += 1
             active = now

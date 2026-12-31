@@ -12,28 +12,20 @@ pub struct Book { title: str, author: str = "", tags: Vec<str> = [], marks: Vec<
 /// called and wherever it lies.
 pub fn Book.id(b: Book) -> str { "${b.from}-${md5(std.bytes.of_str("${b.title}\u{0}${b.author}").view_of())[0..16]}" }
 
-const ID_KEY: str = "book-id: "
+const ID_KEY: str = "book-id"
 
 /// The id of the book that a note is about, or nothing.
 pub fn book_id_in(text: str) -> str {
-    let i = if text.starts_with("\u{feff}") { 3u64 } else { 0 }
-    if !text[i..].starts_with("---") { return "" }
-    for n in 0..200 {
-        let end = seek(text, "\n", i)
-        let line = text[i..end].trim_view()
-        if n > 0 && line == "---" { return "" }
-        if line.starts_with(ID_KEY) { return line[ID_KEY.len()..].trim().replace("\"", "") }
-        if end == text.len() { return "" }
-        i = end + 1
-    }
+    if !text.contains(ID_KEY) { return "" }
+    for p in note.read_props(text, note.front_end(text)) { if p.name == ID_KEY && p.value is .Text { text: id } { return id.clone() } }
     ""
 }
 
 /// The same words in the same book have the same id, on every computer.
 priv fn id_of(b: Book, text: str) -> str { "mark-${md5(std.bytes.of_str("${b.title}\u{0}${b.author}\u{0}${text.trim()}").view_of())[0..10]}" }
 
-/// Books while they are read, where each one is, and the ids of all their marks.
-struct Books { all: Vec<Book> = [], where: std.Map<str, u64> = std.Map.new(), ids: std.Set<str> = std.Set.new(), from: str }
+/// Books while they are read, where each one is, and the ids of all their marks and tags.
+struct Books { all: Vec<Book> = [], where: std.Map<str, u64> = std.Map.new(), ids: std.Set<str> = std.Set.new(), tags: std.Set<str> = std.Set.new(), from: str }
 
 fn Books.add(mut s: Books, b: u64, move m: Mark) {
     m.id = id_of(s.all[b], m.text)
@@ -114,7 +106,7 @@ pub fn read_readwise(rows: Vec<Vec<str>>) -> Vec<Book> {
         let b = s.at(title, cell(head, r, "Book Author"))
         for t in cell(head, r, "Document tags").split(",") {
             let tag = tag_of(t)
-            if !tag.is_empty() && !s.all[b].tags.contains(tag) { s.all[b].tags.push(tag) }
+            if !tag.is_empty() && s.tags.insert("$b $tag") { s.all[b].tags.push(tag) }
         }
         let place = "${std.text.lower(cell(head, r, "Location Type"))} ${cell(head, r, "Location")}".trim()
         let tags = [tag_of(t) for t in cell(head, r, "Tags").split(",") if !tag_of(t).is_empty()]
@@ -136,7 +128,7 @@ fn Mark.write(m: Mark) -> str {
 
 /// The note for a new book.
 pub fn Book.write(b: Book) -> str {
-    let out = "---\ntitle: ${reach.quoted(b.title)}\nauthor: ${if b.author.is_empty() { "" } else { reach.quoted(b.author) }}\n$ID_KEY${b.id()}\ntags:\n  - book\n"
+    let out = "---\ntitle: ${reach.quoted(b.title)}\nauthor: ${if b.author.is_empty() { "" } else { reach.quoted(b.author) }}\n$ID_KEY: ${b.id()}\ntags:\n  - book\n"
     for t in b.tags { if t != "book" { out.push("  - $t\n") } }
     out.push("---\n")
     for m in b.marks { out.push("\n${m.write()}") }
@@ -158,8 +150,9 @@ pub fn Book.missing(b: Book, has: str) -> (str, u64) {
 
 /// Names for its note, the best one first.
 pub fn Book.files(b: Book) -> Vec<str> {
-    let out = ["${reach.name_of(b.title)}.md"]
+    let out: Vec<str> = ["${reach.name_of(b.title)}.md"]
     if !b.author.is_empty() { out.push("${reach.name_of("${b.title} - ${b.author}")}.md") }
-    for n in 2..100 { out.push("${reach.name_of(b.title)} $n.md") }
+    let name = reach.name_of(b.title)
+    for n in 2..100 { out.push("$name $n.md") }
     out
 }

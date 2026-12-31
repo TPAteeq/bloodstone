@@ -83,7 +83,7 @@
   unchanged part. Places are only true for the text they were found in, and the number of a text begins anew after another program's change: `stands` compares the word before anything is offered or changed.
   The list is the one for names (`Offer.Spelling`). `--show spelling|suggest` with `--edit --at` asks the real dictionaries; tests use `FakeSpell`.
 - **Code in notes:** `docs/diff-block.md` has the formats. `lib/diff_note` reads patches and gives lines stable names for S8;
-  `lib/coderef` finds live code; both are drawn by `app/blocks/diff.blood`. `lib/repo` alone starts `git`. Only `sync.blood` in it reaches a remote, after a click: never forced, and a conflict leaves everything as it was. It is not started in a vault
+  `lib/coderef` finds live code; both are drawn by `app/blocks/diff.blood`. `lib/repo` alone starts `git`. Only `sync.blood` in it reaches a remote, after a click: never forced, and a conflict leaves everything as it was. It works with the ids of commits it has checked, never with the name of a branch: others may move that in between (`race_tests.blood`). It is not started in a vault
   before the user has said that the repository is theirs (`State.ask_git`, `More.git_mine`): a repository can name programs that git starts.
 - **Running code:** only `lib/runner` starts it, only through `State.want_run` after a click, and it asks once per note and
   again for every new text. `tools/write-places.sh` fails if `lib/bridge`, `lib/script`, `mcp/` or `app/agent.blood` can reach it.
@@ -276,10 +276,10 @@
   `lib/export` makes one web page of a note, and its `outbox.blood` alone writes it (and the picture of a map), always as a new file, in `~/Downloads`
   or the folder in `BLOODSTONE_EXPORTS`. `--show export` writes one, so set that variable first.
 - **Other programs:** `app/reach/` has a file for each: `links.blood` (`lib/reach` reads links and web clips), `cli.blood`, `ask.blood` with `ask_run.blood`, `sync.blood`,
-  `imports.blood` (`lib/imports` only turns texts into a plan) and `cites.blood` (`lib/cite`). `reach.blood` joins their messages (`Msg.More`, `.Reach`) and state (`State.more.reach`), and `tell.blood` draws the box they ask with (`Tell`): a yes there counts only when `State.tell_read()` says that all of the text was on show.
+  `imports.blood` (`lib/imports` only turns texts into a plan) and `cites.blood` (`lib/cite`). `reach.blood` joins their messages (`Msg.More`, `.Reach`) and state (`State.more.reach`), and `tell.blood` draws the box they ask with (`Tell`): a yes there counts only when `State.tell_read()` says that every row was on show, in a picture that got to the display (`tell_was_shown`). What may change while the box is open belongs in `tell_key`, so that it is shown again, and the note for a source is `Told.text` itself.
   Whatever comes from outside is shown before it is written. Never run the real `claude` or `codex` in a test: `ask_tests.blood` has a pretended one, and nothing may be passed that skips permissions.
-  Each question has a socket of its own (`bridge.serve_own`), so the app knows what comes from it: `State.answer_asked` lets it use only `ASK_TOOLS`, and all its changes wait.
-  Files from elsewhere (`lib/imports`, `lib/cite`) may be made to do harm: every reader has limits, and `mean_tests.blood` cuts, repeats and shuffles them.
+  Each question has a socket of its own (`bridge.own_way`: a new folder with a random name, and a word that bloodstone-mcp has to send with every request; without it nothing is asked), so the app knows what comes from it: `State.answer_asked` lets it use only `ASK_TOOLS`, and all its changes wait.
+  Files from elsewhere (`lib/imports`, `lib/cite`) may be made to do harm: every reader has limits, and `mean_tests.blood` cuts, repeats and shuffles them. A limit that is passed is an error with its line, never a gap. `steps_tests.blood` counts the steps of the processor: work may only grow with the length.
   Imports write through `save.Notes.create` and `attachment`, some with each frame. `Page.finish` ends a page that is only read: footnotes, then references.
   `--show link|clip|ask|ask-first|push|import|import-first|cite|references` draws them.
 - **Find in the note:** `app/find_here.blood`. `--show here|newprop` draws the bar and the box for a new property.

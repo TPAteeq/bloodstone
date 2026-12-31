@@ -159,3 +159,18 @@ test "Undo leaves a picture alone that is another one now" {
         }
     }
 }
+
+test "words inside another property do not make a note the one about a book" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let id = imports.read_readwise([["Highlight", "Book Title", "Book Author"], ["Storm", "Sea", "Bob"]])[0].id()
+            let mine = "---\nexample: |\n  book-id: $id\n---\nMy notes\n"
+            put("/e/n.md", mine)
+            put("/in.csv", "Highlight,Book Title,Book Author\nStorm,Sea,Bob\n")
+            let s = desk(mine)
+            s.refresh(vault.list_all("/e"))
+            let _ = bring_all(mut s, "/in.csv")
+            assert on_disk("/e/n.md") == .Some(mine) && (on_disk("/e/Books/Sea.md") ?? "").contains("Storm")
+        }
+    }
+}

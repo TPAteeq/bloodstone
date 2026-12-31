@@ -1,0 +1,111 @@
+/// Files of any shape take work in proportion to their length. Steps of the processor are counted, and not time, which other programs take.
+namespace imports
+
+/// What 3 MB may cost: a Mac does so many steps in about two seconds. The app itself needs a third of them, as tests are built without
+/// care for speed.
+const MOST_STEPS: u64 = 8_000_000_000
+const THREE_MB: u64 = 3_000_000
+
+/// Where nothing counts, all of it only has to end.
+priv fn steps_of(kind: str, src: str) -> u64 {
+    let c = std.perf.HwCounters.open()
+    let before = c.read().instructions ?? 0
+    match kind {
+        "page" => { let _ = read_enex("<note><title>T</title><content><![CDATA[<en-note>$src</en-note>]]></content></note>") }
+        "enex" => { let _ = read_enex(src) }
+        "kindle" => { for b in read_kindle(src) { let _ = b.missing(b.write()) } }
+        "readwise" => { for b in read_readwise(table_rows("Highlight,Book Title,Book Author,Note,Tags,Location Type,Location,Document tags\n$src")) { let _ = b.missing(b.write()) } }
+        "table" => { let _ = read_notion([Leaf { path: "T.csv", text: .Some(src.clone()) }, Leaf { path: "T/P.md", text: .Some("# P\n\nA: b\n") }]) }
+        _ => { let _ = read_notion([Leaf { path: "P.md", text: .Some(src.clone()) }, Leaf { path: "Q.md", text: .Some("# Q\n") }]) }
+    }
+    let after = c.read().instructions ?? 0
+    c.close()
+    after - before
+}
+
+priv fn table_rows(src: str) -> Vec<Vec<str>> { read_csv(src, 200000).rows }
+
+/// `size` bytes of these: each often after the other, or all of them again and again.
+priv fn heap(parts: Vec<str>, size: u64, mixed: bool) -> str {
+    let whole: u64 = 0
+    for p in parts { whole += p.len() }
+    let n = size / whole
+    if mixed { std.text.join(parts, "").repeat(n) } else { std.text.join([p.repeat(n) for p in parts], "") }
+}
+
+/// Four times as long may take little more than four times the work, and 3 MB no more than three times `MOST_STEPS`: where each line of a
+/// table becomes a mark with a sum of its own, that is the app's two seconds.
+priv fn grows(kind: str, parts: Vec<str>) -> str {
+    let out = ""
+    for mixed in [false, true] {
+        let (a, b) = (steps_of(kind, heap(parts, 10000, mixed)), steps_of(kind, heap(parts, 40000, mixed)))
+        if b > 6 * a || b > 240_000_000 { out.push("$kind ${std.text.join(parts, " ")} $mixed: $a $b\n") }
+    }
+    out
+}
+
+const TAGS: [str; 21] = ["<a href=\"https://x.org\">", "</a>", "<p>", "<p>x</p>", "x", "<br/>", "<b>", "</b>", "<ul>", "<li>", "</ul>", "<ol><li>", "<blockquote>", "</blockquote>", "<table>", "<tr>", "</tr>", "<td>", "</td>", "<pre>", "&"]
+
+test "any two tags of a page, in each other and after each other, take work by their length" {
+    let out = ""
+    for a in TAGS { for b in TAGS { out.push(grows("page", [a.clone(), b.clone()])) } }
+    assert out == ""
+}
+
+test "any three tags of a page take work by their length" {
+    let out = ""
+    for a in ["<a href=\"https://x.org\">", "<ul><li>", "<b>", "<td>", "<blockquote>"] { for b in ["x", "<p>x</p>", "<br/>", "<a>", "<en-todo/>"] { for c in ["</a>", "</li></ul>", "</b>", "</td>", "</blockquote>"] { out.push(grows("page", [a.clone(), b.clone(), c.clone()])) } } }
+    assert out == ""
+}
+
+test "exports of any shape take work by their length" {
+    let out = ""
+    for parts in ["<note>", "<note></note>", "<note><title>a</title></note>", "<note>~</note>", "<resource>", "<tag>", "<note><tag>a</tag>", "<notes>", "<note~<title", "<note><resource><data>aGk=</data><mime>image/png</mime></resource></note>"] { out.push(grows("enex", parts.split("~"))) }
+    for parts in ["Sea (Ann)\n- Your Highlight on page 1\n\nx\n==========\n", "Sea (Ann)\n- Your Note on page 1\n\nx\n==========\n", "(~)", "a\n- b\n\n~\n==========", "==========\n"] { out.push(grows("kindle", parts.split("~"))) }
+    for parts in ["a,", "\"", "\"\"", "a,b,c,d,e,f,g,h\n", "\"a,b\",Sea,Ann,,\"x,y\",,,\"p,q\"\n"] { out.push(grows("readwise", parts.split("~"))) }
+    for parts in ["a,", "\"", "\"\"", "a,b\n", "#~,\n", "a~,b\n"] { out.push(grows("table", parts.split("~"))) }
+    for parts in ["[", "[a](b)", "[a](Q.md)", "](~[", "[~](", "[](~)", "(", "[a]((~)", "```\n", "![](~x", "#", ":", "\n", "[a](%51.md) "] { out.push(grows("pages", parts.split("~"))) }
+    assert out == ""
+}
+
+test "many different tags of one book, and lines against many columns, take work by their length" {
+    let (tags, less) = ("", "")
+    for i in 0..8000 {
+        tags.push("t$i,")
+        if i < 2000 { less.push("t$i,") }
+    }
+    assert steps_of("readwise", "x,Sea,Ann,,,,,\"$tags\"\n") < 6 * steps_of("readwise", "x,Sea,Ann,,,,,\"$less\"\n")
+    let (cols, lines) = ("Name", "# P\n\n")
+    for i in 0..900 { cols.push(",${"c".repeat(100)}$i") }
+    for _ in 0..4000 { lines.push("${"c".repeat(100)}899: x\n") }
+    let c = std.perf.HwCounters.open()
+    let before = c.read().instructions ?? 0
+    let _ = read_notion([Leaf { path: "T.csv", text: .Some("$cols\n") }, Leaf { path: "T/P.md", text: .Some(lines) }])
+    let after = c.read().instructions ?? 0
+    c.close()
+    assert after - before < 1_500_000_000
+}
+
+test "a name of only signs that go away is not worked out for each row" {
+    assert steps_of("table", "Name,${"#".repeat(40000)}\n${"a,1\n".repeat(10000)}") < 1_000_000_000
+}
+
+test "links left open: 3 MB" {
+    assert steps_of("page", heap(["<a href=\"https://x.org\">", "<p>x</p>", "</a>"], THREE_MB, false)) < MOST_STEPS
+}
+
+test "links closed at once: 3 MB" {
+    assert steps_of("page", heap(["<a href=\"https://x.org\">", "x", "</a>"], THREE_MB, true)) < MOST_STEPS
+}
+
+test "lists in lists: 3 MB" {
+    assert steps_of("page", heap(["<ul><li>", "<p>x</p>", "</li></ul>"], THREE_MB, false)) < MOST_STEPS
+}
+
+test "bold letters: 3 MB" {
+    assert steps_of("page", heap(["<b>", "x"], THREE_MB, true)) < MOST_STEPS
+}
+
+test "very small notes: 3 MB" {
+    assert steps_of("enex", "<note></note>".repeat(230_000)) < MOST_STEPS
+}

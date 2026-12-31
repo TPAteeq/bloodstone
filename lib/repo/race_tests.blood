@@ -1,0 +1,134 @@
+/// What happens when something else uses git between two of our steps. A `git` of our own stands first in PATH and does it: for that the
+/// test starts itself once more, with that PATH.
+namespace repo
+
+/// Runs this test again with `$root/bin` first in PATH. True when all went well there.
+priv fn again_in(root: str) -> bool needs { std.sys.Process, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let c = std.sys.command("env")
+    for a in ["PATH=$root/bin:${std.sys.Env.var("PATH") ?? ""}", "RACE=$root", std.sys.Process.self_path()?, std.sys.Env.arg(0) ?? ""] { std.sys.arg(mut c, a) }
+    let out = std.sys.run_bytes(c, 1000000)?
+    let ok = out.status is .Code { code: 0 }
+    if !ok { std.sys.Stdio.eprintln("${std.text.from_utf8_lossy(out.stdout.view_of())}\n${std.text.from_utf8_lossy(out.stderr.view_of())}") }
+    ok
+}
+
+/// A `git` that counts its calls in `$root/n`, does `$root/before` with that number before each, and `$root/after` with its words after it.
+priv fn false_git(root: str) needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let real = sh(root, "command -v git")?
+    std.sys.Fs.make_dir_all("$root/bin")?
+    let lines: Vec<str> = ["#!/bin/sh", "[ -n \"$$RACING\" ] && exec $real \"$$@\"", "export RACING=1", "read n < $root/n; n=$$((n + 1)); echo $$n > $root/n", "set -- $$n \"$$@\"; . $root/before; shift", "$real \"$$@\"", "code=$$?", "set -- \"$$*\"; . $root/after", "exit $$code", ""]
+    std.sys.Fs.write("$root/bin/git", std.bytes.of_str(std.text.join(lines, "\n")))?
+    let _ = sh(root, "chmod 755 bin/git && echo : > before && echo : > after && echo 0 > n")?
+}
+
+priv fn steps_done(root: str) -> u64 needs { std.sys.Process } fails { std.sys.IoError } { number_in(sh(root, "cat n")?) }
+
+/// Pushes again and again. Each time the branch moves before another step, to `to`.
+priv fn race(root: str, joined: bool) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let (a, far) = ("$root/a", "$root/far.git")
+    if std.sys.Env.var("RACE") is .None {
+        sh(a, "git tag old && echo 6 >> n.md && git commit -qam first2 && git tag first && git push -q origin first:refs/heads/main && echo o > o.md && git add . && git commit -qm other && git push -q origin HEAD:refs/heads/other && git reset -q --hard first && echo own > own.md && git add . && git commit -qm own && git tag own && echo m > m.md && git add . && git commit -qm more && git tag more && git reset -q --hard own")?
+        false_git(root)?
+        assert again_in(root)?
+        return
+    }
+    let own = sh(a, "git rev-parse own")?
+    let at = sh(far, "git rev-parse ${if joined { "other" } else { "main" }}")?
+    let (old, more) = (sh(a, "git rev-parse old")?, sh(a, "git rev-parse more")?)
+    for new in [true, false] {
+        let lines = "git reset -q --hard own; git config --unset branch.main.merge; git config --unset branch.main.remote; ${if new { "true" } else { "git config branch.main.remote origin; git config branch.main.merge refs/heads/main" }}; git update-ref -d refs/remotes/origin/main; git -C ../far.git update-ref refs/heads/main $at"
+        sh(root, "export RACING=1; cd a; $lines")?
+        let .Ok(w) = way(a) else { assert false; return }
+        let .Ok(p) = look(a, w) else { assert false; return }
+        assert w.new == new && p.came == (if joined { 1u64 } else { 0 }) && p.ahead == 1
+        // The branch goes back before what is there, or on to a commit that nobody was asked about.
+        for to in [old.clone(), more.clone()] {
+            // Joining takes long, so there each has only one turn.
+            if joined && new != (to == old) { continue }
+            for step in 1..20 {
+                sh(root, "export RACING=1; echo : > before; cd a; [ -f .git/MERGE_HEAD ] && git merge --abort; $lines; echo 0 > ../n; echo '[ $$1 = $step ] && git -C $a update-ref refs/heads/main $to' > ../before")?
+                let done = finish(a, w, p)
+                let said = sh(far, "export RACING=1; git rev-list --parents main")?
+                let there = said[0..40].clone()
+                if !said.contains(at) || said.contains(more) { std.sys.Stdio.eprintln("new $new, step $step, back ${to == old}: kept ${said.contains(at)}, more ${said.contains(more)}") }
+                assert said.contains(at) && !said.contains(more)
+                assert there == at || (if joined { said.starts_with("$there $own $at\n") } else { there == own })
+                assert (there == at) == (done is .Err(_))
+                if steps_done(root)? < step {
+                    assert done is .Ok(_) && way(a) is .Ok(after) && !after.new
+                    break
+                }
+            }
+        }
+    }
+}
+
+test "a push sends only the commits that were looked at, whatever moves the branch meanwhile" {
+    provide { std.sys.Host } {
+        let root = std.sys.Env.var("RACE") ?? two_copies()?
+        race(root, false)?
+        if std.sys.Env.var("RACE") is .None { std.sys.Fs.remove_tree(root)? }
+    }
+}
+
+test "a push of two joined lines sends only the commit that joined them" {
+    provide { std.sys.Host } {
+        let root = std.sys.Env.var("RACE") ?? two_copies()?
+        race(root, true)?
+        if std.sys.Env.var("RACE") is .None { std.sys.Fs.remove_tree(root)? }
+    }
+}
+
+test "a pull brings in only its own branch, also when another window pulls into the same repository" {
+    provide { std.sys.Host } {
+        if std.sys.Env.var("RACE") is .Some(root) {
+            assert go("$root/a") == .Ok(Synced { came: 1, went: 0 })
+            return
+        }
+        let root = two_copies()?
+        let a = "$root/a"
+        assert go(a) is .Ok(_)
+        sh(a, "git worktree add -q -b y ../w && git checkout -q -b x && echo x > x.md && git add . && git commit -qm x && git push -q origin x:main && git checkout -q main && git update-ref refs/remotes/origin/main main")?
+        sh("$root/w", "echo y > y.md && git add . && git commit -qm y && git push -q origin y")?
+        false_git(root)?
+        // The other one fetches right after ours, and leaves its branch wherever something was left.
+        let other: Vec<str> = ["case \" $$1 \" in *\" fetch \"*)", "cd $root/a", "git fetch -q origin y", "for r in refs/bloodstone/pulled $$(git for-each-ref '--format=%(refname)' refs/bloodstone); do git update-ref $$r FETCH_HEAD; done", ";; esac", ""]
+        std.sys.Fs.write("$root/after", std.bytes.of_str(std.text.join(other, "\n")))?
+        assert again_in(root)?
+        assert sh(a, "ls")? == "n.md\nx.md" && sh(a, "git rev-parse HEAD")? == sh("$root/far.git", "git rev-parse main")?
+        std.sys.Fs.remove_tree(root)?
+    }
+}
+
+test "a branch whose name only ends like ours is another one, and nothing of a look stays" {
+    provide { std.sys.Host } {
+        let root = two_copies()?
+        let a = "$root/a"
+        assert go(a) is .Ok(_)
+        sh(a, "git checkout -q -b x && echo x > x.md && git add . && git commit -qm x && git push -q origin x:refs/heads/a/refs/heads/main && git checkout -q main && git -C ../far.git update-ref -d refs/heads/main")?
+        sh(a, "git update-ref -d refs/remotes/origin/main")?
+        assert go(a) == .Ok(Synced { came: 0, went: 1 })
+        assert sh(a, "git for-each-ref refs/bloodstone; ls")? == "n.md"
+        std.sys.Fs.remove_tree(root)?
+    }
+}
+
+test "only what a merge would write can be in its way" {
+    provide { std.sys.Host } {
+        let root = two_copies()?
+        let (a, b) = ("$root/a", "$root/b")
+        sh(a, "echo p > Private.md && echo q > Same.md && git add . && git commit -qm private")?
+        assert go(a) is .Ok(_)
+        sh(root, "git clone -q far.git b && cd b && $MADE && git rm -q Private.md Same.md && git commit -qm away && echo own > Private.md && mkdir Same.md && echo own > Same.md/x")?
+        sh(a, "git rm -q Private.md Same.md && echo new > New.md && git add . && git commit -qm away2")?
+        assert go(a) is .Ok(_)
+        assert go(b) == .Ok(Synced { came: 1, went: 2, joined: true })
+        assert sh(b, "cat Private.md Same.md/x New.md")? == "own\nown\nnew"
+        // It is in the way when the remote has it again.
+        assert go(a) is .Ok(_)
+        sh(a, "echo far > Private.md && git add . && git commit -qm again")?
+        assert go(a) is .Ok(_)
+        assert go(b) is .Err(why) && why.contains("git does not know") && sh(b, "cat Private.md")? == "own"
+        std.sys.Fs.remove_tree(root)?
+    }
+}

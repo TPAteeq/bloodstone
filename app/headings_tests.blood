@@ -20,7 +20,7 @@ priv fn keyed(mut s: State, mut w: ui.Scene<Msg>, move input: ui.Input) needs { 
         let _ = s.run_jobs()
         s.now += 1_000_000_000
     }
-    s.was_shown()
+    let _ = s.was_shown()
     w.invalidate()
     let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
 }

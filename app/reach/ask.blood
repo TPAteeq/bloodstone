@@ -74,7 +74,7 @@ fn State.act_on_ask(mut s: State, act: AskAct) {
         .Scope { all } => { s.more.reach.ask.all = all || s.path().is_empty() }
         .Agree => {
             let name = s.more.reach.ask.who.program()
-            if s.more.reach.ask.on && !s.more.reach.ask.may.contains(name) {
+            if s.more.reach.ask.on && !s.more.reach.ask.may.contains(name) && s.tell_read() {
                 s.more.reach.ask.may.push(name)
                 s.touched = true
                 s.more.reach.ask.focus = true

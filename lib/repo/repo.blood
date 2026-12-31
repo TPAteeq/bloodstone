@@ -74,7 +74,7 @@ priv fn commits_in(text: str) -> Vec<Commit> {
     out
 }
 
-priv fn is_id(id: str) -> bool {
+fn is_id(id: str) -> bool {
     if id.len() < 4 || id.len() > 64 { return false }
     for i in 0..id.len() { if !std.text.is_ascii_hexdigit(id.byte(i)) { return false } }
     true

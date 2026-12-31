@@ -51,7 +51,14 @@ test "tables with long names or very many cells are refused, not multiplied" {
     let wide = "Name,${"c".repeat(200000)}\n${"a,1\n".repeat(20000)}"
     let p = read_notion([Leaf { path: "T.csv", text: .Some(wide) }])
     assert size_of(p) < 60_000_000 && !p.trouble.is_empty()
-    assert read_csv(",".repeat(9_000_000), 100).is_empty()
+    assert p.trouble.contains("T.csv, row ")
+    let many = read_csv(",".repeat(9_000_000), 100)
+    assert many.rows.is_empty() && many.trouble.starts_with("Line 1: ")
+    let long = read_csv("a,b\n".repeat(11), 10)
+    assert long.rows.is_empty() && long.trouble.starts_with("Line 11: ") && read_csv("a,b\n".repeat(10), 10).rows.len() == 10
+    // One note too many is named by its line.
+    let notes = read_enex("<note><title>a</title></note>\n".repeat(100_001))
+    assert notes.notes.is_empty() && notes.trouble.contains("Line 100001: ")
 }
 
 test "exports cut, repeated and shuffled end, and never grow much" {
@@ -61,7 +68,7 @@ test "exports cut, repeated and shuffled end, and never grow much" {
     let page = "# é🐢\n\nStatus: todo\n\n[a](B%200123456789abcdef0123456789abcdef.md) ![](x.png) [n](https://notion.so/B-0123456789abcdef0123456789abcdef) ```\n[[x](y(z))\n"
     for seed in 1..1200 {
         assert size_of(read_enex(shaken(enex, seed))) < 40000 && size_of(read_enex(paged(shaken(enex, seed)))) < 40000
-        for books in [read_kindle(shaken(kindle, seed)), read_readwise(read_csv(shaken(csv, seed), 1000)), read_readwise(read_csv("$csv${shaken(csv, seed)}", 1000))] {
+        for books in [read_kindle(shaken(kindle, seed)), read_readwise(read_csv(shaken(csv, seed), 1000).rows), read_readwise(read_csv("$csv${shaken(csv, seed)}", 1000).rows)] {
             for b in books { assert b.write().len() < 20000 && b.missing(b.write()).1 == 0 }
         }
         let name = "B 0123456789abcdef0123456789abcdef"

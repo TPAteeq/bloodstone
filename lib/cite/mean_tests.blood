@@ -26,13 +26,16 @@ priv fn length_of(all: Vec<Source>) -> u64 {
 }
 
 test "a short list that doubles its own words stays short" {
-    let src = "@string{a=\"x\"}${"@string{a=a#a}".repeat(40)}@book{k, title=a, publisher={P}}"
-    let all = read_bib(src)
-    assert all.len() == 1 && all[0].publisher == "P" && length_of(all) < 200000
+    let src = "@string{a=\"x\"}${"\n@string{a=a#a}".repeat(40)}@book{k, title=a, publisher={P}}"
+    // It is refused where it becomes too much, and not shown with gaps.
+    assert read_bib(src).all.is_empty() && read_bib(src).trouble.starts_with("line 16: ")
     // One long word in very many places.
     let many = "@string{a=\"${"x".repeat(15000)}\"}"
     for i in 0..20000 { many.push("@book{k$i,title=a}") }
-    assert length_of(read_bib(many)) < 40_000_000
+    assert read_bib(many).all.is_empty() && read_bib(many).trouble.starts_with("line 1: ")
+    // Where the words themselves are long, and in use only a few times, all is well.
+    let long = read_bib("@string{ed=\"The Press\"}\n@book{k, abstract={${"x".repeat(100000)}} # ed}")
+    assert long.trouble == "" && long.all[0].about.len() == 100009
 }
 
 test "lists cut, repeated and shuffled end, and never grow much" {
@@ -40,7 +43,7 @@ test "lists cut, repeated and shuffled end, and never grow much" {
     let csl = "[{\"id\":\"moss21\",\"type\":\"book\",\"title\":\"Stone é🐢\",\"author\":[{\"family\":\"Moss\",\"given\":\"Bo\"},{\"literal\":\"WHO\"}],\"issued\":{\"date-parts\":[[2021,3]]},\"volume\":2},{\"citation-key\":\"b\",\"type\":\"x\"}]"
     for seed in 1..1500 {
         let (a, b) = (shaken(bib, seed), shaken(csl, seed))
-        assert length_of(read_bib(a)) <= 20000 && length_of(read_csl(b)) <= 20000 && length_of(read_csl("[$b")) <= 20000
+        assert length_of(read_bib(a).all) <= 20000 && length_of(read_csl(b).all) <= 20000 && length_of(read_csl("[$b").all) <= 20000
     }
 }
 
@@ -54,4 +57,25 @@ test "deep nests in lists end" {
             let _ = cited_in("[$deep")
         }
     }
+}
+
+test "a list says everything, or which line is too much" {
+    let short = "@string{j=\"${"J".repeat(100)}\"}\n"
+    for i in 0..20001 { short.push("@article{k$i,title={T},journal=j}\n") }
+    let read = read_bib(short)
+    assert read.trouble == "" && read.all.len() == 20001 && read.all.all({ s => s.within.len() == 100 })
+    let (many, csl) = ("", "[")
+    for i in 0..50001 {
+        many.push("@misc{k$i,title={T}}\n")
+        csl.push("${if i > 0 { "," } else { "" }}{\"id\":\"k$i\",\"type\":\"book\"}\n")
+    }
+    assert read_bib(many).all.is_empty() && read_bib(many).trouble == "line 50001: there are more than 50000 sources"
+    assert read_csl("$csl]").all.is_empty() && read_csl("$csl]").trouble == "line 50001: there are more than 50000 sources"
+    let name = "k".repeat(201)
+    assert read_bib("@misc{a,}\n@misc{$name,}").trouble.starts_with("line 2: ") && read_csl("[{\"id\":\"a\",\"type\":\"b\"},\n{\"id\":\"$name\",\"type\":\"b\"}]").trouble.starts_with("line 2: ")
+    let cut = read_csl("[{\"id\":\"a\",\"type\":\"b\"},\n\n{\"id\":")
+    assert cut.all.is_empty() && cut.trouble.starts_with("line ")
+    // Very many people wrote one paper.
+    let people = "{\"family\":\"F\"},".repeat(50001)
+    assert read_csl("[{\"id\":\"a\",\"type\":\"b\",\"author\":[$people{\"family\":\"L\"}]}]").all[0].authors.len() == 50002
 }

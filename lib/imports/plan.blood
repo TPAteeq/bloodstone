@@ -34,15 +34,28 @@ const MOST_OUT: u64 = 600_000_000
 /// How long the notes of a source of `len` bytes may get together.
 fn room_for(len: u64) -> u64 { std.num.min(len * 20 + 20_000_000, MOST_OUT) }
 
-/// Adds a note. False when that is more than there is room for.
+/// Leaves the whole import out. `place` says where the reason lies, such as `line 12`.
+fn Plan.refuse(mut p: Plan, place: str, why: str) {
+    p.trouble = "Nothing can be imported. ${note_start(place)}: $why It may be damaged, or made to do harm."
+    p.notes = []
+    p.files = []
+}
+
+priv fn note_start(place: str) -> str { if place.starts_with("line") { "L${place[1..]}" } else { place.clone() } }
+
+/// The number of the line at `at`, for what is said to people. It counts from the start, so it is only for one that ends the work.
+fn line_at(src: str, at: u64) -> u64 {
+    let n: u64 = 1
+    for i in 0..std.num.min(at, src.len()) { if src.byte(i) == '\n' { n += 1 } }
+    n
+}
+
+const TOO_MUCH: str = "here it would become far too many or far too long notes."
+
+/// Adds a note. False when that is more than there is room for: then the import is to be refused.
 fn Plan.put(mut p: Plan, move n: NewNote, room: u64) -> bool {
     p.size += n.path.len() + n.text.len()
-    if p.size > room || p.notes.len() >= MOST_NOTES {
-        p.trouble = "This file would become far too many or far too long notes. It may be damaged, or made to do harm."
-        p.notes = []
-        p.files = []
-        return false
-    }
+    if p.size > room || p.notes.len() >= MOST_NOTES { return false }
     p.notes.push(move n)
     true
 }
@@ -102,8 +115,11 @@ fn free_path(want: str, mut taken: Taken) -> str {
 /// More cells than this are no table that a person made.
 const MOST_CELLS: u64 = 4_000_000
 
-/// Rows of a table with commas, as spreadsheets write it. It stops at `most` rows, and a table with too many cells has none.
-pub fn read_csv(src: str, most: u64) -> Vec<Vec<str>> {
+/// A table with commas. With `trouble`, which names the line, it has no rows.
+pub struct Table { rows: Vec<Vec<str>> = [], trouble: str = "" }
+
+/// Reads a table as spreadsheets write it. One with more than `most` rows, or with too many cells, is refused as a whole.
+pub fn read_csv(src: str, most: u64) -> Table {
     let rows: Vec<Vec<str>> = []
     let row: Vec<str> = []
     let cell = ""
@@ -131,25 +147,43 @@ pub fn read_csv(src: str, most: u64) -> Vec<Vec<str>> {
             if b == '\n' && cell.ends_with("\r") { cell = cell[0..cell.len() - 1].clone() }
             row.push(std.mem.replace(mut cell, ""))
             cells += 1
-            if cells > MOST_CELLS { return [] }
+            if cells > MOST_CELLS { return Table { trouble: "Line ${line_at(src, i)}: this table has more than $MOST_CELLS cells. Import it in parts." } }
             from = i + 1
             if b == '\n' {
-                if row.len() > 1 || !row[0].is_empty() { rows.push(std.mem.take(mut row)) } else { row = [] }
-                if rows.len() >= most { return rows }
+                if row.len() > 1 || !row[0].is_empty() {
+                    if rows.len() >= most { return Table { trouble: "Line ${line_at(src, i)}: this table has more than $most rows. Import it in parts." } }
+                    rows.push(std.mem.take(mut row))
+                } else { row = [] }
             }
         }
         i += 1
     }
     cell.push(src[from..])
     if !cell.is_empty() || !row.is_empty() {
+        if rows.len() >= most { return Table { trouble: "Line ${line_at(src, src.len())}: this table has more than $most rows. Import it in parts." } }
         row.push(cell)
         rows.push(row)
     }
-    rows
+    Table { rows }
+}
+
+priv fn has_signs(text: str) -> bool {
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b == '*' || b == '_' || b == '[' || b == '`' || b == '<' { return true }
+    }
+    false
+}
+
+/// Whether there is a letter that ends a line or cannot be seen.
+fn has_controls(text: str) -> bool {
+    for i in 0..text.len() { if text.byte(i) < ' ' { return true } }
+    false
 }
 
 /// Text that is only text in Markdown.
 fn plain_words(text: str) -> str {
+    if !has_signs(text) { return text.clone() }
     let out = reach.tamed(text)
     for (sign, safe) in [("*", "\\*"), ("_", "\\_"), ("[", "\\["), ("`", "\\`")] { if out.contains(sign) { out = out.replace(sign, safe) } }
     // `<` begins a tag only before a letter.
@@ -209,6 +243,7 @@ fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
 
 /// A tag as Obsidian has it, or nothing.
 fn tag_of(text: str) -> str {
+    if text.is_empty() { return "" }
     let t = text.trim().replace(" ", "-")
     let out = ""
     let i: u64 = 0

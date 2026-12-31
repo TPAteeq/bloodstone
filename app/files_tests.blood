@@ -79,7 +79,7 @@ test "a property that another program changed while its box is open is not writt
                 tell(mut s, .AskType { text: "mine" })
                 tell(mut s, .AskEnter)
                 assert draft_text(s) == theirs && s.ask.on is .Some(_) && !s.ask.trouble.is_empty()
-                s.was_shown()
+                let _ = s.was_shown()
                 tell(mut s, .AskEnter)
                 // The user has seen the new value, so it may be replaced now.
                 if says.is_empty() { assert draft_text(s) == theirs && s.ask.text == "mine" } else { assert s.ask.on is .None && draft_text(s) == theirs.replace(says, "mine") }

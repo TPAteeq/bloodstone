@@ -146,12 +146,13 @@ const MOST_NESTED: u64 = 12
 /// How many links can be open in each other.
 const MOST_LINKS: u64 = 8
 
-/// A link that was opened. `outer` is the line before it, while `Pen.line` has only its words. A line that ended meanwhile took both.
-priv struct Open { url: str, outer: str = "", ended: bool = false }
+/// A link that was opened. `outer` is the line before it, while `Pen.line` has only its words.
+priv struct Open { url: str, outer: str = "" }
 
 /// `space` and `signs` stand behind the line and wait for more words: blanks go before a sign that ends, and signs without words between
-/// are never written.
-priv struct Pen { out: str = "", line: str = "", space: str = "", signs: Vec<str> = [], links: Vec<Open> = [], going: u64 = 0, lists: Vec<u64> = [], quote: u64 = 0, code: bool = false, item: str = "", cells: Vec<str> = [], in_cell: bool = false, rows: u64 = 0, gap: bool = false }
+/// are never written. What lies deeper in each other than the limits is only counted and never kept: `more_lists` and `more_links`, and
+/// `cut_links` for links whose line ended.
+priv struct Pen { out: str = "", line: str = "", space: str = "", signs: Vec<str> = [], links: Vec<Open> = [], more_links: u64 = 0, cut_links: u64 = 0, lists: Vec<u64> = [], more_lists: u64 = 0, quote: u64 = 0, code: bool = false, item: str = "", cells: Vec<str> = [], in_cell: bool = false, rows: u64 = 0, gap: bool = false }
 
 /// Whether nothing stands in the line yet.
 priv fn Pen.is_new(p: Pen) -> bool { p.line.is_empty() && !p.links.any({ l => !l.outer.is_empty() }) }
@@ -185,22 +186,27 @@ priv fn Pen.sign(mut p: Pen, sign: str, shut: bool) {
 }
 
 priv fn Pen.open_link(mut p: Pen, url: str) {
-    if p.going >= MOST_LINKS {
-        p.links.push(Open { url: "", ended: true })
+    if p.links.len() >= MOST_LINKS {
+        p.more_links += 1
         return
     }
     p.settle()
     p.links.push(Open { url: url.clone(), outer: std.mem.replace(mut p.line, "") })
-    p.going += 1
 }
 
+/// The one that was opened last ends.
 priv fn Pen.shut_link(mut p: Pen) {
-    if p.links.is_empty() { return }
-    let l = p.links.pop() ?? return
-    if l.ended { return }
-    p.going -= 1
-    let words = std.mem.replace(mut p.line, l.outer.clone())
-    let (url, bare) = (l.url.clone(), words.trim())
+    if p.more_links > 0 {
+        p.more_links -= 1
+        return
+    }
+    let l = p.links.pop() ?? {
+        if p.cut_links > 0 { p.cut_links -= 1 }
+        return
+    }
+    let Open { url, outer } = move l
+    let words = std.mem.replace(mut p.line, outer)
+    let bare = words.trim()
     let ok = url.starts_with("https://") || url.starts_with("http://") || url.starts_with("mailto:")
     p.line.push(if !ok || bare.is_empty() { words } else if bare == url || plain_words(url) == bare { "<${url.replace(">", "%3E")}>" } else { "[$bare](${url.replace(" ", "%20").replace("(", "%28").replace(")", "%29")})" })
 }
@@ -208,15 +214,14 @@ priv fn Pen.shut_link(mut p: Pen) {
 /// Ends the line. `apart` leaves an empty one before what follows.
 priv fn Pen.end(mut p: Pen, apart: bool = false, bare: bool = true) {
     // Words in a link that goes on in the next line are only words.
-    if p.going > 0 {
+    if !p.links.is_empty() {
         let whole = ""
-        for l in mut p.links {
-            whole.push(std.mem.replace(mut l.outer, ""))
-            l.ended = true
-        }
+        for l in p.links { whole.push(l.outer) }
         whole.push(p.line)
         p.line = whole
-        p.going = 0
+        p.cut_links += p.links.len() + p.more_links
+        p.more_links = 0
+        p.links = []
     }
     p.space = ""
     let line = std.mem.replace(mut p.line, "")
@@ -252,7 +257,7 @@ fn markdown_of(html: str, pictures: std.Map<str, str>, room: u64) -> str {
         if x.tag.is_empty() {
             if skip > 0 { continue }
             if p.code { p.line.push(x.text) } else {
-                let words = plain_words(x.text.replace("\r", "").replace("\n", " ").replace("\t", " ").replace(HERE, ""))
+                let words = plain_words(if has_controls(x.text) { x.text.replace("\r", "").replace("\n", " ").replace("\t", " ").replace(HERE, "") } else { x.text })
                 // A line that begins like a heading or a list was only words.
                 if p.is_new() {
                     words = words.trim_start()
@@ -277,15 +282,15 @@ fn markdown_of(html: str, pictures: std.Map<str, str>, room: u64) -> str {
             "ul" | "ol" => {
                 p.end(true)
                 if x.shut {
-                    let _ = p.lists.pop() ?? 0
+                    if p.more_lists > 0 { p.more_lists -= 1 } else { let _ = p.lists.pop() ?? 0 }
                     p.end(true)
-                } else { p.lists.push(if x.tag == "ol" { 1 } else { 0 }) }
+                } else if p.lists.len() > MOST_NESTED { p.more_lists += 1 } else { p.lists.push(if x.tag == "ol" { 1 } else { 0 }) }
             }
             "li" => {
                 p.end()
                 if !x.shut && !p.lists.is_empty() {
                     let n = p.lists.len() - 1
-                    let lead = "    ".repeat(std.num.min(n, MOST_NESTED))
+                    let lead = "    ".repeat(n)
                     if p.lists[n] > 0 {
                         p.item = "$lead${p.lists[n]}. "
                         p.lists[n] += 1
@@ -385,7 +390,7 @@ pub fn read_enex(src: str) -> Plan {
     let (at, lost): (u64, u64) = (0, 0)
     loop {
         let (from, to) = inside(src, "note", at, src.len())
-        if from >= to { break }
+        if from == src.len() { break }
         at = to + 7
         // Words of a page could look like the other fields, so those are looked for around it.
         let (page_from, page_to) = inside(src, "content", from, to)
@@ -396,7 +401,7 @@ pub fn read_enex(src: str) -> Plan {
         let r = first
         while r < to {
             let (a, b) = inside(src, "resource", r, to)
-            if a >= b { break }
+            if a == to { break }
             r = b + 11
             let (x, y) = inside(src, "data", a, b)
             let packed = if x < y { src[x..y].clone() } else { "" }
@@ -427,7 +432,7 @@ pub fn read_enex(src: str) -> Plan {
         let t = after
         loop {
             let (a, b) = inside(src, "tag", t, std.num.min(first, to))
-            if a >= b { break }
+            if a == std.num.min(first, to) { break }
             t = b
             let tag = tag_of(spelled(src[a..b].clone()))
             if !tag.is_empty() { tags.push("  - $tag\n") }
@@ -441,7 +446,10 @@ pub fn read_enex(src: str) -> Plan {
         } else { page = spelled(page) }
         let name = reach.name_of(title)
         if name != title.trim() && !title.trim_view().is_empty() { front = "aliases:\n  - ${reach.quoted(title.trim())}\n$front" }
-        if !plan.put(NewNote { path: free_path("$name.md", mut taken), text: "${if front.is_empty() { "" } else { "---\n$front---\n" }}${markdown_of(page, pictures, room)}" }, room) { return plan }
+        if !plan.put(NewNote { path: free_path("$name.md", mut taken), text: "${if front.is_empty() { "" } else { "---\n$front---\n" }}${markdown_of(page, pictures, room)}" }, room) {
+            plan.refuse("line ${line_at(src, from)}", TOO_MUCH)
+            return plan
+        }
     }
     if lost > 0 { plan.said.push("$lost attachments cannot be used here and stay in Evernote.") }
     plan

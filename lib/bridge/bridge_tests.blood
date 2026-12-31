@@ -54,3 +54,47 @@ test "requests are read or refused" {
     assert read_request("{\"id\":1,\"method\":\"m\",\"params\":{\"x\":[1,{}]}}") == .Ok(("1", "m", "{\"x\":[1,{}]}"))
     assert read_request("[]") is .Err(_)
 }
+
+test "a way of its own is new each time, and answers only who knows its word" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let folder = "/tmp/bloodstone-own-${std.perf.now_ns()}"
+        let .Some(way) = own_way("$folder/deep/b.sock") else { assert false }
+        let .Some(other) = own_way("$folder/deep/b.sock") else { assert false }
+        assert way.folder != other.folder && way.word != other.word && way.word.len() == 32 && !way.folder.contains(way.word)
+        assert mode_of(way.folder) == .Some(0x41C0u16)
+        std.sys.Fs.write(other.path, std.bytes.of_str("mine"))?
+        let calls: std.sync.Channel<Call> = std.sync.Channel.unbounded<Call>()
+        let replies: std.sync.Channel<Reply> = std.sync.Channel.unbounded<Reply>()
+        let stop: std.sync.Channel<u64> = std.sync.Channel.unbounded<u64>()
+        let open: std.sync.Channel<bool> = std.sync.Channel.unbounded<bool>()
+        scope {
+            let server = fork { serve_own(way, calls, replies, stop, open) }
+            let app = fork { play_app(calls, replies) }
+            assert open.recv_timeout(5_000_000_000) == .Ok(true)
+            for word in ["", "wrong", other.word.clone(), way.word[1..].clone()] {
+                assert ask(way.path, "echo", "{}", 5000, word) is .Err(t) && t.code == REFUSED && t.message.contains("another program")
+                assert ask(way.path, "ping", "{}", 5000, word) is .Err(_)
+            }
+            // Neither among the params, nor as something else than a word.
+            assert send_raw(way.path, "{\"id\":1,\"method\":\"echo\",\"params\":{\"word\":\"${way.word}\"}}\n").contains("another program")
+            assert send_raw(way.path, "{\"id\":1,\"method\":\"echo\",\"word\":[\"${way.word}\"]}\n").contains("another program")
+            assert ask(way.path, "echo", "{\"a\":1}", 5000, way.word) == .Ok("{\"a\":1}")
+            let _ = stop.send(1)
+            server.join_ok()
+            replies.close()
+            calls.close()
+            app.join_ok()
+        }
+        assert mode_of(way.folder) is .None
+        // Where something is already, nothing is served, and what is there stays.
+        serve_own(other, calls, replies, stop, open)
+        let refused = open.try_recv() == .Ok(false)
+        assert own_way("$folder/${"long".repeat(30)}/b.sock") is .None && own_way("${other.path}/b.sock") is .None
+        calls.release()
+        replies.release()
+        stop.release()
+        open.release()
+        assert refused && std.sys.Fs.read_text(other.path)? == "mine"
+        std.sys.Fs.remove_tree(folder)?
+    }
+}

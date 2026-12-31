@@ -198,8 +198,11 @@ fn State.prop_place(mut s: State, i: u64, at: u64, name: str) -> Option<u64> {
     .None
 }
 
-/// The window shows all that was drawn.
-pub fn State.was_shown(mut s: State) { s.ask.unseen = false }
+/// The window shows all that was drawn. True when that changes the picture.
+pub fn State.was_shown(mut s: State) -> bool {
+    s.ask.unseen = false
+    s.tell_was_shown()
+}
 
 /// The answer was given. True when the box may close.
 fn State.answer(mut s: State) -> bool {
