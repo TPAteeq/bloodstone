@@ -516,6 +516,7 @@ fn State.moved(mut s: State, from: str, to: str) {
     for p in mut s.recent { if p == from { p = to.clone() } }
     if s.readings.get_cloned(from) is .Some(spot) { s.readings.insert(to.clone(), spot) }
     s.more.renamed(from, to)
+    s.data.renamed(from, to)
     if s.draft_at(from) is .Some(i) { s.drafts[i].path = to.clone() }
     s.sweep.moved(from, to)
     s.inbox.moved(from, to)

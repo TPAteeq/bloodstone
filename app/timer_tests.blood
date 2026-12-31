@@ -1,0 +1,119 @@
+/// The timer of a task, through the keys and buttons of the window.
+namespace bloodsidian
+
+priv const TIMED: str = "Top\r\n- [ ] Write 🌱 📅 1970-02-01\r\n- [ ] Read [spent:: 1h]\r\n"
+
+priv fn step_timer(mut s: State, mut w: ui.Scene<Msg>, move input: ui.Input) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    step_once(mut s, mut w, move input)
+    let _ = s.run_data()
+    settle_base(mut s)
+    let _ = s.run_data()
+    w.invalidate()
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+}
+
+priv fn say_timer(mut s: State, mut w: ui.Scene<Msg>, act: TimerAct) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    let _ = update(mut s, timer(act), ui.Cmds.new<Msg>())
+    step_timer(mut s, mut w, .Move { x: 3.0, y: 1.0 })
+}
+
+priv fn pass_minutes(n: u64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.Duration { ns: n.to_i64() * 60_000_000_000 }) }
+
+priv fn timer_desk() -> (State, ui.Scene<Msg>) needs { std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    put("/v/Work.md", TIMED)
+    let s = base_shelf()
+    s.refresh(vault.list_all("/v"))
+    s.open("Work.md", "", false)
+    let w = ui.Scene.new<Msg>(1200.0, 800.0)
+    w.prefer(.Instant)
+    step_timer(mut s, mut w, .Move { x: 1.0, y: 1.0 })
+    let _ = update(mut s, .Begin, ui.Cmds.new<Msg>())
+    step_timer(mut s, mut w, .Move { x: 2.0, y: 1.0 })
+    (s, w)
+}
+
+priv fn go_to(mut s: State, words: str) { if s.open_draft() is .Some(i) { s.drafts[i].go(s.drafts[i].doc.to_str().find(words) ?? 0, false) } }
+
+test "a timer adds its time to its own task, also when the note changed, and one step takes it back" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            let (s, w) = timer_desk()
+            go_to(mut s, "Top")
+            say_timer(mut s, mut w, .Start { round: false })
+            assert s.data.timer.on is .None && s.notice.contains("cursor on a task")
+            go_to(mut s, "Write")
+            say_timer(mut s, mut w, .Start { round: true })
+            assert s.data.timer.on is .Some(t) && t.goal == 25
+            pass_minutes(24)
+            // Lines above it, and words in it.
+            go_to(mut s, "Top")
+            step_timer(mut s, mut w, .Commit { text: "New " })
+            step_timer(mut s, mut w, .Key { key: .Enter })
+            go_to(mut s, " 🌱")
+            step_timer(mut s, mut w, .Commit { text: "more" })
+            pass_minutes(1)
+            step_timer(mut s, mut w, .Move { x: 4.0, y: 1.0 })
+            // The square in the corner.
+            let (x, y) = (s.pane_box(false).0 + s.pane_box(false).1 - 18.0, s.height - 18.0)
+            if s.shows_count() { x -= rich.plain_width(s.more.count.text(), .Body, s.kind.kit.adv) * s.look.text.small.size + 26.0 }
+            step_timer(mut s, mut w, .Move { x, y })
+            step_timer(mut s, mut w, .Down { x, y })
+            step_timer(mut s, mut w, .Up { x, y })
+            assert s.data.timer.on is .None && s.notice.contains("Added 25m to “Writemore 🌱”")
+            let want = "New \r\nTop\r\n- [ ] Writemore 🌱 [spent:: 25m] 📅 1970-02-01\r\n- [ ] Read [spent:: 1h]\r\n"
+            assert file_text("/v/Work.md") == want
+            step_timer(mut s, mut w, .Key { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } })
+            assert file_text("/v/Work.md") == want.replace(" [spent:: 25m]", "")
+        }
+    }
+}
+
+test "another task takes over, a restart goes on counting, and a task that is gone says how much there was" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            let (s, w) = timer_desk()
+            go_to(mut s, "Write")
+            say_timer(mut s, mut w, .Turn)
+            pass_minutes(5)
+            step_timer(mut s, mut w, .Move { x: 4.0, y: 1.0 })
+            go_to(mut s, "Read")
+            say_timer(mut s, mut w, .Turn)
+            assert file_text("/v/Work.md").contains("Write 🌱 [spent:: 5m] 📅") && s.data.timer.on is .Some(t) && t.raw.contains("Read")
+            let saved = s.to_save()
+            provide { state.Shelf.Disk("/s") } { assert state.save("v", saved) && state.load("v") == saved }
+            let z = base_shelf()
+            z.refresh(vault.list_all("/v"))
+            z.restore(saved)
+            pass_minutes(70)
+            step_timer(mut z, mut w, .Move { x: 5.0, y: 1.0 })
+            say_timer(mut z, mut w, .Stop)
+            assert file_text("/v/Work.md").contains("Read [spent:: 2h 10m]\r\n") && z.data.timer.on is .None
+            // Nothing is guessed when the line is gone.
+            z.restore(saved)
+            put("/v/Work.md", "- [ ] Something else\n")
+            pass_minutes(10)
+            step_timer(mut z, mut w, .Move { x: 6.0, y: 1.0 })
+            say_timer(mut z, mut w, .Stop)
+            assert file_text("/v/Work.md") == "- [ ] Something else\n" && z.notice.contains("not in Work any more. The timer had 1h 20m")
+        }
+    }
+}
+
+test "the list of tasks starts and stops the timer with a key" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            let (s, w) = timer_desk()
+            let _ = update(mut s, .Tasks { act: .Open }, ui.Cmds.new<Msg>())
+            step_timer(mut s, mut w, .Move { x: 4.0, y: 1.0 })
+            s.tasks.chosen = 1
+            let turn_key = ui.Input.Key { key: .Enter, mods: ui.Mods { cmd: true, shift: true } }
+            step_timer(mut s, mut w, turn_key.clone())
+            assert s.data.timer.on is .Some(t) && t.path == "Work.md" && s.tasks.on && !s.more.focus
+            pass_minutes(3)
+            step_timer(mut s, mut w, .Move { x: 5.0, y: 1.0 })
+            step_timer(mut s, mut w, turn_key)
+            assert s.data.timer.on is .None && file_text("/v/Work.md").contains("Write 🌱 [spent:: 3m] 📅")
+        }
+    }
+}

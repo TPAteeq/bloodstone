@@ -9,6 +9,11 @@ pub struct Reading { path: str, spot: Spot }
 @derive(Eq, Show, std.Json)
 pub struct Folds { path: str, shut: Vec<u32> }
 
+/// The task that time is taken for: its line, where that stood, and when it began, in seconds since 1970. With `goal` it is a round of
+/// that many minutes.
+@derive(Eq, Show, std.Json)
+pub struct Timing { path: str = "", raw: str = "", start: u64 = 0, since: i64 = 0, goal: u64 = 0 }
+
 @derive(Eq, Show, std.Json)
 pub struct Saved {
     version: u64 = 1
@@ -51,6 +56,9 @@ pub struct Saved {
     capture: bool = false
     /// Unknown words are not marked in this vault.
     unspelled: bool = false
+    /// The timer that is running, and how many minutes a round has.
+    timer: Option<Timing> = .None
+    round: u64 = 25
 }
 
 /// The only code in the app that writes. It takes a name, not a path, so it cannot reach another folder.

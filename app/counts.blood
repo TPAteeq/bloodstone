@@ -74,9 +74,11 @@ fn Count.text(c: Count) -> str {
     "$words · ${std.num.max((c.words + WORDS_A_MINUTE / 2) / WORDS_A_MINUTE, 1)} min"
 }
 
+fn State.shows_count(s: State) -> bool { !(s.more.uncounted || s.more.focus || s.is_slim() || !s.pane.reader.message.is_empty() || !s.message().is_empty() || s.path().is_empty() || !(s.pane.sheet() is .Note) || s.on_board(s.pane)) }
+
 /// The count, small in the corner under the note.
 fn draw_count(s: State, mut v: ui.View<Msg>) {
-    if s.more.uncounted || s.more.focus || s.is_slim() || !s.pane.reader.message.is_empty() || !s.message().is_empty() || s.path().is_empty() || !(s.pane.sheet() is .Note) || s.on_board(s.pane) { return }
+    if !s.shows_count() { return }
     let look = s.look
     let size = look.text.small
     let text = s.more.count.text()

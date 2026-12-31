@@ -634,6 +634,7 @@ pub fn State.to_save(mut s: State) -> state.Saved {
     saved.capture = s.capture_key.on
     saved.unspelled = s.spell.off
     s.more.to_save(exists, mut saved)
+    s.data.to_save(mut saved)
     saved
 }
 
@@ -663,6 +664,7 @@ pub fn State.restore(mut s: State, saved: state.Saved) {
     s.capture_key.on = saved.capture
     s.spell.off = saved.unspelled
     s.more.restore(saved)
+    s.data.restore(saved)
     s.pane.restore(saved.tabs, saved.active, s.tree)
     if !s.pane.tabs.is_empty() { s.want_active() }
     s.share = std.num.clamp(saved.share, 0.1, 0.9)
@@ -1386,6 +1388,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         if s.drawer { draw_drawer(s, mut v) }
         if s.around.over { draw_around_over(s, mut v) }
         draw_count(s, mut v)
+        draw_timer(s, mut v)
         draw_composing(s, mut v)
         let said = s.message()
         if !said.is_empty() { draw_notice(s, said, mut v) }

@@ -3,7 +3,7 @@
 namespace bloodsidian
 
 @derive(Copy, Eq, Show)
-pub enum SetKey { Colors, TextSize, NoteWidth, Side, Week, Motion, Sidebar, Calendar, Props, Counts, Bar, Order, Spelling, Capture, Spotlight, Obsidian }
+pub enum SetKey { Colors, TextSize, NoteWidth, Side, Week, Motion, Sidebar, Calendar, Props, Counts, Bar, Order, Spelling, Capture, Spotlight, Round, Obsidian }
 
 @derive(Copy, Eq, Show)
 pub enum SettingsAct {
@@ -74,6 +74,7 @@ fn State.setting_rows(s: State) -> Vec<SetRow> {
     out.push(turned(.Props, "Properties", s.props, "The properties at the top of a note."))
     out.push(turned(.Counts, "Word count", !s.more.uncounted, "The number of words of the open note."))
     if s.may_edit { out.push(turned(.Bar, "Bar over chosen words", !s.more.bar.off, "Bold, a link and more, over words chosen with the pointer.")) }
+    if s.may_edit { out.push(one_of(.Round, "Length of a round", ["$n min" for n in ROUNDS], ROUNDS.find_index({ n => n == s.data.timer.round }), "For the timer of a task that has an end. The palette starts one.")) }
     let order: Option<u64> = .None
     for i in 0..ORDERS.len() { if ORDERS[i].0 == s.tools.order { order = .Some(i) } }
     if !s.in_page { out.push(one_of(.Order, "Order of notes", [name.clone() for (_, name) in ORDERS], order, "How the sidebar is sorted.")) }
@@ -229,6 +230,10 @@ priv fn State.put_setting(mut s: State, key: SetKey, to: u64) -> Option<Msg> {
         .Spelling => return .Some(.More { act: .Spelling })
         .Capture => return .Some(.More { act: .QuickCapture })
         .Spotlight => return .Some(.Spot { act: if to == 1 { .Ask } else { .Stop } })
+        .Round => {
+            s.data.timer.round = ROUNDS[to]
+            s.touched = true
+        }
         .Obsidian => ()
     }
     .None
