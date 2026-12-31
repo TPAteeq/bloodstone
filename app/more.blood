@@ -25,6 +25,8 @@ pub enum MoreAct {
     QuickCapture
     /// The versions of the open note, and notes that are gone.
     Past { act: PastAct }
+    /// The bar over chosen words.
+    Bar { act: BarAct }
 }
 
 /// What these helpers remember.
@@ -43,6 +45,7 @@ pub struct More {
     /// The open note is to be exported before the next frame.
     exports: bool = false
     past: Past = Past {}
+    bar: ChosenBar = ChosenBar {}
     /// The user said that this vault's git repository is their own.
     git_mine: bool = false
 }
@@ -63,6 +66,7 @@ fn State.act_on_more(mut s: State, act: MoreAct, mut cmds: ui.Cmds<Msg>) {
         .OpenStar { at, tab } => s.open_star(at, tab)
         .OpenAny => s.open_any()
         .Export => { s.more.exports = true }
+        .Bar { act } => s.act_on_bar(act, mut cmds)
         .QuickCapture => s.turn_capture()
         .Past { act } => {
             let was = s.more.past.on
@@ -108,6 +112,7 @@ fn State.more_commands(s: State, mut out: Vec<Command>) {
     out.push(command(if s.more.focus { "Show everything again" } else { "Show only the note" }, "Ctrl+Shift+Enter", .More { act: .Focus }))
     out.push(command("Open a random note", "", .More { act: .OpenAny }))
     out.push(command(if s.more.uncounted { "Show the word count" } else { "Hide the word count" }, "", .More { act: .Counts }))
+    if s.may_edit { out.push(command(if s.more.bar.off { "Show the bar over chosen words" } else { "Hide the bar over chosen words" }, "", .More { act: .Bar { act: .Turn } })) }
     if s.has_past() {
         if !s.path().is_empty() && !(s.pane.sheet() is .Base) { out.push(command("Versions of this note", "Ctrl+Shift+Y", .More { act: .Past { act: .Open } })) }
         out.push(command("Bring back a deleted note", "", .More { act: .Past { act: .Deleted } }))
@@ -135,6 +140,7 @@ fn State.more_commands(s: State, mut out: Vec<Command>) {
 fn More.to_save(m: More, exists: std.Map<str, bool>, mut saved: state.Saved) {
     saved.stars = [p.clone() for p in m.stars if exists.contains(p)]
     saved.uncounted = m.uncounted
+    saved.no_bar = m.bar.off
     saved.git_mine = m.git_mine
     for path in m.folds.keys() {
         if exists.contains(path) && m.folds.get_cloned(path) is .Some(shut) { saved.folds.push(state.Folds { path: path.clone(), shut }) }
@@ -144,6 +150,7 @@ fn More.to_save(m: More, exists: std.Map<str, bool>, mut saved: state.Saved) {
 fn More.restore(mut m: More, saved: state.Saved) {
     m.stars = saved.stars.clone()
     m.uncounted = saved.uncounted
+    m.bar.off = saved.no_bar
     m.git_mine = saved.git_mine
     for f in saved.folds { m.folds.insert(f.path.clone(), f.shut.clone()) }
 }
@@ -173,6 +180,13 @@ fn State.show_more(mut s: State, name: str) -> bool {
             s.add_op(.Go { way: .End, extend: true, word: false })
             s.ask(.Extract { embed: false })
             s.ask.text = "Projects/Boat/South wall"
+        }
+        "chosen" => {
+            // The word at the cursor, with the bar that a double click brings.
+            let i = s.open_draft() ?? return true
+            let (from, to) = s.drafts[i].word_at(s.drafts[i].sel.caret)
+            s.add_op(.Select { from, to })
+            s.more.bar.follows = true
         }
         "export" => { s.more.exports = true }
         "focus" => { s.more.focus = true }

@@ -1,0 +1,199 @@
+/// The small bar over chosen words. It comes when a choice made with the pointer has come to rest, and never has the keyboard.
+namespace bloodsidian
+
+/// For how long the pointer has to have let go, in milliseconds. A second click may still come.
+const BAR_WAITS: i64 = 220
+
+/// The text and the choice that a bar belongs to. With any other one it is not on show.
+@derive(Eq)
+pub struct BarPlace { path: str, rev: u64, from: u64, to: u64 }
+
+pub struct ChosenBar {
+    off: bool = false
+    /// Counts the presses, so that a bar never comes for an older one.
+    turn: u64 = 0
+    at: Option<BarPlace> = .None
+    /// One of its buttons was clicked, so it goes with the choice that this leaves.
+    follows: bool = false
+}
+
+@derive(Eq)
+pub enum BarAct { Rest { turn: u64 }, Sign { sign: str }, Link, Heading, Turn }
+
+/// Takes note of a press of the pointer on the text, or that it was let go.
+fn State.bar_hears(mut s: State, op: Op, mut cmds: ui.Cmds<Msg>) {
+    if op is .Press { .. } {
+        s.more.bar.turn += 1
+        s.more.bar.at = .None
+    } else if op is .Release && !s.more.bar.off { cmds.after(std.time.millis(BAR_WAITS), .More { act: .Bar { act: .Rest { turn: s.more.bar.turn } } }) }
+}
+
+fn State.act_on_bar(mut s: State, act: BarAct, mut cmds: ui.Cmds<Msg>) {
+    match act {
+        .Rest { turn } => {
+            if turn == s.more.bar.turn && !s.more.bar.off && !s.pane.press.held { s.more.bar.at = s.bar_place() }
+            return
+        }
+        .Turn => {
+            s.more.bar.off = !s.more.bar.off
+            s.more.bar.at = .None
+            s.touched = true
+            return
+        }
+        _ => {}
+    }
+    let i = s.bar_draft() ?? return
+    // Signs beside a blank mean nothing.
+    let (from, to) = s.drafts[i].chosen_words()
+    if (from, to) != (s.drafts[i].low(), s.drafts[i].high()) { s.add_op(.Select { from, to }) }
+    match act {
+        .Sign { sign } => s.add_op(.Wrap { sign: sign.clone() })
+        .Link => s.add_op(.Link)
+        _ => s.add_op(.NextHeading)
+    }
+    s.more.bar.follows = !(act is .Link)
+    cmds.focus(s.note_field())
+}
+
+/// The choice in the open note, if the bar has something to offer for it: words of one block that is not code.
+priv fn State.bar_place(s: State) -> Option<BarPlace> {
+    if !s.pane.editing || !s.may_edit { return .None }
+    let i = s.open_draft() ?? return .None
+    let d = s.drafts.get_view(i) ?? return .None
+    let (from, to) = d.chosen_words()
+    if from >= to || from < d.note.front || !d.in_one_cell() { return .None }
+    let b = d.note.blocks.find({ b => b.start <= from && from < std.num.max(b.end, note.line_around(d.doc.text(), b.start).1) && to <= std.num.max(b.end, note.line_around(d.doc.text(), b.start).1) }) ?? return .None
+    if !(b.kind is .Para | .Heading { .. } | .Table { .. } | .Title) { return .None }
+    .Some(BarPlace { path: d.path.clone(), rev: d.doc.rev(), from: d.low(), to: d.high() })
+}
+
+/// The draft whose choice has the bar now.
+fn State.bar_draft(s: State) -> Option<u64> {
+    if s.more.bar.at is .None || s.has_panel() || s.names.on || s.pane.press.held || s.drawer || s.around.over || s.open_clash() is .Some(_) { return .None }
+    if s.bar_place() != s.more.bar.at { return .None }
+    s.open_draft()
+}
+
+/// After a button of the bar did its work, the bar belongs to the text as it is now.
+fn State.follow_bar(mut s: State) {
+    if !s.more.bar.follows { return }
+    s.more.bar.follows = false
+    s.more.bar.at = s.bar_place()
+}
+
+/// The chosen text without the blanks around it.
+fn Draft.chosen_words(d: Draft) -> (u64, u64) {
+    let words = d.doc.text()[d.low()..d.high()]
+    let from = d.low() + words.len() - words.trim_start_view().len()
+    (from, from + words.trim_view().len())
+}
+
+/// Whether the chosen words have this sign around them, so that a click takes it away.
+priv fn Draft.has_sign(d: Draft, sign: str) -> bool {
+    let (from, to) = d.chosen_words()
+    let (src, n) = (d.doc.text(), sign.len())
+    if ends_in(src, from, sign) && src[to..].starts_with(sign) { return true }
+    let words = src[from..to]
+    words.len() > 2 * n && words.starts_with(sign) && words.ends_with(sign) && (n > 1 || !words.starts_with("**") || words.starts_with("***"))
+}
+
+/// The level of the heading that is chosen, or 0 for a line that can be one. Nothing for other lines.
+fn Draft.heading_level(d: Draft) -> Option<u64> {
+    let src = d.doc.text()
+    let (from, to) = d.chosen_words()
+    let (a, z) = note.line_around(src, from)
+    if to > z || a < d.note.front { return .None }
+    let b = d.note.blocks.find({ b => note.line_around(src, b.start).0 <= from && from <= b.end }) ?? return .None
+    if b.depth > 0 || b.quote > 0 || !(b.marker is .None) { return .None }
+    match b.kind {
+        .Para => .Some(0)
+        // One with a line below it has no signs to change.
+        .Heading { level } => if src[a..z].trim_start_view().starts_with("#") { .Some(level) } else { .None }
+        _ => .None
+    }
+}
+
+/// Makes the line a heading, then a smaller one, then one smaller still, and then text again. The choice stays.
+fn Draft.next_heading(mut d: Draft) {
+    let level = d.heading_level() ?? return
+    let (from, to) = d.chosen_words()
+    let src = d.doc.text()
+    let start = note.line_around(src, from).0
+    let i = start
+    while src.byte(i) == ' ' { i += 1 }
+    let words = i + level
+    if level > 0 { while words < from && (src.byte(words) == ' ' || src.byte(words) == '\t') { words += 1 } }
+    let new = if level >= 3 { "" } else { "${std.text.repeat("#", level + 1)} " }
+    d.swap(i, words, new)
+    let back = words - std.num.min(i + new.len(), words)
+    let on = std.num.max(i + new.len(), words) - words
+    d.sel = ui.doc.Selection { anchor: std.num.max(from, words) + on - back, caret: std.num.max(to, words) + on - back }
+    d.trail[d.trail.len() - 1].after = d.sel
+}
+
+/// Where the bar is drawn in the window: above the first chosen line, or below the last. Nothing when it would cover them.
+fn State.bar_box(s: State) -> Option<ui.Rect> {
+    if s.bar_draft() is .None || s.pane.reader.glow.is_empty() { return .None }
+    let sp = s.look.space
+    let (high, low, x): (f32, f32, f32) = (1.0e9, -1.0e9, 0.0)
+    for m in s.pane.reader.glow {
+        let y = ui.engine.points(s.pane.reader.list.rows.top(m.row) - s.pane.reader.list.offset()) + m.at.y
+        if y < high {
+            high = y
+            x = m.at.x + m.at.w / 2.0
+        }
+        low = std.num.max(low, y + m.at.h)
+    }
+    if low <= 0.0 || high >= s.note_view() { return .None }
+    let (left, down): (f32, f32) = match s.card_text() { .Some(at) => (at.x, at.y), .None => (s.note_side(s.right), 0.0) }
+    let tall = s.bar_tall() + 2.0 * sp.tight
+    let wide = s.bar_wide() * BUTTONS.to_f32() + 2.0 * sp.tight
+    let up = sp.tabs + down
+    let y = if up + high - tall - sp.quick_drop >= sp.tabs { up + high - tall - sp.quick_drop } else { up + low + sp.quick_drop }
+    if y + tall > s.height { return .None }
+    let pane = s.pane_box(s.right)
+    let x = std.num.clamp(pane.0 + left + x - wide / 2.0, std.num.max(pane.0, 0.0) + sp.tight, std.num.max(s.width - wide - sp.tight, sp.tight))
+    .Some(ui.Rect { x, y, w: wide, h: tall })
+}
+
+const BUTTONS: u64 = 5
+
+/// Fingers and slim windows get larger buttons.
+priv fn State.bar_tall(s: State) -> f32 { if s.is_slim() { 40.0 } else { 28.0 } }
+priv fn State.bar_wide(s: State) -> f32 { if s.is_slim() { 48.0 } else { 38.0 } }
+
+fn draw_chosen_bar(s: State, mut v: ui.View<Msg>) {
+    let at = s.bar_box() ?? return
+    let i = s.bar_draft() ?? return
+    let d = s.drafts.get_view(i) ?? return
+    let look = s.look
+    let c = look.color
+    let sp = look.space
+    let style = v.style(ui.Style {
+        radius: sp.row_corner, bg: .Some(rgb(c.panel)), border_w: sp.rule, border: .Some(rgb(c.strong_rule)), pad: ui.Insets.all(sp.tight)
+    })
+    let level = d.heading_level()
+    let (w, h) = (s.bar_wide(), s.bar_tall())
+    // It fades in where it is. It does not glide, so a second click always meets it.
+    let fades = v.style(ui.Style { fade_enter: true })
+    v.stack("chosen-bar", ui.Box { style: fades, ..around(at) }) { mut v =>
+        v.row("buttons", ui.Box { w: .Fixed(at.w), h: .Fixed(at.h), style }) { mut v =>
+            for (key, label, face, on, act) in [
+                ("bold", "B", rich.Face.Bold, d.has_sign("**"), BarAct.Sign { sign: "**" })
+                ("italic", "I", rich.Face.Italic, d.has_sign("*"), BarAct.Sign { sign: "*" })
+                ("mark", "ab", rich.Face.Body, d.has_sign("=="), BarAct.Sign { sign: "==" })
+                ("link", "Link", rich.Face.Body, false, BarAct.Link)
+                ("heading", if level is .Some(n) && n > 0 { "H$n" } else { "H" }, rich.Face.Bold, level is .Some(n) && n > 0, BarAct.Heading)
+            ] {
+                let may = key != "heading" || level is .Some(_)
+                let button = v.style(ui.Style { radius: sp.row_corner, bg: if on { .Some(rgb(c.chosen)) } else { .None }, hover_bg: if may { .Some(rgb(c.chosen)) } else { .None } })
+                v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h), style: button }) { mut v =>
+                    let size = theme.TextSize { size: if key == "link" { look.text.small.size } else { look.text.section.size }, line: h }
+                    if key == "mark" { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: w * 0.22, y: h * 0.22, w: w * 0.56, h: h * 0.56 }, fill: rgb(c.blue), radius: 3.0 }) }
+                    let _ = v.paint_text(label, mark_to(0.0, w, size, rgb(if !may { c.strong_rule } else if key == "mark" { c.on_blue } else { c.text }), face, .Center))
+                    if may { v.on_click(.More { act: .Bar { act: act.clone() } }) }
+                }
+            }
+        }
+    }
+}

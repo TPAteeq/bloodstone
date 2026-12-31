@@ -1,0 +1,181 @@
+/// The bar over chosen words, with a real pointer.
+namespace bloodsidian
+
+const WORDS: str = "# Plan\n\nSome plain words here\n\n- an item\n\n```\ncode here\n```\n\nLast line"
+
+/// Where some words are in the window.
+fn window_spot(mut s: State, words: str) -> (f32, f32) needs { vault.Files, Ruler, Board } {
+    let (x, y) = spot_of(mut s, words)
+    (s.pane_box(false).0 + s.note_side(false) + x + 1.0, s.look.space.tabs + y)
+}
+
+/// Chooses from the start of `a` to the start of `b` with the pointer, and lets the bar's time pass.
+fn drag_over(mut s: State, mut w: ui.Scene<Msg>, a: str, b: str) needs { vault.Files, Ruler, Board } {
+    let shell = ui.FakeShell {}
+    w.invalidate()
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+    // A click elsewhere, so that this one is not the second of two.
+    click_at(mut s, mut w, "Last")
+    let (from, to) = (window_spot(mut s, a), window_spot(mut s, b))
+    w.input_with(mut s, .Down { x: from.0, y: from.1 }, draw, update)
+    turn(mut s)
+    w.input_with(mut s, .Move { x: from.0 + 9.0, y: from.1 }, draw, update)
+    // What opened under the pointer may have moved the letters.
+    let to = window_spot(mut s, b)
+    w.input_with(mut s, .Move { x: to.0, y: to.1 }, draw, update)
+    turn(mut s)
+    w.input_with(mut s, .Up { x: to.0, y: to.1 }, draw, update)
+    turn(mut s)
+    assert s.bar_box() is .None
+    rest(mut s, mut w)
+}
+
+fn rest(mut s: State, mut w: ui.Scene<Msg>) needs { vault.Files, Ruler, Board } {
+    let turn_now = s.more.bar.turn
+    let _ = update(mut s, .More { act: .Bar { act: .Rest { turn: turn_now } } }, ui.Cmds.new<Msg>())
+    turn(mut s)
+    w.invalidate()
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+}
+
+/// Clicks button `n` of the bar.
+fn click_bar(mut s: State, mut w: ui.Scene<Msg>, n: u64) needs { vault.Files, Ruler, Board } {
+    let shell = ui.FakeShell {}
+    w.invalidate()
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+    let box = s.bar_box() ?? return
+    let (x, y) = (box.x + box.w * (n.to_f32() + 0.5) / 5.0, box.y + box.h / 2.0)
+    w.input_with(mut s, .Down { x, y }, draw, update)
+    w.input_with(mut s, .Up { x, y }, draw, update)
+    turn(mut s)
+    w.invalidate()
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+}
+
+priv fn chosen(s: State) -> str { s.drafts[s.open_draft() ?? 0].selected() }
+
+test "the bar comes over words chosen with the pointer, and its buttons work" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = desk(WORDS)
+        turn(mut s)
+        let w = ui.Scene.new<Msg>(1200.0, 800.0)
+        // Time stands still here, so nothing would finish fading in.
+        w.prefer(.Instant)
+        drag_over(mut s, mut w, "plain", "words")
+        assert chosen(s) == "plain "
+        let .Some(box) = s.bar_box() else { assert false }
+        let (_, y) = window_spot(mut s, "plain")
+        assert box.y + box.h <= y - 5.0 && box.y >= s.look.space.tabs
+        click_bar(mut s, mut w, 0)
+        assert draft_text(s) == WORDS.replace("plain", "**plain**") && chosen(s) == "plain" && s.bar_box() is .Some(_)
+        click_bar(mut s, mut w, 0)
+        assert draft_text(s) == WORDS && s.bar_box() is .Some(_)
+        click_bar(mut s, mut w, 1)
+        assert draft_text(s) == WORDS.replace("plain", "*plain*")
+        click_bar(mut s, mut w, 1)
+        click_bar(mut s, mut w, 2)
+        assert draft_text(s) == WORDS.replace("plain", "==plain==")
+        click_bar(mut s, mut w, 2)
+        for signs in ["# ", "## ", "### ", ""] {
+            click_bar(mut s, mut w, 4)
+            assert draft_text(s) == WORDS.replace("Some", "${signs}Some") && chosen(s) == "plain" && s.bar_box() is .Some(_)
+        }
+        click_bar(mut s, mut w, 3)
+        assert draft_text(s) == WORDS.replace("plain", "[plain]()") && s.bar_box() is .None
+        // The keyboard stayed with the note.
+        w.input_with(mut s, .Commit { text: "x" }, draw, update)
+        turn(mut s)
+        assert draft_text(s) == WORDS.replace("plain", "[plain](x)")
+        for _ in 0..14 { act(mut s, .Undo) }
+        assert draft_text(s) == WORDS
+    }
+}
+
+test "the bar goes away on typing, Escape, a click and a panel" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = desk(WORDS)
+        turn(mut s)
+        let w = ui.Scene.new<Msg>(1200.0, 800.0)
+        // Time stands still here, so nothing would finish fading in.
+        w.prefer(.Instant)
+        drag_over(mut s, mut w, "plain", "words")
+        assert s.bar_box() is .Some(_)
+        strike(mut s, mut w, .Escape, ui.Mods {})
+        assert s.bar_box() is .None
+        drag_over(mut s, mut w, "plain", "words")
+        strike(mut s, mut w, .Right, ui.Mods { shift: true })
+        assert s.bar_box() is .None
+        drag_over(mut s, mut w, "plain", "words")
+        s.quick.on = true
+        assert s.bar_box() is .None
+        s.quick.on = false
+        w.input_with(mut s, .Commit { text: "x" }, draw, update)
+        turn(mut s)
+        assert draft_text(s) == WORDS.replace("plain ", "x") && s.bar_box() is .None
+        act(mut s, .Undo)
+        drag_over(mut s, mut w, "plain", "words")
+        click_at(mut s, mut w, "Last")
+        // The time of an older choice is over later.
+        let old = s.more.bar.turn - 1
+        let _ = update(mut s, .More { act: .Bar { act: .Rest { turn: old } } }, ui.Cmds.new<Msg>())
+        assert s.bar_box() is .None
+        // Chosen with the keyboard there is none.
+        act(mut s, .Go { way: .LineEnd, extend: true, word: false })
+        assert s.bar_box() is .None
+    }
+}
+
+test "the bar stays away from code and several blocks, and can be turned off" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = desk(WORDS)
+        turn(mut s)
+        let w = ui.Scene.new<Msg>(1200.0, 800.0)
+        // Time stands still here, so nothing would finish fading in.
+        w.prefer(.Instant)
+        for (a, b) in [("ode", "here\n`"), ("plain", "item"), ("plain", "ast line")] {
+            let (from, to) = (WORDS.find(a) ?? 0, WORDS.find(b) ?? 0)
+            act(mut s, .Select { from, to })
+            rest(mut s, mut w)
+            assert s.bar_box() is .None
+        }
+        drag_over(mut s, mut w, "an item", "item")
+        assert s.bar_box() is .Some(_)
+        // An item of a list is no heading.
+        click_bar(mut s, mut w, 4)
+        assert draft_text(s) == WORDS
+        assert by_name(mut s, "Hide the bar over chosen words") && s.bar_box() is .None
+        rest(mut s, mut w)
+        assert s.bar_box() is .None
+        let saved = state.Saved {}
+        s.more.to_save(std.Map.new(), mut saved)
+        assert saved.no_bar
+        let m = More {}
+        m.restore(saved)
+        assert m.bar.off
+        assert by_name(mut s, "Show the bar over chosen words")
+    }
+}
+
+test "the bar never lies on the chosen words" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        for (width, height) in [(1200.0f32, 800.0f32), (390.0, 780.0), (700.0, 130.0)] {
+            let s = desk("${std.text.repeat("word and word ", 60)}\n\nend")
+            s.width = width
+            s.height = height
+            turn(mut s)
+            let w = ui.Scene.new<Msg>(width, height)
+            for (from, to) in [(0u64, 4u64), (9, 200), (300, 304), (0, 700)] {
+                act(mut s, .Select { from, to })
+                rest(mut s, mut w)
+                let .Some(box) = s.bar_box() else { continue }
+                assert box.x >= 0.0 && box.x + box.w <= width && box.y + box.h <= height
+                for m in s.pane.reader.glow {
+                    let y = s.look.space.tabs + ui.engine.points(s.pane.reader.list.rows.top(m.row) - s.pane.reader.list.offset()) + m.at.y
+                    assert box.y + box.h <= y || box.y >= y + m.at.h
+                }
+            }
+        }
+    }
+}

@@ -22,6 +22,8 @@ pub enum Op {
     /// Changes the rows and columns of the table with the cursor.
     Table { act: note.GridAct }
     DropTable
+    /// Makes the chosen line a heading, or a smaller one, or text again.
+    NextHeading
     Wrap { sign: str }
     /// Erases to the start or the end of the line on screen.
     EraseLine { back: bool }
@@ -79,7 +81,7 @@ pub enum Op {
 /// Whether it changes the text, and needs to know nothing about where letters are on the screen.
 fn Op.is_writing(op: Op) -> bool {
     match op {
-        .Type { .. } | .Commit { .. } | .EndCompose | .Late { .. } | .Enter | .Erase { .. } | .Kill | .Indent { .. } | .Shift { .. } | .Table { .. } | .DropTable | .Wrap { .. } | .Check | .DropLines | .Link | .Cut | .Paste | .Undo | .Redo | .Tick { .. } | .SetProp { .. } | .AddProp { .. } | .DropProp { .. } | .Replace { .. } | .Put { .. } | .KeepValues { .. } | .Rewrite { .. } | .AddBlock { .. } | .Fill { .. } => true
+        .Type { .. } | .Commit { .. } | .EndCompose | .Late { .. } | .Enter | .Erase { .. } | .Kill | .Indent { .. } | .Shift { .. } | .Table { .. } | .DropTable | .NextHeading | .Wrap { .. } | .Check | .DropLines | .Link | .Cut | .Paste | .Undo | .Redo | .Tick { .. } | .SetProp { .. } | .AddProp { .. } | .DropProp { .. } | .Replace { .. } | .Put { .. } | .KeepValues { .. } | .Rewrite { .. } | .AddBlock { .. } | .Fill { .. } => true
         _ => false
     }
 }
@@ -512,6 +514,7 @@ priv fn State.run_op(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, B
         .Shift { way, alone } => s.say_why(s.drafts[i].shift(way, alone))
         .Table { act } => s.say_why(s.drafts[i].change_table(act))
         .DropTable => s.drafts[i].drop_table()
+        .NextHeading => s.drafts[i].next_heading()
         .Wrap { sign } => { if s.drafts[i].in_one_cell() { s.drafts[i].wrap(sign) } }
         .EraseLine { back } => {
             if s.drafts[i].erase_cell(back) { return s.after_op(i, rev, false) }
