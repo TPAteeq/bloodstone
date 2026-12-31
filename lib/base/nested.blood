@@ -1,0 +1,51 @@
+/// Properties within properties: `author.name` for a note that says `author:` with `name:` below it.
+namespace base
+
+/// The value at the end of a path. A property that has the points in its own name was looked for before. Large and small letters count as the same.
+pub fn Fact.nested(f: Fact, name: str) -> Value {
+    let parts = std.text.lower(name).split(".")
+    // `a.b.c` may be `a.b` with a `c`, so the longest own name counts.
+    let n = parts.len() - 1
+    while n > 0 {
+        let own = std.text.join([p.clone() for p in parts[0..n]], ".")
+        for (k, v) in f.props { if std.text.lower(k) == own { return within(v, [p.clone() for p in parts[n..]]) } }
+        n -= 1
+    }
+    .Nothing
+}
+
+priv fn within(v: Value, path: Vec<str>) -> Value {
+    let now = v.clone()
+    for step in path {
+        let .Object { keys, all } = now else { return .Nothing }
+        let at = keys.find_index({ k => std.text.lower(k) == step }) ?? return .Nothing
+        now = all[at].clone()
+    }
+    now
+}
+
+/// Whether a note has this property only within another one.
+pub fn Fact.is_nested(f: Fact, name: str) -> bool {
+    let low = std.text.lower(name)
+    name.contains(".") && !f.props.any({ p => std.text.lower(p.0) == low }) && !(f.nested(name) is .Nothing)
+}
+
+/// How far down names are offered.
+const NESTED_DEPTH: u64 = 4
+
+/// The names of all values within a property, each with its path.
+pub fn names_within(name: str, v: Value) -> Vec<str> {
+    let out: Vec<str> = []
+    walk_names(name, v, 1, mut out)
+    out
+}
+
+priv fn walk_names(name: str, v: Value, deep: u64, mut out: Vec<str>) {
+    let .Object { keys, all } = v else { return }
+    for i in 0..keys.len() {
+        if keys[i].is_empty() || out.len() >= 200 { continue }
+        let full = "$name.${keys[i]}"
+        out.push(full.clone())
+        if deep < NESTED_DEPTH { walk_names(full, all[i], deep + 1, mut out) }
+    }
+}

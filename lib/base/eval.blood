@@ -72,7 +72,7 @@ pub fn World.prop(w: World, at: u64, name: str) -> Value {
     for (k, v) in f.props { if k == name { return v.clone() } }
     let low = std.text.lower(name)
     for (k, v) in f.props { if k.len() == name.len() && std.text.lower(k) == low { return v.clone() } }
-    .Nothing
+    if name.contains(".") { f.nested(name) } else { .Nothing }
 }
 
 pub fn World.eval(w: World, all: Formulas, mut s: Spot, values: Vec<Value>, e: Expr) -> Value {
@@ -168,6 +168,8 @@ priv fn World.get(w: World, v: Value, name: str) -> Value {
         .Nothing => if name == "length" { count(0) } else { .Nothing }
         .Object { keys, all } => {
             for i in 0..keys.len() { if keys[i] == name { return all[i].clone() } }
+            let low = std.text.lower(name)
+            for i in 0..keys.len() { if std.text.lower(keys[i]) == low { return all[i].clone() } }
             .Nothing
         }
         .File { at } => {

@@ -7,6 +7,8 @@ pub struct Row {
     cover: Value = .Nothing
     /// Its place in `Table.parts`.
     part: u64 = 0
+    /// Its place in `Table.bands`.
+    band: u64 = 0
 }
 
 /// Rows that belong together. `from` and `to` count in the rows as they are shown.
@@ -17,6 +19,8 @@ pub struct Table {
     rows: Vec<Row> = []
     /// The value of each group, in order. One stands for everything when the view has no groups.
     parts: Vec<Value> = []
+    /// For a board that is cut across: the value of each row of lanes. `parts` then has all lanes of the first row, then those of the second.
+    bands: Vec<Value> = []
     /// How many files there were before the limit of the view.
     found: u64 = 0
     /// How many files are missing because a filter could not be worked out for them, and why for the first of them.
@@ -57,18 +61,28 @@ priv fn World.passes(w: World, all: Formulas, f: Filter, row: u64, this: u64) ->
 pub fn World.table(w: World, b: Base, v: View, this: u64) -> Table {
     let t = Table {}
     let keyed: Vec<(Row, Sorted, Vec<Sorted>, str)> = []
+    let across: Option<Column> = if v.look is .Board { v.across } else { .None }
+    let aside: Vec<Value> = []
     for i in 0..w.files.len() {
         let ok = w.lets(mut t, b, b.filter, i, this) && w.lets(mut t, b, v.filter, i, this)
         if !ok { continue }
         let row = Row { file: i, cells: [w.cell(b, c, i, this) for c in v.order] }
         if v.cover is .Some(c) { row.cover = w.cell(b, c, i, this) }
         let value: Value = if v.group is .Some(c) { w.cell(b, c, i, this) } else { .Nothing }
-        if value.is_empty() { value = .Nothing }
-        if v.groups is .Some(wanted) && v.group is .Some(_) {
-            let place = w.place(wanted, value) ?? continue
-            row.part = place
+        if across is .Some(c) {
+            let one = w.cell(b, c, i, this)
+            aside.push(if one.is_empty() { .Nothing } else { one })
         }
-        keyed.push((row, w.for_sorting(value), [w.for_sorting(w.cell(b, c, i, this)) for (c, _) in v.sort], index.name_key(bare_name(w.files[i].path))))
+        let by = [w.for_sorting(w.cell(b, c, i, this)) for (c, _) in v.sort]
+        for one in w.groups_of(value, v.split) {
+            let mine = row.clone()
+            if across is .Some(_) { mine.band = aside.len() - 1 }
+            if v.groups is .Some(wanted) && v.group is .Some(_) {
+                let place = w.place(wanted, one) ?? continue
+                mine.part = place
+            }
+            keyed.push((mine, w.for_sorting(one), by.clone(), index.name_key(bare_name(w.files[i].path))))
+        }
     }
     keyed.sort_by() { x, y =>
         if x.0.part != y.0.part { return if x.0.part < y.0.part { .Less } else { .Greater } }
@@ -96,7 +110,43 @@ pub fn World.table(w: World, b: Base, v: View, this: u64) -> Table {
         t.rows.push(row)
         at += 1
     }
+    if across is .Some(_) { w.cut_across(mut t, aside) }
     t
+}
+
+/// The groups that a file stands in: one, or with `split` one for each item of a list.
+priv fn World.groups_of(w: World, value: Value, split: bool) -> Vec<Value> {
+    if value.is_empty() { return [.Nothing] }
+    let .List { all } = value else { return [value.clone()] }
+    if !split { return [value.clone()] }
+    let out: Vec<Value> = []
+    for one in all { if !one.is_empty() && !out.any({ o => w.same(o, one) }) { out.push(one.clone()) } }
+    if out.is_empty() { [.Nothing] } else { out }
+}
+
+/// Puts the rows of a board into rows of lanes. `Row.band` still counts in `aside`, the values of all files.
+priv fn World.cut_across(w: World, mut t: Table, aside: Vec<Value>) {
+    let bands: Vec<Value> = []
+    for r in t.rows { if !bands.any({ o => w.same(o, aside[r.band]) }) { bands.push(aside[r.band].clone()) } }
+    let keys = [w.for_sorting(one) for one in bands]
+    let order = [i for i in 0..bands.len()]
+    order.sort_by() { x, y => let o = w.placed(keys[x], keys[y], false); if o != .Equal { o } else if x < y { .Less } else { .Greater } }
+    t.bands = [bands[i].clone() for i in order]
+    if t.bands.is_empty() { return }
+    let lanes: Vec<Value> = if t.parts.is_empty() { [Value.Nothing] } else { t.parts.clone() }
+    for r in mut t.rows {
+        let band = w.place(t.bands, aside[r.band]) ?? 0
+        r.part += band * lanes.len()
+        r.band = band
+    }
+    t.parts = []
+    for _ in 0..t.bands.len() { for one in lanes { t.parts.push(one.clone()) } }
+    let at = [i for i in 0..t.rows.len()]
+    at.sort_by() { x, y =>
+        let (p, q) = (t.rows[x].part, t.rows[y].part)
+        if p != q { if p < q { .Less } else { .Greater } } else if x < y { .Less } else { .Greater }
+    }
+    t.rows = [t.rows[i].clone() for i in at]
 }
 
 priv fn World.place(w: World, wanted: Vec<Value>, value: Value) -> Option<u64> {
@@ -147,7 +197,20 @@ pub fn World.shown(w: World, b: Base, v: View, t: Table, sort: Option<(u64, bool
             out.groups.push(Group { name: if t.parts[part].is_empty() { if v.look is .Board { "None" } else { "Nothing" } } else { name }, from, to: at, sums: w.sums(b, v, t, out.order, from, at, this) })
         }
     }
-    out.sums = w.sums(b, v, t, out.order, 0, out.order.len(), this)
+    // A file that stands in several groups counts once for all of them.
+    let once = if v.split { t.first_of_each(out.order) } else { out.order.clone() }
+    out.sums = w.sums(b, v, t, once, 0, once.len(), this)
+    out
+}
+
+priv fn Table.first_of_each(t: Table, order: Vec<u64>) -> Vec<u64> {
+    let seen: std.Map<u64, bool> = std.Map.new()
+    let out: Vec<u64> = []
+    for i in order {
+        if seen.contains(t.rows[i].file) { continue }
+        seen.insert(t.rows[i].file, true)
+        out.push(i)
+    }
     out
 }
 

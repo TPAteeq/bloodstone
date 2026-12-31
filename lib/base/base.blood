@@ -18,7 +18,7 @@ pub struct Column {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Look { Table, Cards, List, Board }
+pub enum Look { Table, Cards, List, Board, Month }
 
 @derive(Copy, Eq, Show)
 pub enum Markers { Dots, Numbers, None }
@@ -44,6 +44,18 @@ pub struct View {
     card: f64 = 0.0
     /// For a board: how wide a lane is. 0 when the view does not say.
     lane: f64 = 0.0
+    /// For a board: a second property that cuts the lanes across, how many cards a lane should have at most, for all lanes and for some by
+    /// name, and whether each lane has a colour.
+    across: Option<Column> = .None
+    most: Option<u64> = .None
+    mosts: Vec<(str, u64)> = []
+    coloured: bool = false
+    /// Whether a file stands in the group of each item, when the property it is grouped by is a list.
+    split: bool = false
+    /// For a calendar: the days on which something starts and ends, and the first day of the week if the view says so.
+    start: Option<Column> = .None
+    end: Option<Column> = .None
+    monday: Option<bool> = .None
     markers: Markers = .Dots
     /// Whether a list shows each property on a line of its own, and otherwise what stands between them.
     indent: bool = false
@@ -60,17 +72,24 @@ pub struct Base {
     names: Vec<(str, str)> = []
     sums: Vec<(str, Expr)> = []
     views: Vec<View> = []
+    /// Where "New" puts a note, and the note it begins with. Both are empty when the base does not say.
+    folder: str = ""
+    template: str = ""
 }
 
 /// The summaries that every base has.
 pub const SUMS: [str; 15] = ["Average", "Min", "Max", "Sum", "Range", "Median", "Stddev", "Earliest", "Latest", "Checked", "Unchecked", "Empty", "Filled", "Unique", "Count"]
 
-const LOOKS: [str; 4] = ["table", "cards", "list", "kanban"]
+const LOOKS: [str; 5] = ["table", "cards", "list", "kanban", "calendar"]
 
 /// The settings of a view that are used, or that change nothing about what is shown.
-const SETTINGS: [str; 23] = [
+const SETTINGS: [str; 30] = [
     "type", "name", "filters", "order", "sort", "groupBy", "groupOrder", "limit", "summaries", "columnSize", "rowHeight", "image", "imageFit", "imageAspectRatio", "cardSize", "columnWidth", "markers", "indentProperties", "separator"
     "id", "icon", "description", "displayName"
+    // Of the plugin Calendar Bases, whose views these are.
+    "startDate", "endDate", "weekStartDay"
+    // Of this app alone. Obsidian leaves them where they are.
+    "swimlaneBy", "laneLimit", "laneColors", "splitLists"
 ]
 
 priv fn at_line(line: u64, why: str) -> Trouble { Trouble { line, why: why.clone() } }
@@ -84,7 +103,7 @@ pub fn read_base(src: str) -> Result<Base, Trouble> {
     if top.shape is .Nothing { top = none }
     let .Table { keys, all } = top.shape else { return .Err(at_line(top.line, "a base starts with names such as filters: and views:")) }
     for i in 0..keys.len() {
-        if keys[i] != "filters" && keys[i] != "formulas" && keys[i] != "properties" && keys[i] != "summaries" && keys[i] != "views" { return .Err(at_line(all[i].line, "${keys[i]} is not a part of a base")) }
+        if keys[i] != "filters" && keys[i] != "formulas" && keys[i] != "properties" && keys[i] != "summaries" && keys[i] != "views" && keys[i] != "newItemFolder" && keys[i] != "newItemTemplate" { return .Err(at_line(all[i].line, "${keys[i]} is not a part of a base")) }
     }
     if top.at("formulas") is .Some(node) { if b.read_formulas(node) is .Some(t) { return .Err(t) } }
     if top.at("filters") is .Some(node) { match read_filter(node, b.formulas.names) { .Ok(f) => b.filter = f, .Err(t) => return .Err(t) } }
@@ -101,6 +120,8 @@ pub fn read_base(src: str) -> Result<Base, Trouble> {
             match read_expr(sum, b.formulas.names, true) { .Ok(e) => b.sums.push((names[i].clone(), e)), .Err(why) => return .Err(at_line(each[i].line, "in the summary ${names[i]}: $why")) }
         }
     }
+    if top.at("newItemFolder") is .Some(node) && node.word() is .Some(text) { b.folder = text }
+    if top.at("newItemTemplate") is .Some(node) && node.word() is .Some(text) { b.template = text }
     let views = top.at("views")
     if views is .Some(node) {
         let .Items { all: each } = node.shape else { return .Err(at_line(node.line, "views must be a list")) }
@@ -197,10 +218,18 @@ fn Base.column(b: Base, id: str, line: u64) -> Result<Column, Trouble> {
 
 priv fn number_in(n: Option<Node>) -> Option<f64> { if n is .Some(node) && node.word() is .Some(text) { number_of(text) } else { .None } }
 
+priv fn whole_in(n: Option<Node>) -> Option<u64> { if number_in(n) is .Some(most) && most >= 1.0 && most < 1.0e9 { .Some(most.to_u64()) } else { .None } }
+
+/// How many cards a lane should have at most.
+pub fn View.limit_of(v: View, lane: str) -> Option<u64> {
+    for (name, most) in v.mosts { if name == lane { return .Some(most) } }
+    v.most
+}
+
 priv fn Base.read_view(b: Base, node: Node) -> View {
     let v = View { name: "" }
     if b.fill_view(mut v, node) is .Some(t) { v.trouble = .Some(t) }
-    if v.name.is_empty() { v.name = match v.look { .Table => "Table", .Cards => "Cards", .List => "List", .Board => "Board" } }
+    if v.name.is_empty() { v.name = match v.look { .Table => "Table", .Cards => "Cards", .List => "List", .Board => "Board", .Month => "Calendar" } }
     v
 }
 
@@ -213,6 +242,7 @@ priv fn Base.fill_view(b: Base, mut v: View, node: Node) -> Option<Trouble> {
         "cards" => .Cards
         "list" => .List
         "kanban" => .Board
+        "calendar" => .Month
         _ => return .Some(at_line(node.line, "views of the type $kind are not shown here. ${std.text.join([l.clone() for l in LOOKS], ", ")} are"))
     }
     for k in keys {
@@ -265,6 +295,21 @@ priv fn Base.fill_view(b: Base, mut v: View, node: Node) -> Option<Trouble> {
     if number_in(node.at("imageAspectRatio")) is .Some(a) { v.aspect = std.f64.clamp(a, 0.2, 3.0) }
     if number_in(node.at("cardSize")) is .Some(a) { v.card = std.f64.clamp(a, 80.0, 1200.0) }
     if number_in(node.at("columnWidth")) is .Some(a) && a > 0.0 { v.lane = std.f64.clamp(a, 160.0, 800.0) }
+    for key in ["swimlaneBy", "startDate", "endDate"] {
+        let n = node.at(key) ?? continue
+        let id = n.word() ?? continue
+        if id.is_empty() { continue }
+        let c = match b.column(id, n.line) { .Ok(c) => c, .Err(t) => return .Some(t) }
+        match key { "swimlaneBy" => { v.across = .Some(c) }, "startDate" => { v.start = .Some(c) }, _ => { v.end = .Some(c) } }
+    }
+    if v.look is .Month && v.start is .None { match b.column("note.date", node.line) { .Ok(c) => v.start = .Some(c), .Err(t) => return .Some(t) } }
+    if node.at("weekStartDay") is .Some(n) && n.word() is .Some(day) { v.monday = match std.text.lower(day) { "monday" | "mon" | "1" => .Some(true), "sunday" | "sun" | "0" => .Some(false), _ => .None } }
+    if node.at("laneLimit") is .Some(n) {
+        if whole_in(.Some(n.clone())) is .Some(most) { v.most = .Some(most) }
+        if n.shape is .Table { keys: names, all: each } { for i in 0..names.len() { if whole_in(.Some(each[i].clone())) is .Some(most) { v.mosts.push((names[i].clone(), most)) } } }
+    }
+    if node.at("laneColors") is .Some(n) { v.coloured = n.word() == .Some("true") }
+    if node.at("splitLists") is .Some(n) { v.split = n.word() == .Some("true") }
     if node.at("markers") is .Some(n) && n.word() is .Some(text) {
         v.markers = match text { "number" | "numbers" => .Numbers, "none" => .None, _ => .Dots }
     }
@@ -303,7 +348,7 @@ pub fn Base.needs_links(b: Base) -> bool {
         if v.filter is .Some(f) && f.needs_links() { return true }
         for c in v.order { if c.e.needs_links() { return true } }
         for (c, _) in v.sort { if c.e.needs_links() { return true } }
-        if v.group is .Some(c) && c.e.needs_links() { return true }
+        for c in [v.group.clone(), v.across.clone(), v.start.clone(), v.end.clone()] { if c is .Some(one) && one.e.needs_links() { return true } }
     }
     false
 }
