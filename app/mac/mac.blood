@@ -14,6 +14,15 @@ pub extern service MacCalls {
     fn serve() -> () = "bloodstone_desk_serve";
 }
 
+/// Notifications go to macOS at once and not with the other questions, because the list of what rang is saved right after. A test stands in for it.
+pub service Ringer {
+    fn give(a: MacAsk) -> ()
+}
+
+pub layer Ringer.Mac: Ringer needs { MacCalls } {
+    fn give(a: MacAsk) -> () { MacCalls.ask(std.bytes.of_str(std.json.encode(a)).view_of()) }
+}
+
 @derive(std.Json)
 pub struct MacAsk { kind: str, title: str = "", text: str = "", id: str = "", day: i64 = 0, y: i64 = 0, m: i64 = 0, d: i64 = 0, at: i64 = -1, may_ask: i64 = 0, x: f64 = 0.0, down: f64 = 0.0 }
 
@@ -238,11 +247,11 @@ fn State.hear_mac(mut s: State, a: MacSaid) {
         }
         "ring" => {
             s.mac.bells.inside = true
-            let (_, _, raw) = read_bell_id(a.id) ?? return
+            let (_, _, raw, _) = read_bell_id(a.id) ?? return
             s.ring_inside(raw)
         }
         "click" => {
-            let (vault_name, path, raw) = read_bell_id(a.id) ?? return
+            let (vault_name, path, raw, nth) = read_bell_id(a.id) ?? return
             if vault_name != state.name_for(s.lib.root) || !vault.is_inside(path) || s.tree.find(path) is .None {
                 s.notice = "The note of this reminder is not in this vault."
                 return
@@ -250,7 +259,9 @@ fn State.hear_mac(mut s: State, a: MacSaid) {
             s.close_panels()
             s.large = .None
             if s.path() != path { s.open(path, "", !s.pane.tabs.is_empty()) }
-            let found = s.mac.bells.place_of(path, raw)
+            // One of its equals may be done since.
+            let found = s.mac.bells.place_of(path, raw, nth)
+            if found is .None { found = s.mac.bells.place_of(path, raw, 0) }
             s.pane.wanted = .Some(Goal { path, found })
         }
         "remind" => {
@@ -292,15 +303,22 @@ priv fn State.hear_events(mut s: State, a: MacSaid) {
 }
 
 /// Before a frame. `name` is that of the vault's own lists. True when something changed.
-fn State.run_mac(mut s: State, name: str) -> bool needs { vault.Files, state.Shelf, Turns, std.sys.Clock } {
+fn State.run_mac(mut s: State, name: str) -> bool needs { vault.Files, state.Shelf, Turns, std.sys.Clock, Ringer } {
     if !s.mac.may || s.days.today == 0 { return false }
     let news = s.run_events()
-    if s.mac.bells.on && s.run_bells(name, local_seconds() / 60) { news = true }
+    if s.mac.bells.on && s.run_bells(name, local_seconds() / 60, false) { news = true }
     for path in std.mem.take(mut s.mac.opens) {
         s.open_from_finder(path)
         news = true
     }
     news
+}
+
+/// The window closes. What became due just now still rings, and macOS gets a moment to take what it was given.
+fn State.leave_mac(mut s: State, name: str) needs { vault.Files, state.Shelf, Turns, std.sys.Clock, Ringer } {
+    if !s.mac.may || s.days.today == 0 || !s.mac.bells.on { return }
+    let _ = s.run_bells(name, local_seconds() / 60, true)
+    Ringer.give(MacAsk { kind: "leave" })
 }
 
 priv fn State.run_events(mut s: State) -> bool needs { vault.Files } {
@@ -351,8 +369,8 @@ fn State.bells_heard(mut s: State, paths: Vec<str>) {
     s.mac.bells.fresh = true
 }
 
-priv fn Bells.place_of(b: Bells, path: str, raw: str) -> Option<(u64, u64)> {
-    for k in b.known.get_cloned(path) ?? [] { if k.raw == raw { return .Some((k.start, k.start + raw.len())) } }
+priv fn Bells.place_of(b: Bells, path: str, raw: str, nth: u64) -> Option<(u64, u64)> {
+    for k in b.known.get_cloned(path) ?? [] { if k.raw == raw && k.nth == nth { return .Some((k.start, k.start + raw.len())) } }
     .None
 }
 
@@ -360,7 +378,8 @@ priv fn Bells.place_of(b: Bells, path: str, raw: str) -> Option<(u64, u64)> {
 @derive(std.Json)
 priv struct RangList { all: Vec<Rang> = [] }
 @derive(std.Json)
-priv struct Rang { id: str, at: i64 }
+priv struct Rang { id: str, at: i64, rang: i64 = 0 }
+/// In minutes, from when it rang and not from when it was due: after a long sleep it rings late, and another window wakes up later still.
 const RANG_KEPT: i64 = 2880
 
 priv fn read_rang(file: str) -> RangList needs { state.Shelf } {
@@ -368,8 +387,8 @@ priv fn read_rang(file: str) -> RangList needs { state.Shelf } {
     try { std.json.decode<RangList>(text)? } catch { std.json.Bad { .. } => RangList {} }
 }
 
-/// Reads a few notes, and rings for what is due by `minute`.
-fn State.run_bells(mut s: State, name: str, minute: i64) -> bool needs { vault.Files, state.Shelf, Turns, std.sys.Clock } {
+/// Reads a few notes, and rings for what is due by `minute`. With `last` the window closes, and there is no later.
+fn State.run_bells(mut s: State, name: str, minute: i64, last: bool) -> bool needs { vault.Files, state.Shelf, Turns, std.sys.Clock, Ringer } {
     if s.mac.bells.since == 0 { s.mac.bells.since = minute }
     if !s.mac.bells.asked {
         s.mac.bells.asked = true
@@ -400,28 +419,30 @@ fn State.run_bells(mut s: State, name: str, minute: i64) -> bool needs { vault.F
         return false
     }
     // Every window of this vault finds the same tasks. The first that has the turn rings, and the others see that on the list.
-    let key: i64 = if s.mac.bells.inside { TURN_BROKEN } else { s.take_turn(name, false) }
-    if key == TURN_TAKEN { return false }
+    let key: i64 = if s.mac.bells.inside { TURN_BROKEN } else { s.take_turn(name, last) }
+    // At the end it rings without the list: twice is better than never.
+    if key == TURN_TAKEN && !last { return false }
     s.mac.bells.since = minute
     let file = "rang-$name"
     let list = if key < 0 { RangList {} } else { read_rang(file) }
-    list.all.retain() { r => r.at > minute - RANG_KEPT }
+    list.all.retain() { r => r.rang > minute - RANG_KEPT || r.at > minute - RANG_KEPT }
     let rang = false
     for (path, b) in due {
         // It may be done by now, or the note may have moved.
         s.mac.bells.read(s.lib.root, path)
-        if s.mac.bells.place_of(path, b.raw) is .None { continue }
-        // The line has the time in it, so another time is another name.
+        if s.mac.bells.place_of(path, b.raw, b.nth) is .None { continue }
+        // The line has the time in it, so another time is another name. Equal lines are counted, so it does not matter which one moves.
         let id = "${state.name_for(s.lib.root)}\n$path\n${b.raw}"
+        if b.nth > 0 { id.push("\n${b.nth}") }
         if list.all.any({ r => r.id == id && r.at == b.at }) { continue }
-        list.all.push(Rang { id: id.clone(), at: b.at })
+        list.all.push(Rang { id: id.clone(), at: b.at, rang: minute })
         rang = true
         if s.mac.bells.inside { s.ring_inside(b.raw) } else {
-            s.mac.ask(MacAsk { kind: "ring", title: if b.words.is_empty() { "A task" } else { b.words.clone() }, text: file_title(path), id })
+            Ringer.give(MacAsk { kind: "ring", title: if b.words.is_empty() { "A task" } else { b.words.clone() }, text: file_title(path), id })
         }
     }
     if key >= 0 {
-        // Without the list macOS still shows one, because both have the same name.
+        // Only now that macOS has them. If the app ends before this, another window rings again.
         if rang { let _ = save_list(file, std.json.encode(list)) }
         let _ = Turns.give(key)
     }
@@ -440,9 +461,11 @@ priv fn State.ring_inside(mut s: State, raw: str) {
 }
 
 /// The vault, the note and the line of a reminder.
-priv fn read_bell_id(id: str) -> Option<(str, str, str)> {
+priv fn read_bell_id(id: str) -> Option<(str, str, str, u64)> {
     let parts = id.split("\n")
-    if parts.len() == 3 { .Some((parts[0].clone(), parts[1].clone(), parts[2].clone())) } else { .None }
+    if parts.len() != 3 && parts.len() != 4 { return .None }
+    let nth: u64 = if parts.len() == 4 { try { std.num.parse_u64(parts[3])? } catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 } } else { 0 }
+    .Some((parts[0].clone(), parts[1].clone(), parts[2].clone(), nth))
 }
 
 /// A folder is opened as a vault, and a note in the vault that it is in.

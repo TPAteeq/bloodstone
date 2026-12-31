@@ -169,6 +169,27 @@ static void bells(NSDictionary *ask) {
     }];
 }
 
+// How many notifications macOS has not taken yet.
+static pthread_cond_t taken = PTHREAD_COND_INITIALIZER;
+static int on_way;
+
+static void went(int by) {
+    pthread_mutex_lock(&gate);
+    on_way += by;
+    if (on_way <= 0) pthread_cond_broadcast(&taken);
+    pthread_mutex_unlock(&gate);
+}
+
+// The app closes: what was handed over a moment ago gets up to a second to arrive.
+static void leave(void) {
+    struct timespec end;
+    clock_gettime(CLOCK_REALTIME, &end);
+    end.tv_sec += 1;
+    pthread_mutex_lock(&gate);
+    while (on_way > 0 && pthread_cond_timedwait(&taken, &gate, &end) == 0) {}
+    pthread_mutex_unlock(&gate);
+}
+
 static void ring(NSDictionary *ask) {
     NSString *id_ = word(ask, @"id");
     UNUserNotificationCenter *c = center();
@@ -180,7 +201,11 @@ static void ring(NSDictionary *ask) {
     what.userInfo = @{ @"id": id_ };
     // The name is made of the task and its time, so the same one from another window takes the place of the first.
     UNNotificationRequest *r = [NSClassFromString(@"UNNotificationRequest") requestWithIdentifier:id_ content:what trigger:nil];
-    [c addNotificationRequest:r withCompletionHandler:^(NSError *e) { if (e != nil) bloodstone_mac_say(@{ @"kind": @"ring", @"why": @"no", @"id": id_ }); }];
+    went(1);
+    [c addNotificationRequest:r withCompletionHandler:^(NSError *e) {
+        if (e != nil) bloodstone_mac_say(@{ @"kind": @"ring", @"why": @"no", @"id": id_ });
+        went(-1);
+    }];
 }
 
 void bloodstone_desk_ask(NSString *kind, NSDictionary *ask);
@@ -195,6 +220,7 @@ void bloodstone_mac_ask(const uint8_t *json, size_t n) {
         else if ([kind isEqualToString:@"remind"]) dispatch_async(line_up(), ^{ remind(ask); });
         else if ([kind isEqualToString:@"bells"]) bells(ask);
         else if ([kind isEqualToString:@"ring"]) ring(ask);
+        else if ([kind isEqualToString:@"leave"]) leave();
         else bloodstone_desk_ask(kind, ask);
     }
 }
