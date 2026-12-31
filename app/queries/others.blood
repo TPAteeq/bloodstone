@@ -77,7 +77,7 @@ priv fn State.readings(s: State, end: u64, raw: bool) -> Readings needs { vault.
         if n.cut is .Some(_) { out.unsure = true }
         for (src, mine) in [(text.clone(), true), (n.disguised(text), false)] {
             let said = if raw { src } else { note.without_remarks(src, true) }
-            let fact = base.Fact { size: was.size, made: was.made, changed: was.changed, ..base.read_note(was.path, said.replace("\u{2}", " "), at) }
+            let fact = base.Fact { size: was.size, made: was.made, changed: was.changed, ..base.read_note(was.path, said.replace("\u{2}", " "), at, .Some(s.bases.world.zones.clone())) }
             let one = Reading { at, leaf: dataview.read_leaf(said, at, s.bases.zone), fact: move fact }
             if mine { out.own.push(move one) } else { out.other.push(move one) }
         }
@@ -151,7 +151,7 @@ priv fn State.work_out_all(mut s: State, asks: Vec<Asked>, books: index.Books, e
             }
             if !begun {
                 begun = true
-                answer = if a.kind == "query" { .Some(searched(a, books)) } else { s.begin_query(a, s.bases.rev) }
+                answer = if a.kind.starts_with("base") { .Some(s.base_answer(a)) } else if a.kind == "query" { .Some(searched(a, books)) } else { s.begin_query(a, s.bases.rev) }
                 continue
             }
             let job: Option<QueryJob> = .None
@@ -169,5 +169,5 @@ priv fn State.work_out_all(mut s: State, asks: Vec<Asked>, books: index.Books, e
 /// What the page says in the place of an answer that was given up.
 priv fn too_late(a: Asked) -> dataview.Answer {
     if a.kind == "=" { return dataview.Answer { blocks: [dataview.say("not answered here, because it took too long")] } }
-    dataview.refused("This query took too long, so it is not answered in this page.", note.Block { kind: .Code, start: 0, end: 0, text: note.Text { plain: a.src.clone() }, info: a.kind.clone() })
+    dataview.refused("This query took too long, so it is not answered in this page.", note.Block { kind: .Code, start: 0, end: 0, text: note.Text { plain: a.src.clone() }, info: if a.kind == "base file" { "base" } else { a.kind.clone() } })
 }

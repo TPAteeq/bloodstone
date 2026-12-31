@@ -21,7 +21,7 @@ in this repository. This port adds:
 - pasted pictures, opening links, and the agent socket on macOS
 - search in the text of pictures and PDFs, copying text out of a picture, and notes in Spotlight if you want them there
 - tasks from all notes, a calendar with daily and weekly notes, and boards you can drag cards on
-- Obsidian's bases as tables, cards and lists, and canvases you can edit
+- Obsidian's bases as tables, cards, lists and boards, and canvases you can edit
 - Excalidraw drawings, in tabs and in notes, with simple editing
 - Dataview and Tasks queries, answered in the note without the plugins
 - a graph grouped by [Graphify](https://github.com/Graphify-Labs/graphify) when it is installed, and by the app's own links when not
@@ -65,7 +65,7 @@ On one Apple silicon laptop, with the 39 demo notes:
 - On USB sticks and other disks formatted as ExFAT or FAT, do not let two programs change the same note at the same moment: one of the two changes can be lost.
 - Deleting a folder cannot be undone with `Cmd+Z`. It goes to `.trash` in the vault, and can be moved back from there.
 - Repeating tasks know the common rules (`every 2 weeks`, `every month on the 15th`, `every weekday`, `when done`). With any other rule the task is ticked and the app says that no next one was made.
-- Bases have no map view and no `html()` or `icon()`. Their filters and formulas are changed in the file. The graph sees notes only, not canvases or bases.
+- Bases have no map view and no `html()` or `icon()`. Their filters and formulas are changed in the file. On a board, lanes cannot be moved, cards cannot be added, and a card cannot change its folder; in a note, a board only shows. The graph sees notes only, not canvases or bases.
 - Text in pictures is read on a Mac only. SVG drawings, scanned PDFs without text of their own, locked PDFs, and files over 64 MB are not read, and small or careless handwriting can be misread. On a canvas, **Copy text** shows only in a card that is being written in.
 - Spotlight follows changes only while Bloodstone runs. To take a vault out of Spotlight, do it in the app before deleting the app.
 - Drawings use this app's fonts and not Excalidraw's hand-written one. Pictures and pages from the web are not loaded. Words that are
@@ -73,7 +73,7 @@ On one Apple silicon laptop, with the 39 demo notes:
   So can parts that are not fully known here, and what is tied to them. Very dense drawings are not shown whole, and say so.
   Renaming a note changes links in the readable part of an `.excalidraw.md` note, which the app and, as far as we know, the plugin
   follow. Links inside the drawing's own data, and in plain `.excalidraw` files, keep the old name.
-- `dataviewjs` and other scripts in queries are shown, not run. Queries do not know `file.ctime`, `file.starred`, `hash()`, `embed()`,
+- `dataviewjs` and other scripts in queries are shown, not run. Queries do not know `file.starred`, `hash()`, `embed()`,
   `currencyformat()` or `csv()`. Of the settings of the Dataview plugin, ticks that add a day or tick what is under a task are not followed. `query` blocks know words, `"exact words"`, `path:` and `tag:`.
   What a query asks for beyond that is named in its place. No more than 1,000 results are shown, and a query that takes too long is stopped.
 - In the light look, letters on a half-transparent dark box in a Mermaid diagram can be hard to read.
@@ -113,9 +113,14 @@ On one Apple silicon laptop, with the 39 demo notes:
   note names. Settings are only read, never written.
 - Renaming or moving a note updates every link that would break, across the vault, and `Cmd+Z` takes the rename and
   links back.
-- Obsidian Bases: `.base` files and `base` blocks show notes as a table, cards or a list, with filters, formulas, groups
+- Obsidian Bases: `.base` files and `base` blocks show notes as a table, cards, a list or a board, with filters, formulas, groups
   and sums. Click a head to sort, or a cell to change that property in its note; `Cmd+Z` takes it back. **Columns** chooses
   what a view shows, in which order and how it is sorted, and writes only those lines of the `.base` file. What it does not know gets a message that names it. "New base for this folder" is in the command palette.
+- A **board** is Obsidian's `kanban` view: a lane for each value of the property the view is grouped by. Drag a card to another lane and that value changes in its note, and
+  nothing else; `Cmd+Z` takes it back. A card that cannot be moved says why. To keep cards in an order of your own, choose "Order the cards of this board by hand" in the command
+  palette: the view is then sorted by the property `order`, and dragging writes a number there, in as few notes as possible. Obsidian has no setting for this and simply sorts by
+  it. A first sorting by `position`, `kanban_order` or a name like that works the same way.
+- Times of files are those the clock showed then, also across summer time, and dates with a time zone are shown in yours. An exported page shows a base as its table.
 - Queries: `dataview` blocks (`LIST`, `TABLE`, `TASK`, `CALENDAR`), `= this.field` between words, `tasks` blocks of the Tasks plugin,
   and Obsidian's `query` blocks. The answers follow every change. Ticking a task in one changes the note it came from,
   and `Cmd+Z` takes it back. The settings of both plugins count, such as how dates look and what the letters in boxes stand for.

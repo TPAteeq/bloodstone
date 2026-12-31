@@ -57,6 +57,7 @@ pub fn State.commands(s: State) -> Vec<Command> {
     out.push(command("Rename a property in all notes", "", .Sweep { act: .Open { kind: .Key } }))
     if s.sweep.last is .Some(_) { out.push(command("Take back the last change in many notes", "", .Sweep { act: .Back })) }
     if s.pane.sheet() is .Base { out.push(command("Columns and sorting of this view", "", columns_msg(.Open))) }
+    if s.may_order_by_hand() { out.push(command("Order the cards of this board by hand", "", .Base { block: .None, act: .ByHand })) }
     out.push(command("New base for this folder", "", .Base { block: .None, act: .New }))
     let here = s.path()
     if sheet_of(here) is .Base { out.push(command("Delete this base", "", .Ask { question: .Delete { path: here.clone() } })) }

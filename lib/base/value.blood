@@ -44,6 +44,8 @@ pub struct World {
     files: Vec<Fact> = []
     index: index.Index = index.Index {}
     now: i64 = 0
+    /// When the clocks here were changed. Dates with a zone are shown as these clocks have them.
+    zones: Zones = Zones {}
     /// Where the links of each file lead, and which files lead to it. Only there after `tie`.
     out: Vec<Vec<u64>> = []
     into: Vec<Vec<u64>> = []
@@ -188,10 +190,13 @@ pub fn Value.truthy(v: Value) -> bool {
 }
 
 /// The date that a value stands for. Text counts when it is written like one.
-fn Value.as_date(v: Value) -> Option<i64> {
+fn Value.as_date(v: Value, zones: Zones) -> Option<i64> {
     match v {
         .Date { at, .. } => .Some(at)
-        .Text { text } => match read_date(text) { .Some((at, _)) => .Some(at), .None => .None }
+        .Text { text } => {
+            if read_date(text) is .Some((at, _)) { return .Some(at) }
+            .Some(zones.local(read_instant(text)?))
+        }
         _ => .None
     }
 }
@@ -221,8 +226,8 @@ pub fn World.same(w: World, a: Value, b: Value) -> bool {
         (.Text { text }, .Text { text: other }) => text == other
         (.Yes { on }, .Yes { on: other }) => on == other
         (.Num { n }, .Text { text }) | (.Text { text }, .Num { n }) => match number_of(text) { .Some(m) => n == m, .None => false }
-        (.Date { at, .. }, _) => match b.as_date() { .Some(m) => at == m, .None => false }
-        (_, .Date { at, .. }) => match a.as_date() { .Some(m) => at == m, .None => false }
+        (.Date { at, .. }, _) => match b.as_date(w.zones) { .Some(m) => at == m, .None => false }
+        (_, .Date { at, .. }) => match a.as_date(w.zones) { .Some(m) => at == m, .None => false }
         (.Span { span }, _) => match b.as_span() { .Some(m) => span.size() == m.size(), .None => false }
         (_, .Span { span }) => match a.as_span() { .Some(m) => span.size() == m.size(), .None => false }
         (.Link { to, home, .. }, .Text { text }) | (.Text { text }, .Link { to, home, .. }) => {
@@ -275,8 +280,8 @@ pub fn World.order(w: World, a: Value, b: Value) -> Option<std.Ordering> {
     match (a, b) {
         (.Num { n }, .Num { n: m }) => .Some(if n < m { .Less } else if n > m { .Greater } else { .Equal })
         (.Yes { on }, .Yes { on: other }) => .Some(if on == other { .Equal } else if other { .Less } else { .Greater })
-        (.Date { at, .. }, _) => match b.as_date() { .Some(m) => .Some(by_size(at, m)), .None => .None }
-        (_, .Date { at, .. }) => match a.as_date() { .Some(m) => .Some(by_size(m, at)), .None => .None }
+        (.Date { at, .. }, _) => match b.as_date(w.zones) { .Some(m) => .Some(by_size(at, m)), .None => .None }
+        (_, .Date { at, .. }) => match a.as_date(w.zones) { .Some(m) => .Some(by_size(m, at)), .None => .None }
         (.Span { span }, _) => match b.as_span() { .Some(m) => .Some(by_size(span.size(), m.size())), .None => .None }
         (_, .Span { span }) => match a.as_span() { .Some(m) => .Some(by_size(m.size(), span.size())), .None => .None }
         (.Num { n }, .Text { text }) => match number_of(text) { .Some(m) => w.order(a, .Num { n: m }), .None => .None }
@@ -324,7 +329,8 @@ pub fn Value.weight(v: Value) -> u64 {
 }
 
 /// A word of a note's properties: a link, a web address, a date, or text.
-pub fn read_word(text: str, home: u64) -> Value {
+/// A time with a zone stays text when nobody says which `zones` are those of this place.
+pub fn read_word(text: str, home: u64, zones: Option<Zones> = .None) -> Value {
     let s = text.trim()
     if s.starts_with("[[") && s.ends_with("]]") && s.len() > 4 && !s[2..s.len() - 2].contains("]]") {
         let inner = s[2..s.len() - 2].clone()
@@ -339,45 +345,45 @@ pub fn read_word(text: str, home: u64) -> Value {
         if to.starts_with("https://") || to.starts_with("http://") { return .Web { url: to, shown } }
         if !to.contains("(") && !to.contains(":") { return .Link { to: to.replace("%20", " "), shown, home } }
     }
-    match read_date(s) { .Some((at, timed)) => .Date { at, timed }, .None => .Text { text: text.clone() } }
+    match read_moment(s, zones) { .Some((at, timed)) => .Date { at, timed }, .None => .Text { text: text.clone() } }
 }
 
 /// The value of a property. `src` is the note.
-pub fn read_prop(p: note.Prop, src: str, home: u64) -> Value {
+pub fn read_prop(p: note.Prop, src: str, home: u64, zones: Option<Zones> = .None) -> Value {
     match p.value {
         .YesNo { on } => .Yes { on }
-        .Date { text } => read_word(text, home)
-        .List { items } => if read_whole(p, src, home) is .Some(.List { all }) { .List { all } } else { .List { all: [read_plain(one, home) for one in items] } }
+        .Date { text } => read_word(text, home, zones)
+        .List { items } => if read_whole(p, src, home, zones) is .Some(.List { all }) { .List { all } } else { .List { all: [read_plain(one, home, zones) for one in items] } }
         .Text { text } => {
             if text.is_empty() { return .Nothing }
             // In quotes it is text, whatever it looks like.
             let c = src.byte(std.num.min(p.start, src.len() - 1))
-            if c == '"' || c == '\'' { read_word(text, home) } else { read_plain(text, home) }
+            if c == '"' || c == '\'' { read_word(text, home, zones) } else { read_plain(text, home, zones) }
         }
-        .Raw { text } => read_whole(p, src, home) ?? .Text { text: text.clone() }
+        .Raw { text } => read_whole(p, src, home, zones) ?? .Text { text: text.clone() }
     }
 }
 
 /// A list, or what else is no single word, as YAML has it: each word in quotes is text, and one that says nothing keeps its place.
-priv fn read_whole(p: note.Prop, src: str, home: u64) -> Option<Value> {
-    if read_yaml(src[p.start..p.end]) is .Ok(node) { return .Some(of_node(node, home)) }
+priv fn read_whole(p: note.Prop, src: str, home: u64, zones: Option<Zones>) -> Option<Value> {
+    if read_yaml(src[p.start..p.end]) is .Ok(node) { return .Some(of_node(node, home, zones)) }
     let line = p.in_one_line(src) ?? return .None
-    if read_yaml(line) is .Ok(node) { .Some(of_node(node, home)) } else { .None }
+    if read_yaml(line) is .Ok(node) { .Some(of_node(node, home, zones)) } else { .None }
 }
 
-priv fn read_plain(text: str, home: u64) -> Value { match number_of(text) { .Some(n) => .Num { n }, .None => read_word(text, home) } }
+priv fn read_plain(text: str, home: u64, zones: Option<Zones>) -> Value { match number_of(text) { .Some(n) => .Num { n }, .None => read_word(text, home, zones) } }
 
-priv fn of_node(n: Node, home: u64) -> Value {
+priv fn of_node(n: Node, home: u64, zones: Option<Zones> = .None) -> Value {
     match n.shape {
         .Nothing => .Nothing
-        .Word { text, quoted: true } => read_word(text, home)
+        .Word { text, quoted: true } => read_word(text, home, zones)
         .Word { text, .. } => match text {
             "true" | "True" | "TRUE" => .Yes { on: true }
             "false" | "False" | "FALSE" => .Yes { on: false }
             "Null" | "NULL" => .Nothing
-            _ => read_plain(text, home)
+            _ => read_plain(text, home, zones)
         }
-        .Items { all } => .List { all: [of_node(one, home) for one in all] }
-        .Table { keys, all } => .Object { keys: keys.clone(), all: [of_node(one, home) for one in all] }
+        .Items { all } => .List { all: [of_node(one, home, zones) for one in all] }
+        .Table { keys, all } => .Object { keys: keys.clone(), all: [of_node(one, home, zones) for one in all] }
     }
 }

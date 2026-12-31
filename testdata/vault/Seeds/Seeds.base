@@ -64,3 +64,19 @@ views:
       - file.name
       - sow
       - kind
+  - type: kanban
+    name: Kinds
+    groupBy:
+      property: kind
+      direction: ASC
+    order:
+      - file.name
+      - latin
+      - sow
+      - sown
+      - beside
+    sort:
+      - property: sow
+        direction: ASC
+    image: cover
+    imageAspectRatio: 0.4

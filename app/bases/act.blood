@@ -22,6 +22,10 @@ pub enum BaseAct {
     /// Shows all rows of an embedded base.
     More
     Undo
+    /// The lanes of a board.
+    Kan { act: KanAct }
+    /// Sorts the board by a property that dragging then writes.
+    ByHand
     /// The list of what the view shows.
     Columns { act: ColumnsAct }
     /// Makes a base for the folder of the open file.
@@ -49,6 +53,10 @@ fn State.act_on_base(mut s: State, block: Option<u64>, act: BaseAct) -> Option<u
             return .None
         }
         .Columns { act: what } => return s.act_on_columns(what)
+        .ByHand => {
+            s.wish_by_hand()
+            return .None
+        }
         .Go { path, part, tab } => {
             s.over = false
             s.open(path, part, tab)
@@ -61,6 +69,8 @@ fn State.act_on_base(mut s: State, block: Option<u64>, act: BaseAct) -> Option<u
         _ => {}
     }
     let i = s.sheet_of(block) ?? return .None
+    if act is .Kan { act: what } { return s.act_on_kan(i, block, what) }
+    if s.bases.sheets[i].kan.on && s.roll_kan(i, act) { return .None }
     match act {
         .View { at } => s.show_view(i, at)
         .NextView => {
@@ -119,6 +129,7 @@ priv fn State.show_view(mut s: State, i: u64, at: u64) {
     s.bases.sheets[i].all = false
     // The rows still have the columns of the last view, and may be drawn once more before the new ones are there.
     s.bases.sheets[i].lines = []
+    s.bases.sheets[i].kan = Kan {}
     s.bases.sheets[i].cols = []
     let _ = s.bases.sheets[i].list.scroll_to(0)
     s.bases.sheets[i].age(.Table)
@@ -138,7 +149,7 @@ fn State.cell_name(s: State, v: base.View, col: u64) -> Option<str> {
     if id.starts_with("note.") { .Some(id[5..].clone()) } else { .None }
 }
 
-priv fn State.click_cell(mut s: State, i: u64, row: u64, col: u64) -> Option<ui.Id> {
+fn State.click_cell(mut s: State, i: u64, row: u64, col: u64) -> Option<ui.Id> {
     let v = s.bases.sheets[i].look() ?? return .None
     let name = s.cell_name(v, col) ?? return .None
     if s.bases.sheets[i].old.rank() > 2 || row >= s.bases.sheets[i].table.rows.len() || col >= s.bases.sheets[i].table.rows[row].cells.len() { return .None }
@@ -208,6 +219,7 @@ fn State.run_cells(mut s: State) -> bool needs { vault.Files, Ruler, Board } {
         return true
     }
     let more = s.run_columns()
+    if s.run_moves() { more = true }
     if s.bases.edits.is_empty() { return more }
     let all: Vec<CellEdit> = []
     std.mem.swap(mut all, mut s.bases.edits)
@@ -229,8 +241,7 @@ fn State.run_cells(mut s: State) -> bool needs { vault.Files, Ruler, Board } {
         let k = s.draft_at(e.path) ?? continue
         if s.drafts[k].doc.rev() == was { continue }
         s.drafts[k].due_ns = 1
-        s.bases.undo.push((e.path.clone(), s.drafts[k].doc.to_str()))
-        if s.bases.undo.len() > 100 { let _ = try { s.bases.undo.remove(0)? } catch { std.NotFound { .. } => return true } }
+        s.bases.keep_step(BaseStep { all: [(e.path.clone(), s.drafts[k].doc.to_str())] })
     }
     true
 }
@@ -264,18 +275,21 @@ fn State.cell_hint(s: State, path: str, name: str) -> str {
 /// Whether the last change from a cell can be taken back: the note did not change since.
 fn State.may_undo_cell(s: State) -> bool {
     if s.bases.undo.is_empty() { return false }
-    let (path, _) = s.bases.undo[s.bases.undo.len() - 1]
-    s.draft_at(path) is .Some(_)
+    for (path, _) in s.bases.undo[s.bases.undo.len() - 1].all { if s.draft_at(path) is .None { return false } }
+    true
 }
 
 priv fn State.undo_cell(mut s: State) {
-    let (path, after) = try { s.bases.undo.pop()? } catch { std.NotFound { .. } => return }
-    let i = s.draft_at(path) ?? return
-    if s.drafts[i].doc.to_str() != after {
-        s.notice = "${file_title(path)} changed since then, so it was left alone."
-        return
+    let step = try { s.bases.undo.pop()? } catch { std.NotFound { .. } => return }
+    // All of its notes go back, or none.
+    for (path, after) in step.all {
+        let i = s.draft_at(path) ?? return
+        if s.drafts[i].doc.to_str() != after {
+            s.notice = "${file_title(path)} changed since then, so ${if step.all.len() > 1 { "nothing was taken back" } else { "it was left alone" }}."
+            return
+        }
     }
-    s.ops.push(Wish { right: s.right, path, op: .Undo })
+    for (path, _) in step.all { s.ops.push(Wish { right: s.right, path: path.clone(), op: .Undo }) }
 }
 
 /// The text of a new base for a folder.

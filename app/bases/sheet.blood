@@ -28,6 +28,8 @@ pub struct Sheet {
     numbers: Vec<bool> = []
     /// How far the columns were moved to the left.
     x: f32 = 0.0
+    /// The lanes, when the view is a board.
+    kan: Kan = Kan {}
     /// The size it was laid out for, and what is above and below the rows.
     room: f32 = 0.0
     high: f32 = 0.0
@@ -57,6 +59,9 @@ pub enum Line {
 /// A new value for a property, from a cell that showed `was`.
 pub struct CellEdit { path: str, name: str, was: Option<str>, text: str }
 
+/// One thing that can be taken back. A card that was moved may have changed several notes.
+pub struct BaseStep { all: Vec<(str, str)> }
+
 pub struct Bases {
     world: base.World = base.World {}
     /// Where each file is in `world.files`.
@@ -78,8 +83,9 @@ pub struct Bases {
     asked: Option<(str, str)> = .None
     /// The value that question started with.
     was: Option<str> = .None
-    /// The notes that cells changed, and their text after it.
-    undo: Vec<(str, str)> = []
+    /// What was done to notes and bases, and the text of each after it.
+    undo: Vec<BaseStep> = []
+    moves: Vec<KanMove> = []
     covers: Vec<str> = []
     /// The open list of columns, and what it asked for.
     columns: Columns = Columns {}
@@ -99,6 +105,11 @@ fn is_base(b: note.Block) -> bool {
 
 /// What tells the bases of a note apart.
 fn base_id(b: note.Block) -> str { if b.kind is .Code { b.text.plain.clone() } else { b.target.clone() } }
+
+fn Bases.keep_step(mut all: Bases, move step: BaseStep) {
+    all.undo.push(step)
+    if all.undo.len() > 100 { let _ = try { all.undo.remove(0)? } catch { std.NotFound { .. } => return } }
+}
 
 fn Bases.sheet_at(all: Bases, right: bool, path: str, id: str) -> Option<u64> { all.sheets.find_index() { q => q.right == right && q.path == path && q.id == id } }
 
@@ -120,8 +131,44 @@ fn Bases.close_side(mut all: Bases, gone: bool) {
 /// Takes the time from the clock, for `today()`.
 fn State.tell_time(mut s: State) needs { std.sys.Clock } {
     let t = std.sys.Clock.wall()
-    s.bases.zone = 1000 * (try { std.sys.Clock.zone_offset(t)? } catch { std.sys.IoError { .. } => 0 })
-    s.bases.clock = t.ns / 1_000_000 + s.bases.zone
+    let utc = t.ns / 1_000_000
+    let was = s.bases.clock
+    s.bases.zone = shift_at(utc)
+    s.bases.clock = utc + s.bases.zone
+    // Once a day, and when the Mac came to another zone.
+    if !s.bases.world.zones.from.is_empty() && s.bases.world.zones.at(utc) == s.bases.zone && was / DAY_MS == s.bases.clock / DAY_MS { return }
+    let zones = zones_here()
+    if zones == s.bases.world.zones { return }
+    s.bases.world.zones = move zones
+    s.bases.heard("")
+}
+
+/// How much more than UTC the clocks here show at that time. Both are in milliseconds.
+priv fn shift_at(utc: i64) -> i64 needs { std.sys.Clock } { 1000 * (try { std.sys.Clock.zone_offset(std.time.Timestamp { ns: utc * 1_000_000 })? } catch { std.sys.IoError { .. } => 0 }) }
+
+/// All changes of the clocks here from 1970 to 2050. No two of them are closer to each other than this looks.
+fn zones_here() -> base.Zones needs { std.sys.Clock } {
+    let step = 20 * DAY_MS
+    let at: i64 = 0
+    let shift = shift_at(at)
+    let out = base.Zones { from: [at], shift: [shift] }
+    while at < 29_220 * DAY_MS {
+        let next = at + step
+        let now = shift_at(next)
+        if now != shift {
+            // Clocks change at a full minute.
+            let (low, high) = (at / 60_000, next / 60_000)
+            while high - low > 1 {
+                let half = (low + high) / 2
+                if shift_at(half * 60_000) == shift { low = half } else { high = half }
+            }
+            out.from.push(high * 60_000)
+            out.shift.push(now)
+            shift = now
+        }
+        at = next
+    }
+    out
 }
 
 /// Puts the files of the vault in their places. What is known about them stays.
@@ -170,13 +217,14 @@ fn State.read_facts(mut s: State) -> bool needs { vault.Files } {
             let typed: Option<str> = if s.draft_at(path) is .Some(i) && s.drafts[i].is_dirty() { .Some(s.drafts[i].doc.to_str()) } else { .None }
             let text = typed ?? (match vault.read_note(s.lib.root, path) { .Ok(t) => t, .Err(_) => "" })
             size += text.len()
-            f = base.read_note(path, text, at)
+            f = base.read_note(path, text, at, .Some(s.bases.world.zones.clone()))
             let _ = s.queries.hear(path, text, at, s.bases.zone)
         }
         size += 500
         let about = try { vault.Files.about(std.path.join(s.lib.root, path))? } catch { std.sys.IoError { .. } => vault.About { size: f.size, changed: 0 } }
         f.size = about.size
-        if about.changed > 0 { f.changed = .Some(about.changed + s.bases.zone) }
+        if about.changed > 0 { f.changed = .Some(s.bases.world.zones.local(about.changed)) }
+        if about.made > 0 { f.made = .Some(s.bases.world.zones.local(about.made)) }
         s.bases.world.files[at] = move f
         s.bases.rev += 1
     }
@@ -197,7 +245,7 @@ fn State.take_drafts(mut s: State) {
         }
         let at = s.bases.at.get_cloned(path) ?? continue
         if fresh { continue }
-        let f = base.read_note(path, s.drafts[i].doc.to_str(), at)
+        let f = base.read_note(path, s.drafts[i].doc.to_str(), at, .Some(s.bases.world.zones.clone()))
         if s.queries.hear(path, s.drafts[i].doc.to_str(), at, s.bases.zone) { s.bases.rev += 1 }
         f.changed = s.bases.world.files[at].changed
         f.made = s.bases.world.files[at].made
@@ -306,7 +354,7 @@ priv fn Reader.lay_bases(mut r: Reader) {
 }
 
 /// The text of a base that is a file.
-priv fn State.base_text(s: State, file: str) -> Result<str, str> needs { vault.Files } {
+fn State.base_text(s: State, file: str) -> Result<str, str> needs { vault.Files } {
     // A change of its columns counts before it is saved.
     if s.draft_at(file) is .Some(i) && s.drafts[i].is_dirty() { return .Ok(s.drafts[i].doc.to_str()) }
     match vault.read_note(s.lib.root, file) {
@@ -420,6 +468,7 @@ const LEAST: f32 = 120.0
 priv fn State.columns_of(s: State, i: u64) -> (Vec<f32>, Vec<bool>) {
     let q = s.bases.sheets.get_view(i) ?? return ([], [])
     let .Some(v) = q.look() else { return ([], []) }
+    if v.look is .Board { return ([], []) }
     let sp = s.look.space
     let size = s.look.text.found.size
     let widths: Vec<f32> = []
@@ -501,6 +550,7 @@ priv fn State.lay_sheet(mut s: State, i: u64, wait: str) {
     let highs: Vec<f32> = []
     let (top, foot) = (if tab { sp.base_top + small + sp.tight } else { small + sp.tight }, 0.0f32)
     let v = q.look()
+    let kan = Kan {}
     let why = if !q.trouble.is_empty() { q.trouble.clone() } else if v is .None { "This base has no views." } else if v is .Some(w) && w.trouble is .Some(t) { t.text() } else { wait.clone() }
     if !why.is_empty() {
         // Without views there are no tabs above it.
@@ -516,7 +566,8 @@ priv fn State.lay_sheet(mut s: State, i: u64, wait: str) {
         let entry = if w.look is .List && w.indent { row + (std.num.max(w.order.len(), 1) - 1).to_f32() * s.card_line() } else { row }
         let groups: Vec<base.Group> = if q.shown.groups.is_empty() { [base.Group { name: "", from: 0, to: q.shown.order.len() }] } else { q.shown.groups.clone() }
         if w.look is .Table { top += small } else if tab { top += sp.jump / 2.0 }
-        for g in 0..groups.len() {
+        if w.look is .Board { kan = s.lay_kan(q, w) }
+        for g in 0..(if w.look is .Board { 0 } else { groups.len() }) {
             let grouped = !q.shown.groups.is_empty()
             if groups[g].from >= most && grouped && groups[g].from < groups[g].to { break }
             if grouped {
@@ -547,7 +598,7 @@ priv fn State.lay_sheet(mut s: State, i: u64, wait: str) {
             lines.push(.Say { text: if q.find.is_empty() { "No file passes the filters." } else { "Nothing here holds “${q.find}”." } })
             highs.push(row)
         }
-        if most < q.shown.order.len() {
+        if if w.look is .Board { kan.cut } else { most < q.shown.order.len() } {
             lines.push(.More { n: q.shown.order.len() })
             highs.push(row)
         }
@@ -558,6 +609,7 @@ priv fn State.lay_sheet(mut s: State, i: u64, wait: str) {
             }
         }
         let said: Vec<str> = []
+        if w.look is .Board && w.group is .None { said.push("All cards are in one lane, because this view has no groupBy: with a property.") }
         if q.table.unsure > 0 { said.push("${count_of(q.table.unsure, "file")} left out, because a filter does not fit. ${q.table.why}.") }
         if !w.ignored.is_empty() { said.push("Not used here: ${std.text.join(w.ignored, ", ")}.") }
         for t in said {
@@ -566,7 +618,10 @@ priv fn State.lay_sheet(mut s: State, i: u64, wait: str) {
                 highs.push(s.look.text.found.line)
             }
         }
+        // Below the lanes of a tab there is only what has to be said.
+        if tab && w.look is .Board { for h in highs { foot += h } }
     }
+    if tab && kan.on { kan.high = std.num.max(q.high - top - foot - LANE_GAP, 120.0) }
     let total: f32 = 0.0
     for h in highs { total += h }
     // The last row of a tab may move up from the edge of the window.
@@ -584,7 +639,8 @@ priv fn State.lay_sheet(mut s: State, i: u64, wait: str) {
     s.bases.sheets[i].list = move list
     s.bases.sheets[i].top = top
     s.bases.sheets[i].foot = foot
-    s.bases.sheets[i].tall = top + total
+    s.bases.sheets[i].tall = top + total + if kan.on { kan.high + LANE_GAP } else { 0.0 }
+    s.bases.sheets[i].keep_kan(move kan)
 }
 
 /// Cuts a message into lines of words that fit.
@@ -627,6 +683,7 @@ priv fn State.find_covers(mut s: State, needs: Vec<Need>) -> bool {
             let at = q.list.shown()
             (at.first, at.end)
         } else { (0u64, q.lines.len()) }
+        for p in s.kan_covers(q) { if !all.contains(p) { all.push(p.clone()) } }
         for l in from..std.num.min(to, q.lines.len()) {
             if q.lines[l] is .Cards { from: a, to: b } { for r in a..b {
                     if s.cover_path(q.table.rows[q.shown.order[r]].cover) is .Some(p) && !all.contains(p) { all.push(p.clone()) }

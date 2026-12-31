@@ -2,12 +2,12 @@
 namespace bloodsidian
 
 /// One line of text in the box `at`.
-priv fn put_text(text: str, at: ui.Rect, size: f32, ink: u32, face: rich.Face, align: ui.TextAlign, mut v: ui.View<Msg>) {
+fn put_text(text: str, at: ui.Rect, size: f32, ink: u32, face: rich.Face, align: ui.TextAlign, mut v: ui.View<Msg>) {
     let mark = mark_to(at.x, std.num.max(at.w, 1.0), theme.TextSize { size, line: at.h }, rgb(ink), face, align)
     let _ = v.paint_text(text, ui.PaintText { at: ui.Rect { y: at.y + mark.at.y, ..mark.at }, ..mark })
 }
 
-priv fn put_rect(at: ui.Rect, ink: u32, radius: f32, mut v: ui.View<Msg>) { let _ = v.paint_rect(ui.PaintRect { at, fill: rgb(ink), radius }) }
+fn put_rect(at: ui.Rect, ink: u32, radius: f32, mut v: ui.View<Msg>) { let _ = v.paint_rect(ui.PaintRect { at, fill: rgb(ink), radius }) }
 
 /// Whether a column shows the file itself. Its name opens it.
 fn is_name(id: str) -> bool { id == "file.name" || id == "file.basename" || id == "file.file" }
@@ -16,10 +16,10 @@ fn is_name(id: str) -> bool { id == "file.name" || id == "file.basename" || id =
 fn value_in(v: base.View, row: base.Row, col: u64) -> base.Value { if is_name(v.order[col].id) { .File { at: row.file } } else { row.cells[col].clone() } }
 
 /// What is drawn, and where a click in it leads.
-priv struct Spots { block: Option<u64>, all: Vec<(ui.Rect, BaseAct)> = [] }
+struct Spots { block: Option<u64>, all: Vec<(ui.Rect, BaseAct)> = [] }
 
 /// Where a value leads to, or nothing.
-priv fn State.leads(s: State, value: base.Value) -> Option<BaseAct> {
+fn State.leads(s: State, value: base.Value) -> Option<BaseAct> {
     let w = s.bases.world
     match value {
         .Web { url, .. } => if index.aim_of(url) is .Web { url: safe } { .Some(.Web { url: safe.clone() }) } else { .None }
@@ -33,8 +33,23 @@ priv fn State.leads(s: State, value: base.Value) -> Option<BaseAct> {
     }
 }
 
+/// Where the items of a list stand in `at`, as many as fit.
+fn State.chips(s: State, all: Vec<base.Value>, at: ui.Rect, size: f32) -> Vec<ui.Rect> {
+    let out: Vec<ui.Rect> = []
+    let left = at.x
+    let high = std.num.min(size * 1.55, at.h).floor()
+    for one in all {
+        let w = width_of(s.bases.world.cell_text(one), size * 0.93, s) + CHIP - 6.0
+        let rest = at.x + at.w - left
+        if w > rest && (left > at.x || rest < 24.0) { break }
+        out.push(ui.Rect { x: left, y: at.y + ((at.h - high) / 2.0).floor(), w: std.num.min(w, rest), h: high })
+        left += w + 6.0
+    }
+    out
+}
+
 /// Paints one value into `at`. Links are added to `spots`; they become clickable when all is painted.
-priv fn paint_value(s: State, value: base.Value, at: ui.Rect, size: f32, ink: u32, right: bool, mut spots: Spots, mut v: ui.View<Msg>) {
+fn paint_value(s: State, value: base.Value, at: ui.Rect, size: f32, ink: u32, right: bool, mut spots: Spots, mut v: ui.View<Msg>) {
     let c = s.look.color
     let sp = s.look.space
     if value.is_empty() || at.w < 8.0 { return }
@@ -46,25 +61,18 @@ priv fn paint_value(s: State, value: base.Value, at: ui.Rect, size: f32, ink: u3
             if on { let _ = v.paint_text("✓", ui.PaintText { at: box, color: rgb(c.on_blue), font: ui.Font.aligned(side * 0.85, slot(.Bold), .Center) }) }
         }
         .List { all } => {
-            let left = at.x
-            let high = std.num.min(size * 1.55, at.h).floor()
-            for one in all {
-                let text = s.bases.world.cell_text(one)
-                let w = width_of(text, size * 0.93, s) + CHIP - 6.0
-                let rest = at.x + at.w - left
-                // What does not fit is cut off with a sign.
-                if w > rest && (left > at.x || rest < 24.0) {
-                    put_text("…", ui.Rect { x: left, w: 20.0, ..at }, size, c.muted, .Body, .Left, mut v)
-                    break
-                }
-                let chip = ui.Rect { x: left, y: at.y + ((at.h - high) / 2.0).floor(), w: std.num.min(w, rest), h: high }
-                let to = s.leads(one)
+            let chips = s.chips(all, at, size)
+            for n in 0..chips.len() {
+                let chip = chips[n]
+                let text = s.bases.world.cell_text(all[n])
+                let to = s.leads(all[n])
                 let tag = text.starts_with("#")
-                let _ = v.paint_rect(ui.PaintRect { at: chip, fill: if tag || to is .Some(_) { ui.Color.from_rgb(c.blue, 0.16) } else { rgb(c.panel) }, radius: if tag { high / 2.0 } else { sp.row_corner }, border_w: if tag || to is .Some(_) { 0.0 } else { sp.rule }, border_color: rgb(c.rule) })
+                let _ = v.paint_rect(ui.PaintRect { at: chip, fill: if tag || to is .Some(_) { ui.Color.from_rgb(c.blue, 0.16) } else { rgb(c.panel) }, radius: if tag { chip.h / 2.0 } else { sp.row_corner }, border_w: if tag || to is .Some(_) { 0.0 } else { sp.rule }, border_color: rgb(c.rule) })
                 put_text(text, ui.Rect { x: chip.x + 8.0, w: chip.w - 14.0, ..chip }, size * 0.93, if tag || to is .Some(_) { c.link } else { c.text }, .Body, .Left, mut v)
                 if to is .Some(act) { spots.all.push((chip, act.clone())) }
-                left += w + 6.0
             }
+            // What does not fit is cut off with a sign.
+            if chips.len() < all.len() { put_text("…", ui.Rect { x: if chips.is_empty() { at.x } else { chips[chips.len() - 1].x + chips[chips.len() - 1].w + 6.0 }, w: 20.0, ..at }, size, c.muted, .Body, .Left, mut v) }
         }
         .Broken { why } => put_text(why, at, size * 0.93, c.removed, .Body, if right { .Right } else { .Left }, mut v)
         _ => {
@@ -117,6 +125,7 @@ priv fn paint_sign(look: base.Look, x: f32, y: f32, ink: u32, mut v: ui.View<Msg
             put_rect(ui.Rect { x: x + 4.4, y: y + 3.4, w: 1.2, h: 7.0 }, ink, 0.0, mut v)
         }
         .Cards => { for i in 0u64..4 { put_rect(ui.Rect { x: x + (i % 2).to_f32() * 6.6, y: y + (i / 2).to_f32() * 6.2, w: 5.2, h: 4.8 }, ink, 1.4, mut v) } }
+        .Board => { for (i, h) in [(0.0f32, 11.0f32), (1.0, 6.5), (2.0, 9.0)] { put_rect(ui.Rect { x: x + i * 4.4, y, w: 3.4, h }, ink, 1.0, mut v) } }
         .List => {
             for i in 0u64..3 {
                 put_rect(ui.Rect { x, y: y + 0.6 + i.to_f32() * 4.4, w: 1.8, h: 1.8 }, ink, 0.9, mut v)
@@ -308,7 +317,7 @@ priv fn draw_entry(s: State, q: Sheet, view: base.View, at: u64, block: Option<u
 }
 
 /// The picture at the top of a card, or its colour.
-priv fn draw_cover(s: State, view: base.View, cover: base.Value, w: f32, h: f32, mut v: ui.View<Msg>) {
+fn draw_cover(s: State, view: base.View, cover: base.Value, w: f32, h: f32, mut v: ui.View<Msg>) {
     let c = s.look.color
     if cover is .Text { text } && theme.color_from(text) is .Some(ink) {
         put_rect(ui.Rect { x: 0.0, y: 0.0, w, h }, ink, 0.0, mut v)
@@ -408,7 +417,7 @@ priv fn draw_line(s: State, q: Sheet, view: base.View, line: Line, high: f32, bl
 }
 
 /// The wheel, and nothing else, goes through everything that lies in a base. In a note it moves the note, and sideways the table.
-priv fn base_wheel(e: ui.InputEvent, block: Option<u64>) -> ui.Reply<Msg> {
+fn base_wheel(e: ui.InputEvent, block: Option<u64>) -> ui.Reply<Msg> {
     let .Wheel { dx, dy, .. } = e.kind else { return .Pass }
     // With Shift a wheel moves sideways.
     let aside = e.mods.shift && dx == 0.0
@@ -450,6 +459,22 @@ fn draw_base_tab(s: State, p: Pane, right: bool, mut v: ui.View<Msg>) {
         draw_views(s, q, .None, gap, look.space.base_top, mut v)
         let small = look.text.small.line
         if view.look is .Table && !q.cols.is_empty() && q.lines.len() > 1 && q.trouble.is_empty() && view.trouble is .None { draw_heads(s, q, view, .None, ui.Rect { x: gap, y: q.top - small, w: q.room, h: small }, mut v) }
+        if q.kan.on {
+            draw_kan(s, q, view, .None, ui.Rect { x: gap, y: q.top, w: q.room, h: q.kan.high }, mut v)
+            // Words painted after another part would not show, so they are a part of their own.
+            let said = ui.Rect { x: gap, y: q.high - q.foot, w: q.room, h: std.num.max(q.foot, 1.0) }
+            v.stack("said", around(said)) { mut v =>
+                v.stack("on", within(said, ui.StyleId.none())) { mut v =>
+                    let y: f32 = 0.0
+                    for l in q.lines {
+                        if l is .Say { text } && !text.is_empty() { put_text(text, ui.Rect { x: 4.0, y, w: q.room - 8.0, h: look.text.found.line }, look.text.found.size, c.muted, .Body, .Left, mut v) }
+                        y += look.text.found.line
+                    }
+                }
+            }
+            draw_base_find(s, q, ui.Rect { x: gap + q.room - find, y: 27.0, w: find, h: 32.0 }, mut v)
+            return
+        }
         let rows = ui.Rect { x: gap, y: q.top, w: q.room, h: std.num.max(q.high - q.top - q.foot, 0.0) }
         let at = q.list.shown()
         v.stack("rows", around(rows)) { mut v =>
@@ -490,6 +515,10 @@ fn draw_base_block(s: State, p: Pane, block: u64, at: ui.Rect, mut v: ui.View<Ms
             if q.base.views.is_empty() { put_rect(ui.Rect { x: 0.0, y: 0.0, w: at.w, h: at.h }, c.code_ground, s.look.space.corner, mut v) } else { draw_views(s, q, .Some(block), 0.0, 0.0, mut v) }
             if view.look is .Table && !q.cols.is_empty() && q.trouble.is_empty() && view.trouble is .None { draw_heads(s, q, view, .Some(block), ui.Rect { x: 0.0, y: q.top - small, w: q.room, h: small }, mut v) }
             let y = q.top
+            if q.kan.on {
+                draw_kan(s, q, view, .Some(block), ui.Rect { x: 0.0, y, w: q.room, h: q.kan.high }, mut v)
+                y += q.kan.high + LANE_GAP
+            }
             for l in 0..q.lines.len() {
                 let high = ui.engine.points(q.list.rows.height(l))
                 let line = ui.Rect { x: 0.0, y, w: q.room, h: high }

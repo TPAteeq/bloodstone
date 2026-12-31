@@ -1,0 +1,34 @@
+/// Bases in a page for others.
+namespace bloodsidian
+
+priv const TOLD: str = "---\nprice: 3\nkind: \"%%SECRET%%Root\"\n---\nSeen [[B]] %%SECRET #hidden [[C]]%%\n"
+
+test "an exported page shows the table of a base, and no private remark in it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            put("/v/K/A one.md", TOLD)
+            put("/v/K/B.md", "---\nprice: 12\nkind: Leaf\n---\n#seen\n\n<!-- SECRET -->\n")
+            put("/v/K/C.md", "---\nkind: Leaf\n---\n%%\nprice:: SECRET\n#SECRET\n")
+            put("/v/K.base", "# SECRET\nfilters: file.inFolder(\"K\")\nviews:\n  - type: table\n    name: Prices\n    order: [file.name, price, file.tags, file.links, kind]\n    summaries: {price: Sum}\n  - type: kanban\n    name: Kinds\n    groupBy: kind\n    order: [file.name, price]\n  - type: list\n    name: Names\n    order: [file.name, price]\n  - type: map\n    name: Map\n")
+            put("/v/Page.md", "Top\n\n![[K.base]]\n\n![[K.base#Kinds]]\n\n![[K.base#Names]]\n\n![[K.base#Map]]\n\n![[K.base#Gone]]\n\n```base\nfilters: file.hasLink(this)\nviews:\n  - type: cards\n    name: Here\n```\n\n```base\nfilters: ((\n```\n\nEnd\n")
+            put("/v/K/D.md", "[[Page]]\n")
+            let s = base_shelf()
+            s.refresh(vault.list_all("/v"))
+            s.open("Page.md", "", false)
+            settle_base(mut s)
+            let page = s.page_for_others()
+            let html = page.html[(page.html.find("<main>") ?? 0)..].clone()
+            assert !page.leaked && !page.late && !html.contains("SECRET") && !html.contains("hidden")
+            assert html.contains("<th>Name</th><th>price</th>") && html.contains("A one") && html.contains("<td>12</td>") && html.contains("#seen") && html.contains("Sum: 15")
+            assert html.contains("Leaf (2)") && html.contains("None (1)") && html.contains("<strong>Names</strong>") && html.contains("<strong>Here</strong>")
+            // The code of a base that is shown is not there, and that of one that cannot be shown is.
+            assert !html.contains("hasLink") && html.contains("filters: ((") && html.contains("views of the type map are not shown here") && html.contains("no view called Gone")
+            // The app still knows everything.
+            assert s.bases.world.files.any({ f => f.links.contains("C") })
+            // The view and the order that were chosen in the app count.
+            let block = s.pane.reader.page.note.blocks.find_index({ b => is_base(b) })
+            do_base(mut s, .Base { block, act: .View { at: 2 } })
+            assert s.web_page().count("<strong>Names</strong>") == 2 && !s.web_page().contains("<strong>Prices</strong>")
+        }
+    }
+}

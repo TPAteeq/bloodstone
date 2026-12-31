@@ -1,0 +1,97 @@
+/// Boards without a window.
+namespace base
+
+priv fn only_view(settings: str) -> View { match read_base("views:\n  - type: kanban\n    name: B\n$settings") { .Ok(b) => b.views[0].clone(), .Err(t) => View { name: t.text() } } }
+
+test "a board is read as Obsidian writes it" {
+    let v = only_view("    groupBy:\n      property: note.status\n      direction: DESC\n    groupOrder:\n      - \n      - Planned\n      - 3\n    order:\n      - file.name\n    image: note.cover\n    imageFit: contain\n    imageAspectRatio: 0.5\n    columnWidth: 300\n    odd: 1\n")
+    assert v.look is .Board && v.trouble is .None && v.group_down && v.lane == 300.0 && v.aspect == 0.5 && v.whole
+    assert v.groups is .Some(g) && g.len() == 3 && g[0] is .Nothing && g[2] == (Value.Num { n: 3.0 })
+    assert v.ignored == ["odd"]
+    assert only_view("").group is .None && only_view("").lane == 0.0
+}
+
+test "a view is ordered by hand only by a property that is called so" {
+    for (name, want) in [
+        ("order", true), ("Order", true), ("position", true), ("kanban_order", true), ("card-order", true), ("cardOrder", true), ("KANBAN_ORDER", true), ("my order", true), ("note.order", true)
+        ("work_order", false), ("priority", false), ("file.name", false), ("orders", false), ("border", false), ("order2", false), ("orderDate", false), ("rückorder", false)
+    ] { assert "$name ${only_view("    sort:\n      - property: $name\n        direction: DESC\n      - file.name\n").by_hand() is .Some(_)}" == "$name $want" }
+    assert only_view("    sort:\n      - file.name\n      - order\n").by_hand() is .None
+    assert only_view("    sort:\n      - property: order\n        direction: DESC\n").by_hand() == .Some(("order", true))
+}
+
+/// The lane after the drop, checked: in order, and how many other notes changed.
+priv fn dropped(all: Vec<Option<f64>>, at: u64, down: bool) -> (f64, u64) {
+    let n = match place_by_hand(all, at, down) { .Ok(n) => n, .Err(_) => return (-999.0, 0) }
+    let now = all.clone()
+    for (i, x) in n.others { now[i] = .Some(x) }
+    let row = [one.clone() for one in now[0..at]]
+    row.push(.Some(n.own))
+    for one in now[at..] { row.push(one) }
+    for i in 1..row.len() {
+        match (row[i - 1], row[i]) { (.Some(a), .Some(b)) => assert if down { a > b } else { a < b } || (i != at && i != at + 1), (.None, .Some(_)) => assert false, _ => {} }
+    }
+    (n.own, n.others.len())
+}
+
+priv fn some(all: Vec<f64>) -> Vec<Option<f64>> { [Option.Some(n) for n in all] }
+
+test "a card gets a number between its neighbours, and few others change" {
+    assert dropped(some([1.0, 2.0, 3.0]), 1, false) == (1.5, 0)
+    assert dropped(some([10.0, 20.0]), 1, false) == (15.0, 0)
+    assert dropped(some([1.5, 2.0]), 1, false) == (1.8, 0)
+    assert dropped(some([1.0, 2.0, 3.0]), 0, false) == (0.0, 0)
+    assert dropped(some([1.0, 2.0, 3.5]), 3, false) == (4.0, 0)
+    assert dropped(some([3.0, 2.0, 1.0]), 1, true) == (2.5, 0)
+    assert dropped(some([3.0, 2.0, 1.0]), 3, true) == (0.0, 0)
+    assert dropped(some([3.0, 2.0]), 0, true) == (4.0, 0)
+    // Nobody has a number yet.
+    assert dropped([], 0, false) == (1.0, 0)
+    assert dropped([.None, .None, .None], 0, false) == (1.0, 0)
+    assert dropped([.None, .None, .None], 2, false) == (3.0, 2)
+    assert dropped([.None, .None, .None], 2, true) == (1.0, 2)
+    assert dropped([.Some(5.0), .None, .None], 2, false) == (7.0, 1)
+    // The same number many times.
+    assert dropped(some([0.0, 0.0, 0.0, 0.0, 9.0]), 3, false).1 == 1
+    assert dropped(some([0.0, 0.0, 0.0, 0.0, 9.0]), 1, false).1 == 1
+    assert dropped(some([1.0, 1.0]), 1, true).1 == 1
+    assert place_by_hand([.Some(1.0e15)], 1, false) is .Err(_)
+    assert place_by_hand([.None for _ in 0..500], 300, false) is .Err(_)
+    // Always between the same two: numbers get longer, and then one card moves on.
+    let lane: Vec<Option<f64>> = some([1.0, 2.0])
+    for _ in 0..60 {
+        let n = match place_by_hand(lane, 1, false) { .Ok(n) => n, .Err(_) => { assert false; return } }
+        for (i, x) in n.others { lane[i] = .Some(x) }
+        assert number_shown(n.own).len() < 14 && number_of(number_shown(n.own)) == .Some(n.own)
+        lane = [lane[0].clone(), .Some(n.own), lane[1].clone()]
+        assert w3(lane)
+        lane = [lane[0].clone(), lane[1].clone()]
+    }
+}
+
+priv fn w3(all: Vec<Option<f64>>) -> bool { match (all[0], all[1], all[2]) { (.Some(a), .Some(b), .Some(c)) => a < b && b < c, _ => false } }
+
+test "a lane's value is written so that it reads the same" {
+    let w = World { index: index.Index.new(["a.md", "In/Radish.md"]) }
+    for text in ["Doing", "in progress: now", "true", "12", "007", "2026-01-01", "[[Radish]]", "[[In/Radish|the \"red\" one]]", "https://a.org/x#y", "a # b", "- x", "🌱 زرع", "it's", "\"q\"", "null", "~", "@me"] {
+        let v = read_word(text, 0)
+        for (src, name) in [("---\na: 1\nstatus: old # why\nb: [x,  y]\n---\nText\n", "status"), ("---\r\nStatus: \"old\"\r\n---\r\nText\r\n", "status"), ("---\nstatus:\n---\n", "status"), ("---\nstatus: # why\n---\n", "status"), ("---\nstatus: 'old'\n---\n", "status"), ("---\nb: 1\n---\n", "status"), ("Text\n", "status"), ("---\nstatus: true\n---\n", "status")] {
+            let (word, bare) = lane_word(v) ?? ("", true)
+            let next = match note.put_prop(src, name, word, bare) { .Ok(t) => t, .Err(why) => why }
+            let (f, g) = (read_note("a.md", src, 0), read_note("a.md", next, 0))
+            assert "$text in $next: ${w.same(g.said("status"), v)}" == "$text in $next: true"
+            assert f.differs_only(g, ["status"]) && next.contains("Text") == src.contains("Text") && next.contains(" # why") == src.contains(" # why") && next.contains("\r\n") == src.contains("\r\n") && next.count("\n") >= src.count("\n")
+        }
+    }
+    for (v, want) in [(Value.Yes { on: false }, "false"), (.Num { n: 2.5 }, "2.5"), (.Nothing, ""), (.Date { at: day_number(2026, 5, 1) * DAY, timed: false }, "2026-05-01")] {
+        let (word, bare) = lane_word(v) ?? ("none", true)
+        assert note.put_prop("---\nx: \"a\"\ns: old # c\n---\n", "s", word, bare) == .Ok("---\nx: \"a\"\ns: $want # c\n---\n")
+    }
+    assert lane_word(.List { all: [] }) is .None
+}
+
+test "what is no simple value is not written over" {
+    for src in ["---\ns: [a, b]\n---\n", "---\ns:\n  - a\n---\n", "---\ns: []\n---\n", "---\ns: |\n  long\n  text\n---\n", "---\ns: {a: 1}\n---\n"] { assert note.put_prop(src, "S", "x", false) is .Err(_) }
+    assert note.put_prop("Text", "tags", "x", false) is .Err(_) && note.put_prop("Text", "s", "a\nb", false) is .Err(_)
+    assert note.put_prop("Text", "s", "", true) == .Ok("Text")
+}

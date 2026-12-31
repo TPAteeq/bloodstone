@@ -141,9 +141,10 @@ pub fn World.shown(w: World, b: Base, v: View, t: Table, sort: Option<(u64, bool
         for part in 0..t.parts.len() {
             let from = at
             while at < out.order.len() && t.rows[out.order[at]].part == part { at += 1 }
-            if at == from && !words.is_empty() { continue }
+            // The lanes of a board stay where they are while someone searches.
+            if at == from && !words.is_empty() && !(v.look is .Board) { continue }
             let name = w.cell_text(t.parts[part])
-            out.groups.push(Group { name: if t.parts[part].is_empty() { "Nothing" } else { name }, from, to: at, sums: w.sums(b, v, t, out.order, from, at, this) })
+            out.groups.push(Group { name: if t.parts[part].is_empty() { if v.look is .Board { "None" } else { "Nothing" } } else { name }, from, to: at, sums: w.sums(b, v, t, out.order, from, at, this) })
         }
     }
     out.sums = w.sums(b, v, t, out.order, 0, out.order.len(), this)

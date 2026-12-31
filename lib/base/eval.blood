@@ -241,12 +241,12 @@ priv fn World.join(w: World, sign: Sign, a: Value, b: Value) -> Value {
             (.Date { at, .. }, .Date { at: other, .. }) => if sign == .Sub { return .Span { span: Span { ms: at - other } } }
             (.Date { at, timed }, .Span { .. } | .Text { .. }) => {
                 if b.as_span() is .Some(by) { return moved(at, timed, Span { months: turn * by.months, ms: turn * by.ms }) }
-                if sign == .Sub && b.as_date() is .Some(other) { return .Span { span: Span { ms: at - other } } }
+                if sign == .Sub && b.as_date(w.zones) is .Some(other) { return .Span { span: Span { ms: at - other } } }
             }
             (.Date { at, timed }, .Num { n }) => if std.f64.abs(n) < 1.0e14 { return moved(at, timed, Span { ms: turn * n.to_i64() }) }
             (.Text { .. }, .Date { at, timed }) => {
                 if sign == .Add && a.as_span() is .Some(by) { return moved(at, timed, by) }
-                if sign == .Sub && a.as_date() is .Some(other) { return .Span { span: Span { ms: other - at } } }
+                if sign == .Sub && a.as_date(w.zones) is .Some(other) { return .Span { span: Span { ms: other - at } } }
             }
             (.Span { span }, .Date { at, timed }) => if sign == .Add { return moved(at, timed, span) }
             (.Span { span }, _) => if b.as_span() is .Some(by) { return span_of((span.months + turn * by.months).to_f64(), (span.ms + turn * by.ms).to_f64()) }
@@ -304,7 +304,7 @@ priv fn World.call(w: World, all: Formulas, mut s: Spot, values: Vec<Value>, nam
             .Text { text } => {
                 // A name of a daily note may still have its ending.
                 let bare = if text.ends_with(".md") { text[0..text.len() - 3].clone() } else { text.clone() }
-                match read_date(bare) { .Some((at, timed)) => .Date { at, timed }, .None => broken("$text is not a date") }
+                match read_moment(bare, .Some(w.zones.clone())) { .Some((at, timed)) => .Date { at, timed }, .None => broken("$text is not a date") }
             }
             _ => wants("date()", "text", args[0])
         }

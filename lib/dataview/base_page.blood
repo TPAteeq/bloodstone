@@ -1,0 +1,75 @@
+/// A view of a base as blocks of a note, for a page that others will see.
+namespace dataview
+
+/// A value as a cell of a base shows it, with its links.
+priv fn Known.base_value(k: Known, w: base.World, mut p: Paper, v: base.Value, home: u64) -> note.Text {
+    match v {
+        .List { all } => {
+            let out = plain("")
+            for i in 0..std.num.min(all.len(), LINES_MOST) {
+                if i > 0 { p.put(mut out, plain(", ")) }
+                p.put(mut out, k.base_value(w, mut p, all[i], home))
+            }
+            if all.len() > LINES_MOST { p.put(mut out, plain(" … and ${all.len() - LINES_MOST} more")) }
+            out
+        }
+        .Link { .. } | .File { .. } | .Web { .. } => k.value_text(w, mut p, v, home)
+        _ => {
+            let out = plain("")
+            p.put(mut out, plain(short(w.cell_text(v))))
+            out
+        }
+    }
+}
+
+/// The view `v` of `b`: a table for each group, or a list. `sort` is a column that was clicked, and `this` the file that shows the base.
+pub fn Known.show_base(k: Known, w: base.World, b: base.Base, v: base.View, sort: Option<(u64, bool)>, this: u64) -> Answer {
+    let out = Answer { blocks: [bold(v.name)] }
+    let p = Paper {}
+    let t = w.table(b, v, this)
+    let shown = w.shown(b, v, t, sort, "", this)
+    let cols = v.order.len()
+    let groups: Vec<base.Group> = if v.group is .None { [base.Group { name: "", from: 0, to: shown.order.len(), sums: [] }] } else { [base.Group { name: g.name.clone(), from: g.from, to: g.to, sums: g.sums.clone() } for g in shown.groups] }
+    if shown.order.is_empty() { out.blocks.push(say("No file passes the filters.")) }
+    for g in groups {
+        if g.from >= SHOWN_MOST || g.from == g.to { continue }
+        if v.group is .Some(_) { out.blocks.push(heading(plain("${short(g.name)} (${g.to - g.from})"), 4)) }
+        let cells: Vec<note.Text> = [plain(c.name) for c in v.order]
+        for at in g.from..std.num.min(g.to, SHOWN_MOST) {
+            let row = t.rows[shown.order[at]]
+            let said: Vec<note.Text> = []
+            for i in 0..cols {
+                let id = v.order[i].id.clone()
+                said.push(k.base_value(w, mut p, if id == "file.name" || id == "file.basename" || id == "file.file" { base.Value.File { at: row.file } } else { row.cells[i].clone() }, row.file))
+            }
+            if !(v.look is .List) { for one in said { cells.push(one.clone()) }; continue }
+            let line = plain("")
+            for one in said { if !one.plain.is_empty() { line = if line.plain.is_empty() { one.clone() } else { both(both(line, plain("${v.between.trim()} ")), one) } } }
+            out.blocks.push(bullet(line, 1, if v.markers is .Numbers { .Number { n: at + 1 } } else { .Bullet }))
+        }
+        if v.look is .List { continue }
+        put_sums(v, g.sums, mut cells)
+        if v.group is .None { put_sums(v, shown.sums, mut cells) }
+        out.blocks.push(note.Block { kind: .Table { cols }, start: 0, end: 0, cells, aligns: [note.Align.Left for _ in 0..cols] })
+    }
+    if v.group is .Some(_) && !(v.look is .List) && shown.sums.any({ s => !s.is_empty() }) {
+        let cells: Vec<note.Text> = [plain(c.name) for c in v.order]
+        put_sums(v, shown.sums, mut cells)
+        out.blocks.push(heading(plain("All"), 4))
+        out.blocks.push(note.Block { kind: .Table { cols }, start: 0, end: 0, cells, aligns: [note.Align.Left for _ in 0..cols] })
+    }
+    let all = std.num.max(t.found, shown.order.len())
+    let there = std.num.min(shown.order.len(), SHOWN_MOST)
+    if there < all { out.blocks.push(say("Only the first $there of $all are shown.")) }
+    if t.unsure > 0 { out.blocks.push(say("${said(t.unsure.to_i64(), "file")} left out, because a filter does not fit. ${short(t.why)}.")) }
+    if p.cut { out.blocks.push(say("This table is too long to be shown as a whole.")) }
+    out
+}
+
+priv fn bold(text: str) -> note.Block { para(note.Text { plain: text.clone(), marks: [note.Inline { start: 0, end: text.len(), style: note.Style { bold: true } }] }) }
+
+/// One more row with the summaries, if there are any.
+priv fn put_sums(v: base.View, sums: Vec<str>, mut cells: Vec<note.Text>) {
+    if !sums.any({ s => !s.is_empty() }) { return }
+    for i in 0..sums.len() { cells.push(plain(if sums[i].is_empty() { "" } else { "${v.sum_name(i)}: ${sums[i]}" })) }
+}

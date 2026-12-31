@@ -47,7 +47,7 @@ Invented notes for tests. Nothing here comes from a real vault. Keep the exact b
 | `Not valid text.md` | bytes that are not UTF-8 |
 | `Projects/` | two notes named `Notes`; one folder in lower case; `Season review.md` names notes without links and has nested tags |
 | `attachments/` | a real PNG and a broken one, a label that no note uses, and code for `Live code.md` |
-| `Seeds/` | twelve notes with properties and pictures, and `Seeds.base`: a table with formulas and sums, cards, groups, a list |
+| `Seeds/` | twelve notes with properties and pictures, and `Seeds.base`: a table with formulas and sums, cards, groups, a list, a board |
 | `Bases.md` | one view of that base, a `base` block, and a block with a function that does not exist |
 | `.hidden note.md, .obsidian/` | must not be listed; `.obsidian/` holds settings for folders and templates |
 | `Queries.md` | `dataview`, `tasks` and `query` blocks, answers between words, one in a list, and four that cannot be shown |

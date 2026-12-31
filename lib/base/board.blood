@@ -1,0 +1,130 @@
+/// Boards: what a card's property says in another lane, and the numbers that keep cards in the order they were put in by hand.
+namespace base
+
+/// The property that keeps the order of a board's cards, and whether the highest number comes first. It is the first one the view is sorted by, if its
+/// name says that it is an order: `order`, `position`, `kanban_order`, `cardOrder`. A `work_order` is something else.
+pub fn View.by_hand(v: View) -> Option<(str, bool)> {
+    if v.sort.is_empty() { return .None }
+    let (c, down) = v.sort[0]
+    if !c.id.starts_with("note.") { return .None }
+    let name = c.id[5..].clone()
+    let words: Vec<str> = []
+    let word: str = ""
+    for ch in name.chars() {
+        let letter = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')
+        if (!letter || (ch >= 'A' && ch <= 'Z')) && !word.is_empty() && !is_upper(word) {
+            words.push(std.text.ascii_lower_str(word))
+            word = ""
+        }
+        if letter { word.push_char(ch) } else { word = "" }
+        if !letter && ch != '_' && ch != '-' && ch != ' ' { return .None }
+    }
+    if !word.is_empty() { words.push(std.text.ascii_lower_str(word)) }
+    if words.is_empty() { return .None }
+    let last = words[words.len() - 1].clone()
+    if last != "order" && last != "position" { return .None }
+    for w in words[0..words.len() - 1] { match w { "card" | "kanban" | "board" | "lane" | "column" | "manual" | "sort" | "hand" | "custom" | "my" => {}, _ => return .None } }
+    .Some((name, down))
+}
+
+priv fn is_upper(s: str) -> bool { for i in 0..s.len() { if s.byte(i) < 'A' || s.byte(i) > 'Z' { return false } }; true }
+
+/// A lane's value as it is written into a property, and whether it stands there without quotes. Nothing when it cannot be written.
+pub fn lane_word(v: Value) -> Option<(str, bool)> {
+    match v {
+        .Nothing => .Some(("", true))
+        .Num { n } => if std.f64.is_nan(n) || std.f64.abs(n) >= 1.0e14 { .None } else { .Some((number_shown(n), true)) }
+        .Yes { on } => .Some((if on { "true" } else { "false" }, true))
+        .Date { at, timed } => .Some((date_shown(at, timed).replace(" ", "T"), true))
+        .Text { text } => .Some((text.clone(), false))
+        .Link { to, shown, .. } => .Some((if shown.is_empty() { "[[$to]]" } else { "[[$to|$shown]]" }, false))
+        .Web { url, shown } => .Some((if shown.is_empty() { url.clone() } else { "[$shown]($url)" }, false))
+        _ => .None
+    }
+}
+
+/// The value of a property of a note. Large and small letters count as the same.
+pub fn Fact.said(f: Fact, name: str) -> Value {
+    for (k, v) in f.props { if k == name { return v.clone() } }
+    let low = std.text.lower(name)
+    for (k, v) in f.props { if std.text.lower(k) == low { return v.clone() } }
+    .Nothing
+}
+
+/// Whether two states of a note say the same but for some properties.
+pub fn Fact.differs_only(f: Fact, g: Fact, names: Vec<str>) -> bool {
+    let low = [std.text.lower(n) for n in names]
+    let a = [p.clone() for p in f.props if !low.contains(std.text.lower(p.0))]
+    let b = [p.clone() for p in g.props if !low.contains(std.text.lower(p.0))]
+    a == b
+}
+
+/// The number for a card that was put in a place, and new ones for others: `(place in the lane, number)`.
+@derive(Eq, Show)
+pub struct Numbers { own: f64, others: Vec<(u64, f64)> = [] }
+
+/// No drop changes more notes than this.
+pub const MOST_NUMBERED: u64 = 200
+
+/// Finds a number for a card in front of the card `at` of a lane, whose other cards have the numbers `all`, in the order they are shown.
+/// Cards without one stand at the end. As few others as possible get a new number.
+pub fn place_by_hand(all: Vec<Option<f64>>, at: u64, down: bool) -> Result<Numbers, str> {
+    let sign: f64 = if down { -1.0 } else { 1.0 }
+    let v: Vec<f64> = []
+    for one in all { if one is .Some(n) { v.push(n * sign) } else { break } }
+    for n in v { if std.f64.is_nan(n) || std.f64.abs(n) > 1.0e13 { return .Err("a number in this lane is too large to count on from") } }
+    let k = v.len()
+    let place = std.num.min(at, all.len())
+    let out = Numbers { own: 0.0 }
+    if place >= k {
+        // Everything above it needs a number as well. The last one of a lane that counts down gets 1.
+        let first = if k > 0 { std.f64.floor(v[k - 1]) + 1.0 } else if down { 0.0 - (place + 1).to_f64() } else { 1.0 }
+        for i in k..place { out.others.push((i, sign * (first + (i - k).to_f64()))) }
+        out.own = sign * (first + (place - k).to_f64())
+    } else if place == 0 { out.own = sign * (std.f64.ceil(v[0]) - 1.0) }
+    else if between(v[place - 1], v[place]) is .Some(n) { out.own = sign * n }
+    else {
+        // No room between two that have the same number: the cards on the shorter side move on.
+        let up: Vec<(u64, f64)> = []
+        let own = std.f64.floor(v[place - 1]) + 1.0
+        let last = own
+        for i in place..k {
+            if v[i] > last { break }
+            last = std.f64.floor(last) + 1.0
+            up.push((i, sign * last))
+        }
+        let low: Vec<(u64, f64)> = []
+        let below = std.f64.ceil(v[place]) - 1.0
+        last = below
+        let i = place
+        while i > 0 && v[i - 1] >= last {
+            last = std.f64.ceil(last) - 1.0
+            i -= 1
+            low.push((i, sign * last))
+        }
+        if low.len() < up.len() {
+            out.own = sign * below
+            out.others = move low
+        } else {
+            out.own = sign * own
+            out.others = move up
+        }
+    }
+    if out.others.len() > MOST_NUMBERED { return .Err("${out.others.len()} other notes would need a new number for that, and $MOST_NUMBERED is the most") }
+    // No number is written as -0.
+    if out.own == 0.0 { out.own = 0.0 }
+    .Ok(out)
+}
+
+/// A short number between two others.
+priv fn between(a: f64, b: f64) -> Option<f64> {
+    if a >= b { return .None }
+    let mid = (a + b) / 2.0
+    let scale: f64 = 1.0
+    for _ in 0..7 {
+        let n = std.f64.floor(mid * scale + 0.5) / scale
+        if n > a && n < b { return .Some(n) }
+        scale *= 10.0
+    }
+    .None
+}
