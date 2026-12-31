@@ -27,7 +27,7 @@ fn Op.ends_letters(op: Op) -> bool {
     match op {
         .Compose { .. } | .Commit { .. } | .EndCompose | .Late { .. } | .Save | .Copy | .Release => false
         // These come from elsewhere, and leave the cursor at its words.
-        .Replace { .. } | .Tick { .. } | .SetProp { .. } | .AddProp { .. } | .DropProp { .. } | .KeepValues { .. } | .Rewrite { .. } => false
+        .Replace { .. } | .Tick { .. } | .SetProp { .. } | .AddProp { .. } | .DropProp { .. } | .KeepValues { .. } | .Rewrite { .. } | .FillBy { .. } => false
         _ => true
     }
 }

@@ -1,0 +1,147 @@
+/// Buttons in notes, in the format of the Buttons plugin for Obsidian: a `button` block with `name`, `type` and `action`. Vaults can come from
+/// strangers, so a button names one of the app's own commands and never holds a program. What could change or remove something asks first.
+namespace bloodsidian
+
+@derive(Eq, Show)
+pub enum ButtonAct {
+    Command { name: str }
+    /// A web page or `[[a note]]`.
+    Link { to: str }
+    Template { name: str, above: bool }
+}
+
+@derive(Eq, Show)
+pub struct NoteButton { name: str, does: ButtonAct }
+
+/// What a new button starts as. `^` is where the cursor goes.
+const BUTTON_TEXT: str = "```button\nname ^Open a random note\ntype command\naction Open a random note\n```"
+
+/// Commands that only show something. All others are asked about.
+const HARMLESS: [str; 27] = [
+    "Open a note", "Open a note in a new tab", "Open a random note", "Search in all notes", "Find in this note", "Go back", "Go forward", "Graph of all notes", "Tasks of all notes"
+    "Show or hide the calendar", "Show or hide tags", "Show or hide links and backlinks", "Show or hide properties", "Show or hide the sections", "Show or hide the sidebar", "Show this note step by step"
+    "Fold all headings and lists", "Unfold all", "Fold or unfold this section", "Changes by agents", "Versions of this note", "Today's note", "This week's note", "New note", "Add a line to today's note", "New task in today's note", "Settings"
+]
+
+fn is_button(b: note.Block) -> bool { b.kind is .Code && b.info == "button" }
+
+/// Reads the lines of a block. Keys that are not known, such as `color`, change nothing.
+fn read_button(text: str) -> Result<NoteButton, str> {
+    let (name, kind, action) = ("", "", "")
+    for part in text.split("\n") {
+        let line = part.trim()
+        let cut = line.find(" ") ?? continue
+        let value = line[cut..].trim()
+        match std.text.lower(line[0..cut]) {
+            "name" => { name = plugin.clean(value, 80) }
+            "type" => { kind = std.text.lower(value) }
+            "action" => { action = value }
+            _ => ()
+        }
+    }
+    if kind.is_empty() { return .Err("This button needs a line such as: type command") }
+    if action.is_empty() { return .Err("This button needs a line such as: action Open a random note") }
+    let shown = if name.is_empty() { plugin.clean(action, 80) } else { name }
+    let does: ButtonAct = match kind {
+        "command" => .Command { name: action }
+        "link" => if action.starts_with("https://") || action.starts_with("http://") || (action.starts_with("[[") && action.ends_with("]]")) { .Link { to: action } } else { return .Err("A button can open a web page or a note, such as: action [[Garden plan]]") }
+        "append template" => .Template { name: action, above: false }
+        "prepend template" => .Template { name: action, above: true }
+        _ => return .Err("Buttons of the type “${plugin.clean(kind, 40)}” do nothing here. These work: command, link, append template, prepend template.")
+    }
+    // A label that nobody can read, or none, says what is done.
+    .Ok(NoteButton { name: shown, does })
+}
+
+/// The command of this name, however its capitals are written.
+priv fn State.command_named(s: State, name: str) -> Option<Command> {
+    let want = std.text.lower(name)
+    for c in s.commands() { if std.text.lower(c.name) == want || c.lasting() == name { return .Some(c.clone()) } }
+    .None
+}
+
+/// A button was pressed. Gives what to do at once, if anything.
+fn State.press_button(mut s: State, block: u64) -> Option<Msg> {
+    if block >= s.pane.reader.page.note.blocks.len() { return .None }
+    let b = s.pane.reader.page.note.blocks[block].clone()
+    if !is_button(b) || s.ask.on is .Some(_) { return .None }
+    let made = match read_button(b.text.plain) { .Ok(m) => m, .Err(_) => return .None }
+    match made.does {
+        .Command { name } => {
+            let c = s.command_named(name) ?? {
+                s.notice = "There is no command “${plugin.clean(name, 80)}” here now. The palette has all names."
+                return .None
+            }
+            if HARMLESS.any({ h => h == c.lasting() }) { return .Some(c.msg.clone()) }
+            s.quick.on = false
+            s.find.on = false
+            // What will be done has its real name, whatever the button calls itself.
+            s.ask(.Press { command: c.name.clone() })
+        }
+        .Link { to } => {
+            if !to.starts_with("[[") {
+                s.errands.url = to
+                return .None
+            }
+            let inner = to[2..to.len() - 2].clone()
+            let t = index.split_target(inner[0..inner.find("|") ?? inner.len()].clone())
+            match s.lib.path_for(t.name, s.pane.reader.page.path_of(block)) {
+                .Some(path) => s.open(path, t.part, false)
+                .None => { s.notice = "There is no note “${plugin.clean(t.name, 80)}”." }
+            }
+        }
+        .Template { name, above } => {
+            if !s.may_edit || s.pane.reader.page.note.is_embedded(b) { return .None }
+            let want = std.text.lower(name)
+            let path = s.templates().find() { t => !t.is_empty() && (std.text.lower(file_title(t)) == want || std.text.lower(t) == want) }
+            match path {
+                .Some(p) => s.jobs.push(.Fill { path: s.path(), right: s.right, what: .ByButton { path: p.clone(), start: b.start, above } })
+                .None => { s.notice = "There is no template “${plugin.clean(name, 80)}” in the vault's folder for templates." }
+            }
+        }
+    }
+    .None
+}
+
+/// Does what the user agreed to, once the question is gone.
+fn State.tend_press(mut s: State) -> bool {
+    if s.more.press.is_empty() || s.ask.on is .Some(_) { return false }
+    let name = std.mem.take(mut s.more.press)
+    let c = s.command_named(name) ?? return false
+    let _ = update(mut s, c.msg.clone(), ui.Cmds.new<Msg>())
+    true
+}
+
+/// Puts a template above or below the button that starts at `start`, with an empty line between. One step for undo.
+fn Draft.fill_by_button(mut d: Draft, start: u64, above: bool, text: str) -> Option<str> {
+    let gone = "The button is no longer there, so nothing was put in."
+    let i = d.note.blocks.find_index() { b => b.start == start && is_button(b) } ?? return .Some(gone)
+    let b = d.note.blocks[i].clone()
+    if b.depth > 0 || b.quote > 0 || b.group is .Some(_) { return .Some("A button in a list or a quote cannot put in a template.") }
+    let front = note.front_end(text)
+    let (head, body) = (text[0..front].clone(), text[front..].trim())
+    let at = if above { b.start } else { b.end }
+    d.go(at, false)
+    // Below, the line of the last fence may or may not have its end already.
+    let gap = if d.text()[0..at].ends_with("\n") { "\n" } else { "\n\n" }
+    if d.fill(if above { "$head$body\n\n" } else { "$head$gap$body${if gap == "\n" { "\n" } else { "" }}" }) { .None } else { .Some("This note has properties of its own, so those of the template were left out.") }
+}
+
+fn draw_note_button(q: Result<NoteButton, str>, block: u64, at: ui.Rect, s: State, mut v: ui.View<Msg>) {
+    let look = s.look
+    let size = look.text.control.size
+    match q {
+        .Ok(b) => {
+            let w = std.num.min(s.kind.kit.width(b.name, size, .Body) + 32.0, at.w)
+            draw_push("press$block", s.kind.kit.cut(b.name, size, .Body, w - 10.0), ui.Rect { x: at.x, y: at.y + 3.0, w, h: at.h - 6.0 }, false, look, mut v, .More { act: .Press { block } })
+        }
+        .Err(why) => { let _ = v.paint_text(s.kind.kit.cut(why, look.text.small.size, .Body, at.w), ui.PaintText { at: ui.Rect { x: at.x, y: at.y + (at.h - look.text.small.size * 1.5) / 2.0, w: at.w, h: look.text.small.size * 1.5 }, ..mark_at(at.x, at.w, theme.TextSize { size: look.text.small.size, line: at.h }, rgb(look.color.muted), .Body) }) }
+    }
+}
+
+test "a button is read as the Buttons plugin writes it" {
+    assert read_button("name Go  on\r\ntype command\r\naction Open a note\r\ncolor blue\r\n") == .Ok(NoteButton { name: "Go on", does: .Command { name: "Open a note" } })
+    assert read_button("type append template\naction Daily") == .Ok(NoteButton { name: "Daily", does: .Template { name: "Daily", above: false } })
+    assert read_button("name x\ntype link\naction [[A#B]]") is .Ok(_)
+    for (text, word) in [("name x", "type"), ("type command", "action"), ("type link\naction file:///etc/passwd", "web page"), ("type link\naction javascript:alert(1)", "web page"), ("type swap\naction [1,2]", "swap"), ("type note(x)\naction y", "note(x)")] { assert read_button(text) is .Err(why) && why.contains(word) }
+}

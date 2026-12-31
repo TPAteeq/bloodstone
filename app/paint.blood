@@ -264,6 +264,9 @@ priv fn draw_block(r: Reader, at: u64, row: Row, b: note.Block, s: State, p: Pan
         draw_diff(q, at, ui.Rect { x, y, w, h: q.h }, s, (top, bottom), mut v)
     } else if row.extra.panel is .Some(q) {
         draw_panel(q, at, ui.Rect { x, y, w, h: q.h }, b, s, p, (top, bottom), mut v)
+    } else if row.extra.button is .Some(q) {
+        draw_glow(r, at, look, mut v)
+        draw_note_button(q, row.block, ui.Rect { x, y, w, h: row.tall }, s, mut v)
     } else if row.extra.base {
         draw_base_block(s, p, row.block, ui.Rect { x, y, w, h: row.tall }, mut v)
     } else if row.extra.sketch {

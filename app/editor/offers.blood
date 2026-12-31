@@ -41,6 +41,7 @@ priv fn entries() -> Vec<Entry> {
         entry("Footnote", "^[ ]", "reference", .Text { text: "\\^[^]" })
         entry("Date", "today", "now day", .Date)
         entry("Time", "now", "clock hour", .Time)
+        entry("Button", "", "press command link", .Block { text: BUTTON_TEXT.clone() })
         entry("Template", "", "insert snippet", .Templates)
     ]
 }
@@ -268,16 +269,20 @@ fn Draft.paste_link(mut d: Draft, text: str) -> bool {
 
 /// Something that needs the clock or a file before it can be put at the cursor.
 @derive(Eq, Show)
-pub enum Fill { Template { path: str }, Date, Time }
+pub enum Fill { Template { path: str }, ByButton { path: str, start: u64, above: bool }, Date, Time }
 
 /// Puts a date, a time or a template at the cursor of a note.
 fn State.fill_in(mut s: State, path: str, right: bool, what: Fill) needs { vault.Files, std.sys.Clock } {
     let text = match what {
         .Date => note.date_text(local_seconds(), s.vault.date)
         .Time => note.date_text(local_seconds(), s.vault.time)
-        .Template { path: from } => s.text_from(from, path)
+        .Template { path: from } | .ByButton { path: from, .. } => s.text_from(from, path)
     }
     if text.is_empty() { return }
+    if what is .ByButton { start, above, .. } {
+        s.ops.push(Wish { right, path: path.clone(), op: .FillBy { start, above, text } })
+        return
+    }
     s.ops.push(Wish { right, path: path.clone(), op: if what is .Template { .. } { .Fill { text } } else { .Put { text } } })
 }
 
