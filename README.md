@@ -305,9 +305,9 @@ Everything here is in the command palette, and every switch is in the settings u
 - **Lines**: duplicate, sort, number again, large and small letters, turn into a callout and back, choose more or less around the cursor.
 - **The handle** left of the line under the pointer moves a paragraph, a list item with all under it, or a section. A click on it shows only
   that part; "‹ Whole note" at the top goes back. **Fold to level** 1 to 6 folds all deeper headings.
-- **Colours** for chosen words, in the bar and the palette, written as `<mark style="...">`, which Obsidian shows as well. Yellow stays `==`. **Remove formatting** takes all signs away.
+- **Colours** for chosen words, in the bar and the palette, written as `<mark style="...">`, which Obsidian shows as well. The first one is the usual `==`. **Remove formatting** takes all signs away.
 - **Vim keys** (off): normal, insert, visual and line mode with counts, `d c y > <`, the motions `h j k l w b e ge 0 ^ $ gg G f t F T ; , % { }`, text objects
-  (`iw aw i" i( ip` and more), `x X r s J ~ o O p P u . / ? n N * #`, `Ctrl+R D U F B`, `:w :q :wq` and the number of a line. The corner shows the mode.
+  (`iw aw i" i( ip` and more), `x X r s J ~ o O p P u . / ? n N * #`, `Ctrl+R D U F B`, `:w :q :wq` and the number of a line. The corner shows the mode, and `Cmd+E` stops writing.
 - **Tidy this note**: spaces at line ends, empty lines, one sign for bullets, order of properties, heading levels. You choose the rules and
   see the change first, nothing happens by itself, and a rule that would change what the note says is left out.
 - **Words a day**: a goal, and the corner counts what you write today in all notes. With words chosen it says how many of all, and how many letters.
