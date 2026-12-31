@@ -13,10 +13,11 @@
   - `just bench VAULT [OTHER_PROGRAM]` times every operation and shows the memory after each, next to an older build if one is
     given. Run it after changing something that is used often. The other program needs `../assets` beside its folder: without
     fonts it looks faster and smaller than it is. A single run varies much; compare in turns.
+  - `tools/search-speed.sh [OTHER_PROGRAM]` makes 6,000 notes and times the search with each operator. Run it after changing the search.
   - `just try-loop` runs the real window loop off screen on a copy of the sample vault. Run it after changing
     `app/main.blood`, watching or saving.
   - `just shot out.png "Garden plan.md" --edit --at "Beans" --show names` also draws the cursor and the boxes
-    (`new`, `rename`, `delete`, `names`, `conflict`, `selection`). `--check --edit` times typing and saves nothing.
+    (`new`, `rename`, `retitle`, `delete`, `names`, `conflict`, `selection`). `--check --edit` times typing and saves nothing.
   - `just shot out.png "Home.md" --find beans` draws the search; `--show split|props|property|found` the rest of slice 4;
     `--show git|commits|run|output` the git panel and running code (nothing really runs).
   - `just torture [SECONDS]` lets the app and a script change the same notes, and fails if one word is lost.
@@ -94,6 +95,8 @@
 - **Memory and rest:** `app/memory.blood` makes the C library give large pieces back, and forgets the text of all notes a minute
   after the last search. The window loop waits 250 ms at a time once nothing was drawn for two seconds. `index.Doc` keeps
   a note once, in small letters without accents; `Doc.text()` puts back what was changed.
+- **Search operators:** `lib/index/ask.blood` reads what was typed, `answer.blood` finds it, and `pattern.blood` says how large a regular expression may be, also
+  for queries. Plain words still go the short way through `Books.find`. `app/search_signs.blood` answers in slices of 10 ms and draws the list of operators.
 - **Same letters:** `lib/index/letters.blood` says which letters count as the same. The search uses `plain`, which drops accents; whatever changes
   text or names a note uses `CASE`, which only joins the two ways of writing a letter. Places in a plain text are not those of the note: `Walk` turns
   one into the other. `letters_table.blood` comes from Unicode's list.
@@ -132,7 +135,8 @@
   `app/browser.blood` alone may start a program. The app reads the vault only through `vault.Files`. `just check` fails
   on anything else. Run `just torture` after changing drafts, saving or watching.
 - **Names and links:** `lib/index/moves.blood` decides which links must change after a move, `app/rename.blood` changes them, through
-  the draft of a note that is open or through `lib/save`, and takes them back. `just torture` renames as well.
+  the draft of a note that is open or through `lib/save`, and takes them back. `just torture` renames as well. For headings, `lib/index/headings.blood` decides: a link
+  changes when one of its names meant the heading, and every new link is looked up again in the note as it will be. `app/headings.blood` gives the plan to `app/sweep.blood`.
 - **Properties:** `lib/note/props.blood` changes only what it can write back safely; everything else is `Raw`. `lists.blood` reads tags and
   aliases from such lists too, with their places, and `escapes.blood` has the signs behind a backslash. Compare names of properties with
   `note.is_tags` or `note.is_called`, never by letters.
@@ -172,7 +176,7 @@
 - **Help with writing:** `app/more.blood` joins the small features to the shared files: one message, `Msg.More`, and one field, `State.more`.
   `app/folds.blood` folds sections and lists (kept in the app's state, never in the note), `app/editor/offers.blood` is the menu after `/`, `#`
   and `[[`, `app/editor/parts.blood` the headings and blocks after `[[Note#`, `app/aliases.blood` the other names of notes for that list and quick open, `app/stars.blood` the stars and Obsidian's bookmarks, `app/counts.blood` the word count, `app/extract.blood` moves text to a new note.
-  `lib/note/footnote.blood` numbers footnotes. `--show folded|folds|slash|hashtags|templates|stars|focus|extract` draws them.
+  `lib/note/footnote.blood` numbers footnotes, and `app/feet.blood` puts them at the end of a page that is only read: there the blocks are not in the order of the file, so find one with `note_block_at`. `--show folded|folds|slash|hashtags|templates|stars|focus|extract` draws them.
 - **Versions:** `lib/save/versions.blood` lists what `lib/save` kept and says what is let go (`to_drop`), by the number in a name, never by the clock; `repo.past` and `repo.text_at` only read git.
   `app/versions.blood` asks both on a thread of its own and restores through the draft; `app/versions_panel.blood` draws. Call
   `State.keep_outgoing` before another program's text replaces a draft's. `--show versions|versions-beside|deleted` draws them (set `XDG_STATE_HOME`).

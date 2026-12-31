@@ -62,7 +62,7 @@ On one Apple silicon laptop, with the 39 demo notes:
 - Tables, embeds, formulas, diagrams, queries and code open as plain text when you click in them.
 - On USB sticks and other disks formatted as ExFAT or FAT, do not let two programs change the same note at the same moment: one of the two changes can be lost.
 - Deleting a folder cannot be undone with `Cmd+Z`. It goes to `.trash` in the vault, and can be moved back from there.
-- Repeating tasks know the common rules (`every 2 weeks`, `every month on the 15th`, `every weekday`, `when done`). With any other rule the task is ticked and the app says that no next one was made.
+- Repeating tasks know the common rules (`every 2 weeks`, `every month on the 15th`, `every weekday`, `when done`). With any other rule the task is ticked and the app says that no next one was made. `🏁 delete` works for repeating tasks; one that does not repeat stays when it is done.
 - Bases have no map view and no `html()` or `icon()`. Their filters and formulas are changed in the file. The graph sees notes only, not canvases or bases.
 - Text in pictures is read on a Mac only. SVG drawings, scanned PDFs without text of their own, locked PDFs, and files over 64 MB are not read, and small or careless handwriting can be misread. On a canvas, **Copy text** shows only in a card that is being written in.
 - Spotlight follows changes only while Bloodstone runs. To take a vault out of Spotlight, do it in the app before deleting the app.
@@ -72,8 +72,11 @@ On one Apple silicon laptop, with the 39 demo notes:
   Renaming a note changes links in the readable part of an `.excalidraw.md` note, which the app and, as far as we know, the plugin
   follow. Links inside the drawing's own data, and in plain `.excalidraw` files, keep the old name.
 - `dataviewjs` and other scripts in queries are shown, not run. Queries do not know `file.ctime`, `file.starred`, `hash()`, `embed()`,
-  `currencyformat()` or `csv()`. Of the settings of the Dataview plugin, ticks that add a day or tick what is under a task are not followed. `query` blocks know words, `"exact words"`, `path:` and `tag:`.
+  `currencyformat()` or `csv()`. Of the settings of the Dataview plugin, ticks that add a day or tick what is under a task are not followed. `query` blocks know what the search in all notes knows.
   What a query asks for beyond that is named in its place. No more than 1,000 results are shown, and a query that takes too long is stopped.
+- The search does not know `match-case:`. `file:` and `path:` look at notes and canvases, not at other files. Regular expressions have no
+  look-ahead, look-behind or back references, and one that takes too long in a note leaves that note out and says so.
+- A heading cannot get the words of another one when links could not tell the two apart. Links to it inside drawings and bases keep the old words.
 - In the light look, letters on a half-transparent dark box in a Mermaid diagram can be hard to read.
 - The browser version uses the keys of the Linux app, also on a Mac.
 - While writing, tables, embeds, formulas, diagrams, queries and the lines around code open as plain Markdown, and the page can shift there.
@@ -98,7 +101,7 @@ On one Apple silicon laptop, with the 39 demo notes:
   A line break in a value is typed as `\n`. Tags and aliases are also read from lists with comments or over several lines, which are not edited here.
 - **Tasks** (`Cmd+Shift+X`): every `- [ ]` of the vault, as overdue, today, next and without a date. It reads the signs of the
   Tasks plugin (📅 ⏳ 🛫 ✅ 🔁 ⏫) and `[due:: 2026-12-31]`. Ticking changes one line, and `Cmd+Z` takes it back.
-  A task with 🔁 leaves its next one above it, with its dates moved on, wherever it was ticked. `Cmd+N` in the list adds a task to today's note,
+  A task with 🔁 leaves its next one above it, with its dates moved on, wherever it was ticked. With `🏁 delete` only the next one stays. `Cmd+N` in the list adds a task to today's note,
   `Cmd+D` picks its day in a small month, and `Cmd+Up` and `Cmd+Down` change its priority.
 - **A calendar** under the tree: days with a note have a dot, a click opens or makes the day's note, and a week number the week's.
 - **Boards**: a note with `kanban-plugin: board`, as the Kanban plugin writes it, is lanes with cards. Drag, tick, add and reword them, with
@@ -110,7 +113,7 @@ On one Apple silicon laptop, with the 39 demo notes:
 - Daily and weekly notes (`Cmd+D`, `Cmd+Shift+D`), templates, and the vault's `.obsidian` settings for folders and
   note names. Settings are only read, never written.
 - Renaming or moving a note updates every link that would break, across the vault, and `Cmd+Z` takes the rename and
-  links back.
+  links back. **Rename the heading** (command palette) does the same for the heading at the cursor and all links to it, also in canvases, and says first how many there are.
 - Obsidian Bases: `.base` files and `base` blocks show notes as a table, cards or a list, with filters, formulas, groups
   and sums. Click a head to sort, or a cell to change that property in its note; `Cmd+Z` takes it back. **Columns** chooses
   what a view shows, in which order and how it is sorted, and writes only those lines of the `.base` file. What it does not know gets a message that names it. "New base for this folder" is in the command palette.
@@ -166,7 +169,9 @@ text("In", years, "years")
 ### Search and quick open
 
 - `Cmd+Shift+F` searches the text of every note and opens the result at the matching line.
-- All words must match; `"exact words"` must stay together; `path:folder` and `tag:name` narrow the search.
+- All words must match, and `"exact words"` must stay together. The operators are those of Obsidian: `-word`, `one OR two`, brackets, `file:`, `path:`,
+  `tag:`, `line:`, `block:`, `section:`, `task:`, `task-todo:`, `task-done:`, `[property]`, `[property:value]` and `/regular expressions/`.
+  The empty search lists them, and says what is wrong with one that cannot be read.
   Large and small letters and accents do not matter, so `santier` finds `ȘANTIER`. Replacing words ignores case, but never accents.
 - On a Mac the search also finds words in pictures and PDFs, with the page. A picture opens in the note that shows it, and a PDF in its own app. The Mac reads
   them by itself, in the background from the first search on, and what it read stays in `~/.local/state/bloodstone/`.
@@ -218,7 +223,7 @@ These are in the command palette (`Cmd+P`).
   to see everything. From afar, cards show only their titles.
 - Double-click the ground for a new card and a card to write in it, with the same live Markdown as in notes. Drag from a dot on
   a card's side to another card to join them, or to nothing for a new card. A group takes its cards along.
-- Links in cards open, and tasks in them can be ticked. Search in all notes and the links to a note find canvases as well.
+- Links in cards open, and tasks in them can be ticked. A click on the name of a PDF, sound or video opens it in its own app. Search in all notes and the links to a note find canvases as well.
 - Only what you change is written: fields that Bloodstone does not know, and the order of the file, stay as they are.
 
 ![A canvas](docs/images/canvas.png)
@@ -234,7 +239,7 @@ These are in the command palette (`Cmd+P`).
   pasted pictures. After `[[Note#` the note's headings are offered, and after `[[Note#^` its named blocks.
 - Type `/` for a menu of blocks, dates and templates, and `#` for the vault's tags. Pasting a web address over chosen text makes a link.
 - Headings and list items fold; what is folded is remembered by the app and never written into the note.
-- Footnotes are numbered, shown at the end, and lead there and back.
+- Footnotes are numbered, shown at the end while you read, and lead there and back. While you write they are where they were written.
 - Stars keep notes above the file tree, beside Obsidian's own bookmarks, which are only read.
 - Chosen text can move to a new note that leaves a link or shows itself in place (command palette).
 - A word count with reading time, and a view with only the note.
