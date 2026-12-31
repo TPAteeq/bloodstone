@@ -122,6 +122,7 @@ fn State.more_commands(s: State, mut out: Vec<Command>) {
     if !s.pane.reader.shut.is_empty() { out.push(command("Unfold all", "Ctrl+Alt+]", .More { act: .FoldAll { shut: false } })) }
     if !s.in_page { out.push(command("Export this note as a web page", "", .More { act: .Export })) }
     if !s.may_edit { return }
+    s.moving_commands(mut out)
     if s.chosen_text() is .Some(_) {
         out.push(command("Move the selection to a new note", "", .Ask { question: .Extract { embed: false } }))
         out.push(command("Move the selection to a new note and show it here", "", .Ask { question: .Extract { embed: true } }))

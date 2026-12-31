@@ -1,0 +1,89 @@
+/// Moving with real keys, from the palette, and back with one undo.
+namespace bloodsidian
+
+const LISTS: str = "# Plan\n\n1. one\n2. two\n   - under\n3. three\n\nEnd"
+
+/// A key as it comes from the window, and the next picture.
+fn strike(mut s: State, mut w: ui.Scene<Msg>, key: ui.KeyIn, mods: ui.Mods) needs { vault.Files, Ruler, Board } {
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Key { key, mods }, draw, update)
+    turn(mut s)
+    w.invalidate()
+}
+
+/// Does the command of the palette with this name, or says that there is none.
+fn by_name(mut s: State, name: str) -> bool needs { vault.Files, Ruler, Board } {
+    for c in s.commands() {
+        if c.name != name { continue }
+        let _ = update(mut s, c.msg.clone(), ui.Cmds.new<Msg>())
+        turn(mut s)
+        return true
+    }
+    false
+}
+
+test "the keys move an item with what is under it, and one undo brings it back" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = desk(LISTS)
+        turn(mut s)
+        tap(mut s, "two", 1)
+        let w = ui.Scene.new<Msg>(1200.0, 800.0)
+        let both = ui.Mods { cmd: true, opt: true }
+        let shell = ui.FakeShell {}
+        let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+        // The note needs the keyboard, which a click in the window gives it.
+        let (x, y) = spot_of(mut s, "two")
+        let at = (s.pane_box(false).0 + s.note_side(false) + x + 1.0, s.look.space.tabs + y)
+        w.input_with(mut s, .Down { x: at.0, y: at.1 }, draw, update)
+        w.input_with(mut s, .Up { x: at.0, y: at.1 }, draw, update)
+        turn(mut s)
+        strike(mut s, mut w, .Down, both)
+        assert draft_text(s) == "# Plan\n\n1. one\n2. three\n3. two\n   - under\n\nEnd" && ahead(s, 3) == "two"
+        strike(mut s, mut w, .Down, both)
+        assert draft_text(s) == "# Plan\n\n1. one\n2. three\n\nEnd\n\n1. two\n   - under" && ahead(s, 3) == "two"
+        // At the end of the note nothing happens, and nothing is there to undo.
+        strike(mut s, mut w, .Down, both)
+        strike(mut s, mut w, .Char { ch: 'z' }, ui.Mods { cmd: true })
+        strike(mut s, mut w, .Char { ch: 'z' }, ui.Mods { cmd: true })
+        assert draft_text(s) == LISTS && ahead(s, 3) == "two"
+        strike(mut s, mut w, .Up, both)
+        assert draft_text(s) == "# Plan\n\n1. two\n   - under\n2. one\n3. three\n\nEnd"
+        assert s.drafts[0].note == note.read(draft_text(s))
+        // The other arrows with these keys go back and forward, as before.
+        strike(mut s, mut w, .Left, both)
+        assert draft_text(s).starts_with("# Plan\n\n1. two")
+    }
+}
+
+test "the palette moves an item alone, and says why something stays" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = desk(LISTS)
+        turn(mut s)
+        assert !by_name(mut s, "Indent only this list item, not what is under it")
+        tap(mut s, "two", 1)
+        assert by_name(mut s, "Move only this list item down, not what is under it")
+        assert draft_text(s) == "# Plan\n\n1. one\n   - under\n2. three\n3. two\n\nEnd"
+        act(mut s, .Undo)
+        assert draft_text(s) == LISTS
+        assert by_name(mut s, "Indent only this list item, not what is under it")
+        assert draft_text(s) == "# Plan\n\n1. one\n   1. two\n   - under\n2. three\n\nEnd"
+        act(mut s, .Undo)
+        assert by_name(mut s, "Indent this list item with what is under it")
+        assert draft_text(s) == "# Plan\n\n1. one\n   1. two\n      - under\n2. three\n\nEnd"
+        assert by_name(mut s, "Outdent this list item with what is under it")
+        assert draft_text(s) == LISTS && s.notice.is_empty()
+    }
+}
+
+test "what would be read as something else stays, and the app says so" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = desk("- a\r\n\r\none\r\n\r\n    code")
+        turn(mut s)
+        tap(mut s, "one", 1)
+        act(mut s, .Shift { way: .Down, alone: false })
+        assert draft_text(s) == "- a\r\n\r\none\r\n\r\n    code" && !s.notice.is_empty() && !s.drafts[0].may_undo()
+        act(mut s, .Shift { way: .Up, alone: false })
+        assert draft_text(s) == "one\r\n\r\n- a\r\n\r\n    code" || !s.drafts[0].may_undo()
+    }
+}

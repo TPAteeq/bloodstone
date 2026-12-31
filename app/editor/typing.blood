@@ -17,6 +17,8 @@ pub enum Op {
     Enter
     Erase { back: bool, word: bool }
     Indent { back: bool }
+    /// Moves what the cursor is in, or list items in or out. `alone` leaves what is under an item.
+    Shift { way: note.Shift, alone: bool }
     Wrap { sign: str }
     /// Erases to the start or the end of the line on screen.
     EraseLine { back: bool }
@@ -74,7 +76,7 @@ pub enum Op {
 /// Whether it changes the text, and needs to know nothing about where letters are on the screen.
 fn Op.is_writing(op: Op) -> bool {
     match op {
-        .Type { .. } | .Commit { .. } | .EndCompose | .Late { .. } | .Enter | .Erase { .. } | .Kill | .Indent { .. } | .Wrap { .. } | .Check | .DropLines | .Link | .Cut | .Paste | .Undo | .Redo | .Tick { .. } | .SetProp { .. } | .AddProp { .. } | .DropProp { .. } | .Replace { .. } | .Put { .. } | .KeepValues { .. } | .Rewrite { .. } | .AddBlock { .. } | .Fill { .. } => true
+        .Type { .. } | .Commit { .. } | .EndCompose | .Late { .. } | .Enter | .Erase { .. } | .Kill | .Indent { .. } | .Shift { .. } | .Wrap { .. } | .Check | .DropLines | .Link | .Cut | .Paste | .Undo | .Redo | .Tick { .. } | .SetProp { .. } | .AddProp { .. } | .DropProp { .. } | .Replace { .. } | .Put { .. } | .KeepValues { .. } | .Rewrite { .. } | .AddBlock { .. } | .Fill { .. } => true
         _ => false
     }
 }
@@ -148,6 +150,7 @@ priv fn name_op(s: State, key: ui.KeyIn, m: ui.Mods) -> Option<Op> {
 
 /// The keys that work in a note. Ctrl arrives as `cmd`. On a Mac, Option goes by words and Command by lines.
 fn op_for(key: ui.KeyIn, m: ui.Mods, mac: bool) -> Option<Op> {
+    if m.opt && m.cmd && !m.ctrl && !m.shift && key is .Up | .Down { return .Some(.Shift { way: if key is .Up { .Up } else { .Down }, alone: false }) }
     // Elsewhere Alt belongs to the window: back and forward.
     if m.opt && (!mac || m.cmd) { return .None }
     if mac && m.ctrl { return if m.opt || m.cmd { .None } else { control_op(key, m.shift) } }
@@ -501,6 +504,10 @@ priv fn State.run_op(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, B
         .Enter => s.drafts[i].enter()
         .Erase { back, word } => s.drafts[i].erase(back, if word { .Word } else { .Letter })
         .Indent { back } => s.drafts[i].indent(back)
+        .Shift { way, alone } => {
+            let why = s.drafts[i].shift(way, alone)
+            if !why.is_empty() { s.notice = why }
+        }
         .Wrap { sign } => s.drafts[i].wrap(sign)
         .EraseLine { back } => {
             let (was, steps) = (s.drafts[i].sel, s.drafts[i].trail.len())
