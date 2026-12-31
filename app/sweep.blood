@@ -29,6 +29,10 @@ pub struct SweepWork {
     /// Notes that were left alone, and how many places in others.
     missed: Vec<str> = []
     lost: u64 = 0
+    /// What to say when all went well, if there is more to say than the count.
+    told: str = ""
+    /// Without the change in the first note, the others make no sense.
+    leads: bool = false
 }
 
 pub struct Sweep {
@@ -397,7 +401,10 @@ fn State.run_work(mut s: State) -> bool needs { save.Notes, vault.Files, std.sys
                     w.count += f.back.len()
                     w.done.push(f)
                 }
-                .Err(_) => w.missed.push(p)
+                .Err(_) => {
+                    w.missed.push(p)
+                    if w.leads && i == 0 { w.at = total }
+                }
             }
         }
     }
@@ -430,6 +437,7 @@ priv fn State.end_work(mut s: State, move w: SweepWork) needs { save.Notes, vaul
         if w.lost > 0 { told = "$told ${count_of(w.lost, "place")} changed since, and stayed as they are." }
     } else {
         told = keys("Changed ${count_of(w.count, "place")} in ${count_of(w.done.len(), "note")}. Ctrl+Z takes it back.")
+        if !w.told.is_empty() && w.missed.is_empty() { told = w.told.clone() }
         if w.done.is_empty() { told = "Nothing was changed." }
     }
     if !w.missed.is_empty() { told = "$told Left alone, because they changed meanwhile or cannot be written: ${some_names(w.missed)}." }

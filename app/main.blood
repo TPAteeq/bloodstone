@@ -241,6 +241,7 @@ priv fn show_box(mut s: State, name: str) needs { std.sys.Process, std.sys.Clock
     let i = s.open_draft() ?? return
     match name {
         "new" => s.ask(.New)
+        "retitle" => { if s.heading_here() is .Some(h) { s.ask(.Heading { path: s.path(), start: h.start, was: h.words.clone() }) } }
         "rename" => s.ask(.Rename { path: s.path() })
         "newprop" => s.ask(.NewProperty)
         "delete" => s.ask(.Delete { path: s.path() })

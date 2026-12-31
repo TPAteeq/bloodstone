@@ -11,6 +11,8 @@ pub enum Question {
     /// The words on a line, the name of a group or the address of a link, on the open canvas.
     Label { path: str, id: str, line: bool }
     Rename { path: str }
+    /// Other words for a heading of the note at `path`, whose block starts at `start`.
+    Heading { path: str, start: u64, was: str }
     Delete { path: str }
     Folder { ask: FolderAsk }
     /// A name for the note that gets the chosen text.
@@ -54,6 +56,8 @@ pub struct Ask {
     /// How many links a new name changes, in how many notes, and the name this was counted for.
     links: Option<(u64, u64)> = .None
     counted: str = ""
+    /// The canvases that may have links to the note, once they were looked at.
+    boards: Option<Vec<str>> = .None
 }
 
 /// Something to do on disk, after everything typed so far is saved.
@@ -63,6 +67,7 @@ pub enum FileJob {
     Create { path: str, template: str }
     /// With `undo`, a renaming is taken back.
     Rename { from: str, to: str, undo: Vec<Followed> }
+    Heading { path: str, start: u64, was: str, to: str }
     /// Opens the note of a day or its week, and makes it if there is none. Without a day it is today.
     Diary { week: bool, day: Option<i64> }
     /// Goes on with a change in many notes.
@@ -107,6 +112,7 @@ fn State.ask(mut s: State, q: Question) {
             .New | .NewCanvas | .NewDrawing => if folder.is_empty() { "" } else { "$folder/" }
             .Label { id, line, .. } => s.label_now(id, line)
             .Rename { path } => without_ending(path)
+            .Heading { was, .. } => was.clone()
             .Folder { ask } => ask.first_text()
             .Extract { .. } => s.extract_name()
             .Delete { .. } | .NewProperty | .Spotlight => ""
@@ -171,6 +177,14 @@ fn State.answer(mut s: State) -> bool {
     let .Some(q) = s.ask.on.clone() else { return true }
     if q is .Delete { path } {
         s.jobs.push(.Trash { path: path.clone() })
+        return true
+    }
+    if q is .Heading { path, start, was } {
+        let to = s.ask.text.trim()
+        if to.is_empty() { s.ask.trouble = "Type the new words." }
+        // What was said about these words still counts.
+        if !s.ask.trouble.is_empty() { return false }
+        if to != was { s.jobs.push(.Heading { path: path.clone(), start, was: was.clone(), to }) }
         return true
     }
     if q is .Folder { ask } { return s.answer_folder(ask) }
@@ -386,6 +400,10 @@ pub fn State.run_jobs(mut s: State) -> bool needs { save.Notes, vault.Files, std
                 } else { s.say_failed("Cannot make this note", outcome) }
             }
             .Rename { from, to, undo } => { if s.rename_note(from, to, undo) { changed = true } }
+            .Heading { path, start, was, to } => {
+                s.rename_heading(path, start, was, to)
+                changed = true
+            }
             .Diary { week, day } => { if s.open_diary(week, day) { changed = true } }
             .Sweep => { if s.run_work() { changed = true } }
             .Vault { job } => { if s.run_vault_job(job) { changed = true } }
@@ -628,6 +646,7 @@ pub fn draw_ask(s: State, q: Question, mut v: ui.View<Msg>) {
         .DrawWords { .. } => ("Words for the drawing", "Enter puts them there.")
         .Label { line, id, .. } => s.label_words(id, line)
         .Rename { .. } => ("Rename or move", s.rename_hint())
+        .Heading { .. } => ("Rename this heading", s.heading_hint())
         .Extract { embed } => ("Move this text to a new note", if embed { "Enter makes the note, and shows it here in place of the text." } else { "Enter makes the note, and leaves a link here." })
         .Folder { ask } => s.folder_words(ask)
         .NewProperty => ("Add a property", "A name, a colon and a value, such as status: seed. Enter adds it.")
