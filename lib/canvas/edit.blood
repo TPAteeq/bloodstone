@@ -125,7 +125,7 @@ pub fn set(src: str, j: Json, name: str, value: Option<str>, mut out: Vec<index.
 }
 
 /// The value of the node or line that item `item` of a list is.
-priv fn Board.item(b: Board, name: str, item: u64) -> view Json from { b } {
+fn Board.item(b: Board, name: str, item: u64) -> view Json from { b } {
     let f = b.root.find(name) ?? 0
     b.root.fields[f].value.items[item]
 }

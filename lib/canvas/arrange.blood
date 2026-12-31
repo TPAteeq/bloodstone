@@ -1,0 +1,103 @@
+/// Puts nodes in line, and folds groups.
+namespace canvas
+
+/// Where chosen nodes meet.
+@derive(Copy, Eq, Show)
+pub enum Align { Left, Center, Right, Top, Middle, Bottom }
+
+/// How high a folded group is.
+pub const FOLDED_HIGH: f32 = 48.0
+
+/// Moves these nodes so that they stand in one line. What lies in a group comes along.
+pub fn Board.align(b: Board, nodes: Vec<u64>, how: Align) -> Vec<(u64, Area)> {
+    let box = Board { nodes: [b.nodes[n].clone() for n in nodes] }.bounds() ?? return []
+    b.shifted([(n, match how {
+                .Left => (box.x - b.nodes[n].at.x, 0.0)
+                .Center => (box.x + box.w / 2.0 - b.nodes[n].at.x - b.nodes[n].at.w / 2.0, 0.0)
+                .Right => (box.right() - b.nodes[n].at.right(), 0.0)
+                .Top => (0.0, box.y - b.nodes[n].at.y)
+                .Middle => (0.0, box.y + box.h / 2.0 - b.nodes[n].at.y - b.nodes[n].at.h / 2.0)
+                .Bottom => (0.0, box.bottom() - b.nodes[n].at.bottom())
+            }) for n in nodes])
+}
+
+/// Moves these nodes so that the gaps between them are equal. The first and the last one stay.
+pub fn Board.spread(b: Board, nodes: Vec<u64>, down: bool) -> Vec<(u64, Area)> {
+    if nodes.len() < 3 { return [] }
+    let order = nodes.clone()
+    order.sort_by() { p, q =>
+        let (a, c) = (b.nodes[p].at, b.nodes[q].at)
+        let (x, y) = if down { (a.y + a.h / 2.0, c.y + c.h / 2.0) } else { (a.x + a.w / 2.0, c.x + c.w / 2.0) }
+        if x < y { std.Ordering.Less } else if x > y { std.Ordering.Greater } else { std.Ord.cmp(p, q) }
+    }
+    let (first, last) = (b.nodes[order[0]].at, b.nodes[order[order.len() - 1]].at)
+    let room = if down { last.bottom() - first.y } else { last.right() - first.x }
+    for n in order { room -= if down { b.nodes[n].at.h } else { b.nodes[n].at.w } }
+    let gap = room / (order.len() - 1).to_f32()
+    let out: Vec<(u64, (f32, f32))> = []
+    let at = if down { first.y } else { first.x }
+    for i in 0..order.len() {
+        let a = b.nodes[order[i]].at
+        if i > 0 && i + 1 < order.len() { out.push((order[i], if down { (0.0, at - a.y) } else { (at - a.x, 0.0) })) }
+        at += (if down { a.h } else { a.w }) + gap
+    }
+    b.shifted(out)
+}
+
+/// The new places of nodes that move by so much, with all that lies in them. Each moves once, also when its group does.
+priv fn Board.shifted(b: Board, all: Vec<(u64, (f32, f32))>) -> Vec<(u64, Area)> {
+    let done: std.Map<u64, bool> = std.Map.new()
+    for (n, _) in all { done.insert(n, true) }
+    let out: Vec<(u64, Area)> = []
+    for (n, (x, y)) in all {
+        for i in b.with_inside(n) {
+            if i != n && done.contains(i) { continue }
+            done.insert(i, true)
+            let a = b.nodes[i].at
+            out.push((i, Area { x: a.x + x, y: a.y + y, ..a }))
+        }
+    }
+    out
+}
+
+/// Folds a group or opens it. Programs that do not know the field show the group as it was.
+pub fn Board.fold(b: Board, node: u64, on: bool) -> Vec<index.Edit> {
+    let out: Vec<index.Edit> = []
+    if !b.nodes[node].is_group() || b.nodes[node].folded == on { return out }
+    set(b.src, b.item("nodes", b.nodes[node].item), "collapsed", if on { .Some("true") } else { .None }, mut out)
+    out
+}
+
+/// For each node the largest folded group that it lies in, or the node itself.
+pub fn Board.stand_ins(b: Board) -> Vec<u64> {
+    let out = [i for i in 0..b.nodes.len()]
+    let size: Vec<f32> = [0.0 for _ in b.nodes]
+    for g in 0..b.nodes.len() {
+        if !b.nodes[g].folded { continue }
+        let own = b.nodes[g].at.w * b.nodes[g].at.h
+        for i in b.with_inside(g) {
+            if i == g || own < size[i] { continue }
+            size[i] = own
+            out[i] = g
+        }
+    }
+    out
+}
+
+/// The nearest of `among` that lies on this side of an area.
+pub fn Board.next(b: Board, from: Area, side: Side, among: Vec<u64>) -> Option<u64> {
+    let best: Option<u64> = .None
+    let least: f32 = 0.0
+    for i in among {
+        let a = b.nodes[i].at
+        let (dx, dy) = (a.x + a.w / 2.0 - from.x - from.w / 2.0, a.y + a.h / 2.0 - from.y - from.h / 2.0)
+        let (along, across) = match side { .Left => (-dx, dy), .Right => (dx, dy), .Top => (-dy, dx), .Bottom => (dy, dx) }
+        if along <= 1.0 { continue }
+        let far = along + 2.0 * std.f32.abs(across)
+        if best is .None || far < least {
+            best = .Some(i)
+            least = far
+        }
+    }
+    best
+}
