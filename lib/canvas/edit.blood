@@ -157,6 +157,13 @@ pub fn Board.say(b: Board, node: u64, text: str) -> Vec<index.Edit> {
     out
 }
 
+/// Another part of the note for a card that shows one.
+pub fn Board.show_part(b: Board, node: u64, part: str) -> Vec<index.Edit> {
+    let out: Vec<index.Edit> = []
+    set(b.src, b.item("nodes", b.nodes[node].item), "subpath", .Some(quoted(part)), mut out)
+    out
+}
+
 /// The words on a line. Without any, the field goes.
 pub fn Board.label(b: Board, edge: u64, text: str) -> Vec<index.Edit> {
     let out: Vec<index.Edit> = []

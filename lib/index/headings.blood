@@ -1,0 +1,126 @@
+/// Which links must change when a heading gets other words, so that each still leads where it led.
+namespace index
+
+/// A heading that gets other words. `block` is its place among the blocks, which is the same before and after. `edit` changes the heading.
+pub struct NewHeading { old: note.Headings, new: note.Headings, block: u64, words: str, edit: Edit, names: std.Map<u64, str> }
+
+/// The changes for one text. `links` says how many links they are for, also when one says the new words already. `lost` counts the links
+/// that no name can lead to their heading any more, because another one has the same words.
+@derive(Eq, Show)
+pub struct Led { edits: Vec<Edit> = [], links: u64 = 0, lost: u64 = 0 }
+
+/// Reads the note before and after. `start` is where the heading's block begins, and `was` what its words are.
+pub fn NewHeading.read(src: str, start: u64, was: str, typed: str) -> Result<NewHeading, str> {
+    let n = note.read(src)
+    let gone = "This heading changed in the meantime."
+    let .Some(block) = n.blocks.find_index({ b => b.start == start && b.kind is .Heading { .. } }) else { return .Err(gone) }
+    let .Some((from, to)) = n.heading_words(src, block) else { return .Err(gone) }
+    if src[from..to] != was { return .Err(gone) }
+    let words = typed.trim()
+    if words.is_empty() { return .Err("Type the new words.") }
+    let edit = Edit { from, to, text: words }
+    let after = apply(src, [edit.clone()])
+    let m = note.read(after)
+    // The new words must not make anything else of the heading, or of what is around it.
+    let same = m.blocks.len() == n.blocks.len() && m.blocks[block].id == n.blocks[block].id && m.blocks[block].whole == n.blocks[block].whole
+    if same { for i in 0..n.blocks.len() { if m.blocks[i].kind != n.blocks[i].kind || m.blocks[i].group != n.blocks[i].group { same = false } } }
+    if same { same = m.heading_words(after, block) is .Some((a, b)) && after[a..b] == edit.text }
+    if !same { return .Err("With these signs it would not be the same heading any more.") }
+    let shown = note.link_words(m.blocks[block].text.plain)
+    if m.headings().steps([shown.clone()], .None).any({ x => x is .None }) || shown.is_empty() { return .Err("It needs a letter or a number, so that links can lead to it.") }
+    let names: std.Map<u64, str> = std.Map.new()
+    let at: u64 = 0
+    for p in m.parts() {
+        if p.level == 0 { continue }
+        while at < m.blocks.len() && (m.blocks[at].start != p.start || !(m.blocks[at].kind is .Heading { .. })) { at += 1 }
+        names.insert(at, p.name.clone())
+    }
+    .Ok(NewHeading { old: n.headings(), new: m.headings(), block, words: shown, edit, names })
+}
+
+/// The last heading that is named.
+priv fn last_of(all: Vec<Option<u64>>) -> Option<u64> {
+    let out: Option<u64> = .None
+    for x in all { if x is .Some(_) { out = x } }
+    out
+}
+
+/// What becomes of the names in one link: other ones, or nothing when they stay. The second value is false when no name will do.
+/// The third is whether the link has to do with the heading.
+priv fn NewHeading.follow(h: NewHeading, names: Vec<str>) -> (Option<Vec<str>>, bool, bool) {
+    let was = h.old.steps(names, .None)
+    let .Some(want) = last_of(was) else { return (.None, true, false) }
+    let hit = was.contains(.Some(h.block))
+    let now = [if was[i] == .Some(h.block) { h.words.clone() } else { names[i].clone() } for i in 0..names.len()]
+    if last_of(h.new.steps(now, .None)) == .Some(want) { return (if hit { .Some(now) } else { .None }, true, hit) }
+    // Another heading with these words comes first, so this one is named together with those above it.
+    match h.names.get_cloned(want) { .Some(n) => (.Some(n.split("#")), true, true), .None => (.None, false, true) }
+}
+
+/// The part that a card on a canvas shows, such as `#Beds#South`, as it is to be from now on.
+pub fn NewHeading.part(h: NewHeading, part: str) -> (Option<str>, bool, bool) {
+    if !part.starts_with("#") || part.starts_with("#^") { return (.None, true, false) }
+    let (names, fits, about) = h.follow(part[1..].clone().split("#"))
+    (match names { .Some(n) => .Some("#${std.text.join(n, "#")}"), .None => .None }, fits, about)
+}
+
+/// Where the part of a link stands, behind its first `#`.
+priv fn part_at(text: str, l: LinkAt) -> Option<(u64, u64)> {
+    let at = l.to
+    while at < l.end && text.byte(at) <= 32 { at += 1 }
+    if at >= l.end || text.byte(at) != '#' { return .None }
+    let from = at + 1
+    let to = from
+    if l.how is .Wiki {
+        while to < l.end - 2 && text.byte(to) != '|' { to += 1 }
+        // In a table the bar has a sign in front of it.
+        if to < l.end - 2 && text.byte(to - 1) == '\\' { to -= 1 }
+    } else {
+        // An address without `<…>` ends at a blank, or at the last sign of the link.
+        let stop = if text.byte(l.end - 1) == ')' { l.end - 1 } else { l.end }
+        let pointed = l.how is .Pointed
+        while to < stop && (if pointed { text.byte(to) != '>' && text.byte(to) != '\n' } else { text.byte(to) > 32 }) { to += 1 }
+    }
+    if from < to { .Some((from, to)) } else { .None }
+}
+
+/// Words as they stand in this link.
+priv fn written_in(text: str, l: LinkAt, words: str, front: u64) -> str {
+    match l.how {
+        // A property may be written between signs of its own. Links do not look at them.
+        .Wiki => if l.from < front { std.text.join([w.clone() for w in words.replace("\"", " ").replace("'", " ").split(" ") if !w.is_empty()], " ") } else { words.clone() }
+        .Address => encode(words)
+        .Pointed => words.replace("%", "%25").replace("<", "%3C").replace(">", "%3E")
+    }
+}
+
+/// The changes for `text`. `leads` tells whether the name in a link means the note with the heading.
+pub fn NewHeading.edits(h: NewHeading, text: str, leads: str -> bool) -> Led {
+    let out = Led {}
+    if !text.contains("#") { return out }
+    let front = note.front_end(text)
+    for l in links_and_own(text) {
+        let (from, to) = part_at(text, l) ?? continue
+        if !leads(l.name) { continue }
+        let raw = text[from..to].clone().split("#")
+        let names = [if l.how is .Wiki { r.trim() } else { decode(r).trim() } for r in raw]
+        if names[0].starts_with("^") { continue }
+        let (now, fits, about) = h.follow(names)
+        if about { out.links += 1 }
+        if !fits { out.lost += 1 }
+        let .Some(new) = now else { continue }
+        if new.len() != names.len() {
+            out.edits.push(Edit { from, to, text: std.text.join([written_in(text, l, n, front) for n in new], "#") })
+            continue
+        }
+        // Only the names that change are written anew.
+        let at = from
+        for i in 0..raw.len() {
+            let (a, b) = trimmed(text, at, at + raw[i].len())
+            at += raw[i].len() + 1
+            let word = written_in(text, l, new[i], front)
+            if new[i] != names[i] && text[a..b] != word { out.edits.push(Edit { from: a, to: b, text: word }) }
+        }
+    }
+    out
+}

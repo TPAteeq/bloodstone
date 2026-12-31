@@ -44,7 +44,16 @@ pub fn links_at(text: str) -> Vec<LinkAt> {
 }
 
 /// The same when the parts of the note are known.
-priv fn links_with(text: str, front: u64, parts: note.Stretches) -> Vec<LinkAt> {
+priv fn links_with(text: str, front: u64, parts: note.Stretches) -> Vec<LinkAt> { [l.clone() for l in all_links(text, front, parts) if !l.name.is_empty()] }
+
+/// All links, and also those without a name, which lead to a part of the note itself, such as `[[#Beds]]`.
+fn links_and_own(text: str) -> Vec<LinkAt> {
+    if !text.contains("[") { return [] }
+    let front = note.front_end(text)
+    all_links(text, front, note.stretches(text, front))
+}
+
+priv fn all_links(text: str, front: u64, parts: note.Stretches) -> Vec<LinkAt> {
     let out: Vec<LinkAt> = []
     let at: u64 = 0
     while at < front {
@@ -63,7 +72,7 @@ priv fn links_with(text: str, front: u64, parts: note.Stretches) -> Vec<LinkAt> 
         let (a, b) = if inner.starts_with("%") { (from, to) } else { (from + 4, std.num.max(to - 3, from + 4)) }
         while a < b && text.byte(from) == '%' && text.byte(a) == '%' { a += 1 }
         while a < b && text.byte(from) == '%' && text.byte(b - 1) == '%' { b -= 1 }
-        for l in links_at(text[a..b].clone()) { out.push(LinkAt { name: l.name.clone(), from: l.from + a, to: l.to + a, how: l.how, start: l.start + a, end: l.end + a }) }
+        for l in links_and_own(text[a..b].clone()) { out.push(LinkAt { name: l.name.clone(), from: l.from + a, to: l.to + a, how: l.how, start: l.start + a, end: l.end + a }) }
     }
     out.sort_by { a, b => std.Ord.cmp(a.from, b.from) }
     out
@@ -100,7 +109,7 @@ priv fn links_between(text: str, start: u64, stop: u64, between: bool, mut out: 
                 while end < j && text.byte(end) != '|' && text.byte(end) != '#' { end += 1 }
                 if end < j && text.byte(end) == '|' && text.byte(end - 1) == '\\' { end -= 1 }
                 let (from, to) = trimmed(text, i + 2, end)
-                if from < to { out.push(LinkAt { name: text[from..to].clone(), from, to, how: .Wiki, start: i, end: j + 2 }) }
+                if from < to || text.byte(end) == '#' { out.push(LinkAt { name: text[from..to].clone(), from, to, how: .Wiki, start: i, end: j + 2 }) }
                 i = j + 2
                 continue
             }
@@ -147,7 +156,7 @@ priv fn links_between(text: str, start: u64, stop: u64, between: bool, mut out: 
 /// Puts the address at `from..to` among the links when it leads to a file.
 priv fn put_address(text: str, from: u64, to: u64, how: LinkKind, whole: (u64, u64), mut out: Vec<LinkAt>) {
     let .File { target } = aim_of(text[from..to].clone()) else { return }
-    if target.name.is_empty() { return }
+    if target.name.is_empty() && target.part.is_empty() { return }
     let end = from
     while end < to && text.byte(end) != '#' { end += 1 }
     out.push(LinkAt { name: target.name, from, to: trimmed(text, from, end).1, how, start: whole.0, end: whole.1 })
