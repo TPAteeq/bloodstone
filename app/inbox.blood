@@ -70,6 +70,8 @@ pub struct Inbox {
     wide: f32 = 0.0
     top: f32 = 0.0
     open: Vec<u64> = []
+    /// Who is being answered now, when everything they change has to wait, also in the open note. Empty for agents that the user connected.
+    hold: str = ""
 }
 
 @derive(Eq, Show)
