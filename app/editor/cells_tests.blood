@@ -251,7 +251,7 @@ test "aligning a cell with a backslash at its end keeps the bar" {
 test "at random every command for tables does what it says or nothing, and one undo brings all back" {
     provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
         let d = Lots { state: 20270101 }
-        let parts: Vec<str> = ["a", "", " b ", "a\\ ", "\\\\", "\\|", "`", "`c|d`", "`` ` ``", " [[n\\|m]] ", "[x](y)", "木", " é", "**w** ", "\\`", "| "]
+        let parts: Vec<str> = ["a", "", " b ", "a\\ ", "\\\\", "\\|", "`", "`c|d`", "`` ` ``", " [[n\\|m]] ", "[x](y)", "木", " é", "**w** ", "\\`", "| ", "`", "`", "`c`", "`c|d`", "`e`"]
         let acts: Vec<note.GridAct> = [.RowAbove, .RowBelow, .RowUp, .RowDown, .RowDrop, .ColumnBefore, .ColumnAfter, .ColumnBack, .ColumnOn, .ColumnDrop, .Align { to: .Left }, .Align { to: .Center }, .Align { to: .Right }]
         let (done, refused) = (0u64, 0u64)
         for _ in 0..500 {
@@ -278,7 +278,7 @@ test "at random every command for tables does what it says or nothing, and one u
             act(mut s, .Table { act: a })
             let now = draft_text(s)
             if now == src {
-                if !s.notice.is_empty() { refused += 1 }
+                if s.notice.contains("left as it is") { refused += 1 }
                 continue
             }
             done += 1
@@ -287,7 +287,8 @@ test "at random every command for tables does what it says or nothing, and one u
             act(mut s, .Undo)
             assert draft_text(s) == src
         }
-        assert done > 200 && refused < done
+        // Some of them would have joined two cells.
+        assert done > 200 && refused > 0 && refused < done / 4
     }
 }
 
@@ -329,4 +330,15 @@ priv fn expected(old: Vec<Vec<str>>, act: note.GridAct, line: u64, col: u64) -> 
     }
     if act is .RowAbove && std.num.max(r, 1) >= old.len() { out.push(blank) }
     out
+}
+
+test "a move that would join two cells is refused with a message" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let src = "| a | b |\n|---|---|\n| `c` | ` |"
+        let s = desk(src)
+        turn(mut s)
+        tap(mut s, "b |", 1)
+        assert by_name(mut s, "Table: move this column to the left")
+        assert draft_text(s) == src && s.notice.contains("left as it is") && !s.drafts[0].may_undo()
+    }
 }
