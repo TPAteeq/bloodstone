@@ -178,12 +178,7 @@ fn State.show_found(mut s: State, from: u64, to: u64) {
         let _ = s.pane.reader.list.scroll_to(0)
         return
     }
-    let found: Option<u64> = .None
-    for i in 0..s.pane.reader.page.note.blocks.len() {
-        let b = s.pane.reader.page.note.blocks.get_view(i) ?? break
-        if b.start <= from && !s.pane.reader.page.note.is_embedded(b) { found = .Some(i) }
-    }
-    let block = found ?? return
+    let block = note_block_at(s.pane.reader.page.note, from) ?? return
     s.open_fold(block)
     let b = s.pane.reader.page.note.blocks.get_view(block) ?? return
     let at = if b.kind is .Table { .. } {

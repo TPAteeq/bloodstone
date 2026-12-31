@@ -220,7 +220,9 @@ pub struct RawPart { from: u64, to: u64, text: str }
 /// Reads the note in `src`, which stands at `path`, with everything it shows. `strict` is for a page that others will see.
 pub fn read_page(src: str, path: str, lib: Library, strict: bool = false) -> Page needs { vault.Files } {
     let inside: std.Map<str, note.Note> = std.Map.new()
-    make_page(note.read(src, strict), path, lib, .None, mut inside, .None, strict)
+    let page = make_page(note.read(src, strict), path, lib, .None, mut inside, .None, strict)
+    page.feet_last()
+    page
 }
 
 /// The raw part as a block. It looks like what it replaces.

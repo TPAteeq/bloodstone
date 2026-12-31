@@ -1,0 +1,61 @@
+/// Footnotes stand where they were written while a note is written, and at its end while it is read.
+namespace bloodsidian
+
+/// Blocks that one note holds, while they are put in order. `inside` is the group of a note that is shown in another one.
+priv struct FeetOf { inside: Option<u64>, quote: u64, feet: Vec<note.Block> = [] }
+
+/// A footnote's text, or a later paragraph of it, that may go to the end. Those in an answer stay with it.
+priv fn is_loose_foot(n: note.Note, b: note.Block) -> bool {
+    b.is_foot() && !n.is_answer(b) && !(b.group is .Some(g) && n.groups[g].kind is .Feet)
+}
+
+/// Puts the footnotes of the note, and those of each note shown inside, at the end of it in the order of their numbers.
+fn Page.feet_last(mut p: Page) {
+    if !p.note.blocks.any({ b => is_loose_foot(p.note, b) }) { return }
+    let out: Vec<note.Block> = []
+    let places: Vec<u64> = []
+    let open: Vec<FeetOf> = [FeetOf { inside: .None, quote: 0 }]
+    for b in p.note.blocks {
+        let inside = p.note.embed_of(b)
+        let own = b.group is .Some(g) && p.note.groups[g].kind is .Feet
+        while open.len() > 1 && open[open.len() - 1].inside != inside { put_shelf(p.note, mut open, mut out) }
+        if open[open.len() - 1].inside != inside { open.push(FeetOf { inside, quote: b.quote }) }
+        // Those that are written between the words come last.
+        if own && open.len() == 1 { put_shelf(p.note, mut open, mut out) }
+        places.push(out.len())
+        if is_loose_foot(p.note, b) { open[open.len() - 1].feet.push(b.clone()) } else { out.push(b.clone()) }
+    }
+    while open.len() > 1 { put_shelf(p.note, mut open, mut out) }
+    put_shelf(p.note, mut open, mut out)
+    p.note.blocks = move out
+    for t in mut p.ticks { t.block = places[t.block] }
+}
+
+/// Puts down the footnotes of the innermost note. The outermost one stays open.
+priv fn put_shelf(n: note.Note, mut open: Vec<FeetOf>, mut out: Vec<note.Block>) {
+    let last = open.len() - 1
+    let at: u64 = 0
+    // The later paragraphs of a footnote have its number.
+    let all: Vec<(u64, u64)> = []
+    for b in open[last].feet {
+        if b.marker is .Number { n: k } { at = k }
+        all.push((at, all.len()))
+    }
+    all.sort()
+    let depth: u64 = match open[last].inside { .Some(g) => n.groups[g].depth + 1, .None => 1 }
+    for (_, i) in all { out.push(note.Block { group: open[last].inside, depth, quote: open[last].quote, ..open[last].feet[i].clone() }) }
+    if last == 0 { open[0].feet = [] } else { open.truncate(last) }
+}
+
+/// The block of the note itself with byte `at` of the file in it: of all that start at or before it, the one that starts last.
+fn note_block_at(n: note.Note, at: u64) -> Option<u64> {
+    let found: Option<u64> = .None
+    let start: u64 = 0
+    for i in 0..n.blocks.len() {
+        let b = n.blocks.get_view(i) ?? break
+        if b.start > at || b.start < start || n.is_embedded(b) { continue }
+        found = .Some(i)
+        start = b.start
+    }
+    found
+}

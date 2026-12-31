@@ -172,17 +172,8 @@ fn State.fold_again(mut s: State, path: str, view: f32) {
     s.pane.reader.goal = .None
 }
 
-/// The last block of the note itself that starts at or before a byte of the file.
-fn Reader.block_with(r: Reader, byte: u64) -> Option<u64> {
-    let found: Option<u64> = .None
-    for i in 0..r.page.note.blocks.len() {
-        let b = r.page.note.blocks.get_view(i) ?? break
-        if r.page.note.is_embedded(b) { continue }
-        if b.start > byte { break }
-        found = .Some(i)
-    }
-    found
-}
+/// The block of the note itself with a byte of the file in it.
+fn Reader.block_with(r: Reader, byte: u64) -> Option<u64> { note_block_at(r.page.note, byte) }
 
 /// Opens the fold that the cursor is in.
 fn State.open_at_caret(mut s: State, i: u64) {

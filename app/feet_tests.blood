@@ -1,0 +1,58 @@
+/// Footnotes at the end of the note while it is read, and in their place while it is written.
+namespace bloodsidian
+
+const FEET_NOTE: str = "Text[^b] here[^a].\n\n[^a]: foot one\n\n    more of one\n\n[^b]: second\n\nMore text ^[own].\n\n- item\n\n[^c]: nobody asks\n\n# Last part\nEnd words."
+
+priv fn shown_words(p: Page) -> Vec<str> { [std.text.join(b.text.plain.replace("↩", "").split(" "), " ").trim() for b in p.note.blocks if b.kind is .Para | .Title | .Heading { .. }] }
+
+test "footnotes come at the end of the note, by number, also in a note that is shown inside" {
+    provide { std.sys.MemFs, vault.Files.Disk } {
+        put("/e/in.md", "In[^1].\n\n[^1]: inner\n\nAfter it.")
+        put("/e/n.md", "")
+        let lib = Library.new("/e", vault.list_all("/e"))
+        let p = read_page(FEET_NOTE, "n.md", lib)
+        assert shown_words(p) == ["Text1 here2.", "More text 3.", "item", "Last part", "End words.", "second", "foot one", "more of one", "nobody asks", "own"]
+        assert p.note.find_part("^fn:a") is .Some((6, 7)) && p.note.find_part("Last part") is .Some((3, _))
+        let q = read_page("Top[^x].\n\n[^x]: outer\n\n- a\n  ![[in]]\n\n> Said[^y]\n>\n> [^y]: quoted\n\nEnd.", "n.md", lib)
+        assert shown_words(q) == ["Top1.", "a", "in", "In1.", "After it.", "inner", "Said2", "End.", "outer", "quoted"]
+        let last = q.note.blocks[q.note.blocks.len() - 1].clone()
+        assert last.group is .None && last.depth == 1 && last.quote == 0
+        // A note without any stays as it is.
+        assert shown_words(read_page("a\n\nb", "n.md", lib)) == ["a", "b"]
+    }
+}
+
+test "a click while reading keeps the line in its place, and footnotes are where they were written" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = desk(FEET_NOTE)
+        turn(mut s)
+        for words in ["End words", "More text", "second", "foot one", "Text"] {
+            let (_, before) = spot_of(mut s, words)
+            tap(mut s, words, 1)
+            assert ahead(s, words.len()) == words && s.pane.editing
+            let (_, after) = spot_of(mut s, words)
+            // Only the top of the note can be in the way.
+            assert std.f32.abs(before - after) < 8.0 || s.pane.reader.list.offset() == 0
+            let starts = [b.start for b in s.pane.reader.page.note.blocks if !s.pane.reader.page.note.is_embedded(b)]
+            for i in 1..starts.len() { assert starts[i - 1] <= starts[i] }
+            act(mut s, .Leave)
+            assert s.pane.reader.page.note == read_page(FEET_NOTE, "n.md", s.lib).note
+        }
+        assert draft_text(s) == FEET_NOTE
+        // A search leads to the words, wherever they are shown.
+        for words in ["foot one", "End words", "second"] {
+            let at = FEET_NOTE.find(words) ?? 0
+            s.show_found(at, at + words.len())
+            assert s.pane.reader.goal is .Some(g) && s.pane.reader.page.note.blocks[g.block].text.plain.contains(words)
+        }
+    }
+}
+
+test "a page for others has all footnotes in one list at its end" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = desk(FEET_NOTE)
+        turn(mut s)
+        let html = s.web_page()
+        assert html.count("<ol class=\"feet\">") == 2 && (html.find("<ol class=\"feet\">") ?? 0) > (html.find("End words.") ?? 9999999)
+    }
+}
