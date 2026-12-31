@@ -375,6 +375,11 @@ priv fn trace_text(src: view str, from: u64, to: u64, plain: str, code: bool, ma
                 s = e + 1
                 continue
             }
+            // The tag of coloured words is a sign, too.
+            if c == '<' && mark_tag(src, s) is .Some(t) && t.end <= to && !(want == '<' && has(plain, p, "<mark") || want == '<' && has(plain, p, "</mark")) {
+                s = t.end
+                continue
+            }
             if c == '<' && want == '\n' {
                 out.push(s)
                 p += 1

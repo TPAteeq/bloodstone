@@ -209,6 +209,7 @@ priv fn Maker.words(mut m: Maker, t: note.Text, art: Art, lines: bool) -> str {
         if s.italic { text = "<em>$text</em>" }
         if s.bold { text = "<strong>$text</strong>" }
         if s.mark { text = "<mark>$text</mark>" }
+        if s.tint != 0 { text = "<mark style=\"background: ${note.css_of(s.tint)}; color: inherit\">$text</mark>" }
         let tone = match k.tone { .Plain => "", .Keyword => "k", .Quoted => "q", .Comment => "c", .Type => "t", .Added => "a", .Removed => "r" }
         if !tone.is_empty() { text = "<span class=\"$tone\">$text</span>" }
         match k.link {

@@ -1,0 +1,238 @@
+/// Coloured words: `<mark style="background: #FFB86CA6;">words</mark>`, as Obsidian shows them and its best-known plugin writes them.
+/// And what stands around words: signs, sentences.
+namespace note
+
+/// The colours on offer, with the names that the plugin's own classes have as well.
+pub const TINTS: [(str, str); 9] = [("Red", "#FF5582A6"), ("Orange", "#FFB86CA6"), ("Yellow", "#FFF3A3A6"), ("Green", "#BBFABBA6"), ("Blue", "#ADCCFFA6"), ("Purple", "#D2B3FFA6"), ("Pink", "#FFB8EBA6"), ("Cyan", "#ABF7F7A6"), ("Grey", "#CACFD9A6")]
+
+/// A tag for coloured words. `tint` is 0xAARRGGBB, or 0 when it names no colour that is known.
+@derive(Copy, Eq, Show)
+pub struct MarkTag { end: u64, closes: bool, tint: u32 = 0 }
+
+/// The tag that starts at `at`, if it is one.
+pub fn mark_tag(s: view str, at: u64) -> Option<MarkTag> {
+    if at + 6 > s.len() || s.byte(at) != '<' { return .None }
+    let closes = s.byte(at + 1) == '/'
+    let from = at + if closes { 2 } else { 1 }
+    let word = s.get_view(from, from + 4) ?? return .None
+    if std.text.ascii_lower_str(word.to_owned()) != "mark" { return .None }
+    let i = from + 4
+    if i >= s.len() || !(s.byte(i) == '>' || is_space(s.byte(i))) { return .None }
+    while i < s.len() && i < at + 400 && s.byte(i) != '>' && s.byte(i) != '<' { i += 1 }
+    if i >= s.len() || s.byte(i) != '>' { return .None }
+    .Some(MarkTag { end: i + 1, closes, tint: if closes { 0 } else { tint_in(s[from + 4..i].clone()) } })
+}
+
+/// The colour that the attributes of a tag name.
+priv fn tint_in(inside: str) -> u32 {
+    let low = std.text.ascii_lower_str(inside)
+    for (name, hex) in TINTS { if low.contains("hltr-${std.text.ascii_lower_str(name)}") { return tint_of(hex) } }
+    for word in ["background-color", "background"] {
+        let at = low.find(word) ?? continue
+        let rest = low[at + word.len()..].trim_start()
+        if !rest.starts_with(":") { continue }
+        let end: u64 = 1
+        while end < rest.len() && rest.byte(end) != ';' && rest.byte(end) != '"' && rest.byte(end) != '\'' { end += 1 }
+        return tint_of(rest[1..end].trim())
+    }
+    0
+}
+
+/// `#fb6`, `#ffbb66`, `#ffbb66a6`, `rgb(…)`, `rgba(…)` or one of the names above.
+pub fn tint_of(color: str) -> u32 {
+    let low = std.text.ascii_lower_str(color.trim())
+    for (name, hex) in TINTS { if low == std.text.ascii_lower_str(name) { return tint_of(hex) } }
+    if low.starts_with("#") {
+        let n: u32 = 0
+        for i in 1..low.len() {
+            let c = low.byte(i)
+            let d: u32 = if std.text.is_ascii_digit(c) { (c - '0').to_u32() } else if c >= 'a' && c <= 'f' { (c - 'a').to_u32() + 10 } else { return 0 }
+            if i > 8 { return 0 }
+            n = n.wrapping_mul(16) + d
+        }
+        return match low.len() {
+            4 => 0xff00_0000 + (n / 256) * 0x11_0000 + (n / 16 % 16) * 0x1100 + (n % 16) * 0x11
+            7 => 0xff00_0000 + n
+            9 => (n % 256) * 0x100_0000 + n / 256
+            _ => 0
+        }
+    }
+    if !low.starts_with("rgb") { return 0 }
+    let from = low.find("(") ?? return 0
+    let inner = low.replace(")", "")
+    let parts = [p.trim() for p in inner[from + 1..].clone().split(",")]
+    if parts.len() < 3 || parts.len() > 4 { return 0 }
+    let n: u32 = 0
+    for i in 0..3u64 {
+        let v = try { std.num.parse_u64(parts[i])? } catch { std.Malformed { .. } => return 0, std.Overflow { .. } => return 0 }
+        n = n * 256 + std.num.min(v, 255).to_u32()
+    }
+    let a: f64 = if parts.len() == 4 { try { std.num.parse_f64(if parts[3].starts_with(".") { "0${parts[3]}" } else { parts[3] })? } catch { std.Malformed { .. } => 1.0 } } else { 1.0 }
+    std.num.clamp(a * 255.0, 0.0, 255.0).to_u32() * 0x100_0000 + n
+}
+
+/// A colour for a web page. It is made of numbers alone.
+pub fn css_of(tint: u32) -> str {
+    let a = tint / 0x100_0000 * 100 / 255
+    "rgba(${tint / 65536 % 256}, ${tint / 256 % 256}, ${tint % 256}, ${if a >= 100 { "1" } else if a < 10 { "0.0$a" } else { "0.$a" }})"
+}
+
+/// Puts a colour around words, or takes the one away that is there when it is the same or `color` is empty. `from..to` is what to
+/// replace, and then the new text with the place of its words. Words over several paragraphs get none.
+pub fn tinted(src: str, from: u64, to: u64, color: str) -> Option<(u64, u64, str, u64, u64)> {
+    let words = src[from..to].clone()
+    if words.trim_view().is_empty() || words.contains("\n\n") || words.contains("\n\r\n") { return .None }
+    let (a, z, was) = match tag_around(src, from, to) {
+        .Some(t) => t
+        .None => {
+            // The signs may have been chosen with the words.
+            let t = mark_tag(words, 0) ?? return if color.is_empty() { .None } else { .Some(wrapped(from, to, words, color)) }
+            if t.closes || !words.ends_with("</mark>") || words[t.end..].contains("<mark") { return if color.is_empty() { .None } else { .Some(wrapped(from, to, words, color)) } }
+            let inner = words[t.end..words.len() - 7].clone()
+            return .Some(if color.is_empty() || t.tint == tint_of(color) { (from, to, inner.clone(), 0, inner.len()) } else { wrapped(from, to, inner, color) })
+        }
+    }
+    .Some(if color.is_empty() || was == tint_of(color) { (a, z, words.clone(), 0, words.len()) } else { wrapped(a, z, words, color) })
+}
+
+priv fn wrapped(a: u64, z: u64, words: str, color: str) -> (u64, u64, str, u64, u64) {
+    let open = "<mark style=\"background: $color;\">"
+    (a, z, "$open$words</mark>", open.len(), open.len() + words.len())
+}
+
+/// The tags right around `from..to`, and their colour.
+pub fn tag_around(src: view str, from: u64, to: u64) -> Option<(u64, u64, u32)> {
+    if from == 0 || src.byte(from - 1) != '>' { return .None }
+    let end = mark_tag(src, to) ?? return .None
+    if !end.closes { return .None }
+    let a = from - 1
+    while a > 0 && from - a < 400 && src.byte(a) != '<' { a -= 1 }
+    let t = mark_tag(src, a) ?? return .None
+    if t.closes || t.end != from { return .None }
+    .Some((a, end.end, t.tint))
+}
+
+/// `from..to` with all signs that stand right around it.
+pub fn with_signs_around(src: str, from: u64, to: u64) -> (u64, u64) {
+    let (a, z) = (from, to)
+    loop {
+        let more = false
+        if tag_around(src, a, z) is .Some((x, y, _)) {
+            a = x
+            z = y
+            more = true
+        }
+        for sign in ["**", "__", "~~", "==", "*", "_"] {
+            let n = sign.len()
+            if a < n || !has(src, a - n, sign) || !has(src, z, sign) { continue }
+            a -= n
+            z += n
+            more = true
+        }
+        if !more { return (a, z) }
+    }
+    (a, z)
+}
+
+/// What `text` says without the signs for bold, italic, struck out and coloured words. Links, code and formulas stay.
+pub fn without_signs(text: str) -> str {
+    let n = read(text)
+    let cuts: Vec<(u64, u64)> = []
+    for b in n.blocks {
+        if b.kind is .Code | .Html || n.is_embedded(b) { continue }
+        let cells: u64 = if b.kind is .Table { .. } { b.cells.len() } else { 1 }
+        for c in 0..cells {
+            let t = b.trace(text, c)
+            let words = if b.kind is .Table { .. } { b.cells[c].plain.clone() } else { b.text.plain.clone() }
+            if words.is_empty() { continue }
+            let at = t[0]
+            while at > b.start && text.byte(at - 1) != '\n' && text.byte(at - 1) != '|' { at -= 1 }
+            for i in 0..words.len() {
+                if t[i] > at { sign_cuts(text, at, t[i], mut cuts) }
+                at = std.num.max(at, t[i] + 1)
+            }
+            sign_cuts(text, at, std.num.min(t[words.len()], text.len()), mut cuts)
+        }
+    }
+    cuts.sort_by() { a, b => a.0.cmp(b.0) }
+    let out = ""
+    let at: u64 = 0
+    for (from, to) in cuts {
+        if from < at { continue }
+        out.push(text[at..from].clone())
+        at = to
+    }
+    out.push(text[at..].clone())
+    out
+}
+
+/// The signs at the start and at the end of a hidden part. What is between them belongs to a link.
+priv fn sign_cuts(s: str, from: u64, to: u64, mut cuts: Vec<(u64, u64)>) {
+    let a = from
+    loop {
+        let n = sign_len(s, a, to)
+        if n == 0 { break }
+        a += n
+    }
+    if a > from { cuts.push((from, a)) }
+    if a >= to { return }
+    let best = to
+    let i = to
+    while i > a {
+        i -= 1
+        let k = i
+        while k < to {
+            let n = sign_len(s, k, to)
+            if n == 0 { break }
+            k += n
+        }
+        if k == to { best = i }
+    }
+    if best < to { cuts.push((best, to)) }
+}
+
+priv fn sign_len(s: str, at: u64, to: u64) -> u64 {
+    if at >= to { return 0 }
+    if mark_tag(s, at) is .Some(t) { return if t.end <= to { t.end - at } else { 0 } }
+    let c = s.byte(at)
+    if c == '*' || c == '_' { return 1 }
+    if (c == '~' || c == '=') && at + 1 < to && s.byte(at + 1) == c { 2 } else { 0 }
+}
+
+/// What stands between two signs around `low..high` in a line, without them and with them.
+pub fn pairs_around(line: str, low: u64, high: u64) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for (open, close) in [("**", "**"), ("==", "=="), ("~~", "~~"), ("*", "*"), ("_", "_"), ("`", "`"), ("$$", "$$"), ("(", ")"), ("[", "]"), ("[[", "]]"), ("{", "}"), ("\"", "\""), ("“", "”"), ("„", "“"), ("«", "»"), (">", "</mark>")] {
+        let a: Option<u64> = .None
+        let (i, n) = (0u64, 0u64)
+        while i + open.len() <= low {
+            // A single star is not one of two.
+            if has(line, i, open) && !(open.len() == 1 && open == close && (has(line, i + 1, open) || i > 0 && has(line, i - 1, open))) {
+                a = .Some(i)
+                n += 1
+                i += open.len()
+            } else if open != close && has(line, i, close) {
+                a = .None
+                i += close.len()
+            } else { i += 1 }
+        }
+        let from = a ?? continue
+        if open == close && n % 2 == 0 { continue }
+        let to = next_of(line, close, high) ?? continue
+        out.push((from + open.len(), to))
+        out.push((from, to + close.len()))
+    }
+    out
+}
+
+priv fn ends_sentence(line: str, first: u64, i: u64) -> bool { i > first && i < line.len() && line.byte(i) == ' ' && (line.byte(i - 1) == '.' || line.byte(i - 1) == '!' || line.byte(i - 1) == '?') }
+
+/// The sentence around `low..high` in a line whose words begin at `first`.
+pub fn sentence_around(line: str, first: u64, low: u64, high: u64) -> Option<(u64, u64)> {
+    if low < first { return .None }
+    let a = low
+    while a > first && !(ends_sentence(line, first, a - 1) && a <= low) { a -= 1 }
+    let z = high
+    while z < line.len() && !(z > a && ends_sentence(line, first, z)) { z += 1 }
+    .Some((a, z))
+}
