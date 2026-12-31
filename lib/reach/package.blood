@@ -1,0 +1,6 @@
+/// Reads and makes `bloodstone://` links, and the button for the browser that sends a page. It touches no files.
+Package {
+    name: "reach"
+    version: "0.1.0"
+    caps: []
+}

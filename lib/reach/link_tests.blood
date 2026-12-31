@@ -1,0 +1,54 @@
+namespace reach
+
+test "links open notes, headings, blocks, a search and today's note" {
+    assert read_link("bloodstone://open?vault=My%20notes&file=Plan%2FBeds") == .Ok(Link { vault: "My notes", want: .Open { file: "Plan/Beds", part: "" } })
+    assert read_link("bloodstone://open?vault=V&file=Plan%23Two%20words") == .Ok(Link { vault: "V", want: .Open { file: "Plan", part: "Two words" } })
+    assert read_link("bloodstone://open?file=Plan&heading=Beds") == .Ok(Link { want: .Open { file: "Plan", part: "Beds" } })
+    assert read_link("bloodstone://open?file=Plan&block=^ab1") == .Ok(Link { want: .Open { file: "Plan", part: "^ab1" } })
+    assert read_link("obsidian://open?vault=V&file=caf%C3%A9") == .Ok(Link { vault: "V", want: .Open { file: "café", part: "" } })
+    assert read_link("obsidian://vault/My%20V/A%2FB") == .Ok(Link { vault: "My V", want: .Open { file: "A/B", part: "" } })
+    assert read_link("BLOODSTONE://search?query=a%20b+c") == .Ok(Link { want: .Search { text: "a b+c" } })
+    assert read_link("bloodstone://today") == .Ok(Link { want: .Today })
+    assert read_link("bloodstone://open?daily=1") == .Ok(Link { want: .Today })
+    assert read_link("bloodstone:///") == .Ok(Link { want: .Open { file: "", part: "" } })
+}
+
+test "links write only with a place and a text" {
+    assert read_link("bloodstone://new?name=A&content=x%0D%0Ay") == .Ok(Link { want: .New { file: "A", text: "x\ny", inside: false } })
+    assert read_link("bloodstone://new?file=B%2FA") == .Ok(Link { want: .New { file: "B/A", text: "", inside: true } })
+    assert read_link("bloodstone://append?file=A&content=x") == .Ok(Link { want: .Append { file: "A", text: "x" } })
+    assert read_link("bloodstone://append?daily=1&text=x") == .Ok(Link { want: .Append { file: "", text: "x" } })
+    assert read_link("bloodstone://today?content=x") == .Ok(Link { want: .Append { file: "", text: "x" } })
+    for bad in ["bloodstone://append?content=x", "bloodstone://append?file=A", "bloodstone://new?file=A&overwrite=true", "bloodstone://clip", "bloodstone://run?cmd=ls", "bloodstone://open?file=%ff", "https://a.b/", "bloodstone://open?path=/etc/hosts"] { assert read_link(bad) is .Err(_) }
+    assert read_link("bloodstone://open?file=${"a".repeat(MOST_LINK)}") is .Err(_)
+}
+
+test "the link to a note leads back to it, whatever its name" {
+    for name in ["Plan", "A & B/c=d?e", "100% café", "שלום", "tea 🍵"] {
+        assert read_link(link_to("My vault & co", "$name.md", "A b")) == .Ok(Link { vault: "My vault & co", want: .Open { file: name.clone(), part: "A b" } })
+    }
+    assert link_to("V", "Board.canvas") == "bloodstone://open?vault=V&file=Board.canvas"
+}
+
+test "names of notes come out clean" {
+    assert name_of("A/B: \"what\"? [x] #1") == "A B what x 1"
+    assert name_of("..\\..\\etc") == "etc"
+    assert name_of("\u{202e}evil\nname. ") == "evil name"
+    assert name_of("???") == "Untitled"
+    assert name_of("é".repeat(100)).len() <= 120
+}
+
+test "a page becomes a note that cannot do anything" {
+    let c = Clip { title: "He said \"hi\" \\ <% x %>", url: "https://a.b/?q=1#x", author: "Ann", text: "one\n\n---\n<% tp.run %>", cut: true }
+    let n = clip_note(c, "2026-12-31")
+    assert n.starts_with("---\ntitle: \"He said \\\"hi\\\" \\\\ <\\x25 x %>\"\nsource: \"https://a.b/?q=1#x\"\nauthor:\n  - \"[[Ann]]\"\npublished:\ncreated: 2026-12-31\n")
+    assert n.contains("tags:\n  - \"clippings\"\n---\n> one\n>\n> ---\n> <\\% tp.run %>\n")
+    assert !n.contains("<%") && n.contains("end is missing")
+}
+
+test "the bookmarklet has no sign that a browser would change, and a vault's name stays a name" {
+    let b = bookmarklet("a'b);alert(1)//")
+    assert b.starts_with("javascript:(function(){var%20d=document") && !b.contains(" ") && !b.contains("\n") && !b.contains("~") && !b.contains("#")
+    assert !b.contains("a'b") && !b.contains("a%27b") && b.contains("vault=a%2527b%2529")
+    assert b.contains("length>20000")
+}

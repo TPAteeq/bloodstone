@@ -1,0 +1,199 @@
+/// `bloodstone://` links: how other programs open a note, or ask to write one. The names are those of Obsidian's own links, so
+/// `obsidian://` links read the same way. A link can come from any web page, so nothing here is trusted.
+namespace reach
+
+/// A web page to keep. `cut` says that the browser had to leave out the end of the text.
+@derive(Eq, Show)
+pub struct Clip { title: str = "", url: str = "", author: str = "", published: str = "", about: str = "", text: str = "", cut: bool = false }
+
+@derive(Eq, Show)
+pub enum Want {
+    /// Without a file only the vault. `part` is a heading or `^name`.
+    Open { file: str, part: str }
+    Search { text: str }
+    /// Today's note.
+    Today
+    /// `inside` says that `file` is a whole path. Otherwise it is a name in the folder for new notes.
+    New { file: str, text: str, inside: bool }
+    /// To the end of a note, or of today's note without a name.
+    Append { file: str, text: str }
+    Clip { clip: Clip }
+}
+
+/// What a link asks for, and the vault it names, which may be empty.
+@derive(Eq, Show)
+pub struct Link { vault: str = "", want: Want }
+
+/// Longer links are not read.
+pub const MOST_LINK: u64 = 400_000
+/// No longer text is written.
+pub const MOST_TEXT: u64 = 200_000
+
+pub const SCHEME: str = "bloodstone"
+
+fn Want.writes(w: Want) -> bool { w is .New { .. } || w is .Append { .. } || w is .Clip { .. } }
+
+/// Whether an address is one that this app follows by itself.
+pub fn is_link(url: str) -> bool {
+    let low = std.text.lower(url[0..std.num.min(url.len(), 14)].trim())
+    low.starts_with("bloodstone:") || low.starts_with("obsidian:")
+}
+
+priv fn hex(c: u8) -> Option<u8> {
+    if c >= '0' && c <= '9' { .Some(c - '0') } else if c >= 'a' && c <= 'f' { .Some(c - 'a' + 10) } else if c >= 'A' && c <= 'F' { .Some(c - 'A' + 10) } else { .None }
+}
+
+/// `%20` and the like as letters. Nothing when the result is not text.
+fn decoded(s: str) -> Option<str> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        if c == '%' && i + 2 < s.len() && hex(s.byte(i + 1)) is .Some(a) && hex(s.byte(i + 2)) is .Some(b) {
+            out.push(a * 16 + b)
+            i += 3
+        } else {
+            out.push(c)
+            i += 1
+        }
+    }
+    try { .Some(std.text.from_utf8(out)?) } catch { std.Malformed { .. } => .None }
+}
+
+/// Everything but plain letters, digits and `-_.~` as `%20` and the like.
+pub fn encoded(s: str) -> str {
+    let out = ""
+    let digits = "0123456789ABCDEF"
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c < 128 && (std.text.is_ascii_alnum(c) || c == '-' || c == '_' || c == '.' || c == '~') { out.push_byte(c) } else {
+            let (a, b) = ((c / 16).to_u64(), (c % 16).to_u64())
+            out.push("%")
+            out.push(digits[a..a + 1])
+            out.push(digits[b..b + 1])
+        }
+    }
+    out
+}
+
+/// A name or heading on one line.
+priv fn one_line(s: str) -> str {
+    std.text.join([p.trim() for p in without_signs(s, " ").replace("\t", " ").split("\n")], " ").trim()
+}
+
+/// Text with simple line ends, and without signs that nobody can see.
+priv fn clean_text(s: str) -> str {
+    without_signs(s.replace("\r\n", "\n").replace("\r", "\n"), "")
+}
+
+/// `with` in the place of each sign that nobody can see, but for tabs and line ends.
+priv fn without_signs(s: str, with: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if (c >= 32 && c != 127) || c == '\n' || c == '\t' { continue }
+        out.push(s[from..i])
+        out.push(with)
+        from = i + 1
+    }
+    out.push(s[from..])
+    out
+}
+
+/// The first `most` bytes of a text, up to the start of a letter.
+pub fn cut_at(s: str, most: u64) -> str {
+    if s.len() <= most { return s.clone() }
+    let n = most
+    while n > 0 && s.byte(n) >= 128 && s.byte(n) < 192 { n -= 1 }
+    s[0..n].clone()
+}
+
+priv struct Field { name: str, value: str }
+
+priv fn value(all: Vec<Field>, name: str) -> Option<str> {
+    for f in all { if f.name == name { return .Some(f.value.clone()) } }
+    .None
+}
+
+priv fn split_part(file: str) -> (str, str) {
+    let at = file.find("#") ?? return (file.trim(), "")
+    (file[0..at].trim(), file[at + 1..].trim())
+}
+
+priv fn yes(v: Option<str>) -> bool { v is .Some(t) && t != "false" && t != "0" }
+
+/// Reads a link, or says what is wrong with it.
+pub fn read_link(url: str) -> Result<Link, str> {
+    if url.len() > MOST_LINK { return .Err("The link is too long.") }
+    if !is_link(url) { return .Err("This is not a link for Bloodstone.") }
+    let line = url.trim()
+    let body = line[(line.find(":") ?? 0) + 1..].clone()
+    while body.starts_with("/") { body = body[1..].clone() }
+    let mark = body.find("?") ?? body.len()
+    let way = body[0..mark].clone()
+    while way.ends_with("/") { way = way[0..way.len() - 1].clone() }
+    let all: Vec<Field> = []
+    if mark < body.len() {
+        let asked = body[mark + 1..].clone()
+        for pair in asked.split("&") {
+            if pair.is_empty() { continue }
+            let eq = pair.find("=") ?? pair.len()
+            let name = decoded(pair[0..eq].clone()) ?? return .Err("The link has letters that cannot be read.")
+            let text = if eq < pair.len() { decoded(pair[eq + 1..].clone()) ?? return .Err("The link has letters that cannot be read.") } else { "" }
+            all.push(Field { name: std.text.lower(name), value: text })
+        }
+    }
+    let named = one_line(value(all, "vault") ?? "")
+    // `obsidian://vault/Name/Note` is a short way to write `open`.
+    if std.text.lower(way).starts_with("vault/") {
+        let rest = decoded(way[6..].clone()) ?? return .Err("The link has letters that cannot be read.")
+        let cut = rest.find("/") ?? rest.len()
+        let (file, part) = split_part(one_line(if cut < rest.len() { rest[cut + 1..].clone() } else { "" }))
+        return .Ok(Link { vault: one_line(rest[0..cut].clone()), want: .Open { file, part } })
+    }
+    let what = std.text.lower(way)
+    let given = one_line(value(all, "file") ?? "")
+    let text = clean_text(value(all, "content") ?? value(all, "text") ?? "")
+    if text.len() > MOST_TEXT { return .Err("The link has more text than can be written at once.") }
+    let daily = yes(value(all, "daily"))
+    if what == "open" || what.is_empty() {
+        if given.is_empty() && value(all, "path") is .Some(_) { return .Err("Links with a whole path are not followed. Use vault and file.") }
+        let (file, part) = split_part(given)
+        if value(all, "heading") is .Some(h) && !h.is_empty() { part = one_line(h) }
+        if value(all, "block") is .Some(b) && !b.is_empty() { part = "^${one_line(b).replace("^", "")}" }
+        return .Ok(Link { vault: named, want: if daily { .Today } else { .Open { file, part } } })
+    }
+    if what == "today" || what == "daily" {
+        return .Ok(Link { vault: named, want: if text.is_empty() { .Today } else { .Append { file: "", text } } })
+    }
+    if what == "search" { return .Ok(Link { vault: named, want: .Search { text: one_line(value(all, "query") ?? "") } }) }
+    if what == "append" || (what == "new" && yes(value(all, "append"))) {
+        if text.trim_view().is_empty() { return .Err("The link has no text to add.") }
+        let file = if given.is_empty() { one_line(value(all, "name") ?? "") } else { given }
+        if file.is_empty() && !daily { return .Err("The link does not say which note the text is for. Use file=… or daily=1.") }
+        return .Ok(Link { vault: named, want: .Append { file: if daily { "" } else { file }, text } })
+    }
+    if what == "new" {
+        if yes(value(all, "overwrite")) { return .Err("A link never writes over a note.") }
+        let inside = !given.is_empty()
+        return .Ok(Link { vault: named, want: .New { file: if inside { given } else { one_line(value(all, "name") ?? "") }, text, inside } })
+    }
+    if what == "clip" {
+        let c = Clip {
+            title: cut_at(one_line(value(all, "title") ?? ""), 300), url: cut_at(one_line(value(all, "url") ?? ""), 4000)
+            author: cut_at(one_line(value(all, "author") ?? ""), 300), published: cut_at(one_line(value(all, "published") ?? ""), 60)
+            about: cut_at(one_line(value(all, "description") ?? ""), 1000), text, cut: yes(value(all, "cut"))
+        }
+        if c.url.is_empty() && c.title.is_empty() && c.text.is_empty() { return .Err("The link has nothing to keep.") }
+        return .Ok(Link { vault: named, want: .Clip { clip: c } })
+    }
+    .Err("Bloodstone does not know what “${cut_at(one_line(way), 40)}” in a link means.")
+}
+
+/// The link that opens a note, at a heading or `^name` if there is one.
+pub fn link_to(vault: str, file: str, part: str = "") -> str {
+    let name = if std.text.lower(file).ends_with(".md") { file[0..file.len() - 3].clone() } else { file.clone() }
+    let to = if part.is_empty() { name } else { "$name#$part" }
+    "$SCHEME://open?vault=${encoded(vault)}&file=${encoded(to)}"
+}
