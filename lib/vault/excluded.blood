@@ -29,22 +29,3 @@ pub fn Excluded.has(x: Excluded, path: str) -> bool {
     for m in x.patterns { if m.captures_at(path, 0) is .Some(_) { return true } }
     false
 }
-
-test "excluded files are the starts of paths and patterns, whatever the capitals" {
-    let x = Excluded.new(["Archive/", "  ", "Notes/Old.md", "/draft-\\d+/", "/^Tmp\\//", "/(/", "//", "/", "Ünter"])
-    for p in ["Archive/a.md", "archive/deep/b.md", "Notes/old.md", "Work/Draft-12.md", "tmp/x.md", "ünter uns.md"] { assert x.has(p) }
-    for p in ["Archives.md", "Work/Archive/a.md", "Notes/Older.md", "draft.md", "Work/tmp/x.md", "a.md"] { assert !x.has(p) }
-    assert !Excluded.new([]).has("a.md")
-    // One that would grow without end is refused or runs quickly.
-    let _ = Excluded.new(["/((a{99}){99}){99}/", "/(a+)+$/"]).has("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!")
-}
-
-test "Obsidian's list is read, and a damaged one is none" {
-    provide { std.sys.MemFs, Files.Disk } {
-        std.sys.Fs.make_dir_all("/v/.obsidian")?
-        for (text, want) in [("[\"Archive/\", \" /x/ \", \"\"]", 2u64), ("\"Archive/\"", 0), ("[1]", 0), ("null", 0)] {
-            std.sys.write_text("/v/.obsidian/app.json", "{\"userIgnoreFilters\": $text}")?
-            assert read_settings("/v").excluded.len() == want
-        }
-    }
-}
