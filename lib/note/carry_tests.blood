@@ -1,0 +1,29 @@
+namespace note
+
+/// Moves what the line with `«` belongs to in front of the line that starts with `^`, or to the end.
+priv fn dragged(given: str) -> str {
+    let marked = given.replace("^", "")
+    let from = marked.find("«") ?? 0
+    let src = marked.replace("«", "")
+    let bare = given.replace("«", "")
+    let goal = if bare.contains("^") { line_around(src, bare.find("^") ?? 0).0 } else { src.len() }
+    let n = read(src)
+    let (a, z) = n.carried(src, from) ?? return "nothing"
+    match n.carry(src, a, z, goal) { .Ok(m) => "${src[0..m.from]}${m.text}${src[m.to..]}", .Err(why) => "$why" }
+}
+
+test "paragraphs, sections and frames move with an empty line around them" {
+    for (was, want) in [
+        ("^one\n\n«two\n\nthree", "two\n\none\n\nthree"), ("«one\n\ntwo\n\n^three", "two\n\none\n\nthree"), ("«one\n\ntwo\n\nthree\n", "two\n\nthree\n\none\n"), ("^one\n\ntwo\n\n«three", "three\n\none\n\ntwo"), ("^one\n\n«two\n", "two\n\none\n")
+        ("«# A\n\na\n\n## B\n\nb\n\n# C\n\nc", "# C\n\nc\n\n# A\n\na\n\n## B\n\nb"), ("^x\r\n\r\n> [!tip] T\r\n> «a\r\n\r\ny", "> [!tip] T\r\n> a\r\n\r\nx\r\n\r\ny"), ("^x\n\n```\n«a\n\nb\n```", "```\na\n\nb\n```\n\nx"), ("---\na: 1\n---\n^x\n\n«y", "---\na: 1\n---\ny\n\nx")
+        ("«x\n^\ny", "Halt.End"), ("- a\n^- b\n\n«x", "Halt.Unsafe"), ("^- a\n\n«مرحبا 🌱", "مرحبا 🌱\n\n- a")
+    ] { assert dragged(was) == want }
+}
+
+test "items move with what is under them and take the depth of their new place" {
+    for (was, want) in [
+        ("^- a\n- «b\n    - c\n- d", "- b\n    - c\n- a\n- d"), ("- a\n    ^- b\n- «c", "- a\n    - c\n    - b"), ("- «a\n- b\n    - c\n^- d", "- b\n    - c\n- a\n- d"), ("- a\n    - «b\n      more\n- c", "- a\n- c\n- b\n  more")
+        ("^1. a\n2. «b\n3. c", "1. b\n2. a\n3. c"), ("1. «a\n2. b\n3. c", "1. b\n2. c\n3. a"), ("- «a\n\n- b\n\n- c", "- b\n\n- c\n- a"), ("^- [ ] a\n- [x] «b ^id\n".replace(" ^id", " id"), "- [x] b id\n- [ ] a\n")
+        ("^text\n\n- a\n- «b", "- b\n\ntext\n\n- a"), ("- a\n\t^- b\n- «c\n\t- d", "- a\n\t- c\n\t\t- d\n\t- b")
+    ] { assert dragged(was) == want }
+}

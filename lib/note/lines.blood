@@ -207,7 +207,7 @@ pub fn Note.under(n: Note, at: u64) -> u64 {
     i
 }
 
-priv fn Note.is_within(n: Note, group: Option<u64>, g: u64) -> bool {
+fn Note.is_within(n: Note, group: Option<u64>, g: u64) -> bool {
     let at = group
     while at is .Some(x) {
         if x == g { return true }
