@@ -56,3 +56,15 @@ test "a picture in a link opens the address, in the app and in the exported page
         }
     }
 }
+
+test "a tick is known to change the frame that was drawn ahead" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = desk("- [ ] one\n")
+        turn(mut s)
+        assert !s.has_ops()
+        let _ = update(mut s, .Tick { start: s.pane.reader.page.note.blocks[0].start }, ui.Cmds.new<Msg>())
+        assert s.has_ops() && draft_text(s) == "- [ ] one\n"
+        turn(mut s)
+        assert !s.has_ops() && draft_text(s) == "- [x] one\n"
+    }
+}

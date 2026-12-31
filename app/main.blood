@@ -22,12 +22,14 @@ fn start(args: Args, saved: state.Saved, mut sh: ui.Window) -> State needs { ui.
     s
 }
 
-/// Loads and lays out whatever the next frame needs. True when a note was loaded.
+/// Loads and lays out whatever the next frame needs. True when that changed what a frame drawn before shows.
 fn ready(mut s: State, sh: ui.Window) -> bool needs { ui.WindowHost, vault.Files } {
     provide { Ruler.Window(sh.host_handle()), Board.Window(sh.host_handle()) } {
         // Typing belongs to the note that was open when it was typed, so it goes first.
+        let loaded = s.has_ops()
         s.run_ops()
-        let loaded = s.load()
+        if s.load() { loaded = true }
+        if s.has_ops() { loaded = true }
         s.run_ops()
         if s.run_here() { loaded = true }
         if s.run_ask() { loaded = true }

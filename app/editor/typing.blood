@@ -321,6 +321,9 @@ priv fn State.view_of(s: State, i: u64) -> (Shown, Option<RawPart>, Option<note.
     }
 }
 
+/// Whether something was typed, clicked or ticked that `run_ops` has yet to do. The scene may have drawn a frame ahead without it.
+fn State.has_ops(s: State) -> bool { !s.ops.is_empty() || !s.shelf.own.is_empty() }
+
 /// Does everything that was asked since the last frame, in order.
 pub fn State.run_ops(mut s: State) needs { vault.Files, Ruler, Board } {
     s.tick_cards()
