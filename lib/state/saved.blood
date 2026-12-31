@@ -51,6 +51,8 @@ pub struct Saved {
     capture: bool = false
     /// Unknown words are not marked in this vault.
     unspelled: bool = false
+    /// The sidebar, names and tabs.
+    way: Way = Way {}
 }
 
 /// The only code in the app that writes. It takes a name, not a path, so it cannot reach another folder.

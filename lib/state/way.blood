@@ -1,0 +1,59 @@
+/// What is remembered about finding one's way: settings of the sidebar, names and tabs.
+namespace state
+
+@derive(Eq, Show, std.Json)
+pub struct Way {
+    /// Folders stand among the notes in the tree.
+    mixed: bool = false
+    /// Lists show the property `title` (1), or that or the first heading (2), and not the file name.
+    titles: u64 = 0
+    /// The properties `icon` and `color` of notes are shown.
+    icons: bool = false
+    /// The note with a folder's name in it is a note like others.
+    plain_folders: bool = false
+    /// The number of files beside a folder.
+    counts: bool = false
+    /// The folders above a note.
+    crumbs: bool = false
+    /// The names of the sidebar's views are always there, and which one was on.
+    views: bool = false
+    view: str = ""
+    folder: str = ""
+    /// Lists of notes go by name, not by the last change.
+    by_name: bool = false
+    /// Links open in a new tab, and a note that has a tab is shown there.
+    link_tabs: bool = false
+    same_tab: bool = false
+    /// Tabs that stay where they are.
+    pinned: Vec<str> = []
+    /// The home note, and whether the app starts with it.
+    home: str = ""
+    start_home: bool = false
+    spaces: Vec<Space> = []
+    /// Searches that stand in the sidebar.
+    searches: Vec<str> = []
+    thrown: Vec<Thrown> = []
+}
+
+/// Where something in the vault's trash came from.
+@derive(Eq, Show, std.Json)
+pub struct Thrown { name: str, from: str }
+
+/// Open tabs, both sides and the sidebar under a name.
+@derive(Eq, Show, std.Json)
+pub struct Space {
+    name: str
+    tabs: Vec<str> = []
+    active: u64 = 0
+    second: Vec<str> = []
+    second_active: u64 = 0
+    right: bool = false
+    share: f32 = 0.5
+    sidebar: bool = true
+    sections: bool = false
+    beside: str = ""
+    folders: Vec<str> = []
+    view: str = ""
+    folder: str = ""
+    pinned: Vec<str> = []
+}
