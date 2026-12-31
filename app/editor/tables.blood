@@ -5,20 +5,57 @@ namespace bloodsidian
 fn Draft.grid(d: Draft) -> Option<(note.Grid, u64, u64)> {
     let g = d.note.grid_at(d.doc.text(), d.sel.caret) ?? return .None
     if d.low() < g.from || d.high() > g.to { return .None }
-    let (line, col) = g.find(d.sel.caret)
+    let (line, col) = d.spot(g, d.sel.caret)
     .Some((move g, line, col))
 }
 
+/// A cell that is missing in its row, and the text and the place it was clicked at.
+@derive(Copy, Eq)
+pub struct Lack { rev: u64, at: u64, col: u64 }
+
+/// The line and the column at a place.
+fn Draft.spot(d: Draft, g: note.Grid, at: u64) -> (u64, u64) {
+    let (line, col) = g.find(at)
+    if d.lack is .Some(l) && l.rev == d.doc.rev() && l.at == at && at == g.line_end(line) && !g.has(line, l.col) && l.col < g.cols { return (line, l.col) }
+    (line, col)
+}
+
+/// The cursor is in column `col`, even when its row has no such cell yet.
+fn Draft.enter_cell(mut d: Draft, col: u64) {
+    d.lack = .Some(Lack { rev: d.doc.rev(), at: d.sel.caret, col })
+}
+
+/// Gives the row the cell that the cursor is in, if it is missing.
+fn Draft.make_cell(mut d: Draft) {
+    if d.has_selection() { return }
+    let (g, line, col) = d.grid() ?? return
+    if line == 1 || col >= g.cols || g.has(line, col) { return }
+    g.go(line, col)
+    let _ = d.put_grid(g, line, col)
+}
+
 /// Writes the table as it is in `g`, if that is something else, and puts the cursor in a cell: `into` letters behind its start,
-/// or behind its words.
-priv fn Draft.put_grid(mut d: Draft, g: note.Grid, line: u64, col: u64, into: Option<u64> = .None) {
+/// or behind its words. The result is read first: false, and nothing is written, when its cells would not be those of `g`.
+priv fn Draft.put_grid(mut d: Draft, g: note.Grid, line: u64, col: u64, into: Option<u64> = .None) -> bool {
     let e = index.between(d.doc.text()[g.from..g.to].clone(), g.text())
     let changed = e.from < e.to || !e.text.is_empty()
+    if changed && !g.survives(d.doc.to_str()) { return false }
     if changed { d.swap(g.from + e.from, g.from + e.to, e.text) }
-    let now = d.note.grid_at(d.doc.text(), g.from) ?? return
+    let now = d.note.grid_at(d.doc.text(), g.from) ?? return true
     let (from, to) = now.cell(line, col)
     d.go(match into { .Some(n) => std.num.min(from + n, to), .None => to }, false)
     if changed { d.trail[d.trail.len() - 1].after = d.sel }
+    d.enter_cell(col)
+    true
+}
+
+/// Goes to a cell and tidies the table on the way. When that is not safe, it only goes there.
+priv fn Draft.go_on(mut d: Draft, mut tidy: note.Grid, line: u64, col: u64) {
+    let plain = d.grid() ?? return
+    tidy.go(line, col)
+    if d.put_grid(tidy, line, col) { return }
+    plain.0.go(line, col)
+    let _ = d.put_grid(plain.0, line, col)
 }
 
 /// Tab and Shift+Tab: the next cell or the one before. Behind the last one comes a new row. False outside of tables.
@@ -29,8 +66,7 @@ fn Draft.tab_in_table(mut d: Draft, back: bool) -> bool {
     let (l, c) = if !back {
         if line != 1 && col + 1 < g.cols { (line, col + 1) } else { (std.num.max(line + 1, 2), 0u64) }
     } else if line != 1 && col > 0 { (line, std.num.min(col, g.cols) - 1) } else if line > 0 { (if line <= 2 { 0u64 } else { line - 1 }, g.cols - 1) } else { (0u64, 0u64) }
-    g.go(l, c)
-    d.put_grid(g, l, c)
+    d.go_on(mut g, l, c)
     true
 }
 
@@ -49,8 +85,7 @@ fn Draft.enter_in_table(mut d: Draft) -> bool {
     }
     g.look(.Some((line, col)))
     let (to, c) = (std.num.max(line + 1, 2), std.num.min(col, g.cols - 1))
-    g.go(to, c)
-    d.put_grid(g, to, c)
+    d.go_on(mut g, to, c)
     true
 }
 
@@ -63,8 +98,7 @@ fn Draft.change_table(mut d: Draft, act: note.GridAct) -> str {
     g.look(.None)
     match g.act(act, first, last, col) {
         .Ok((l, c)) => {
-            d.put_grid(g, l, c, if stays { .Some(into) } else { .None })
-            ""
+            if d.put_grid(g, l, c, if stays { .Some(into) } else { .None }) { "" } else { "The table was left as it is: a sign in one of its cells would take in the next cell." }
         }
         .Err(why) => why
     }

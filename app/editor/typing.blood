@@ -452,6 +452,12 @@ fn State.byte_under(mut s: State, i: u64, x: f32, y: f32) -> u64 needs { Ruler }
     s.pane.reader.byte_at(x, down, s.drafts[i].text(), s.pics, s.kind, s.look)
 }
 
+/// The column of the table under a point of the view. A row may have no such cell.
+priv fn State.column_under(mut s: State, x: f32, y: f32) -> Option<u64> needs { Ruler } {
+    let down = ui.engine.points(s.pane.reader.list.offset()) + y
+    s.pane.reader.column_at(x, down, s.look)
+}
+
 /// A pointer that moved less than this since it went down did not mean to choose text.
 const STILL: f32 = 4.0
 
@@ -475,8 +481,11 @@ priv fn State.run_op(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, B
             s.pane.found = .None
             s.drafts[i].go(at, more)
             s.drafts[i].wish_x = .None
+            let col = s.column_under(x, y)
+            if col is .Some(c) && !s.drafts[i].has_selection() { s.drafts[i].enter_cell(c) }
             let unit = s.drafts[i].unit_at(s.drafts[i].sel.caret, clicks)
             if clicks > 1 { s.drafts[i].choose_from(unit, unit.0, clicks) }
+            if col is .Some(c) && !s.drafts[i].has_selection() { s.drafts[i].enter_cell(c) }
             s.pane.press = Press { held: s.pane.press.held, x, y, clicks, unit: .Some(unit) }
         }
         .Drag { x, y } => {
@@ -515,7 +524,10 @@ priv fn State.run_op(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, B
         .Table { act } => s.say_why(s.drafts[i].change_table(act))
         .DropTable => s.drafts[i].drop_table()
         .NextHeading => s.drafts[i].next_heading()
-        .Wrap { sign } => { if s.drafts[i].in_one_cell() { s.drafts[i].wrap(sign) } }
+        .Wrap { sign } => {
+            s.drafts[i].make_cell()
+            if s.drafts[i].in_one_cell() { s.drafts[i].wrap(sign) }
+        }
         .EraseLine { back } => {
             if s.drafts[i].erase_cell(back) { return s.after_op(i, rev, false) }
             let (was, steps) = (s.drafts[i].sel, s.drafts[i].trail.len())
@@ -530,7 +542,10 @@ priv fn State.run_op(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, B
         .DropLines if s.drafts[i].grid() is .Some(_) => s.say_why(s.drafts[i].change_table(.RowDrop))
         .Check => { if !(s.drafts[i].on_task() && s.turn_repeating(i, s.drafts[i].sel.caret)) { s.drafts[i].check() } }
         .DropLines => s.drafts[i].drop_lines()
-        .Link => { if s.drafts[i].in_one_cell() { s.drafts[i].link() } }
+        .Link => {
+            s.drafts[i].make_cell()
+            if s.drafts[i].in_one_cell() { s.drafts[i].link() }
+        }
         .All => {
             let end = s.drafts[i].doc.len()
             s.drafts[i].go(0, false)
@@ -545,6 +560,7 @@ priv fn State.run_op(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, B
         }
         .Paste => {
             let text = Board.read()
+            if !text.is_empty() { s.drafts[i].make_cell() }
             // Without text there may be a picture, which takes a moment to fetch.
             if text.is_empty() { s.errands.picture = .Some(ClipAsk { path: s.drafts[i].path.clone(), right: s.right }) } else if !(s.drafts[i].in_one_cell() && s.drafts[i].paste_link(text)) && !s.drafts[i].type_in_cell(text, true) { s.drafts[i].paste(text) }
         }

@@ -52,6 +52,8 @@ pub struct Draft {
     composing: str = ""
     /// Where such letters were put in the text before the keyboard was done with them. What it still sends of them goes there.
     late: Option<(u64, u64)> = .None
+    /// The column of a clicked table cell that its row does not have. All of those are at one place, the line's end.
+    lack: Option<Lack> = .None
     /// The places of clicks that wait behind changes of the text, and the one whose turn it is.
     aims: Vec<u64> = []
     aim: Option<u64> = .None
@@ -103,6 +105,7 @@ pub fn Draft.go(mut d: Draft, at: u64, extend: bool) {
     let to = ui.doc.boundary(d.doc.text(), std.num.max(at, d.note.front), .Before)
     d.sel = ui.doc.Selection { anchor: if extend { d.sel.anchor } else { to }, caret: to }
     d.doing = .Nothing
+    d.lack = .None
 }
 
 /// The last step was the change `id` of an agent, which put `len` bytes in at `from`, or took them out.

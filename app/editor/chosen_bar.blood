@@ -108,9 +108,17 @@ fn Draft.heading_level(d: Draft) -> Option<u64> {
     match b.kind {
         .Para => .Some(0)
         // One with a line below it has no signs to change.
-        .Heading { level } => if src[a..z].trim_start_view().starts_with("#") { .Some(level) } else { .None }
+        .Heading { level } => if has_heading_signs(src[a..z], level) { .Some(level) } else { .None }
         _ => .None
     }
+}
+
+/// Whether the line starts with `level` signs and a blank. `#Title` above dashes is a heading too, with a letter `#`.
+priv fn has_heading_signs(line: view str, level: u64) -> bool {
+    let words = line.trim_start_view()
+    let n: u64 = 0
+    while n < words.len() && words.byte(n) == '#' { n += 1 }
+    n == level && (n == words.len() || words.byte(n) == ' ' || words.byte(n) == '\t')
 }
 
 /// Makes the line a heading, then a smaller one, then one smaller still, and then text again. The choice stays.

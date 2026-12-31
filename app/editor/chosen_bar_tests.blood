@@ -179,3 +179,16 @@ test "the bar never lies on the chosen words" {
         }
     }
 }
+
+test "a heading with a line below it keeps its letters" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        for src in ["#Title\n---", "Title\n===", "##Title\nmore\n---"] {
+            let s = desk(src)
+            turn(mut s)
+            let from = src.find("Title") ?? 0
+            act(mut s, .Select { from, to: from + 5 })
+            act(mut s, .NextHeading)
+            assert draft_text(s) == src && !s.drafts[0].may_undo()
+        }
+    }
+}

@@ -166,3 +166,167 @@ test "code in one cell never runs into the next, and an escaped bar goes as a wh
         assert cells_of(s) == [6] && draft_text(s).contains("w\\|y")
     }
 }
+
+/// A click in a cell of a table, by its number, also where nothing is written.
+fn click_cell(mut s: State, line: u64, col: u64) needs { vault.Files, Ruler, Board } {
+    let r = s.pane.reader
+    for i in 0..r.rows.len() {
+        if !(r.page.note.blocks[r.rows[i].block].kind is .Table { .. }) || r.rows[i].line != line { continue }
+        let y = ui.engine.points(r.list.rows.top(i) - r.list.offset()) + r.rows[i].above + r.rows[i].pad_top + s.look.space.cell_y + 5.0
+        let x = r.rows[i].cols[col] + s.look.space.cell_x + 3.0
+        act(mut s, .Press { x, y, clicks: 1, extend: false })
+        act(mut s, .Release)
+        return
+    }
+    assert false
+}
+
+test "a cell that is missing in its row is written in and changed as the one it is" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        for (row, first, second) in [("| one |", "| one | x |  |", "| one |  | x |"), ("| one", "| one | x |  |", "| one |  | x |"), ("| one |  ", "| one | x |  |", "| one |  | x |"), ("| one | two |", "", "| one | two | x |")] {
+            let src = "| a | b | c |\n|---|---|---|\n$row\n\nend"
+            for col in [1u64, 2] {
+                if col == 1 && first.is_empty() { continue }
+                let s = desk(src)
+                turn(mut s)
+                click_cell(mut s, 1, col)
+                assert s.pane.reader.page.cell is .Some((_, n, _)) && n == 3 + col
+                assert s.pane.reader.caret is .Some(m) && m.at.x >= s.pane.reader.rows[m.row].cols[col]
+                assert draft_text(s) == src
+                act(mut s, .Erase { back: true, word: false })
+                act(mut s, .Erase { back: false, word: true })
+                assert draft_text(s) == src
+                act(mut s, .Type { text: "x" })
+                let want = if col == 1 { first } else { second }
+                let now = note.read(draft_text(s)).blocks[0].cells[3..].to_vec()
+                let full = note.read("| a | b | c |\n|---|---|---|\n$want").blocks[0].cells[3..].to_vec()
+                assert [c.plain.clone() for c in now] == [c.plain.clone() for c in full]
+                act(mut s, .Undo)
+                assert draft_text(s) == src
+                click_cell(mut s, 1, col)
+                assert by_name(mut s, "Table: delete this column")
+                assert draft_text(s).starts_with(if col == 1 { "| a | c |\n" } else { "| a | b |\n" }) && draft_text(s).contains("one")
+                act(mut s, .Undo)
+                assert draft_text(s) == src
+                click_cell(mut s, 1, col)
+                assert by_name(mut s, "Table: align this column to the right")
+                assert draft_text(s).contains(if col == 1 { "|---|--:|---|" } else { "|---|---|--:|" })
+            }
+        }
+    }
+}
+
+test "erasing a sign of code never joins two cells" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let src = "| a | b |\n|---|---|\n| `one` | `two` |"
+        for (at, back) in [("| `two", true), ("one`", true), ("`one", false), ("` | `two", false)] {
+            let s = desk(src)
+            turn(mut s)
+            tap(mut s, "one", 1)
+            let i = src.find(at) ?? 0
+            let place = if at == "| `two" { i - 1 } else { i }
+            act(mut s, .Select { from: place, to: place })
+            act(mut s, .Erase { back, word: false })
+            assert cells_of(s) == [4] && draft_text(s).contains("| `two` |")
+            assert note.read(draft_text(s)).blocks[0].cells[2].plain == "one"
+            act(mut s, .Undo)
+            assert draft_text(s) == src
+        }
+    }
+}
+
+test "aligning a cell with a backslash at its end keeps the bar" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let src = "|abc|def|\n|---|---|\n|a\\ |xyz|"
+        let s = desk(src)
+        turn(mut s)
+        tap(mut s, "abc", 1)
+        assert by_name(mut s, "Table: align this column to the right")
+        assert cells_of(s) == [4] && note.read(draft_text(s)).blocks[0].cells[3].plain == "xyz"
+        act(mut s, .Undo)
+        assert draft_text(s) == src
+    }
+}
+
+test "at random every command for tables does what it says or nothing, and one undo brings all back" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let d = Lots { state: 20270101 }
+        let parts: Vec<str> = ["a", "", " b ", "a\\ ", "\\\\", "\\|", "`", "`c|d`", "`` ` ``", " [[n\\|m]] ", "[x](y)", "木", " é", "**w** ", "\\`", "| "]
+        let acts: Vec<note.GridAct> = [.RowAbove, .RowBelow, .RowUp, .RowDown, .RowDrop, .ColumnBefore, .ColumnAfter, .ColumnBack, .ColumnOn, .ColumnDrop, .Align { to: .Left }, .Align { to: .Center }, .Align { to: .Right }]
+        let (done, refused) = (0u64, 0u64)
+        for _ in 0..500 {
+            let cols = 1 + d.below(3)
+            let lines: Vec<str> = []
+            for r in 0..3 + d.below(3) {
+                let count = if r < 2 { cols } else { 1 + d.below(cols + 1) }
+                let row = std.text.join([if r == 1 { "---" } else { parts[d.below(parts.len())].clone() } for _ in 0..count], "|")
+                lines.push(if d.below(5) == 0 && r != 1 { "|$row" } else { "|$row|" })
+            }
+            let end = if d.below(3) == 0 { "\r\n" } else { "\n" }
+            let src = "x$end$end${std.text.join(lines, end)}$end${end}y"
+            let start = src.find("|") ?? 0
+            let at = start + d.below(src.len() - start - 2)
+            while !src.is_char_boundary(at) { at -= 1 }
+            let g = note.read(src).grid_at(src, at) ?? continue
+            let old = table_of(src)
+            let s = desk(src)
+            turn(mut s)
+            act(mut s, .Select { from: at, to: at })
+            let i = s.open_draft() ?? 0
+            let (_, line, col) = s.drafts[i].grid() ?? continue
+            let a = acts[d.below(acts.len())]
+            act(mut s, .Table { act: a })
+            let now = draft_text(s)
+            if now == src {
+                if !s.notice.is_empty() { refused += 1 }
+                continue
+            }
+            done += 1
+            assert now.ends_with("$end${end}y")
+            assert "$a $line $col ${std.text.fmt_quoted(src)}: ${table_of(now)}" == "$a $line $col ${std.text.fmt_quoted(src)}: ${expected(old, a, line, col)}"
+            act(mut s, .Undo)
+            assert draft_text(s) == src
+        }
+        assert done > 200 && refused < done
+    }
+}
+
+/// The cells of the first table as they are drawn, row by row.
+priv fn table_of(src: str) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = []
+    for b in note.read(src).blocks {
+        let .Table { cols } = b.kind else { continue }
+        for r in 0..b.cells.len() / cols { out.push([b.cells[r * cols + c].plain.trim() for c in 0..cols]) }
+        break
+    }
+    out
+}
+
+/// The same, after a change that was worked out without looking at the file.
+priv fn expected(old: Vec<Vec<str>>, act: note.GridAct, line: u64, col: u64) -> Vec<Vec<str>> {
+    let r = if line == 0 { 0 } else { line - 1 }
+    let c = std.num.min(col, old[0].len() - 1)
+    let blank: Vec<str> = ["" for _ in old[0]]
+    let out: Vec<Vec<str>> = []
+    for i in 0..old.len() {
+        let row = old[i].clone()
+        match act {
+            .RowAbove => { if i == std.num.max(r, 1) { out.push(blank.clone()) } }
+            .RowUp => { if i + 1 == r { row = old[r].clone() } else if i == r { row = old[r - 1].clone() } }
+            .RowDown => { if i == r { row = old[r + 1].clone() } else if i == r + 1 { row = old[r].clone() } }
+            .RowDrop => { if i == r { continue } }
+            .ColumnBefore | .ColumnAfter => {
+                let at = if act is .ColumnBefore { c } else { c + 1 }
+                row = [if n < at { old[i][n].clone() } else if n == at { "" } else { old[i][n - 1].clone() } for n in 0..old[i].len() + 1]
+            }
+            .ColumnBack => { row.swap(c, c - 1) }
+            .ColumnOn => { row.swap(c, c + 1) }
+            .ColumnDrop => { row = [old[i][n].clone() for n in 0..old[i].len() if n != c] }
+            _ => {}
+        }
+        out.push(row)
+        if act is .RowBelow && i == r { out.push(blank.clone()) }
+    }
+    if act is .RowAbove && std.num.max(r, 1) >= old.len() { out.push(blank) }
+    out
+}

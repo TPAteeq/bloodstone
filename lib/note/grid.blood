@@ -3,7 +3,7 @@
 namespace note
 
 /// One line of a table. `cells` hold all that stands between the bars, blanks as well, and `at` says where each one starts.
-priv struct GridLine { lead: str, open: bool, cells: Vec<str>, at: Vec<u64>, shut: bool, tail: str, eol: str }
+priv struct GridLine { lead: str, open: bool, cells: Vec<str>, at: Vec<u64>, shut: bool, tail: str, eol: str, end: u64 = 0 }
 
 /// A table in the lines `from..to`. Line 0 names the columns, and line 1 has the dashes below them.
 pub struct Grid { from: u64, to: u64, cols: u64, priv lines: Vec<GridLine>, priv neat: Option<Neat> = .None }
@@ -74,7 +74,7 @@ priv fn grid_line(src: view str, from: u64, lead: u64, to: u64, eol: str) -> Opt
     md.split_table_row(bytes.view_of(), mut same)
     if same.len() != cells.len() { return .None }
     for c in 0..cells.len() { if std.text.from_utf8_lossy(same[c].slice(bytes.view_of())) != cells[c].trim_view() { return .None } }
-    .Some(GridLine { lead: src[from..start].clone(), open, cells: move cells, at: move at, shut, tail: if shut { src[end..to].clone() } else { "" }, eol: eol.clone() })
+    .Some(GridLine { lead: src[from..start].clone(), open, cells: move cells, at: move at, shut, tail: if shut { src[end..to].clone() } else { "" }, eol: eol.clone(), end: to })
 }
 
 /// The table with byte `at`. Nothing when it is not cut into cells here as it is when the note is read.
@@ -105,19 +105,26 @@ pub fn Note.grid_at(n: Note, src: view str, at: u64) -> Option<Grid> {
 
 pub fn Grid.count(g: Grid) -> u64 { g.lines.len() }
 
-/// The line and the column of a place. In front of the first bar it is the first cell, and behind the last one the last.
+/// The line and the column of a place. In front of the first bar it is the first cell. Behind the last one it is the last, or in a
+/// short row the first that is missing.
 pub fn Grid.find(g: Grid, at: u64) -> (u64, u64) {
     let line: u64 = 0
     for i in 0..g.lines.len() { if g.lines[i].at[0] - g.lines[i].lead.len() - (if g.lines[i].open { 1 } else { 0 }) <= at { line = i } }
     let col: u64 = 0
     for c in 0..g.lines[line].at.len() { if g.lines[line].at[c] <= at { col = c } }
+    let l = g.lines.get_view(line) ?? return (line, col)
+    if l.shut && l.cells.len() < g.cols && at > l.at[col] + l.cells[col].len() { col = l.cells.len() }
     (line, col)
 }
 
-/// Where the words of a cell are. An empty one has a place behind its first blank.
+/// The end of a line, which stands for all cells that are missing there.
+pub fn Grid.line_end(g: Grid, line: u64) -> u64 { g.lines[line].end }
+
+/// Where the words of a cell are. An empty one has a place behind its first blank, and a missing one is at the end of its line.
 pub fn Grid.cell(g: Grid, line: u64, col: u64) -> (u64, u64) {
     let l = std.num.min(line, g.lines.len() - 1)
-    let c = std.num.min(col, g.lines[l].cells.len() - 1)
+    if col >= g.lines[l].cells.len() { return (g.lines[l].end, g.lines[l].end) }
+    let c = col
     let text = g.lines[l].cells[c].clone()
     let start = g.lines[l].at[c]
     if text.trim_view().is_empty() {
@@ -129,7 +136,10 @@ pub fn Grid.cell(g: Grid, line: u64, col: u64) -> (u64, u64) {
 }
 
 /// Where a cell starts and ends with all its blanks, between its bars.
-pub fn Grid.edges(g: Grid, line: u64, col: u64) -> (u64, u64) { (g.lines[line].at[col], g.lines[line].at[col] + g.lines[line].cells[col].len()) }
+pub fn Grid.edges(g: Grid, line: u64, col: u64) -> (u64, u64) {
+    if !g.has(line, col) { return g.cell(line, col) }
+    (g.lines[line].at[col], g.lines[line].at[col] + g.lines[line].cells[col].len())
+}
 
 /// Whether the line has this cell. A short line has fewer than the table.
 pub fn Grid.has(g: Grid, line: u64, col: u64) -> bool { line < g.lines.len() && col < g.lines[line].cells.len() }
@@ -174,6 +184,14 @@ pub fn Grid.look(mut g: Grid, skip: Option<(u64, u64)>) {
 
 priv fn align_of(cell: view str) -> (bool, bool) { let t = cell.trim_view(); (t.starts_with(":"), t.len() > 1 && t.ends_with(":")) }
 
+/// The words of a cell. A backslash at the end keeps a blank, or it would take the bar behind it into the cell.
+priv fn words_of(cell: view str) -> str {
+    let words = cell.trim_view()
+    let n: u64 = 0
+    while n < words.len() && words.byte(words.len() - 1 - n) == '\\' { n += 1 }
+    if n % 2 == 1 { "$words " } else { words.to_owned() }
+}
+
 /// Dashes as wide as `width`, with blanks around them if there were some.
 priv fn dashes(left: bool, right: bool, width: u64, blank: bool) -> str {
     let taken: u64 = (if left { 1 } else { 0 }) + (if right { 1 } else { 0 }) + if blank { 2 } else { 0 }
@@ -186,7 +204,7 @@ priv fn Grid.padded(g: Grid, line: u64, col: u64, width: u64, wide: bool) -> str
     let cell = g.lines[line].cells[col].clone()
     let (left, right) = align_of(g.lines[1].cells[col])
     if line == 1 { return dashes(left, right, width, cell.starts_with(" ")) }
-    let words = cell.trim()
+    let words = words_of(cell)
     let room = width - std.num.min(places_of(words, wide), width)
     // Beside the bars there is a blank where the table has them.
     let edge: u64 = if room > 0 && g.lines[1].cells[col].starts_with(" ") || g.lines.any({ l => l.cells[col].starts_with(" ") && !l.cells[col].trim_view().is_empty() }) { std.num.min(room, 1) } else { 0 }
@@ -201,7 +219,7 @@ fn Grid.settle(mut g: Grid) {
         // Blanks beside the bars are kept where the table has them.
         let blank: u64 = if g.lines.any({ l => l.cells[c].starts_with(" ") }) { 2 } else { 0 }
         let width = neat.widths[c]
-        for l in 0..g.lines.len() { if l != 1 { width = std.num.max(width, places_of(g.lines[l].cells[c].trim_view(), neat.wide) + blank) } }
+        for l in 0..g.lines.len() { if l != 1 { width = std.num.max(width, places_of(words_of(g.lines[l].cells[c]), neat.wide) + blank) } }
         for l in 0..g.lines.len() { if places_of(g.lines[l].cells[c], neat.wide) != width { g.lines[l].cells[c] = g.padded(l, c, width, neat.wide) } }
     }
 }
@@ -218,6 +236,19 @@ pub fn Grid.text(g: Grid) -> str {
         out.push(l.eol)
     }
     out
+}
+
+/// Whether the note, with the table as it is here, is read with exactly these cells, and all around it as before.
+pub fn Grid.survives(g: Grid, src: str) -> bool {
+    let new = "${src[0..g.from]}${g.text()}${src[g.to..]}"
+    let (was, now) = (read(src), read(new))
+    let h = now.grid_at(new, g.from) ?? return false
+    if h.from != g.from || h.cols != g.cols || h.lines.len() != g.lines.len() || new.len() - h.to != src.len() - g.to || was.blocks.len() != now.blocks.len() { return false }
+    for l in 0..g.lines.len() {
+        if h.lines[l].cells.len() != g.lines[l].cells.len() { return false }
+        for c in 0..g.lines[l].cells.len() { if h.lines[l].cells[c].trim_view() != g.lines[l].cells[c].trim_view() { return false } }
+    }
+    true
 }
 
 /// Gives a line all its bars, and cells up to `count`.
@@ -262,6 +293,8 @@ pub fn Grid.drop_last(mut g: Grid) {
 pub fn Grid.act(mut g: Grid, act: GridAct, line: u64, last: u64, col: u64) -> Result<(u64, u64), str> {
     let c = std.num.min(col, g.cols - 1)
     let n = g.lines.len()
+    let of_column = !(act is .RowAbove | .RowBelow | .RowUp | .RowDown | .RowDrop)
+    if of_column && col >= g.cols { return .Err("This text is behind the last column. Give the first row more cells to make it one.") }
     match act {
         .RowAbove | .RowBelow => {
             let at = std.num.max(if act is .RowAbove { line } else { last + 1 }, 2)
