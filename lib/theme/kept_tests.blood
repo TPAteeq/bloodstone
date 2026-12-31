@@ -1,0 +1,61 @@
+namespace theme
+
+priv fn set(name: str, value: str) -> Change { Change { name: name.clone(), value: value.clone() } }
+
+priv fn read(text: str) -> Vec<Change> { match read_changes(text) { .Ok(l) => l, .Err(_) => [set("broken", text)] } }
+
+priv const FILE: str = "// My look\n{\n  \"size.body\": 20, // large\n  /* from a newer app */ \"future.thing\": \"a // b\",\n\n  \"color.heading\": \"#ffb38a\" // warm\n}\n"
+
+test "a comment is read as a gap, and one that never ends is a mistake" {
+    assert read(FILE) == [set("size.body", "20"), set("future.thing", "a // b"), set("color.heading", "#ffb38a")]
+    assert read_changes("{ /* \"size.body\": 20 }") is .Err(_)
+    assert read_changes("{\n// é\n\"size.body\": [1]}") is .Err(why) && why.contains("size.body")
+}
+
+test "one value changes, and every other byte stays" {
+    let all = merge(read(FILE), [set("size.body", "22")])
+    assert rewrite(FILE, all) == FILE.replace("20,", "22,")
+    assert rewrite(FILE, read(FILE)) == FILE
+    let crlf = FILE.replace("\n", "\r\n")
+    assert rewrite(crlf, all) == crlf.replace("20,", "22,")
+}
+
+test "a new setting goes behind the others, and comments stay with theirs" {
+    let more = rewrite(FILE, merge(read(FILE), [set("layout.note_width", "900")]))
+    assert more == FILE.replace("\"#ffb38a\" // warm\n", "\"#ffb38a\", // warm\n  \"layout.note_width\": 900\n")
+    assert rewrite("{\"size.body\": 20}", [set("size.body", "20"), set("layout.sidebar_side", "right")]) == "{\"size.body\": 20, \"layout.sidebar_side\": \"right\"}"
+    assert rewrite("{}\n", [set("size.body", "20")]) == "{\n  \"size.body\": 20\n}\n"
+    assert rewrite("", [set("size.body", "20")]) == write_changes([set("size.body", "20")])
+    assert read(rewrite("{ // nothing yet\n}", [set("size.body", "20")])) == [set("size.body", "20")]
+}
+
+test "what goes takes its comma along, and unknown settings stay" {
+    let less = rewrite(FILE, merge(read(FILE), [set("color.heading", "")]))
+    assert read(less) == [set("size.body", "20"), set("future.thing", "a // b")] && less.contains("// warm") && less.contains("// My look")
+    let bare = rewrite(FILE, [])
+    assert read(bare) == [set("future.thing", "a // b")] && bare.contains("/* from a newer app */")
+    let plain = "{\n  \"size.body\": 20,\n  \"size.code\": 15\n}\n"
+    assert rewrite(plain, [set("size.code", "15")]) == "{\n  \"size.code\": 15\n}\n"
+    assert rewrite(plain, [set("size.body", "20")]) == "{\n  \"size.body\": 20\n}\n"
+    assert rewrite("{\"size.body\": 20, \"size.body\": 21}", []) == "{ }"
+    assert read(rewrite("{\"size.body\": 20, \"size.body\": 21}", [set("size.body", "25")])) == [set("size.body", "25")]
+}
+
+test "any mix of changes gives exactly what was asked for" {
+    let names = ["size.body", "color.heading", "layout.sidebar_side", "calendar.week_start", "layout.note_width"]
+    let values = ["21", "#ffb38a", "right", "monday", "900"]
+    for start in [FILE, "{}", "{\"size.body\": 20}", "{ \"layout.note_width\" : 700 ,\n\t\"size.body\":20 /* } */ }", "{\r\n\t\"color.heading\": \"#ffb38a\" // , }\r\n}"] {
+        for a in 0u64..32 {
+            for b in 0u64..32 {
+                let text = start.clone()
+                for bits in [a, b] {
+                    let want = [c.clone() for c in read(text) if known([c.clone()]).is_empty()]
+                    for i in 0..5 { if (bits >> i) & 1 == 1 { want.push(set(names[i], values[i])) } }
+                    text = rewrite(text, want)
+                    let got = read(text)
+                    assert got.len() == want.len() && want.all({ w => got.contains(w) })
+                }
+            }
+        }
+    }
+}

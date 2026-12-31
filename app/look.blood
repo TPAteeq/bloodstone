@@ -32,7 +32,8 @@ const LOOK_LARGEST: u64 = 65536
 
 /// Puts on the look with these changes. Everything on screen is laid out again, and what was read stays at its place.
 priv fn State.wear(mut s: State, changes: Vec<theme.Change>, text: str) -> Result<(), str> {
-    let new = match theme.with_changes(changes) { .Ok(t) => t, .Err(why) => return .Err(why) }
+    // A newer version may know more settings. They do nothing here, and stay in the file.
+    let new = match theme.with_changes(theme.known(changes)) { .Ok(t) => t, .Err(why) => return .Err(why) }
     s.looks.changes = changes.clone()
     s.looks.text = text.clone()
     s.looks.trouble = ""
@@ -41,6 +42,8 @@ priv fn State.wear(mut s: State, changes: Vec<theme.Change>, text: str) -> Resul
     if new.space.sidebar != s.look.space.sidebar { s.side = .None }
     s.look = new.clone()
     s.kind.kit.look = move new
+    s.calendar.stale = true
+    s.queries.tied = 0
     s.fit_tree()
     s.find.stale = true
     let view = s.note_view()
@@ -60,7 +63,7 @@ priv fn State.wear(mut s: State, changes: Vec<theme.Change>, text: str) -> Resul
 fn State.change_look(mut s: State, who: str, changes: Vec<theme.Change>) -> Result<str, str> {
     let before = s.looks.text.clone()
     let old = s.look.clone()
-    let after = theme.write_changes(changes)
+    let after = theme.rewrite(before, changes)
     match s.wear(changes, after) { .Ok(_) => (), .Err(why) => return .Err(why) }
     let what = theme.difference(old, s.look)
     if what.is_empty() { return .Ok("") }
@@ -89,6 +92,8 @@ fn State.hear_look(mut s: State, text: str) {
             return
         }
     }
+    let ours = theme.known(changes)
+    for c in changes { if !ours.contains(c) { s.notice = "look.json: there is no setting called ${c.name}, so it does nothing here." } }
     let what = theme.difference(old, s.look)
     let known = s.looks.log.now > 0 && s.looks.log.steps[s.looks.log.now - 1].after == text
     if what.is_empty() || known { return }
