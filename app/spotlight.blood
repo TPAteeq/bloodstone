@@ -86,6 +86,7 @@ fn State.act_on_spotlight(mut s: State, act: SpotAct) -> bool {
 /// The commands that only a Mac has.
 fn State.mac_commands(s: State, mut out: Vec<Command>) {
     if s.sight_target() is .Some(path) { out.push(command("Copy text from this picture", "", .Sight { act: .CopyWords { path } })) }
+    s.day_commands(mut out)
     if !s.spot.may { return }
     if s.spot.on { out.push(command("Take my notes out of Spotlight", "", .Spot { act: .Stop })) } else { out.push(command("Show my notes in Spotlight", "", .Spot { act: .Ask })) }
 }

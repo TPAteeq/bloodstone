@@ -258,7 +258,7 @@ priv fn show_box(mut s: State, name: str) needs { std.sys.Process, std.sys.Clock
 }
 
 /// Draws the app once, off screen, and writes a PNG.
-priv fn take_shot(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio, vault.Files, Native, Speller } {
+priv fn take_shot(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio, vault.Files, Native, Speller, std.tasks.Tasks } {
     let saved = sized(args, state.Saved {})
     let sh = ui.Window.open(saved.width, saved.height, "Bloodstone", .Dark, .Headless { scale: if args.retina { .Retina2x } else { .Scale1x } })
     if !sh.is_open() { return false }
@@ -355,7 +355,7 @@ const SAVE_AFTER_NS: u64 = 1_000_000_000
 const REST_AFTER_NS: u64 = 2_000_000_000
 const TRIM_AFTER_NS: u64 = 10_000_000_000
 
-priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, std.sys.Unix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, std.tasks.Tasks, vault.Files, state.Shelf, Turns, state.LookFile, save.Notes, Browser, Heap, Native, CaptureKey, Speller, SpotClicks, SpotIndex } {
+priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, std.sys.Unix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, std.tasks.Tasks, vault.Files, state.Shelf, Turns, state.LookFile, save.Notes, Browser, Heap, Native, CaptureKey, Speller, SpotClicks, SpotIndex, MacCalls } {
     let name = state.name_for(args.root)
     let saved = sized(args, state.load(name))
     let from = std.perf.now_ns()
@@ -375,6 +375,8 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
     let sight = sight_place(args.root, shelf)
     s.sight.on = on_mac()
     s.pics.papers.on = on_mac()
+    s.mac.may = on_mac() && args.off_screen == 0
+    if s.mac.may { MacCalls.serve() }
     s.spot.may = on_mac() && s.may_switch && shelf is .Some(_)
     if s.spot.may { s.spot.asks.push(.Start) }
     let jobs: std.sync.Channel<str> = std.sync.Channel.unbounded<str>()
@@ -531,7 +533,7 @@ priv struct Workers {
 /// A scene with room for all shortcuts. The library makes room for what is on show, and would leave out the last keys of a nearly empty window.
 fn new_scene(w: f32, h: f32) -> ui.Scene<Msg> { ui.Scene.open<Msg>(256, w, h) }
 
-priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u64, jobs: std.sync.Channel<str>, done: std.sync.Channel<Decoded>, changes: std.sync.Channel<str>, saves: std.sync.Channel<SaveJob>, saved_ones: std.sync.Channel<SaveAnswer>, scripts: std.sync.Channel<ScriptJob>, script_ends: std.sync.Channel<ScriptDone>, calls: std.sync.Channel<bridge.Call>, replies: std.sync.Channel<bridge.Reply>, line: Workers) needs { ui.WindowHost, std.sys.Stdio, std.sys.Clock, vault.Files, state.Shelf, Turns, state.LookFile, save.Notes, export.Outbox, Browser, Heap, Native, CaptureKey, Speller, SpotClicks, SpotIndex } {
+priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u64, jobs: std.sync.Channel<str>, done: std.sync.Channel<Decoded>, changes: std.sync.Channel<str>, saves: std.sync.Channel<SaveJob>, saved_ones: std.sync.Channel<SaveAnswer>, scripts: std.sync.Channel<ScriptJob>, script_ends: std.sync.Channel<ScriptDone>, calls: std.sync.Channel<bridge.Call>, replies: std.sync.Channel<bridge.Reply>, line: Workers) needs { ui.WindowHost, std.sys.Stdio, std.sys.Clock, vault.Files, state.Shelf, Turns, state.LookFile, save.Notes, export.Outbox, Browser, Heap, Native, CaptureKey, Speller, SpotClicks, SpotIndex, MacCalls } {
     let _ = s.tend_look(std.sys.Clock.now())
     s.notice = if s.looks.trouble.is_empty() { "" } else { s.notice.clone() }
     let w = new_scene(s.width, s.height)
@@ -566,6 +568,7 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
             let paths = burst.take()
             for path in paths { if vault.is_picture(path) { s.pics.drop_changed(path, mut sh) } else if vault.is_pdf(path) { s.pics.papers.forget(path) } }
             s.heard(paths)
+            s.bells_heard(paths)
             refreshes += 1
             s.refresh(vault.list_all(args.root))
             w.invalidate()
@@ -646,6 +649,12 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
         if s.tend_capture() { w.invalidate() }
         if s.tend_captured(name, false) { w.invalidate() }
         if s.tend_spelling() { w.invalidate() }
+        if s.tend_mac() { w.invalidate() }
+        if s.run_mac() { w.invalidate() }
+        if s.mac.window.clone() is .Some((folder, name)) {
+            s.mac.window = .None
+            if program_path() is .Some(exe) && bundle_of(exe) is .Some(app) { if name.is_empty() { Browser.open_vault(app, folder) } else { Browser.open_note(app, folder, name) } }
+        }
         if s.run_jobs() { w.invalidate() }
         if s.tell_capture_failed() { CaptureKey.failed() }
         if s.tend_look(now) { w.invalidate() }
@@ -846,7 +855,7 @@ priv fn own_folder() -> Option<str> needs { std.sys.Env } { state_folder("") }
 
 /// Exit codes: 0 done, 1 could not draw, 2 bad options.
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, Heap, Native, CaptureKey, SpellCalls, Speller.Mac, TurnLock, SpotClicks, SpotIndex, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, Heap, Native, CaptureKey, SpellCalls, Speller.Mac, TurnLock, SpotClicks, SpotIndex, MacCalls, std.tasks.Tasks = std.tasks.PoolTasks } {
         keep_small()
         // Only the app itself starts it like this.
         if std.os.args() == [READ_PICTURES] { return Native.read_pictures().to_u8() }
@@ -860,7 +869,10 @@ pub fn main() -> u8 {
             }
         }
         let app: Option<str> = if program_path() is .Some(exe) { bundle_of(exe) } else { .None }
-        if app is .Some(_) { SpotClicks.listen() }
+        if app is .Some(_) {
+            SpotClicks.listen()
+            MacCalls.listen()
+        }
         if app is .Some(_) && std.os.args().is_empty() {
             args.root = vault_from_dock() ?? return 0
             args.edit = true

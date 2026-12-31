@@ -12,4 +12,29 @@
 <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSHumanReadableCopyright</key><string>MIT. Built on Bloodsidian by sakib3201.</string>
+<key>NSCalendarsFullAccessUsageDescription</key><string>Shows the events of a day under the calendar in Bloodstone and puts them into a note when you ask for it. Bloodstone only reads them.</string>
+<key>NSRemindersFullAccessUsageDescription</key><string>Puts a task into Reminders when you ask for it.</string>
+<key>NSServices</key><array><dict>
+<key>NSMenuItem</key><dict><key>default</key><string>Add to Bloodstone</string></dict>
+<key>NSMessage</key><string>addToBloodstone</string>
+<key>NSPortName</key><string>Bloodstone</string>
+<key>NSSendTypes</key><array><string>public.utf8-plain-text</string></array>
+</dict></array>
+<key>CFBundleDocumentTypes</key><array><dict>
+<key>CFBundleTypeName</key><string>Markdown note</string>
+<key>CFBundleTypeRole</key><string>Editor</string>
+<key>LSHandlerRank</key><string>Alternate</string>
+<key>LSItemContentTypes</key><array><string>net.daringfireball.markdown</string></array>
+</dict><dict>
+<key>CFBundleTypeName</key><string>Folder with notes</string>
+<key>CFBundleTypeRole</key><string>Viewer</string>
+<key>LSHandlerRank</key><string>Alternate</string>
+<key>LSItemContentTypes</key><array><string>public.folder</string></array>
+</dict></array>
+<key>UTImportedTypeDeclarations</key><array><dict>
+<key>UTTypeIdentifier</key><string>net.daringfireball.markdown</string>
+<key>UTTypeDescription</key><string>Markdown note</string>
+<key>UTTypeConformsTo</key><array><string>public.plain-text</string></array>
+<key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>md</string></array></dict>
+</dict></array>
 </dict></plist>

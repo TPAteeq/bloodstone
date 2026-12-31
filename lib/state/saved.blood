@@ -51,6 +51,10 @@ pub struct Saved {
     capture: bool = false
     /// Unknown words are not marked in this vault.
     unspelled: bool = false
+    /// The Mac's calendar under the month, reminders at the time of a task, and tasks for the Reminders app.
+    events: bool = false
+    bells: bool = false
+    reminders: bool = false
 }
 
 /// The only code in the app that writes. It takes a name, not a path, so it cannot reach another folder.

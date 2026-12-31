@@ -21,6 +21,11 @@ int64_t bloodstone_choose_folder(uint8_t *into, size_t cap) { (void)into; (void)
 int64_t bloodstone_copied_png(uint8_t *into, size_t cap) { (void)into; (void)cap; return 0; }
 // Only a Mac reads text in pictures and has Spotlight.
 int64_t bloodstone_read_pictures(void) { return 3; }
+// Only a Mac has these.
+void bloodstone_mac_ask(const uint8_t *json, size_t n) { (void)json; (void)n; }
+int64_t bloodstone_mac_take(uint8_t *into, size_t cap) { (void)into; (void)cap; return 0; }
+void bloodstone_desk_listen(void) {}
+void bloodstone_desk_serve(void) {}
 int64_t bloodstone_play_sound(void) { return 3; }
 int64_t bloodstone_make_pdf(void) { return 3; }
 int64_t bloodstone_print_pdf(const uint8_t *bytes, size_t n) { (void)bytes; (void)n; return 1; }

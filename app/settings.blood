@@ -3,7 +3,7 @@
 namespace bloodsidian
 
 @derive(Copy, Eq, Show)
-pub enum SetKey { Colors, TextSize, NoteWidth, Side, Week, Motion, Sidebar, Calendar, Props, Counts, Bar, Order, Spelling, Capture, Spotlight, Obsidian }
+pub enum SetKey { Colors, TextSize, NoteWidth, Side, Week, Motion, Sidebar, Calendar, Props, Counts, Bar, Order, Spelling, Capture, Spotlight, Events, Bells, Sends, Obsidian }
 
 @derive(Copy, Eq, Show)
 pub enum SettingsAct {
@@ -77,10 +77,11 @@ fn State.setting_rows(s: State) -> Vec<SetRow> {
     let order: Option<u64> = .None
     for i in 0..ORDERS.len() { if ORDERS[i].0 == s.tools.order { order = .Some(i) } }
     if !s.in_page { out.push(one_of(.Order, "Order of notes", [name.clone() for (_, name) in ORDERS], order, "How the sidebar is sorted.")) }
-    if s.spell.may || s.capture_key.may || s.spot.may { out.push(heading("On this Mac")) }
+    if s.spell.may || s.capture_key.may || s.spot.may || s.mac.may { out.push(heading("On this Mac")) }
     if s.spell.may { out.push(turned(.Spelling, "Spell check", !s.spell.off, "Marks unknown words while you write, with this Mac's dictionaries.")) }
     if s.capture_key.may { out.push(turned(.Capture, "Quick capture", s.capture_key.on, "$CAPTURE_KEY in any app adds a line to today's note.")) }
     if s.spot.may { out.push(turned(.Spotlight, "Notes in Spotlight", s.spot.on, "Asks before it puts anything there.")) }
+    s.mac_rows(mut out)
     let v = s.vault
     out.push(heading("From Obsidian, to read only"))
     out.push(read_only_row("Daily notes", diary_words(v.day), "daily-notes.json"))
@@ -227,6 +228,9 @@ priv fn State.put_setting(mut s: State, key: SetKey, to: u64) -> Option<Msg> {
         .Order => return .Some(.Vault { act: .Sort { order: ORDERS[to].0 } })
         .Bar => return .Some(.More { act: .Bar { act: .Turn } })
         .Spelling => return .Some(.More { act: .Spelling })
+        .Events => return .Some(.Mac { act: .Events })
+        .Bells => return .Some(.Mac { act: .Bells })
+        .Sends => return .Some(.Mac { act: .Sends })
         .Capture => return .Some(.More { act: .QuickCapture })
         .Spotlight => return .Some(.Spot { act: if to == 1 { .Ask } else { .Stop } })
         .Obsidian => ()

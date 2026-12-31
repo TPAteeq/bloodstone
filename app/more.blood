@@ -214,6 +214,13 @@ fn State.show_more(mut s: State, name: str) -> bool {
             s.more.bar.follows = true
         }
         "export" => { s.more.exports = true }
+        // Made-up events, never those of this Mac.
+        "events" => {
+            s.mac.may = true
+            s.calendar.wish = .Some(true)
+            s.mac.events = DayEvents { on: true, got: .Some(s.days.today), looked: .Some((s.days.today, s.now)), list: [DayEvent { title: "Market day", whole: 1 }, DayEvent { title: "Water the beds", from: 540, to: 600 }, DayEvent { title: "Call the seed shop about the beans", from: 690, to: 705 }] }
+            s.fit_tree()
+        }
         "sound" => {
             // As if the first sound of the note plays.
             for b in s.pane.reader.page.note.blocks {
