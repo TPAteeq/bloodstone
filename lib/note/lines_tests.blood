@@ -1,0 +1,40 @@
+namespace note
+
+priv fn sorted_by_words(part: str) -> str {
+    let (title, all) = line_chunks(part)
+    let order = [i for i in 0..all.len()]
+    order.sort_by() { a, b => all[a].words.cmp(all[b].words) }
+    let out = title
+    for i in 0..order.len() { out.push("${all[order[i]].text}${all[i].gap}") }
+    out
+}
+
+test "an item is sorted with what is under it, and gaps stay" {
+    assert sorted_by_words("b\nc\na") == "a\nb\nc"
+    assert sorted_by_words("- [ ] b\n    - z\n  more\n- [x] a\r\n- c\n") == "- [x] a\n- [ ] b\n    - z\n  more\r\n- c\n"
+    assert sorted_by_words("- b\n\n- a\n\n  under a\n\n- c") == "- a\n\n  under a\n\n- b\n\n- c"
+    assert sorted_by_words("> [!note] Z\n> b\n> a") == "> [!note] Z\n> a\n> b"
+    assert sorted_by_words("") == "" && sorted_by_words("\n\n") == "\n\n"
+}
+
+test "numbers follow each other again" {
+    for (was, want) in [
+        ("1. a\n1. b\n7. c", "1. a\n2. b\n3. c"), ("3) a\n9) b", "3) a\n4) b"), ("1. a\n    5. x\n    5. y\n1. b", "1. a\n    5. x\n    6. y\n2. b"), ("1. a\n\n   more\n\n4. b", "1. a\n\n   more\n\n2. b")
+        ("1. a\n\nWords\n\n5. b", "1. a\n\nWords\n\n5. b"), ("- a\n- b", "- a\n- b"), ("1. a\n```\n1. x\n1. y\n```\n1. b", "1. a\n```\n1. x\n1. y\n```\n2. b"), ("> 1. a\r\n> 1. b", "> 1. a\r\n> 2. b"), ("1. a\n- b\n1. c", "1. a\n- b\n1. c")
+        ("9. a\n9. b\n   - under b\n11. c", "9. a\n10. b\n    - under b\n11. c")
+    ] { assert renumbered(was) == want }
+}
+
+test "letters change only in words" {
+    for (how, was, want) in [
+        (Letters.Upper, "Äpfel und [[Note]] çok", "ÄPFEL UND [[Note]] ÇOK"), (.Lower, "SEE [The Page](https://A.org/B) `X` #Tag [[Note|The NAME]]", "see [the page](https://A.org/B) `X` #Tag [[Note|the name]]")
+        (.Title, "the lord of the rings", "The Lord of the Rings"), (.Title, "A TALE OF TWO", "A Tale of Two"), (.Title, "don't NASA éclair, me@x.org", "Don't NASA Éclair, me@x.org"), (.Upper, "a ¤x+y¤ b http://x.y/z c", "A ¤x+y¤ B http://x.y/z C")
+        (.Upper, "", ""), (.Upper, "`open 5 < 6", "`OPEN 5 < 6")
+    ] { assert in_letters(was.replace("¤", "$$"), how) == want.replace("¤", "$$") }
+}
+
+test "what belongs to a line" {
+    let n = read("# A\n\none\n\n## B\n\n- x\n    - y\n\n      z\n- w\n\n> [!note] T\n> a\n>\n> b\n\n# C")
+    let to = [n.under(i) for i in 0..n.blocks.len()]
+    assert to == [10, 2, 10, 6, 6, 6, 7, 10, 10, 10, 11]
+}
