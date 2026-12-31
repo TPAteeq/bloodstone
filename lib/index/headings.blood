@@ -50,19 +50,24 @@ priv fn last_of(all: Vec<Option<u64>>) -> Option<u64> {
 
 /// What becomes of the names in one link: other ones, or nothing when they stay. The second value is false when no name will do.
 /// The third is whether the link has to do with the heading.
-/// `web` is for a link with an address, where GitHub's form such as `#whats-new` stays in that form.
+/// `web` is for a link with an address. There GitHub's form such as `#beds` stays, unless Obsidian would not find the new one.
 priv fn NewHeading.follow(h: NewHeading, names: Vec<str>, web: bool = false) -> (Option<Vec<str>>, bool, bool) {
     let was = h.old.steps(names, .None)
     if names.len() == 1 && h.old.find(names[0], .None) is .Some(want) {
-        let hub = h.hub_old.get_cloned(want) ?? ""
-        if last_of(was) is .None || (web && names[0] == hub && h.hub_new.get_cloned(want) is .Some(next) && next != hub) { return h.follow_hub(names[0], want) }
+        if last_of(was) is .None { return h.follow_hub(names[0], want) }
+        let next = h.hub_new.get_cloned(want) ?? ""
+        if web && want == h.block && h.hub_old.get_cloned(want) == .Some(names[0].clone()) && next != names[0] && last_of(h.new.steps([next.clone()], .None)) == .Some(want) { return (.Some([next]), true, true) }
     }
     let .Some(want) = last_of(was) else { return (.None, true, false) }
     let hit = was.contains(.Some(h.block))
     let now = [if was[i] == .Some(h.block) { h.words.clone() } else { names[i].clone() } for i in 0..names.len()]
     if last_of(h.new.steps(now, .None)) == .Some(want) { return (if hit { .Some(now) } else { .None }, true, hit) }
     // Another heading with these words comes first, so this one is named together with those above it.
-    match h.names.get_cloned(want) { .Some(n) => (.Some(n.split("#")), true, true), .None => (.None, false, true) }
+    match h.names.get_cloned(want) {
+        .Some(n) => (.Some(n.split("#")), true, true)
+        // GitHub's number can still tell it from another one with the same words.
+        .None => if web && names.len() == 1 { h.follow_hub(names[0], want) } else { (.None, false, true) }
+    }
 }
 
 /// The same for a name in GitHub's form. The number behind a second heading with the same words may change as well.
