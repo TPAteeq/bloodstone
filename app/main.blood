@@ -696,7 +696,6 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
         if s.tell_capture_failed() { CaptureKey.failed() }
         if s.tend_look(now) { w.invalidate() }
         if s.tend_daylight(now) { w.invalidate() }
-        if s.tend_press() { w.invalidate() }
         if s.run_export() { w.invalidate() }
         if ready(mut s, sh) {
             w.invalidate()

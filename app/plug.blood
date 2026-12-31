@@ -62,6 +62,8 @@ pub struct Plug {
     heard: Vec<PlugSaid> = []
     /// Plugins that run now.
     busy: Vec<str> = []
+    /// Those of them that were turned off or removed since: what they give is not heard.
+    dropped: Vec<str> = []
     /// The page on show.
     page: Option<PlugPage> = .None
     chosen: u64 = 0
@@ -123,16 +125,18 @@ fn State.plug_commands(s: State, mut out: Vec<Command>) {
 fn State.plug_run(s: State, id: str, what: plugin.What) -> Option<PlugRun> {
     let r = s.more.plug.row(id) ?? return .None
     if !r.runs() { return .None }
-    let open: Option<plugin.Open> = .None
+    let (open, shown): (Option<plugin.Open>, str) = (.None, "")
     let sees = r.may.contains(.ReadNote) || r.may.contains(.ChangeNote)
-    if sees && s.pane.sheet() is .Note && s.draft_at(s.path()) is .Some(i) {
-        let d = s.drafts.get_view(i) ?? return .None
-        open = .Some(plugin.Open { path: d.path.clone(), text: d.doc.to_str(), from: std.num.min(d.sel.anchor, d.sel.caret), to: std.num.max(d.sel.anchor, d.sel.caret) })
+    if sees && s.pane.sheet() is .Note {
+        if s.draft_at(s.path()) is .Some(i) {
+            let d = s.drafts.get_view(i) ?? return .None
+            open = .Some(plugin.Open { path: d.path.clone(), text: d.doc.to_str(), from: std.num.min(d.sel.anchor, d.sel.caret), to: std.num.max(d.sel.anchor, d.sel.caret) })
+        } else { shown = s.path() }
     }
     let all = r.may.contains(.ReadNotes) || r.may.contains(.ChangeNotes)
     let typed: Vec<(str, str)> = []
     if all { for d in s.drafts { if d.card is .None && d.is_dirty() { typed.push((d.path.clone(), d.doc.to_str())) } } }
-    .Some(PlugRun { id: r.id.clone(), print: r.print.clone(), may: r.may.clone(), what: what.clone(), values: [], pressed: "", open, today: note.day_text(s.days.today), paths: if all { s.notes() } else { [] }, typed })
+    .Some(PlugRun { id: r.id.clone(), print: r.print.clone(), may: r.may.clone(), what: what.clone(), values: [], pressed: "", open, shown, today: note.day_text(s.days.today), paths: if all { s.notes() } else { [] }, typed })
 }
 
 priv fn State.send_plug(mut s: State, move run: PlugRun) {
@@ -140,10 +144,32 @@ priv fn State.send_plug(mut s: State, move run: PlugRun) {
     s.more.plug.jobs.push(.Start { run: move run })
 }
 
+/// It was turned off or removed: a run that is still going on does nothing any more.
+priv fn State.drop_plug(mut s: State, id: str) { if s.is_plug_busy(id) && !s.more.plug.dropped.contains(id) { s.more.plug.dropped.push(id.clone()) } }
+
 priv fn State.is_plug_busy(s: State, id: str) -> bool { s.more.plug.busy.contains(id) }
 
 fn State.act_on_plug(mut s: State, act: PlugAct) {
     if !s.more.plug.may { return }
+    s.do_plug_act(act)
+    s.keep_plug_row()
+}
+
+/// The list may have become shorter: the chosen row is one of it, and does something if any does. All that moves the choice or shortens a list
+/// ends here.
+priv fn State.keep_plug_row(mut s: State) {
+    let page = s.more.plug.page.clone() ?? return
+    if page is .Panel { .. } { return }
+    let rows = s.plug_rows()
+    let i = std.num.min(s.more.plug.chosen, rows.len() - std.num.min(rows.len(), 1))
+    while i > 0 && rows[i].act is .None { i -= 1 }
+    if i < rows.len() && rows[i].act is .None { i = rows.find_index({ r => r.act is .Some(_) }) ?? i }
+    if i == s.more.plug.chosen { return }
+    s.more.plug.chosen = i
+    s.follow_plug(rows.len())
+}
+
+priv fn State.do_plug_act(mut s: State, act: PlugAct) {
     match act {
         .Nothing => ()
         .Open { page } => s.open_plug(page)
@@ -163,6 +189,7 @@ fn State.act_on_plug(mut s: State, act: PlugAct) {
             }
         }
         .Step { down } => {
+            s.keep_plug_row()
             let rows = s.plug_rows()
             let i = s.more.plug.chosen
             loop {
@@ -177,6 +204,7 @@ fn State.act_on_plug(mut s: State, act: PlugAct) {
         }
         .Pick { row } => { s.more.plug.chosen = row }
         .Enter => {
+            s.keep_plug_row()
             let rows = s.plug_rows()
             let r = rows.get_view(s.more.plug.chosen) ?? return
             let does = r.act.clone() ?? return
@@ -198,8 +226,12 @@ fn State.act_on_plug(mut s: State, act: PlugAct) {
             s.more.plug.said = "Looking at what it has to offer…"
             s.more.plug.jobs.push(.Allow { id: id.clone(), print: print.clone(), may: r.may.clone() })
         }
-        .Turn { id, on } => s.more.plug.jobs.push(.Turn { id: id.clone(), on })
+        .Turn { id, on } => {
+            if !on { s.drop_plug(id) }
+            s.more.plug.jobs.push(.Turn { id: id.clone(), on })
+        }
         .Remove { id } => {
+            s.drop_plug(id)
             s.more.plug.jobs.push(.Remove { id: id.clone() })
             s.open_plug(.List)
         }
@@ -386,7 +418,8 @@ fn State.hear_plug(mut s: State, move said: PlugSaid) needs { vault.Files, Ruler
         .List { rows, commands, show, said: text } => {
             s.more.plug.rows = rows
             if !s.more.plug.known {
-                match read_own(commands) { .Ok(o) => { s.more.plug.own = o }, .Err(why) => { s.more.plug.stuck = why } }
+                let own: Result<OwnCommands, str> = match commands { .Ok(text) => read_own(text), .Err(why) => .Err(why.clone()) }
+                match own { .Ok(o) => { s.more.plug.own = o }, .Err(why) => { s.more.plug.stuck = why } }
                 s.more.plug.known = true
                 // The note that is open at the start was opened as well.
                 s.more.plug.opened = ""
@@ -400,9 +433,14 @@ fn State.hear_plug(mut s: State, move said: PlugSaid) needs { vault.Files, Ruler
             s.more.plug.said = text
             s.choose_plug_row()
         }
+        .Stopped { id, why } => s.stop_plug(id, why)
         .Ran { run, result, was, fails } => {
+            let r = s.more.plug.row(run.id) ?? plugin.Row { id: "" }
+            if s.more.plug.dropped.contains(run.id) || !r.runs() || r.print != run.print {
+                s.stop_plug(run.id, "It was turned off or changed while it ran. Nothing was done.")
+                return
+            }
             s.more.plug.busy.retain() { id => id != run.id }
-            let r = s.more.plug.row(run.id) ?? return
             let trouble: Option<str> = match result {
                 .Ok(a) => s.do_wishes(r.name, run, a, was)
                 .Err(why) => .Some(why.clone())
@@ -415,11 +453,22 @@ fn State.hear_plug(mut s: State, move said: PlugSaid) needs { vault.Files, Ruler
             } } }
             if run.what is .Panel { s.show_plug_panel(run.id, result, trouble) }
             if trouble is .Some(why) {
-                s.stop_macro()
                 s.notice = "Plugin ${r.name}: ${plugin.clean(why, 300)}${if off { " It failed ${plugin.MOST_FAILS} times in a row, so it is off now." } else { "" }}"
+                s.fail_step()
             }
         }
     }
+}
+
+/// A run ended and nothing of it counts. What is known of the plugin is not true any more, so the list is read again.
+priv fn State.stop_plug(mut s: State, id: str, why: str) {
+    s.more.plug.busy.retain() { b => b != id }
+    s.more.plug.dropped.retain() { d => d != id }
+    let name = if s.more.plug.row(id) is .Some(r) { r.name.clone() } else { id.clone() }
+    s.show_plug_panel(id, .Err(why.clone()), .Some(why.clone()))
+    s.notice = "Plugin $name: $why"
+    s.fail_step()
+    s.more.plug.jobs.push(.List)
 }
 
 priv fn State.show_plug_panel(mut s: State, id: str, result: Result<plugin.Answer, str>, trouble: Option<str>) {
@@ -457,22 +506,24 @@ priv fn State.do_wishes(mut s: State, name: str, run: PlugRun, a: plugin.Answer,
         }
     }
     waits.retain() { w => w.from != w.to || !w.text.is_empty() }
+    // Everything is looked at before anything is done.
+    for w in waits { if !s.is_own_file(w.path) { return .Some("${file_title(w.path)} is not there any more, or a link, so nothing was done.") } }
+    if !go.is_empty() && !s.is_own_file(go) { return .Some("${file_title(go)} is not there any more, or a link, so nothing was done.") }
+    if !s.inbox.has_room(waits) { return .Some("Too many changes wait for you already, so nothing was done. Look at them first.") }
     if !edits.is_empty() || !props.is_empty() {
         let why = s.write_wishes(run, move edits, props)
         if why is .Some(_) { return why }
     }
     let n: u64 = 0
     for w in waits {
-        if !s.is_own_file(w.path) { continue }
-        if s.inbox.add(w.clone()) is .Err(_) { return .Some("Too many changes wait for you already, so only $n were suggested. Look at them first.") }
-        n += 1
+        if s.inbox.add(w.clone()) is .Ok(_) { n += 1 }
     }
     if n > 0 { said.push(keys("${count_of(n, "change")} to look at: Ctrl+Shift+A.")) }
     if !said.is_empty() {
         let shown = [said[i].clone() for i in 0..std.num.min(said.len(), 5)]
         s.notice = "Plugin $name: ${std.text.join(shown, " · ")}"
     }
-    if !go.is_empty() && s.is_own_file(go) {
+    if !go.is_empty() {
         s.close_plug()
         s.open(go, "", false)
     }

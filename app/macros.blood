@@ -4,8 +4,17 @@ namespace bloodsidian
 const MOST_STEPS: u64 = 50
 const MOST_MACROS: u64 = 50
 
-/// A macro that runs. `at` is its next step.
-pub struct MacroRun { name: str, steps: Vec<str>, at: u64 = 0 }
+/// A macro that runs. `at` is its next step. The rest is about the step before that: what must have come of it, that something said it failed,
+/// and what the window said when it began.
+pub struct MacroRun { name: str, steps: Vec<str>, at: u64 = 0, aim: StepAim = .Shown, failed: bool = false, said: str = "" }
+
+/// How to tell that a step did what its name says. The next one would otherwise change the wrong note.
+pub enum StepAim {
+    /// It only shows something, or says itself when it fails.
+    Shown
+    /// Something is not as it was: see `State.marks`.
+    Changes { was: str }
+}
 
 /// Whether a command can be a step. Macros in macros could go round for ever.
 fn may_be_step(c: Command) -> bool { !(c.msg is .More { act: .Plug { act: .RunMacro { .. } | .Open { .. } | .Add } }) }
@@ -51,6 +60,7 @@ fn State.act_on_macro(mut s: State, act: PlugAct) {
                 s.notice = "The macro $name has no steps yet."
                 return
             }
+            s.notice = ""
             s.more.plug.going = .Some(MacroRun { name: m.name, steps: m.steps })
         }
         _ => ()
@@ -90,20 +100,57 @@ fn State.name_macro(mut s: State, at: Option<u64>, text: str) -> bool {
     true
 }
 
-/// A question was answered with no, or a step failed: the rest is not done.
+/// A question was answered with no, or a step did not do what it says: the rest is not done.
 fn State.stop_macro(mut s: State) {
-    if s.more.plug.going is .Some(g) {
-        s.notice = "The macro ${g.name} stopped before step ${g.at + 1} of ${g.steps.len()}."
-        s.more.plug.going = .None
+    let g = s.more.plug.going.clone() ?? return
+    s.more.plug.going = .None
+    let n = std.num.max(g.at, 1)
+    let why = if s.notice == g.said { "" } else { " ${s.notice}" }
+    s.notice = "The macro ${g.name} stopped at step $n of ${g.steps.len()}, “${step_words(s, g.steps[n - 1])}”.$why"
+}
+
+/// Something that a macro may have asked for could not be done.
+fn State.fail_step(mut s: State) { if s.more.plug.going is .Some(g) { s.more.plug.going = .Some(MacroRun { failed: true, ..g.clone() }) } }
+
+/// After jobs: one that changed nothing and says something says why it failed. `told` is what was said before them.
+fn State.hear_jobs(mut s: State, told: str, changed: bool) { if s.notice.is_empty() { s.notice = told.clone() } else if !changed { s.fail_step() } }
+
+/// The files of the vault, the text of all open notes, and the last change in many. A step that makes, moves, removes or writes something changes this.
+priv fn State.marks(s: State) -> str {
+    let all: str = "${look_of(std.text.join([e.path.clone() for e in s.tree.entries], "\n"))}"
+    for d in s.drafts { all.push("|${d.path}${look_of(d.doc.to_str())}") }
+    if s.sweep.last is .Some(l) { for f in l.notes { all.push("|${f.path}${look_of(f.after)}") } }
+    all
+}
+
+priv fn State.aim_of(s: State, msg: Msg) -> StepAim {
+    match msg {
+        .Ask { .. } | .Edit { .. } | .Sweep { .. } | .Tasks { act: .Edit { .. } } | .Vault { act: .Unique | .Merge } | .Base { act: .New, .. } | .Folder { act: .Several { act: .AskMove | .AskDelete } }
+            | .More { act: .Templates | .NewButton | .Past { act: .Deleted } } => .Changes { was: s.marks() }
+        _ => .Shown
     }
+}
+
+/// Whether the step before did what it says, now that nothing of it goes on.
+priv fn State.is_step_done(s: State, g: MacroRun) -> bool {
+    if g.failed || (!s.path().is_empty() && !s.pane.reader.message.is_empty()) { return false }
+    match g.aim { .Shown => true, .Changes { was } => s.marks() != was }
 }
 
 /// The next step of a macro, once the one before is over: no question or panel is open, nothing is being written or done.
 fn State.go_on_macro(mut s: State) -> bool {
     let .Some(g) = s.more.plug.going.clone() else { return false }
-    if s.has_panel() || !s.jobs.is_empty() || !s.ops.is_empty() || !s.more.plug.busy.is_empty() { return false }
+    if g.failed {
+        s.stop_macro()
+        return true
+    }
+    if s.has_panel() || !s.jobs.is_empty() || !s.ops.is_empty() || !s.more.plug.busy.is_empty() || !s.tasks.jobs.is_empty() || s.more.exports || s.pane.wanted is .Some(_) { return false }
     // The note of the step before is still being read.
     if !s.path().is_empty() && s.pane.reader.page.path != s.path() { return false }
+    if g.at > 0 && !s.is_step_done(g) {
+        s.stop_macro()
+        return true
+    }
     if g.at >= g.steps.len() {
         s.more.plug.going = .None
         return true
@@ -112,11 +159,14 @@ fn State.go_on_macro(mut s: State) -> bool {
     let found: Option<Msg> = .None
     for c in s.plain_commands() { if c.lasting() == want && may_be_step(c) { found = .Some(c.msg.clone()) } }
     let .Some(msg) = found else {
-        s.stop_macro()
-        s.notice = "The macro ${g.name} stopped: “$want” is not possible here."
+        s.more.plug.going = .None
+        s.notice = "The macro ${g.name} stopped: “${step_words(s, want)}” is not possible here."
         return true
     }
-    s.more.plug.going = .Some(MacroRun { at: g.at + 1, ..g.clone() })
+    // These go to another note, or there is none to go to.
+    let goes = msg is .Travel { .. } | .Reopen | .More { act: .OpenAny }
+    s.more.plug.going = .Some(MacroRun { name: g.name, steps: g.steps, at: g.at + 1, aim: s.aim_of(msg), said: s.notice.clone() })
     let _ = update(mut s, move msg, ui.Cmds.new<Msg>())
+    if goes && s.pane.wanted is .None { s.fail_step() }
     true
 }

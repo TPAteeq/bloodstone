@@ -196,7 +196,7 @@ priv fn read_answer(text: str, job: Job) -> Result<Answer, script.Trouble> fails
 }
 
 /// Whether the names can be shown, and nothing is offered without its permission.
-priv fn made_trouble(m: Made, may: Vec<May>) -> Option<str> {
+fn made_trouble(m: Made, may: Vec<May>) -> Option<str> {
     if !m.commands.is_empty() && !may.contains(.Commands) { return .Some("The plugin adds commands, but did not ask for the permission commands.") }
     if !m.panel.is_empty() && !may.contains(.Panel) { return .Some("The plugin has a panel, but did not ask for the permission panel.") }
     if !m.events.is_empty() && !may.contains(.Events) { return .Some("The plugin wants to hear of events, but did not ask for the permission events.") }

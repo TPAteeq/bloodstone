@@ -136,17 +136,19 @@ huge step, such as a number with millions of digits, can take up to about ten se
 
 ## What a bad plugin could try
 
-Each line has a test, in `lib/plugin/*_tests.blood`, `lib/plugin/home.blood` or `app/plug_tests.blood`.
+Each line has a test, in `lib/plugin/*_tests.blood`, `app/plug_tests.blood` or `app/plug_safe_tests.blood`.
 
 | Trick | What stops it |
 |---|---|
 | Read files, use the network, start programs, load modules | None of these exist in the box |
 | Call the inner functions, replace `JSON.stringify` or `push`, change `Object.prototype`, make up the whole answer | The prelude is only a comfort. The host checks each question, and each wish in the answer again, against what you allowed |
 | Change the code after you allowed it, also between the check and the run | The code that runs is the text whose SHA-256 was compared |
+| Run on after it was turned off, here or in another window | The list on disk is read again right before each run and after it; what a run gave after that is not done |
+| Stand behind a link, or have a name that looks like that of another folder | The folders of the app are never followed through a link, and an entry is known by its true name only |
 | Ask for more in a new version | It asks again and marks what is new |
 | Hide in the question: signs nobody sees, text that runs backwards, very long names | Such names are refused; other words are cleaned and cut |
 | Look like the app or another plugin (`B1oodstone`, Cyrillic `е`) | Names of two alphabets and names of the app are refused. Every command and message starts with **Plugin** and the name |
-| `../` in an id, links in its folder, very large files | An id has only letters, digits and dashes; links are not followed; sizes are limited |
+| `../` in an id, links in its folder, very large files or numbers | An id has only letters, digits and dashes; links are not followed; sizes are limited |
 | Say the same key twice in the manifest, so that people and program read different things | Refused |
 | Endless loops, slow patterns, endless text, too much memory | Stopped, named, and off after three times |
 | Change a note while you write, or another note without telling | The version it saw must still be there; other notes only get suggestions |

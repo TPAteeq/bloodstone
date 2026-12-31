@@ -365,6 +365,7 @@ priv fn State.open_diary(mut s: State, week: bool, day: Option<i64>) -> bool nee
         }
         .Err(why) => {
             s.notice = why
+            s.fail_step()
             false
         }
     }
@@ -403,8 +404,11 @@ pub fn State.run_jobs(mut s: State) -> bool needs { save.Notes, vault.Files, std
     s.look_for_repo()
     let changed = s.run_late()
     if s.run_past() { changed = true }
+    // A web page does its jobs here as well.
+    if s.tend_press() { changed = true }
     if s.jobs.is_empty() { return changed }
     s.do_waiting()
+    let told = std.mem.take(mut s.notice)
     let jobs: Vec<FileJob> = []
     std.mem.swap(mut jobs, mut s.jobs)
     for job in move jobs {
@@ -483,11 +487,13 @@ pub fn State.run_jobs(mut s: State) -> bool needs { save.Notes, vault.Files, std
             }
         }
     }
+    s.hear_jobs(told, changed)
     changed
 }
 
 fn State.say_failed(mut s: State, what: str, outcome: save.Outcome) {
     s.notice = match outcome { .Failed { why } => "$what: $why.", _ => "$what: it changed on disk." }
+    s.fail_step()
 }
 
 /// Whether a save of this note is still to come. It is asked for at once.

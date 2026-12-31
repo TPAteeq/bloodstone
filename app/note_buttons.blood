@@ -16,11 +16,12 @@ pub struct NoteButton { name: str, does: ButtonAct }
 /// What a new button starts as. `^` is where the cursor goes.
 const BUTTON_TEXT: str = "```button\nname ^Open a random note\ntype command\naction Open a random note\n```"
 
-/// Commands that only show something. All others are asked about.
-const HARMLESS: [str; 27] = [
-    "Open a note", "Open a note in a new tab", "Open a random note", "Search in all notes", "Find in this note", "Go back", "Go forward", "Graph of all notes", "Tasks of all notes"
+/// Commands that change no file and start nothing: they only show what is there. All others are asked about, also those that make a note, look
+/// into git, start the program for the graph, or begin to read the pictures of the vault.
+const HARMLESS: [str; 19] = [
+    "Open a note", "Open a note in a new tab", "Open a random note", "Find in this note", "Go back", "Go forward", "Tasks of all notes"
     "Show or hide the calendar", "Show or hide tags", "Show or hide links and backlinks", "Show or hide properties", "Show or hide the sections", "Show or hide the sidebar", "Show this note step by step"
-    "Fold all headings and lists", "Unfold all", "Fold or unfold this section", "Changes by agents", "Versions of this note", "Today's note", "This week's note", "New note", "Add a line to today's note", "New task in today's note", "Settings"
+    "Fold all headings and lists", "Unfold all", "Fold or unfold this section", "Changes by agents", "Settings"
 ]
 
 fn is_button(b: note.Block) -> bool { b.kind is .Code && b.info == "button" }
@@ -54,7 +55,7 @@ fn read_button(text: str) -> Result<NoteButton, str> {
 }
 
 /// The command of this name, however its capitals are written.
-priv fn State.command_named(s: State, name: str) -> Option<Command> {
+fn State.command_named(s: State, name: str) -> Option<Command> {
     let want = std.text.lower(name)
     for c in s.commands() { if std.text.lower(c.name) == want || c.lasting() == name { return .Some(c.clone()) } }
     .None
