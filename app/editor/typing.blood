@@ -19,6 +19,9 @@ pub enum Op {
     Indent { back: bool }
     /// Moves what the cursor is in, or list items in or out. `alone` leaves what is under an item.
     Shift { way: note.Shift, alone: bool }
+    /// Changes the rows and columns of the table with the cursor.
+    Table { act: note.GridAct }
+    DropTable
     Wrap { sign: str }
     /// Erases to the start or the end of the line on screen.
     EraseLine { back: bool }
@@ -76,7 +79,7 @@ pub enum Op {
 /// Whether it changes the text, and needs to know nothing about where letters are on the screen.
 fn Op.is_writing(op: Op) -> bool {
     match op {
-        .Type { .. } | .Commit { .. } | .EndCompose | .Late { .. } | .Enter | .Erase { .. } | .Kill | .Indent { .. } | .Shift { .. } | .Wrap { .. } | .Check | .DropLines | .Link | .Cut | .Paste | .Undo | .Redo | .Tick { .. } | .SetProp { .. } | .AddProp { .. } | .DropProp { .. } | .Replace { .. } | .Put { .. } | .KeepValues { .. } | .Rewrite { .. } | .AddBlock { .. } | .Fill { .. } => true
+        .Type { .. } | .Commit { .. } | .EndCompose | .Late { .. } | .Enter | .Erase { .. } | .Kill | .Indent { .. } | .Shift { .. } | .Table { .. } | .DropTable | .Wrap { .. } | .Check | .DropLines | .Link | .Cut | .Paste | .Undo | .Redo | .Tick { .. } | .SetProp { .. } | .AddProp { .. } | .DropProp { .. } | .Replace { .. } | .Put { .. } | .KeepValues { .. } | .Rewrite { .. } | .AddBlock { .. } | .Fill { .. } => true
         _ => false
     }
 }
@@ -501,13 +504,12 @@ priv fn State.run_op(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, B
             s.drafts[i].composing = ""
             s.drafts[i].type_text(text)
         }
-        .Enter => s.drafts[i].enter()
+        .Enter => { if !s.drafts[i].enter_in_table() { s.drafts[i].enter() } }
         .Erase { back, word } => s.drafts[i].erase(back, if word { .Word } else { .Letter })
-        .Indent { back } => s.drafts[i].indent(back)
-        .Shift { way, alone } => {
-            let why = s.drafts[i].shift(way, alone)
-            if !why.is_empty() { s.notice = why }
-        }
+        .Indent { back } => { if !s.drafts[i].tab_in_table(back) { s.drafts[i].indent(back) } }
+        .Shift { way, alone } => s.say_why(s.drafts[i].shift(way, alone))
+        .Table { act } => s.say_why(s.drafts[i].change_table(act))
+        .DropTable => s.drafts[i].drop_table()
         .Wrap { sign } => s.drafts[i].wrap(sign)
         .EraseLine { back } => {
             let (was, steps) = (s.drafts[i].sel, s.drafts[i].trail.len())
@@ -610,6 +612,9 @@ priv fn State.run_op(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, B
     }
     if offers { s.offer_names(i) }
 }
+
+/// Says why something was not done, when there is a reason worth telling.
+priv fn State.say_why(mut s: State, why: str) { if !why.is_empty() { s.notice = why.clone() } }
 
 priv fn State.go(mut s: State, i: u64, way: Way, extend: bool, word: bool) needs { vault.Files, Ruler } {
     let at = s.drafts[i].sel.caret

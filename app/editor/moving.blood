@@ -1,8 +1,10 @@
 /// Moves paragraphs, list items and rows of tables, with the keyboard or from the palette.
 namespace bloodsidian
 
-/// Says why it did not work, if there is more to say than that nothing is further on.
+/// Says why it did not work, if there is more to say than that nothing is further on. In a table the row moves, and with the
+/// names of its columns the table.
 fn Draft.shift(mut d: Draft, way: note.Shift, alone: bool) -> str {
+    if way is .Up | .Down && d.grid() is .Some((g, line, _)) && std.num.min(line, g.find(d.low()).0) >= 2 { return d.change_table(if way is .Up { .RowUp } else { .RowDown }) }
     match d.note.shift(d.doc.to_str(), d.sel.anchor, d.sel.caret, way, alone) {
         .Err(why) => return if why is .Unsafe { "This was left where it is: there it would be read as something else." } else { "" }
         .Ok(m) => {
