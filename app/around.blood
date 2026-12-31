@@ -5,7 +5,7 @@ namespace bloodsidian
 @derive(Copy, Eq, Show)
 pub enum SideTab { Sections, Links, Tags }
 
-@derive(Copy, Eq, Show)
+@derive(Eq, Show)
 pub enum AroundAct {
     /// Shows this part of the panel, or hides the panel when it is there already.
     Show { tab: SideTab }
@@ -19,6 +19,8 @@ pub enum AroundAct {
     Link { row: u64 }
     /// Takes the last such link back.
     Unlink
+    /// Searches for this in all notes.
+    Seek { text: str }
 }
 
 /// The parts of the links.
@@ -110,6 +112,10 @@ fn State.act_around(mut s: State, act: AroundAct) -> bool {
             s.show_side(tab)
         }
         .Close => { s.around.over = false }
+        .Seek { text } => {
+            s.seek_for(text)
+            return true
+        }
         .Scroll { dy } => { let _ = s.around.list.scroll_by(dy) }
         .Pick { row, tab } => return s.pick_around(row, tab)
         .Link { row } => {
@@ -152,7 +158,7 @@ priv fn State.pick_around(mut s: State, row: u64, tab: bool) -> bool {
         }
         .Way { at } => {
             let w = s.around.ways[at].clone()
-            match w.path { .Some(p) => s.open(p, "", tab), .None => s.jobs.push(.Grow { from: s.around.path.clone(), name: w.name, spot: .None }) }
+            match w.path { .Some(p) => s.open(p, "", s.link_tab(tab)), .None => s.jobs.push(.Grow { from: s.around.path.clone(), name: w.name, spot: .None }) }
         }
         .Kin { at } => s.open((s.data.kin.found.get_cloned(at) ?? return false).path, "", tab)
         .Note { part, hit } => s.open_hit(part, hit, 0, tab)
@@ -167,7 +173,7 @@ priv fn State.pick_around(mut s: State, row: u64, tab: bool) -> bool {
 priv fn State.open_hit(mut s: State, part: u64, hit: u64, line: u64, tab: bool) {
     let h = if part == BACK { s.around.back[hit].clone() } else { s.around.said[hit].clone() }
     if s.tree.find(h.path) is .None { return }
-    s.open(h.path, "", tab)
+    s.open(h.path, "", s.link_tab(tab))
     if line >= h.lines.len() { return }
     let l = h.lines[line].clone()
     if s.aim_at_card(h.path, l.at) { return }
@@ -490,7 +496,7 @@ priv fn draw_around_row(s: State, i: u64, w: f32, h: f32, mut v: ui.View<Msg>) {
                 }
                 .Note { part, hit } => {
                     let one = if part == BACK { s.around.back[hit].clone() } else { s.around.said[hit].clone() }
-                    let _ = v.paint_text(file_title(one.path), mark_at(left, w - left - 34.0, size, rgb(c.link), .Body))
+                    let _ = v.paint_text(s.name_of(one.path), mark_at(left, w - left - 34.0, size, rgb(c.link), .Body))
                     if one.total > 1 { let _ = v.paint_text("${one.total}", mark_to(w - 32.0, 24.0, small, rgb(c.muted), .Body, .Right)) }
                 }
                 .Line { part, hit, line: l } => {
@@ -501,7 +507,7 @@ priv fn draw_around_row(s: State, i: u64, w: f32, h: f32, mut v: ui.View<Msg>) {
                 .Way { at } => {
                     let way = s.around.ways[at].clone()
                     let gone = way.path is .None
-                    let _ = v.paint_text(file_title(way.path ?? way.name), mark_at(left, w - left - if gone { 78.0 } else { 34.0 }, size, rgb(if gone { c.muted } else { c.link }), .Body))
+                    let _ = v.paint_text(if way.path is .Some(p) { s.name_of(p) } else { file_title(way.name) }, mark_at(left, w - left - if gone { 78.0 } else { 34.0 }, size, rgb(if gone { c.muted } else { c.link }), .Body))
                     if gone { let _ = v.paint_text(if s.may_edit { "make it" } else { "missing" }, mark_to(w - 74.0, 66.0, small, rgb(c.muted), .Body, .Right)) }
                     else if way.count > 1 { let _ = v.paint_text("${way.count}", mark_to(w - 32.0, 24.0, small, rgb(c.muted), .Body, .Right)) }
                 }

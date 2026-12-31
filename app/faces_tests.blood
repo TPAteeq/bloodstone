@@ -1,0 +1,155 @@
+/// Titles, icons, folder notes and links to folders.
+namespace bloodsidian
+
+fn read_faces(mut s: State) needs { vault.Files } {
+    for _ in 0..500 { if !s.run_glances() { break } }
+    for _ in 0..3 { let _ = s.run_views() }
+}
+
+fn face_shelf() -> State needs { std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    put("/e/2027-a.md", "---\ntitle: \"The long: way\"\nicon: LiStar\ncolor: red\n---\n# A heading\nFirst words. #work/deep\n\n![[pic.png]]")
+    put("/e/b.md", "\n# Second *one*\n\ntext #work")
+    put("/e/c.md", "```\n# no heading\n```\nJust words #home")
+    put("/e/Boat/Boat.md", "The boat. #work/deep #home")
+    put("/e/Boat/Sail.md", "sail")
+    put("/e/Boat/Deep/x.md", "x")
+    put("/e/Den/y.md", "y")
+    let s = desk("One")
+    s.refresh(vault.list_all("/e"))
+    turn(mut s)
+    s
+}
+
+fn menu_at(s: State, name: str) -> u64 { if s.tidying.menu is .Some(m) { m.rows().find_index() { r => r.0 == name } ?? 999 } else { 999 } }
+
+fn has_command(s: State, name: str) -> bool { s.commands().any({ c => c.name == name }) }
+
+test "lists show the title or the first heading, and files keep their names" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = face_shelf()
+            // Nothing is read while nothing needs it.
+            assert !s.wants_glances() && !s.run_glances() && s.name_of("2027-a.md") == "2027-a"
+            tell(mut s, way(.Put { key: .Titles, to: 1 }))
+            read_faces(mut s)
+            assert s.name_of("2027-a.md") == "The long: way" && s.name_of("b.md") == "b"
+            tell(mut s, way(.Put { key: .Titles, to: 2 }))
+            assert s.name_of("b.md") == "Second one" && s.name_of("c.md") == "c"
+            assert s.quick_words("2027-a.md").0 == "The long: way" && s.quick_words("2027-a.md").1.contains("2027-a")
+            assert s.titles_too([]).any({ a => a.path == "2027-a.md" && a.name == "The long: way" })
+            // A new title is seen after the note changed.
+            put("/e/b.md", "# Third")
+            s.heard(["b.md"])
+            read_faces(mut s)
+            assert s.name_of("b.md") == "Third"
+            let t = desk("One")
+            t.restore(s.to_save())
+            assert t.way.keep.titles == 2
+        }
+    }
+}
+
+test "what a note says about itself" {
+    let g = glance_at("---\r\nTitle: Ä 🌱\r\nICON: 🚲\r\n---\r\n## H\r\n\r\nWords **bold** [[x|y]]\r\n")
+    assert g.title == "Ä 🌱" && g.icon == "🚲" && g.head == "H" && g.words == "Words bold y"
+    assert glance_at("") == Gist {} && glance_at("---\ntitle: [a\n---\n").head == ""
+    let long = "word ".repeat(2000)
+    assert glance_at(long).words.len() <= GLANCE_WORDS
+    assert glance_at("é".repeat(4000)).words.len() <= GLANCE_WORDS
+}
+
+test "an icon goes into the note as one step, and into the vault's file for a folder" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = face_shelf()
+            put("/e/crlf.md", "---\r\ntags: [a]\r\n---\r\nText\r\n")
+            s.refresh(vault.list_all("/e"))
+            tell(mut s, .Folder { act: .Open { path: "crlf.md", x: 5.0, y: 5.0 } })
+            tell(mut s, .Folder { act: .Pick { at: menu_at(s, "Icon and colour") } })
+            assert s.tidying.menu is .Some(m) && m.faces
+            tell(mut s, .Folder { act: .Pick { at: menu_at(s, "heart") } })
+            tell(mut s, .Folder { act: .Pick { at: menu_at(s, "blue") } })
+            assert on_disk("/e/crlf.md") == .Some("---\r\ntags: [a]\r\nicon: heart\r\ncolor: blue\r\n---\r\nText\r\n")
+            read_faces(mut s)
+            assert s.face_of("crlf.md", false).icon == "heart" && s.face_of("crlf.md", false).ink is .Some(_)
+            tell(mut s, .Folder { act: .Pick { at: menu_at(s, "No colour") } })
+            assert on_disk("/e/crlf.md") == .Some("---\r\ntags: [a]\r\nicon: heart\r\n---\r\nText\r\n")
+            tell(mut s, .Unrename)
+            assert on_disk("/e/crlf.md") == .Some("---\r\ntags: [a]\r\nicon: heart\r\ncolor: blue\r\n---\r\nText\r\n")
+            // A folder has no note to write to.
+            tell(mut s, .Folder { act: .Open { path: "Den", x: 5.0, y: 5.0 } })
+            tell(mut s, .Folder { act: .Pick { at: menu_at(s, "Icon and colour") } })
+            tell(mut s, .Folder { act: .Pick { at: menu_at(s, "Another emoji") } })
+            tell(mut s, .AskType { text: "words" })
+            tell(mut s, .AskEnter)
+            assert s.ask.on is .Some(_)
+            tell(mut s, .AskType { text: "🦊" })
+            tell(mut s, .AskEnter)
+            assert s.face_of("Den", true).icon == "🦊" && on_disk("/e/.bloodstone-sidebar") is .Some(t) && t.contains("🦊")
+            tell(mut s, .Unrename)
+            assert s.face_of("Den", true).icon.is_empty()
+        }
+    }
+}
+
+test "a click on a folder's name opens its note, and the arrow only folds" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = face_shelf()
+            let w = ui.Scene.new<Msg>(1200.0, 800.0)
+            w.prefer(.Instant)
+            let shell = ui.FakeShell {}
+            let y = s.look.space.sidebar_pad + s.look.text.vault.line + s.look.space.vault_gap + s.tree_row() / 2.0
+            let x = s.look.space.sidebar_pad + s.look.space.row_corner * 2.0 + 3.0
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+            w.input_with(mut s, .Down { x: 110.0, y }, draw, update)
+            w.input_with(mut s, .Up { x: 110.0, y }, draw, update)
+            turn(mut s)
+            assert s.path() == "Boat/Boat.md" && rows_now(s).contains("Boat/Sail.md")
+            w.invalidate()
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+            s.open("n.md", "", false)
+            w.input_with(mut s, .Down { x, y }, draw, update)
+            w.input_with(mut s, .Up { x, y }, draw, update)
+            assert s.path() == "n.md" && !rows_now(s).contains("Boat/Sail.md")
+            // Without a note, or when it is off, a folder is a folder.
+            tell(mut s, .Row { row: 1, tab: false })
+            assert s.path() == "n.md"
+            tell(mut s, way(.Put { key: .FolderNotes, to: 0 }))
+            tell(mut s, .Row { row: 0, tab: false })
+            assert s.path() == "n.md" && rows_now(s).contains("Boat/Sail.md")
+        }
+    }
+}
+
+test "a folder's note goes along with a new name, and back in one step" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = face_shelf()
+            put("/e/l.md", "To [[Boat/Boat]] and [[Boat/Sail]]")
+            s.refresh(vault.list_all("/e"))
+            tell(mut s, .Folder { act: .Open { path: "Boat", x: 5.0, y: 5.0 } })
+            tell(mut s, .Folder { act: .Pick { at: menu_at(s, "Rename or move") } })
+            tell(mut s, .AskType { text: "Ship" })
+            tell(mut s, .AskEnter)
+            tell(mut s, .FindClose)
+            assert on_disk("/e/Ship/Ship.md") is .Some(_) && on_disk("/e/Ship/Boat.md") is .None
+            assert (on_disk("/e/l.md") ?? "") == "To [[Ship]] and [[Sail]]"
+            tell(mut s, .Unrename)
+            assert on_disk("/e/Boat/Boat.md") is .Some(_) && on_disk("/e/l.md") == .Some("To [[Boat/Boat]] and [[Boat/Sail]]")
+        }
+    }
+}
+
+test "a link to a folder opens its note or shows what is in it, and makes nothing" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = face_shelf()
+            assert s.follow_folder("Boat/", "n.md") && s.path() == "Boat/Boat.md"
+            assert s.follow_folder("Deep/", "n.md") && s.way.views.on is .List && s.way.views.folder == "Boat/Deep"
+            read_faces(mut s)
+            assert s.way.views.rows == [ViewRow.File { path: "Boat/Deep/x.md", star: false }]
+            assert s.follow_folder("Gone/", "n.md") && s.notice.contains("Gone") && !s.follow_folder("Boat", "n.md")
+        }
+    }
+}

@@ -1,0 +1,116 @@
+/// Tabs as people keep them: pinned ones, sets of tabs with a name, a note to start with, and where a link opens.
+namespace bloodsidian
+
+@derive(Eq, Show)
+pub enum DeskAct { Pin, Save { name: str }, Open { name: str }, Remove { name: str }, Home, OpenHome }
+
+fn desks(move act: DeskAct) -> Msg { way(.Desk { act }) }
+
+fn State.is_pinned(s: State, path: str) -> bool { !path.is_empty() && s.way.keep.pinned.contains(path) }
+
+/// A link opens in a new tab when it was asked for, or when all do.
+fn State.link_tab(s: State, tab: bool) -> bool { tab || s.way.keep.link_tabs }
+
+/// Goes to a tab that has the note already, if that is wished. True when there is nothing left to open.
+fn State.turned_to(mut s: State, path: str, part: str) -> bool {
+    if !s.way.keep.same_tab || s.pane.tabs.is_empty() || s.path() == path { return false }
+    let at = s.pane.tabs.find_index() { t => t.path == path }
+    if at is .None {
+        let there = if s.other is .Some(o) { o.tabs.any({ t => t.path == path }) } else { false }
+        if !there { return false }
+        s.turn_to(!s.right)
+        at = s.pane.tabs.find_index() { t => t.path == path }
+    }
+    s.switch_to(at ?? return false)
+    if !part.is_empty() { s.pane.wanted = .Some(Goal { path: path.clone(), part: part.clone(), spot: .None }) }
+    true
+}
+
+fn State.act_on_desk(mut s: State, act: DeskAct) {
+    s.touched = true
+    match act {
+        .Pin => {
+            let path = s.path()
+            if path.is_empty() { return }
+            if s.is_pinned(path) { s.way.keep.pinned.retain() { p => p != path } } else { s.way.keep.pinned.push(path) }
+        }
+        .Save { name } => s.keep_space(name)
+        .Open { name } => s.open_space(name)
+        .Remove { name } => { s.way.keep.spaces.retain() { w => w.name != name } }
+        .Home => {
+            if s.path().is_empty() { return }
+            s.way.keep.home = s.path()
+            s.notice = "${file_title(s.path())} is the home note now. Bloodstone can start with it: see the settings."
+        }
+        .OpenHome => s.go_home()
+    }
+}
+
+fn State.go_home(mut s: State) {
+    let path = s.way.keep.home.clone()
+    if s.tree.find(path) is .None {
+        s.notice = if path.is_empty() { "There is no home note yet. Open one and choose “Make this the home note”." } else { "The home note $path is gone. Open another and choose “Make this the home note”." }
+        return
+    }
+    if s.path() == path { return }
+    if s.pane.tabs.find_index({ t => t.path == path }) is .Some(i) { s.switch_to(i) } else { s.open(path, "", !s.pane.tabs.is_empty()) }
+}
+
+/// At the start, when nothing else was asked for.
+fn State.start_home(mut s: State) { if s.way.keep.start_home && s.tree.find(s.way.keep.home) is .Some(_) { s.go_home() } }
+
+priv fn State.keep_space(mut s: State, name: str) {
+    let now = s.to_save()
+    let one = state.Space {
+        name: name.clone(), tabs: now.tabs.clone(), active: now.active, second: now.second.clone(), second_active: now.second_active, right: now.right, share: now.share
+        sidebar: now.sidebar, sections: now.sections, beside: now.beside.clone(), folders: now.folders.clone(), view: now.way.view.clone(), folder: now.way.folder.clone(), pinned: now.way.pinned.clone()
+    }
+    if s.way.keep.spaces.find_index({ w => w.name == name }) is .Some(i) { s.way.keep.spaces[i] = one } else { s.way.keep.spaces.push(one) }
+    s.notice = "These tabs are kept as $name. The commands open them again."
+}
+
+/// Puts the tabs, the sides and the sidebar back as they were kept. What was typed stays in its drafts.
+priv fn State.open_space(mut s: State, name: str) {
+    let i = s.way.keep.spaces.find_index({ w => w.name == name }) ?? return
+    let w = s.way.keep.spaces[i].clone()
+    let kept = s.to_save()
+    s.close_panels()
+    s.close_side()
+    s.stop_writing()
+    s.pane = Pane { reader: Reader.say(keys("Choose a note on the left, or press Ctrl+O.")) }
+    let set = s.way.keep.clone()
+    set.view = w.view.clone()
+    set.folder = w.folder.clone()
+    set.pinned = w.pinned.clone()
+    s.restore(state.Saved {
+        tabs: w.tabs.clone(), active: w.active, second: w.second.clone(), second_active: w.second_active, right: w.right, share: w.share
+        sidebar: w.sidebar, sections: w.sections, beside: w.beside.clone(), folders: w.folders.clone(), way: set, ..kept
+    })
+    s.touched = true
+}
+
+/// A path that changed.
+fn State.desks_moved(mut s: State, from: str, to: str) {
+    for p in mut s.way.keep.pinned { if p == from { p = to.clone() } }
+    if s.way.keep.home == from { s.way.keep.home = to.clone() }
+    for w in mut s.way.keep.spaces {
+        for p in mut w.tabs { if p == from { p = to.clone() } }
+        for p in mut w.second { if p == from { p = to.clone() } }
+        for p in mut w.pinned { if p == from { p = to.clone() } }
+    }
+}
+
+fn State.desk_commands(s: State, mut out: Vec<Command>) {
+    let path = s.path()
+    if !path.is_empty() {
+        out.push(command(if s.is_pinned(path) { "Unpin this tab" } else { "Pin this tab" }, "", desks(.Pin)))
+        if s.way.keep.home != path { out.push(command("Make this the home note", "", desks(.Home))) }
+    }
+    if !s.way.keep.home.is_empty() { out.push(command("Open the home note", "", desks(.OpenHome))) }
+    out.push(command("Keep these tabs as a workspace", "", .Ask { question: .Way { ask: .Space } }))
+    for w in s.way.keep.spaces { out.push(command("Workspace: ${w.name}", "", desks(.Open { name: w.name.clone() }))) }
+    for w in s.way.keep.spaces { out.push(command("Remove the workspace ${w.name}", "", .Ask { question: .Way { ask: .NoSpace { name: w.name.clone() } } })) }
+    let text = s.find.text.trim()
+    if !text.is_empty() && !s.way.keep.searches.contains(text) { out.push(command("Keep the search “$text” in the sidebar", "", way(.Search { text, on: true }))) }
+    for q in s.way.keep.searches { out.push(command("Take the search “$q” out of the sidebar", "", way(.Search { text: q.clone(), on: false }))) }
+}

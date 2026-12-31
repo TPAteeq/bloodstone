@@ -1,0 +1,330 @@
+/// How notes and folders look in lists: their title instead of the file name, an icon and a colour. The icon and colour of a note are
+/// its properties `icon` and `color`; those of a folder are in the file that `lib/vault/arranged.blood` describes.
+namespace bloodsidian
+
+/// What the beginning of a note tells about it.
+@derive(Eq, Show)
+pub struct Gist {
+    title: str = ""
+    /// The first heading.
+    head: str = ""
+    icon: str = ""
+    color: str = ""
+    /// The first words below it, and the first picture, as the note names it.
+    words: str = ""
+    picture: str = ""
+    /// Its tags, once they are wanted, and when the file changed, in nanoseconds.
+    tags: Vec<str> = []
+    changed: i64 = 0
+}
+
+/// They are read in slices when something shows them, as the other names of notes are, and stay.
+pub struct Glances {
+    known: std.Map<str, Gist> = std.Map.new()
+    unread: Vec<str> = []
+    check: bool = true
+    /// The whole text is searched for tags as well.
+    tagged: bool = false
+}
+
+/// So much of a note's text is looked at.
+const GLANCE_BYTES: u64 = 3000
+const GLANCE_WORDS: u64 = 160
+/// How long one frame may read.
+const GLANCES_NS: u64 = 4_000_000
+
+fn Glances.heard(mut g: Glances, path: str) {
+    if path.is_empty() {
+        g.check = true
+        g.known = std.Map.new()
+        return
+    }
+    // One note is read again without a look at all others, because every saving comes here.
+    if g.known.remove(path) is .Some(_) { g.unread.push(path.clone()) } else { g.check = true }
+}
+
+fn glance_at(src: str) -> Gist {
+    let front = note.front_end(src)
+    let g = Gist {}
+    for p in note.read_props(src, front) {
+        let name = std.text.ascii_lower_str(p.name)
+        if name != "title" && name != "icon" && name != "color" && name != "colour" { continue }
+        let said = p.value.said().trim()
+        if name == "title" { g.title = said } else if name == "icon" { g.icon = said } else { g.color = said }
+    }
+    let end = std.num.min(src.len(), front + GLANCE_BYTES)
+    while !src.is_char_boundary(end) { end -= 1 }
+    // Not in the middle of a line, unless it is the only one.
+    if end < src.len() {
+        let back = end
+        while back > front && src.byte(back - 1) != '\n' { back -= 1 }
+        if back > front { end = back }
+    }
+    for b in note.read(src[front..end].clone(), true).blocks {
+        if b.kind is .Heading { .. } && g.head.is_empty() && g.words.is_empty() {
+            g.head = b.text.plain.trim()
+            continue
+        }
+        if b.kind is .Embed && g.picture.is_empty() && vault.is_picture(b.target) { g.picture = b.target.clone() }
+        if !(b.kind is .Para) || g.words.len() >= GLANCE_WORDS || b.text.plain.is_empty() { continue }
+        g.words = "${g.words}${if g.words.is_empty() { "" } else { " " }}${b.text.plain.replace("\n", " ").trim()}"
+    }
+    if g.words.len() > GLANCE_WORDS {
+        let cut = GLANCE_WORDS
+        while !g.words.is_char_boundary(cut) { cut -= 1 }
+        g.words = g.words[0..cut].clone()
+    }
+    g
+}
+
+/// Whether anything on show needs them.
+fn State.wants_glances(s: State) -> bool { s.way.keep.titles > 0 || s.way.keep.icons || s.lists_notes() }
+
+/// Reads a part of the notes. True when another frame is needed.
+fn State.run_glances(mut s: State) -> bool needs { vault.Files } {
+    if !s.wants_glances() { return false }
+    if s.way.glances.check {
+        s.way.glances.check = false
+        let known: std.Map<str, Gist> = std.Map.new()
+        let unread: Vec<str> = []
+        for p in s.notes() { if s.way.glances.known.get_cloned(p) is .Some(g) { known.insert(p.clone(), g) } else { unread.push(p.clone()) } }
+        // What can be seen in the tree is read first, so it goes to the end.
+        if unread.len() > NOTES_AT_ONCE {
+            let at = s.tree.list.shown()
+            for r in at.first..std.num.min(at.end, s.tree.rows.len()) {
+                let p = s.tree.entries[s.tree.rows[r]].path.clone()
+                if !known.contains(p) && sheet_of(p) is .Note { unread.push(p) }
+            }
+        }
+        s.way.glances.known = move known
+        s.way.glances.unread = move unread
+    }
+    if s.way.glances.unread.is_empty() { return false }
+    let (n, until) = (0u64, std.perf.now_ns() + GLANCES_NS)
+    while (n == 0 || std.perf.now_ns() < until) && !s.way.glances.unread.is_empty() {
+        let path = s.way.glances.unread.pop() ?? break
+        if s.way.glances.known.contains(path) { continue }
+        let text = match vault.read_note(s.lib.root, path) { .Ok(t) => t, .Err(_) => "" }
+        n += 1
+        let g = glance_at(text)
+        if s.way.glances.tagged { g.tags = note.tags_of(text, note.front_end(text)) }
+        g.changed = try { vault.Files.changed("${s.lib.root}/$path")? } catch { std.sys.IoError { .. } => 0 }
+        s.way.glances.known.insert(path, g)
+    }
+    if s.way.glances.unread.is_empty() { s.way.views.stale = true }
+    true
+}
+
+/// What a note is called in lists. The file keeps its name.
+fn State.name_of(s: State, path: str) -> str { s.title_of(path) ?? file_title(path) }
+
+/// Its title, when titles are shown and it has one.
+fn State.title_of(s: State, path: str) -> Option<str> {
+    if s.way.keep.titles == 0 { return .None }
+    let g = s.way.glances.known.get_view(path) ?? return .None
+    if !g.title.is_empty() { return .Some(g.title.clone()) }
+    if s.way.keep.titles == 2 && !g.head.is_empty() { .Some(g.head.clone()) } else { .None }
+}
+
+/// Titles as other names of the notes, so that quick open finds them.
+fn State.titles_too(s: State, move all: Vec<Alias>) -> Vec<Alias> {
+    if s.way.keep.titles == 0 { return all }
+    for p in s.notes() { if s.title_of(p) is .Some(name) && name != file_title(p) { all.push(Alias { path: p.clone(), name }) } }
+    all
+}
+
+/// A name and what stands on its right in quick open.
+fn State.quick_words(s: State, path: str) -> (str, str) {
+    match s.title_of(path) {
+        .Some(name) if name != file_title(path) => (name, std.text.join([t.clone() for t in [file_title(path), quick_side(path)] if !t.is_empty()], " · "))
+        _ => (file_title(path), quick_side(path))
+    }
+}
+
+/// The icon, as an emoji or the name of a glyph, and the colour of a file or folder.
+pub struct Face { icon: str = "", ink: Option<u32> = .None }
+
+fn State.face_of(s: State, path: str, folder: bool) -> Face {
+    let (icon, color) = if folder {
+        let i = s.way.arranged.room(path) ?? return Face {}
+        (s.way.arranged.rooms[i].icon.clone(), s.way.arranged.rooms[i].color.clone())
+    } else {
+        if !s.way.keep.icons { return Face {} }
+        let g = s.way.glances.known.get_view(path) ?? return Face {}
+        (g.icon.clone(), g.color.clone())
+    }
+    if icon.is_empty() && color.is_empty() { return Face {} }
+    Face { icon: glyph_name(icon) ?? (if is_emoji(icon) { icon } else { "" }), ink: match ink_from(color) { .Some(hex) => .Some(seen_on(hex, s.look)), .None => .None } }
+}
+
+/// One sign that is no plain letter. A word that names no icon here is shown nowhere.
+fn is_emoji(text: str) -> bool { !text.is_empty() && text.len() <= 40 && text.byte(0) >= 0xe2 && std.text.char_count(text) <= 8 }
+
+/// How wide an icon is with the space behind it.
+fn Face.wide(f: Face, size: f32) -> f32 { if f.icon.is_empty() { 0.0 } else { (size * 1.55).ceil() } }
+
+/// Draws the icon in a row `line` high. Glyphs are nodes of their own, so this comes after what is painted.
+fn draw_face(f: Face, x: f32, size: f32, line: f32, plain: u32, mut v: ui.View<Msg>) {
+    if f.icon.is_empty() { return }
+    let ink = rgb(f.ink ?? plain)
+    if is_emoji(f.icon) {
+        let _ = v.paint_text(f.icon, mark_at(x, size * 1.8, theme.TextSize { size, line }, ink, .Body))
+        return
+    }
+    let side = (size * 1.12).ceil()
+    let g = glyph(f.icon)
+    v.stack("face", ui.Box { h: .Fixed(line), pad: ui.Insets { left: x, top: ((line - side) / 2.0).floor() } }) { mut v =>
+        v.canvas_static("i", ui.Size { w: side, h: side }) { mut ctx => draw_glyph(g, side, ink, mut ctx) }
+    }
+}
+
+// Choosing an icon and a colour.
+
+/// What a press in the box does. `Icon` and `Ink` with nothing take it away.
+@derive(Eq, Show)
+pub enum FacePick { Page, Icon { name: str }, Ink { name: str }, Type }
+
+const EMOJI: [str; 15] = ["📌", "📚", "💡", "✅", "🔥", "❤️", "⭐", "🏠", "💼", "🎯", "🧪", "🌱", "🎵", "✈️", "🍲"]
+
+const FACE_CELL: f32 = 34.0
+const FACE_COLUMNS: u64 = 8
+
+/// All choices, in the order of the arrow keys: icons, emoji, colours, and at the end two words.
+fn face_page() -> Vec<(str, MenuPick)> {
+    let out: Vec<(str, MenuPick)> = []
+    for name in GLYPHS { out.push((name.clone(), .Face { pick: .Icon { name: name.clone() } })) }
+    for sign in EMOJI { out.push((sign.clone(), .Face { pick: .Icon { name: sign.clone() } })) }
+    for (name, _) in INKS { if name != "gray" { out.push((name.clone(), .Face { pick: .Ink { name: name.clone() } })) } }
+    out.push(("Another emoji", .Face { pick: .Type }))
+    out.push(("No icon", .Face { pick: .Icon { name: "" } }))
+    out.push(("No colour", .Face { pick: .Ink { name: "" } }))
+    out
+}
+
+fn State.pick_face(mut s: State, m: TreeMenu, pick: FacePick) -> Option<Msg> {
+    let icon: Option<str> = .None
+    let color: Option<str> = .None
+    match pick {
+        .Page => ()
+        .Type => return .Some(.Ask { question: .Way { ask: .Icon { path: m.path.clone(), folder: m.folder } } })
+        .Icon { name } => { icon = .Some(name.clone()) }
+        .Ink { name } => { color = .Some(name.clone()) }
+    }
+    s.wear_face(m.path, m.folder, icon, color)
+    // The box stays, because most want an icon and a colour.
+    s.tidying.menu = .Some(TreeMenu { path: m.path.clone(), folder: m.folder, x: m.x, y: m.y, items: face_page(), faces: true })
+    .None
+}
+
+/// Gives a note or folder an icon or a colour. Nothing leaves that part as it is.
+fn State.wear_face(mut s: State, path: str, folder: bool, icon: Option<str>, color: Option<str>) {
+    if icon is .None && color is .None { return }
+    if folder {
+        let was = if s.way.arranged.room(path) is .Some(i) { s.way.arranged.rooms[i].clone() } else { vault.Room { path: path.clone() } }
+        return s.want_order([.Dress { path: path.clone(), icon: icon.clone() ?? was.icon.clone(), color: color.clone() ?? was.color.clone() }])
+    }
+    s.way.keep.icons = true
+    s.touched = true
+    s.jobs.push(.Way { job: .Dress { path: path.clone(), icon: icon.clone(), color: color.clone() } })
+}
+
+/// Writes the two properties of a note, as one step. True when the note changed.
+fn State.dress_note(mut s: State, path: str, icon: Option<str>, color: Option<str>) -> bool needs { save.Notes, vault.Files } {
+    let why = "it changes all the time"
+    for _ in 0..TRIES {
+        let text = s.says(path) ?? {
+            why = "it cannot be read"
+            break
+        }
+        let new: Result<str, str> = with_word(text, "icon", icon)
+        if new is .Ok(t) { new = with_word(t, "color", color) }
+        let to = match new { .Ok(t) => t, .Err(w) => {
+            why = w
+            break
+        } }
+        if to == text { return false }
+        match s.change_note(path, print_all(text), [only_change(text, to)]) {
+            .Ok(f) => {
+                s.may_go_back(Swept { notes: [f] })
+                // Read again soon. Until then the list shows what was chosen.
+                let seen = glance_at(to)
+                if s.way.glances.known.get_cloned(path) is .Some(g) { s.way.glances.known.insert(path.clone(), Gist { icon: seen.icon, color: seen.color, ..g }) }
+                s.show_changed(path)
+                return true
+            }
+            .Err(e) => { why = e }
+        }
+    }
+    s.notice = "Cannot give ${file_title(path)} another icon: $why."
+    false
+}
+
+/// A note that is on show and was changed in its draft from outside.
+priv fn State.show_changed(mut s: State, path: str) needs { vault.Files } {
+    s.other_is_stale(path)
+    if s.path() == path && s.draft_at(path) is .Some(i) && s.pane.reader.page.path == path { s.show_draft(i, true) }
+}
+
+/// The text with a property set to a word, or without the property.
+priv fn with_word(src: str, name: str, word: Option<str>) -> Result<str, str> {
+    let .Some(text) = word else { return .Ok(src.clone()) }
+    if !text.is_empty() { return note.put_prop(src, name, text, false) }
+    let front = note.front_end(src)
+    let at = note.read_props(src, front).find_index() { p => std.text.ascii_lower_str(p.name) == name } ?? return .Ok(src.clone())
+    match note.drop_prop(src, front, at) { .Some(p) => .Ok("${src[0..p.from]}${p.text}${src[p.to..]}"), .None => .Err("the property cannot be taken away") }
+}
+
+/// The box with icons and colours, at the place of the menu.
+fn draw_face_menu(s: State, m: TreeMenu, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    let rows = m.rows()
+    let plain = GLYPHS.len() + EMOJI.len()
+    let inks = INKS.len() - 1
+    let lines = (plain + FACE_COLUMNS - 1) / FACE_COLUMNS
+    let w = FACE_COLUMNS.to_f32() * FACE_CELL + 2.0 * TREE_MENU_PAD
+    let h = (lines + 1).to_f32() * FACE_CELL + 8.0 + 3.0 * TREE_MENU_LINE + 2.0 * TREE_MENU_PAD
+    let at = ui.Rect { x: std.num.max(std.num.min(m.x, s.width - w - 4.0), 4.0), y: std.num.max(std.num.min(m.y, s.height - h - 4.0), 4.0), w, h }
+    let veil = v.style(ui.Style { overlay: true })
+    let now = s.face_words(m)
+    v.stack("tree-menu", ui.Box { h: .Fill, pad: ui.Insets { left: at.x, top: at.y }, style: veil }) { mut v =>
+        draw_keys(s, mut v)
+        let style = v.style(ui.Style { pad: ui.Insets.all(TREE_MENU_PAD), radius: look.space.corner, bg: .Some(rgb(c.panel)), border_w: look.space.rule, border: .Some(rgb(c.strong_rule)) })
+        v.col("box", within(at, style)) { mut v =>
+            for l in 0..lines + 1 {
+                let first = if l < lines { l * FACE_COLUMNS } else { plain }
+                let end = if l < lines { std.num.min(first + FACE_COLUMNS, plain) } else { plain + inks }
+                if l == lines { v.stack("gap", ui.Box { h: .Fixed(8.0) }) { mut _v => () } }
+                v.row("l$l", ui.Box { h: .Fixed(FACE_CELL) }) { mut v =>
+                    for i in first..end {
+                        let on = m.chosen == .Some(i) || rows[i].0 == now.0 || rows[i].0 == now.1
+                        let cell = v.style(ui.Style { radius: look.space.row_corner, bg: if on { .Some(rgb(c.chosen)) } else { .None }, hover_bg: .Some(rgb(c.chosen)) })
+                        v.stack("c$i", ui.Box { w: .Fixed(FACE_CELL), h: .Fixed(FACE_CELL), style: cell }) { mut v =>
+                            if i < plain { draw_face(Face { icon: rows[i].0.clone() }, 8.5, 15.0, FACE_CELL, c.text, mut v) } else if ink_from(rows[i].0) is .Some(hex) {
+                                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 9.0, y: 9.0, w: 16.0, h: 16.0 }, fill: rgb(seen_on(hex, look)), radius: 8.0 })
+                            }
+                            v.on_click(.Folder { act: .Pick { at: i } })
+                        }
+                    }
+                }
+            }
+            for i in plain + inks..rows.len() {
+                let row = v.style(ui.Style { radius: look.space.row_corner, bg: if m.chosen == .Some(i) { .Some(rgb(c.chosen)) } else { .None }, hover_bg: .Some(rgb(c.chosen)) })
+                v.stack("m$i", ui.Box { h: .Fixed(TREE_MENU_LINE), style: row }) { mut v =>
+                    let _ = v.paint_text(rows[i].0, mark_at(10.0, w - 30.0, theme.TextSize { size: look.text.section.size, line: TREE_MENU_LINE }, rgb(c.text), .Body))
+                    v.on_click(.Folder { act: .Pick { at: i } })
+                }
+            }
+        }
+        v.on_input() { move e => match e.kind { .Down { .. } => .Take, _ => .Pass } }
+    }
+    v.on_input() { move e => match e.kind { .Down { .. } => .Send(.Folder { act: .Close }), .Wheel { .. } => .Take, _ => .Pass } }
+}
+
+/// The icon and colour that it has now, by the names in the box.
+priv fn State.face_words(s: State, m: TreeMenu) -> (str, str) {
+    let (icon, color) = if m.folder {
+        if s.way.arranged.room(m.path) is .Some(i) { (s.way.arranged.rooms[i].icon.clone(), s.way.arranged.rooms[i].color.clone()) } else { ("", "") }
+    } else if s.way.glances.known.get_view(m.path) is .Some(g) { (g.icon.clone(), g.color.clone()) } else { ("", "") }
+    (glyph_name(icon) ?? (if icon.is_empty() { "-" } else { icon }), if color.is_empty() { "-" } else { std.text.lower(color) })
+}

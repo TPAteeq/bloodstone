@@ -210,7 +210,7 @@ fn State.begin_query(mut s: State, a: Asked, rev: u64) -> Option<dataview.Answer
 /// Begins a search, or says at once what is wrong with it.
 priv fn search_for(a: Asked, books: index.Books, out: std.Map<str, bool>) -> Result<index.Search, dataview.Answer> {
     let q = index.read_query(a.src)
-    let why = if q.trouble.is_empty() { q.hint } else { q.trouble }
+    let why = if !q.outers().is_empty() { "The signs for days and links work only in the search in all notes." } else if q.trouble.is_empty() { q.hint } else { q.trouble }
     if why.is_empty() { return .Ok(books.begin_without(q, out)) }
     .Err(dataview.refused("This search cannot be shown. $why", note.Block { kind: .Code, start: 0, end: 0, text: note.Text { plain: a.src.clone() }, info: a.kind.clone() }))
 }

@@ -1,0 +1,94 @@
+/// Folder notes: the note with a folder's name inside it stands for the folder. A click on the folder's name opens it, and the arrow
+/// beside the name opens and closes the folder. And links to folders, `[[Folder/]]`.
+namespace bloodsidian
+
+/// The note that stands for a folder, if there is one. Capitals do not count, as on most disks of a Mac.
+fn State.folder_note(s: State, folder: str) -> Option<str> {
+    let want = own_note(folder)
+    if s.tree.find(want) is .Some(_) { return .Some(want) }
+    let low = std.text.lower(want)
+    for e in s.tree.entries { if e.path.len() == want.len() && std.text.lower(e.path) == low { return .Some(e.path.clone()) } }
+    .None
+}
+
+fn own_note(folder: str) -> str { "$folder/${std.path.file_name(folder) ?? folder}.md" }
+
+/// The row of a folder with a note of its own was clicked, or chosen with Enter. False when there is none.
+fn State.enter_folder(mut s: State, row: u64, tab: bool) -> bool {
+    if s.way.keep.plain_folders { return false }
+    let i = s.tree.rows.get_cloned(row) ?? return false
+    if !(s.tree.entries[i].kind is .Folder) { return false }
+    let path = s.folder_note(s.tree.entries[i].path) ?? return false
+    // When it is open already, the click is for the folder.
+    if s.path() == path && !tab { return false }
+    s.stop_writing()
+    if !s.tree.open[i] { s.tree.toggle(i) }
+    s.open(path, "", tab)
+    s.drawer = false
+    s.touched = true
+    s.fit_tree()
+    true
+}
+
+/// Whether a click at `x` is on the arrow of a folder whose name does something else.
+fn State.is_on_arrow(s: State, path: str, x: f32) -> bool {
+    if s.way.keep.plain_folders || !s.is_folder(path) { return false }
+    x < s.look.space.row_corner * 2.0 + (path.count("/") + 1).to_f32() * s.look.space.row_indent && s.folder_note(path) is .Some(_)
+}
+
+/// Opens or closes a folder and nothing else.
+fn State.twist(mut s: State, row: u64) {
+    let i = s.tree.rows.get_cloned(row) ?? return
+    s.tree.cursor = row
+    s.tidying.held = .None
+    if !(s.tree.entries[i].kind is .Folder) { return }
+    s.tree.toggle(i)
+    s.touched = true
+    s.fit_tree()
+}
+
+/// A link that ends in `/` leads to a folder: to its note, or to the list of what is in it. False when it is no such link.
+fn State.follow_folder(mut s: State, want: str, from: str) -> bool {
+    if !want.ends_with("/") { return false }
+    let name = want[0..want.len() - 1].clone()
+    while name.starts_with("./") { name = name[2..].clone() }
+    let folder = s.folder_called(name, std.path.parent(from) ?? "") ?? {
+        s.notice = "There is no folder called $name in this vault."
+        return true
+    }
+    if s.folder_note(folder) is .Some(path) && !s.way.keep.plain_folders { s.open(path, "", false) } else { s.show_list(folder) }
+    true
+}
+
+/// The folder that a link means: from the vault's top, beside the note, or anywhere by its name.
+fn State.folder_called(s: State, name: str, beside: str) -> Option<str> {
+    if name.is_empty() { return .None }
+    let low = std.text.lower(name)
+    let near = std.text.lower(if beside.is_empty() { name.clone() } else { "$beside/$name" })
+    let found: Option<str> = .None
+    for e in s.tree.entries {
+        if !(e.kind is .Folder) { continue }
+        let p = std.text.lower(e.path)
+        if p == low { return .Some(e.path.clone()) }
+        if p == near || (found is .None && p.ends_with("/$low")) { found = .Some(e.path.clone()) }
+    }
+    found
+}
+
+/// After a folder got another name: its note goes along, and both are taken back as one step. True when files changed.
+fn State.rename_folder_note(mut s: State, from: str, to: str) -> bool needs { save.Notes, vault.Files } {
+    let (old, new) = (std.path.file_name(from) ?? from, std.path.file_name(to) ?? to)
+    if s.way.keep.plain_folders || old == new || !s.is_folder(to) { return false }
+    let (was, wants) = ("$to/$old.md", own_note(to))
+    if s.tree.find(was) is .None || s.taken(wants, was) { return false }
+    let .Some(first) = std.mem.take(mut s.renamed) else { return false }
+    let told = s.notice.clone()
+    if !s.rename_note(was, wants, []) {
+        s.renamed = .Some(move first)
+        return false
+    }
+    let .Some(second) = std.mem.take(mut s.renamed) else { return true }
+    s.notice = told
+    s.renamed = .Some(Renamed { from: from.clone(), to: to.clone(), notes: [], several: [move first, move second] })
+    true
+}

@@ -67,6 +67,10 @@ On one Apple silicon laptop, with the 39 demo notes:
 - Embeds, formulas, diagrams, queries and code open as plain text when you click in them. A table stays drawn, and only the cell with the cursor shows its signs. A table that the app cannot cut into cells safely opens as plain text.
 - A change inside a table that would move the cells beside it, such as half of a piece of code with a bar, is not made, and a message says so. A table with a comment over several lines opens as plain text.
 - Moving an item is refused, with a message, when the result would be read as something else.
+- The order you give the sidebar is in a hidden file in the vault. iCloud, Dropbox, Syncthing and git carry it to your other Macs; Obsidian Sync leaves out hidden files.
+- Titles and icons of notes are read once after the start when you turn them on, so in a large vault the last ones appear a moment later.
+- The trash knows the old place only of what this app threw away. Other things come back to the top of the vault.
+- `created:` needs a disk that says when a file was made, and `query` blocks do not know `created:`, `modified:`, `links-to:` and `linked-from:`.
 - The bar over chosen words comes only for a choice inside one paragraph, heading, list item or table cell.
 - On USB sticks and other disks formatted as ExFAT or FAT, do not let two programs change the same note at the same moment: one of the two changes can be lost.
 - Deleting a folder cannot be undone with `Cmd+Z`. It goes to `.trash` in the vault, and can be moved back from there.
@@ -206,6 +210,8 @@ text("In", years, "years")
 - `Cmd+Shift+F` searches the text of every note and opens the result at the matching line.
 - All words must match, and `"exact words"` must stay together. The operators are those of Obsidian: `-word`, `one OR two`, brackets, `file:`, `path:`,
   `tag:`, `line:`, `block:`, `section:`, `task:`, `task-todo:`, `task-done:`, `[property]`, `[property:value]` and `/regular expressions/`.
+  Four more: `created:` and `modified:` with `today`, `7d`, `2026-12`, `2026-12-01..2026-12-24` or `>2026-12-01`, and `links-to:Note` and `linked-from:Note`.
+  **Keep the search in the sidebar** (command palette) puts one above the tree.
   The empty search lists them, and says what is wrong with one that cannot be read.
   Large and small letters and accents do not matter, so `santier` finds `ȘANTIER`. Replacing words ignores case, but never accents.
 - On a Mac the search also finds words in pictures and PDFs, with the page. A picture opens in the note that shows it, and a PDF in its own app. The Mac reads
@@ -220,6 +226,20 @@ text("In", years, "years")
 - `Cmd+F` finds words in the open note, and `Cmd+H` finds and replaces.
 - `Cmd+Shift+H` replaces words in all notes. Every change is shown first and can be left out, and `Cmd+Z` takes all of them back.
 - The same panel renames or merges a tag, with the tags below it, and renames a property. Code, links and addresses stay as they are.
+
+### Find your way in the sidebar
+
+- **An order of your own:** drag a note or folder between two others. It stays there, also after a rename, and `Cmd+Z` takes it back. New notes stand
+  behind their neighbour by name. Right-click a folder to sort it by name or date, and choose in the settings whether folders come first.
+  The order is in one small text file, `.bloodstone-sidebar`, at the top of the vault. Nothing goes into `.obsidian`.
+- **Titles for file names** (settings): the tree, tabs, quick open, links and graph show the property `title`, or else the first heading. Files keep their names.
+- **Icons and colours:** right-click a note or folder. A note keeps them in its properties `icon` and `color`; a folder in the file above. An emoji, or one of 33 drawn icons.
+- **Folder notes:** a click on a folder opens the note with its name inside it; the arrow still opens the folder. `[[Folder/]]` opens that note, or lists the folder.
+- **Other views** (command palette, or a row of names from the settings): all tags as a tree, where several narrow the notes; a folder as a list with
+  the first words, date and picture; and the notes opened last. In lists, notes with a star stand on top.
+- **Trash:** **Look into the trash** shows what is in `.trash`, brings it back to its place, and deletes for good after a question.
+- **Workspaces:** **Keep these tabs as a workspace** gives the tabs, both sides and the sidebar a name to come back to.
+- Tabs can be pinned. The settings have a home note for the start, links in new tabs, one tab for each note, the folders above a note, and numbers beside folders.
 
 ### Keep the vault in order
 

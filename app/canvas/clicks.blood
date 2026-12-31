@@ -73,7 +73,7 @@ fn State.click_in_card(mut s: State, n: u64) -> bool {
             .Web { url } => { s.errands.url = url }
             .Note { target } => {
                 let t = index.split_target(target)
-                if s.lib.path_for(t.name, from) is .Some(path) && !vault.is_picture(path) { s.open(path, t.part, false) } else { s.want_outside(t.name, from) }
+                if s.lib.path_for(t.name, from) is .Some(path) && !vault.is_picture(path) { s.open(path, t.part, s.link_tab(false)) } else { s.want_outside(t.name, from) }
             }
             .Missing => { if linked_name(src, spot) is .Some(name) { s.jobs.push(.Grow { from, name, spot: .None }) } else { s.notice = "This address is not opened from a note." } }
             .None => ()

@@ -88,7 +88,7 @@ fn State.act_on_peek(mut s: State, act: PeekAct) {
             let (path, part) = (s.peek.path.clone(), s.peek.part.clone())
             s.close_peek()
             if s.ask_cite(path) { return }
-            s.open(path, part, tab)
+            s.open(path, part, s.link_tab(tab))
         }
         .Close => { s.close_peek() }
     }

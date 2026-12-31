@@ -244,7 +244,7 @@ test "the arrows with Shift choose, Escape gives up, and the pointer carries all
             assert s.ask.on is .Some(.Folder { ask: .MoveAll { .. } })
             tell(mut s, .AskClose)
             tell(mut s, .Folder { act: .Open { path: "Den", x: 5.0, y: 5.0 } })
-            assert s.tidying.menu is .Some(m) && m.rows().len() == 4
+            assert s.tidying.menu is .Some(m) && [n.clone() for (n, _) in m.rows()] == ["New note here", "New folder here", "Rename or move", "Sort this folder", "Icon and colour", "Show as a list", "Open its folder note", "Delete"]
         }
     }
 }

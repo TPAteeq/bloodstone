@@ -66,7 +66,7 @@ pub struct Sweep {
 }
 
 @derive(Eq, Show)
-pub enum SweepAct { Open { kind: SweepKind }, Search, Type { text: str }, With { text: str }, Case, Whole, Tick { row: u64 }, TickHere, Step { down: bool }, Scroll { dy: f32 }, Next, Go, Back }
+pub enum SweepAct { Open { kind: SweepKind }, About { kind: SweepKind, text: str }, Search, Type { text: str }, With { text: str }, Case, Whole, Tick { row: u64 }, TickHere, Step { down: bool }, Scroll { dy: f32 }, Next, Go, Back }
 
 /// The field for the new words.
 priv fn with_field() -> ui.Id { ui.key("root").child("find").child("box").child("with").child("field") }
@@ -110,6 +110,12 @@ fn State.act_on_sweep(mut s: State, act: SweepAct) -> Option<ui.Id> {
             s.find.on = true
             s.find.check = true
             return .Some(find_field())
+        }
+        // The same about something that was pointed at.
+        .About { kind, text } => {
+            let field = s.act_on_sweep(.Open { kind }) ?? return .None
+            s.sweep.text = text.clone()
+            return .Some(field)
         }
         .Search => {
             if s.sweep.kind is .Words { s.find.text = s.sweep.text.clone() }

@@ -1,0 +1,70 @@
+/// The questions and the disk work of `way.blood`.
+namespace bloodsidian
+
+@derive(Eq, Show)
+pub enum WayAsk {
+    /// An emoji or the name of an icon.
+    Icon { path: str, folder: bool }
+    /// A name for the open tabs, and whether to forget one.
+    Space
+    NoSpace { name: str }
+    /// Deletes from the trash for good.
+    Erase { names: Vec<str> }
+}
+
+@derive(Eq, Show)
+pub enum WayJob {
+    Dress { path: str, icon: Option<str>, color: Option<str> }
+    Back { name: str, from: str }
+    Erase { names: Vec<str> }
+}
+
+/// Whether there is only yes and no.
+fn WayAsk.is_still(a: WayAsk) -> bool { a is .NoSpace { .. } | .Erase { .. } }
+
+/// The title of the box and what stands below.
+fn State.way_words(s: State, a: WayAsk) -> (str, str) {
+    match a {
+        .Icon { path, .. } => ("An icon for ${file_title(path)}", "Type or paste one emoji. Enter takes it.")
+        .Space => ("A name for these tabs", if s.way.keep.spaces.any({ w => w.name == s.ask.text.trim() }) { "Enter replaces the workspace of this name." } else { "Enter keeps the tabs, both sides and the sidebar." })
+        .NoSpace { name } => ("Remove the workspace $name?", "Enter forgets this set of tabs. The notes stay.")
+        .Erase { names } => (if names.len() == 1 { "Delete ${names[0]} for good?" } else { "Delete ${count_of(names.len(), "thing")} for good?" }, "Enter deletes from the disk. This cannot be taken back.")
+    }
+}
+
+/// The box was answered. True when it may close.
+fn State.answer_way(mut s: State, a: WayAsk) -> bool {
+    let text = s.ask.text.trim()
+    match a {
+        .Icon { path, folder } => {
+            if text.is_empty() { return true }
+            if glyph_name(text) is .None && !is_emoji(text) {
+                s.ask.trouble = "This is not an emoji."
+                return false
+            }
+            s.wear_face(path, folder, .Some(text), .None)
+        }
+        .Space => {
+            if text.is_empty() {
+                s.ask.trouble = "Type a name."
+                return false
+            }
+            s.act_on_desk(.Save { name: text })
+        }
+        .NoSpace { name } => s.act_on_desk(.Remove { name: name.clone() })
+        .Erase { names } => s.jobs.push(.Way { job: .Erase { names: names.clone() } })
+    }
+    true
+}
+
+/// True when files changed.
+fn State.run_way_job(mut s: State, job: WayJob) -> bool needs { save.Notes, vault.Files, std.sys.Clock } {
+    match job {
+        .Dress { path, icon, color } => s.dress_note(path, icon, color)
+        .Back { name, from } => s.out_of_trash(name, from)
+        .Erase { names } => {
+            s.erase_thrown(names)
+            false
+        }
+    }
+}

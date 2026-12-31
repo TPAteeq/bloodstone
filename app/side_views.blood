@@ -1,0 +1,459 @@
+/// Other things that the sidebar can show in place of the tree: all tags with the notes that have them, a folder as a list with a few
+/// words of each note, and the notes that were open last. Notes with a star stand on top.
+namespace bloodsidian
+
+@derive(Copy, Eq, Show)
+pub enum SideView { Files, Tags, List, Recent }
+
+@derive(Eq, Show)
+pub enum ViewAct {
+    Show { view: SideView }
+    /// Shows this folder as a list.
+    Folder { path: str }
+    /// Adds a tag to those that are chosen, or takes it out.
+    Tag { name: str }
+    NoTags
+    FoldTag { name: str }
+    Scroll { dy: f32, tags: bool }
+    Open { row: u64, tab: bool }
+    TagMenu { name: str, x: f32, y: f32 }
+}
+
+@derive(Eq, Show)
+pub struct TagLine { name: str, depth: u64, count: u64, parent: bool }
+
+@derive(Eq, Show)
+pub enum ViewRow { Folder { path: str, count: u64 }, File { path: str, star: bool } }
+
+pub struct Views {
+    on: SideView = .Files
+    folder: str = ""
+    chosen: Vec<str> = []
+    /// The tags whose lower tags are on show.
+    opened: Vec<str> = []
+    tags: Vec<TagLine> = []
+    tag_list: ui.VList = empty_list()
+    rows: Vec<ViewRow> = []
+    list: ui.VList = empty_list()
+    cursor: Option<u64> = .None
+    stale: bool = true
+    /// Notes were still being read then.
+    reads: bool = false
+    /// What it was put together for, and when.
+    made: str = ""
+    at: u64 = 0
+}
+
+const VIEWS_HIGH: f32 = 30.0
+const VIEW_HEAD: f32 = 30.0
+/// While notes are still being read, the list is made again this often.
+const VIEW_AGAIN_NS: u64 = 300_000_000
+/// The most that the tags take when notes stand below them.
+const TAGS_SHARE: f32 = 0.45
+
+fn view_from(word: str) -> SideView { match word { "tags" => .Tags, "list" => .List, "recent" => .Recent, _ => .Files } }
+
+fn SideView.word(v: SideView) -> str { match v { .Files => "", .Tags => "tags", .List => "list", .Recent => "recent" } }
+
+fn view_act(move act: ViewAct) -> Msg { way(.View { act }) }
+
+/// Whether the sidebar shows something that needs a few words of the notes.
+fn State.lists_notes(s: State) -> bool { !(s.way.views.on is .Files) && s.shows_sidebar() && !s.more.focus }
+
+/// The room for the names of the views.
+fn State.views_high(s: State) -> f32 { if s.way.keep.views || !(s.way.views.on is .Files) { VIEWS_HIGH } else { 0.0 } }
+
+/// The height under those names, without the month.
+priv fn State.view_room(s: State) -> f32 { std.num.max(s.height - 2.0 * s.look.space.sidebar_pad - s.look.text.vault.line - s.look.space.vault_gap - s.calendar_high() - s.views_high() - (if s.buttons && !s.look.layout.sidebar_right { BUTTONS_HIGH } else { 0.0 }), 0.0) }
+
+fn State.turn_side(mut s: State, view: SideView) {
+    s.touched = true
+    if s.way.views.on != view {
+        s.way.views.on = view
+        s.way.views.stale = true
+        s.way.views.cursor = .None
+        let _ = s.way.views.list.scroll_to(0)
+        if view is .List && s.way.views.folder.is_empty() { s.way.views.folder = if s.tidying.chosen is .Some((f, _)) && s.is_folder(f) { f.clone() } else { std.path.parent(s.path()) ?? "" } }
+        if view is .Tags && !s.way.glances.tagged {
+            // Tags are only looked for when someone wants them, so all notes are read once more.
+            s.way.glances = Glances { tagged: true }
+        }
+    }
+    if s.is_slim() { if !s.drawer {
+        s.close_panels()
+        s.drawer = true
+        s.rose = s.now
+    } } else { s.sidebar = true }
+    s.fit_tree()
+}
+
+/// Shows what is in a folder.
+fn State.show_list(mut s: State, folder: str) {
+    s.turn_side(.List)
+    s.way.views.folder = folder.clone()
+    s.way.views.stale = true
+    let _ = s.way.views.list.scroll_to(0)
+}
+
+fn State.act_on_view(mut s: State, act: ViewAct) {
+    match act {
+        .Show { view } => s.turn_side(view)
+        .Folder { path } => s.show_list(path)
+        .Tag { name } => {
+            if s.way.views.chosen.contains(name) { s.way.views.chosen.retain() { t => t != name } } else { s.way.views.chosen.push(name.clone()) }
+            s.way.views.stale = true
+            let _ = s.way.views.list.scroll_to(0)
+        }
+        .NoTags => {
+            s.way.views.chosen = []
+            s.way.views.stale = true
+        }
+        .FoldTag { name } => {
+            if s.way.views.opened.contains(name) { s.way.views.opened.retain() { t => t != name } } else { s.way.views.opened.push(name.clone()) }
+            s.way.views.stale = true
+        }
+        .Scroll { dy, tags } => { let _ = if tags { s.way.views.tag_list.scroll_by(dy) } else { s.way.views.list.scroll_by(dy) } }
+        .Open { row, tab } => s.open_view_row(row, tab)
+        .TagMenu { name, x, y } => {
+            let items: Vec<(str, MenuPick)> = [("Find #$name in all notes", .Tag { name: name.clone(), renames: false })]
+            if s.may_edit { items.push(("Rename or merge #$name", .Tag { name: name.clone(), renames: true })) }
+            s.tidying.menu = .Some(TreeMenu { path: "#$name", folder: false, x, y, items })
+        }
+    }
+}
+
+priv fn State.open_view_row(mut s: State, row: u64, tab: bool) {
+    let row_here = s.way.views.rows.get_cloned(row) ?? return
+    match row_here {
+        .Folder { path, .. } => s.show_list(path)
+        .File { path, .. } => {
+            s.way.views.cursor = .Some(row)
+            s.stop_writing()
+            s.open(path, "", tab)
+            s.drawer = false
+        }
+    }
+}
+
+/// The arrow keys, where they walk through the tree at other times. False when the tree has them.
+fn State.step_view(mut s: State, step: Step) -> bool {
+    if s.way.views.on is .Files { return false }
+    let n = s.way.views.rows.len()
+    if n == 0 { return true }
+    let here = s.path()
+    let open = s.way.views.rows.find_index() { r => r is .File { path, .. } && path == here }
+    let at: Option<u64> = if s.way.views.cursor is .Some(i) { .Some(i) } else { open }
+    match step {
+        .Up => { s.way.views.cursor = .Some(std.num.max(at ?? 1, 1) - 1) }
+        .Down => { s.way.views.cursor = .Some(match at { .Some(i) => std.num.min(i + 1, n - 1), .None => 0 }) }
+        .Left => { if s.way.views.on is .List && !s.way.views.folder.is_empty() { s.show_list(std.path.parent(s.way.views.folder) ?? "") } }
+        .Right | .Enter => { if at is .Some(i) { s.open_view_row(i, false) } }
+    }
+    let i = std.num.min(s.way.views.cursor ?? return true, n - 1)
+    let line = s.view_row_high(s.way.views.rows[i])
+    let top: f32 = 0.0
+    for k in 0..i { top += s.view_row_high(s.way.views.rows[k]) }
+    let (now, room) = (ui.engine.points(s.way.views.list.offset()), ui.engine.points(s.way.views.list.view))
+    if top < now { let _ = s.way.views.list.scroll_to(ui.engine.units(top)) } else if top + line > now + room { let _ = s.way.views.list.scroll_to(ui.engine.units(top + line - room)) }
+    true
+}
+
+priv fn State.view_row_high(s: State, r: ViewRow) -> f32 { if r is .Folder { .. } { s.tree_row() } else { s.look.text.sidebar.line + s.look.text.snippet.line + 8.0 } }
+
+fn has_tag(all: Vec<str>, name: str) -> bool { all.any({ t => t == name || (t.len() > name.len() && t.starts_with(name) && t.byte(name.len()) == '/') }) }
+
+/// The notes that have all chosen tags.
+priv fn State.tagged(s: State) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in s.notes() {
+        if s.aside.out.contains(p) { continue }
+        let g = s.way.glances.known.get_view(p) ?? continue
+        if s.way.views.chosen.all({ t => has_tag(g.tags, t) }) { out.push(p.clone()) }
+    }
+    out
+}
+
+/// The tags of these notes as a tree, with how many of the notes have each. Tags side by side go by the number.
+fn tag_lines(all: Vec<Vec<str>>, opened: Vec<str>) -> Vec<TagLine> {
+    let counts: std.Map<str, u64> = std.Map.new()
+    for tags in all {
+        let own: Vec<str> = []
+        for t in tags {
+            let name = ""
+            for p in t.split("/") {
+                if p.is_empty() { continue }
+                name = if name.is_empty() { p.clone() } else { "$name/$p" }
+                if !own.contains(name) { own.push(name.clone()) }
+            }
+        }
+        for t in own { counts.insert(t.clone(), (counts.get_cloned(t) ?? 0) + 1) }
+    }
+    let below: std.Map<str, Vec<(u64, str)>> = std.Map.new()
+    for name in counts.keys() { below.push_entry(std.path.parent(name) ?? "", (counts.get_cloned(name) ?? 0, name.clone())) }
+    let out: Vec<TagLine> = []
+    add_tags(below, "", 0, opened, mut out)
+    out
+}
+
+priv fn add_tags(below: std.Map<str, Vec<(u64, str)>>, parent: str, depth: u64, opened: Vec<str>, mut out: Vec<TagLine>) {
+    let all = below.get_cloned(parent) ?? return
+    all.sort_by { a, b => if a.0 == b.0 { std.Ord.cmp(a.1, b.1) } else { std.Ord.cmp(b.0, a.0) } }
+    for (count, name) in all {
+        let parent = below.contains(name)
+        out.push(TagLine { name: name.clone(), depth, count, parent })
+        if parent && opened.contains(name) { add_tags(below, name, depth + 1, opened, mut out) }
+    }
+}
+
+/// The files of a list in their order: those with a star first, then the newest or by name.
+priv fn State.in_view_order(s: State, paths: Vec<str>) -> Vec<ViewRow> {
+    let stars = s.more.stars.clone()
+    let all: Vec<(bool, i64, str)> = []
+    for p in paths { all.push((stars.contains(p), if s.way.glances.known.get_view(p) is .Some(g) { g.changed } else { 0 }, p.clone())) }
+    // By name they are already.
+    if !s.way.keep.by_name { all.sort_by { a, b => std.Ord.cmp(b.1, a.1) } }
+    let out: Vec<ViewRow> = [.File { path: p.clone(), star: true } for (star, _, p) in all if star]
+    for (star, _, p) in all { if !star { out.push(.File { path: p.clone(), star: false }) } }
+    out
+}
+
+/// Puts the view together when something changed. True when there is something new to draw.
+fn State.run_views(mut s: State) -> bool {
+    if !s.lists_notes() { return false }
+    for p in s.view_pictures() { s.pics.want(p) }
+    let reads = !s.way.glances.unread.is_empty()
+    let made = "${s.view_room()} ${s.tree_row()} ${s.recent.get_cloned(0) ?? ""} ${s.more.stars.len()} ${s.way.keep.by_name}"
+    let due = s.way.views.stale || made != s.way.views.made || (s.way.views.reads && (!reads || s.now >= s.way.views.at + VIEW_AGAIN_NS))
+    if !due { return false }
+    s.way.views.stale = false
+    s.way.views.made = made
+    s.way.views.at = s.now
+    s.way.views.reads = reads
+    let room = s.view_room() - VIEW_HEAD
+    s.way.views.tags = []
+    match s.way.views.on {
+        .Files => ()
+        .Recent => { s.way.views.rows = [.File { path: p.clone(), star: false } for p in s.recent if s.tree.find(p) is .Some(_)] }
+        .List => {
+            if !s.way.views.folder.is_empty() && !s.is_folder(s.way.views.folder) { s.way.views.folder = "" }
+            let folder = s.way.views.folder.clone()
+            let rows: Vec<ViewRow> = []
+            let files: Vec<str> = []
+            for i in s.held_in(folder) {
+                let e = s.tree.entries[i].clone()
+                if e.kind is .Folder { rows.push(.Folder { path: e.path.clone(), count: s.files_in(i) }) } else { files.push(e.path.clone()) }
+            }
+            rows.append_move(s.in_view_order(files))
+            s.way.views.rows = rows
+        }
+        .Tags => {
+            let paths = s.tagged()
+            s.way.views.tags = tag_lines([if s.way.glances.known.get_view(p) is .Some(g) { g.tags.clone() } else { [] } for p in paths], s.way.views.opened)
+            s.way.views.rows = if s.way.views.chosen.is_empty() { [] } else { s.in_view_order(paths) }
+            let line = s.tree_row()
+            let n = s.way.views.tags.len()
+            let high = if s.way.views.chosen.is_empty() { room } else { std.num.min(n.to_f32() * line, (room * TAGS_SHARE / line).floor() * line) }
+            let was = s.way.views.tag_list.offset()
+            s.way.views.tag_list = ui.VList.from(n + 1, 0, [ui.engine.units(line) for _ in 0..n], [false for _ in 0..n], high, line)
+            let _ = s.way.views.tag_list.scroll_to(was)
+            room -= high
+        }
+    }
+    let was = s.way.views.list.offset()
+    let highs = [ui.engine.units(s.view_row_high(r)) for r in s.way.views.rows]
+    s.way.views.list = ui.VList.from(highs.len() + 1, 0, highs, [false for _ in highs], std.num.max(room, 0.0), s.look.text.sidebar.line)
+    let _ = s.way.views.list.scroll_to(was)
+    if s.way.views.cursor is .Some(i) && i >= s.way.views.rows.len() { s.way.views.cursor = .None }
+    true
+}
+
+/// How many files are in the folder at `entry`, with those in folders below it.
+fn State.files_in(s: State, entry: u64) -> u64 {
+    let depth = s.tree.entries[entry].depth
+    let n: u64 = 0
+    for i in entry + 1..s.tree.entries.len() {
+        if s.tree.entries[i].depth <= depth { break }
+        if !(s.tree.entries[i].kind is .Folder) { n += 1 }
+    }
+    n
+}
+
+/// Pictures of the rows on show.
+fn State.view_pictures(s: State) -> Vec<str> {
+    let out: Vec<str> = []
+    if !s.lists_notes() { return out }
+    let at = s.way.views.list.shown()
+    for i in at.first..std.num.min(at.end, s.way.views.rows.len()) {
+        if s.way.views.rows[i] is .File { path, .. } && s.picture_for(path) is .Some(p) { out.push(p) }
+    }
+    out
+}
+
+priv fn State.picture_for(s: State, path: str) -> Option<str> {
+    if vault.is_picture(path) { return .Some(path.clone()) }
+    let g = s.way.glances.known.get_view(path) ?? return .None
+    if g.picture.is_empty() { return .None }
+    s.lib.path_for(g.picture, path)
+}
+
+/// When a file changed, in a few letters.
+priv fn State.when_words(s: State, changed: i64) -> str {
+    if changed == 0 { return "" }
+    let seconds = changed / 1_000_000_000 + s.bases.zone / 1000
+    note.date_text(seconds, if seconds / 86400 == s.days.today { "HH:mm" } else { "D MMM YYYY" })
+}
+
+/// The names of the views, above what the sidebar shows.
+fn draw_view_names(s: State, mut v: ui.View<Msg>) {
+    if s.views_high() == 0.0 { return }
+    let look = s.look
+    let c = look.color
+    let size = theme.TextSize { size: look.text.small.size, line: VIEWS_HIGH - 4.0 }
+    v.row("views", ui.Box { h: .Fixed(VIEWS_HIGH), gap: 14.0, pad: ui.Insets { left: look.space.row_corner * 2.0 } }) { mut v =>
+        for (name, view) in [("Files", SideView.Files), ("Tags", .Tags), ("List", .List), ("Recent", .Recent)] {
+            let on = s.way.views.on == view
+            let wide = s.kind.kit.width(name, size.size, .Body) + 4.0
+            v.stack("w$name", ui.Box { w: .Fixed(wide), h: .Fixed(size.line) }) { mut v =>
+                let _ = v.paint_text(name, mark_at(0.0, wide, size, rgb(if on { c.text } else { c.muted }), .Body))
+                if on { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 0.0, y: size.line - 3.0, w: wide - 4.0, h: 2.0 }, fill: rgb(c.blue), radius: 1.0 }) }
+                v.on_click(view_act(.Show { view }))
+            }
+        }
+    }
+}
+
+/// What stands under the names of the views, `w` wide.
+fn draw_side_view(s: State, w: f32, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    let left = look.space.row_corner * 2.0
+    let size = theme.TextSize { size: look.text.section.size, line: VIEW_HEAD }
+    let small = theme.TextSize { size: look.text.small.size, line: VIEW_HEAD }
+    let q = s.way.views
+    let n = [true for r in q.rows if r is .File { .. }].len()
+    let (title, tool): (str, str) = match q.on {
+        .Tags => if q.chosen.is_empty() { ("Tags", "") } else { (std.text.join(["#$t" for t in q.chosen], " "), "Clear") }
+        .Recent => ("Recent notes", "")
+        _ => (if q.folder.is_empty() { s.title.clone() } else { "‹ ${std.path.file_name(q.folder) ?? q.folder}" }, if s.way.keep.by_name { "By name" } else { "Newest" })
+    }
+    v.row("view-head", ui.Box { h: .Fixed(VIEW_HEAD) }) { mut v =>
+        let style = v.style(ui.Style { radius: look.space.row_corner, hover_bg: if q.on is .List && !q.folder.is_empty() { .Some(rgb(c.panel)) } else { .None } })
+        v.stack("title", ui.Box { w: .Fixed(w - 70.0), h: .Fixed(VIEW_HEAD), style }) { mut v =>
+            let more = if q.on is .Tags && q.chosen.is_empty() { "" } else { "$n" }
+            let _ = v.paint_text(title, mark_at(left, w - 70.0 - left - 34.0, size, rgb(c.text), .Bold))
+            let _ = v.paint_text(more, mark_to(w - 70.0 - 36.0, 32.0, small, rgb(c.muted), .Body, .Right))
+            if q.on is .List && !q.folder.is_empty() { v.on_click(view_act(.Folder { path: std.path.parent(q.folder) ?? "" })) }
+        }
+        if !tool.is_empty() {
+            let msg = if q.on is .Tags { view_act(.NoTags) } else { way(.Put { key: .ByName, to: if s.way.keep.by_name { 0 } else { 1 } }) }
+            draw_quiet_on("tool", tool, ui.Rect { x: 4.0, y: 3.0, w: 64.0, h: VIEW_HEAD - 6.0 }, false, look, mut v, msg)
+        }
+    }
+    if q.on is .Tags {
+        let at = q.tag_list.shown()
+        v.list("tags", ui.Box { h: .Fixed(ui.engine.points(q.tag_list.view)) }, at) { mut v => for i in at.first..std.num.min(at.end, q.tags.len()) { draw_tag_line(s, q.tags[i], w, mut v) } }
+        v.on_input() { move e => match e.kind { .Wheel { dy, .. } => .Send(view_act(.Scroll { dy, tags: true })), _ => .Pass } }
+        if q.tags.is_empty() { draw_view_words(s, if s.way.views.reads || !s.way.glances.unread.is_empty() { "Reading the notes…" } else { "No tags yet. Write #name in a note." }, w, mut v) }
+    }
+    let at = q.list.shown()
+    v.list("notes", ui.Box { h: .Fill }, at) { mut v => for i in at.first..std.num.min(at.end, q.rows.len()) { draw_view_row(s, i, q.rows[i], w, mut v) } }
+    v.on_input() { move e => match e.kind { .Wheel { dy, .. } => .Send(view_act(.Scroll { dy, tags: false })), _ => .Pass } }
+    if q.rows.is_empty() && !(q.on is .Tags) { draw_view_words(s, if q.on is .Recent { "No note was open yet." } else { "This folder is empty." }, w, mut v) }
+}
+
+priv fn draw_view_words(s: State, text: str, w: f32, mut v: ui.View<Msg>) {
+    let size = theme.TextSize { size: s.look.text.section.size, line: s.tree_row() }
+    v.stack("say", ui.Box { h: .Fixed(size.line) }) { mut v => let _ = v.paint_text(text, mark_at(s.look.space.row_corner * 2.0, w - 16.0, size, rgb(s.look.color.muted), .Body)) }
+}
+
+priv fn draw_tag_line(s: State, t: TagLine, w: f32, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    let line = s.tree_row()
+    let size = theme.TextSize { size: look.text.sidebar.size, line }
+    let small = theme.TextSize { size: look.text.small.size, line }
+    let on = s.way.views.chosen.contains(t.name)
+    let x = look.space.row_corner * 2.0 + t.depth.to_f32() * look.space.row_indent
+    let style = v.style(ui.Style { radius: look.space.row_corner, bg: if on { .Some(rgb(c.chosen)) } else { .None }, hover_bg: .Some(rgb(if on { c.chosen } else { c.panel })) })
+    v.stack("t${t.name}", ui.Box { h: .Fixed(line), style }) { mut v =>
+        if t.parent { let _ = v.paint_text(if s.way.views.opened.contains(t.name) { "⌄" } else { "›" }, mark_at(x, look.space.row_indent, size, rgb(c.muted), .Bold)) }
+        let _ = v.paint_text(if t.depth == 0 { "#${t.name}" } else { std.path.file_name(t.name) ?? t.name }, mark_at(x + look.space.row_indent, std.num.max(w - x - look.space.row_indent - 44.0, 1.0), size, rgb(if on { c.text } else { c.muted }), if on { .Bold } else { .Body }))
+        let _ = v.paint_text("${t.count}", mark_to(w - 44.0, 36.0, small, rgb(c.muted), .Body, .Right))
+    }
+    let (name, parent) = (t.name.clone(), t.parent)
+    let edge = x + look.space.row_indent
+    v.on_input() { move e => match e.kind {
+        .Down { button: .Right, .. } => .Send(view_act(.TagMenu { name: name.clone(), x: e.rect.x + e.x, y: e.rect.y + e.y }))
+        .Down { button: .Left, .. } => .Take
+        .Up { button: .Left } => if !is_inside(e.x, e.y, e.rect) { .Take } else if parent && e.x < edge { .Send(view_act(.FoldTag { name: name.clone() })) } else { .Send(view_act(.Tag { name: name.clone() })) }
+        _ => .Pass
+    } }
+}
+
+priv fn draw_view_row(s: State, i: u64, r: ViewRow, w: f32, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    let sp = look.space
+    let left = sp.row_corner * 2.0
+    let h = s.view_row_high(r)
+    let (path, folder) = match r { .Folder { path, .. } => (path.clone(), true), .File { path, .. } => (path.clone(), false) }
+    let here = !folder && path == s.path()
+    let mark = s.way.views.cursor == .Some(i)
+    let style = v.style(ui.Style { radius: sp.row_corner, bg: if here { .Some(rgb(c.chosen)) } else { .None }, hover_bg: .Some(rgb(if here { c.chosen } else { c.panel })), border_w: if mark && !here { 1.0 } else { 0.0 }, border: if mark && !here { .Some(rgb(c.rule)) } else { .None } })
+    v.stack("n$path", ui.Box { h: .Fixed(h), style }) { mut v =>
+        let size = theme.TextSize { size: look.text.sidebar.size, line: if folder { h } else { look.text.sidebar.line } }
+        let small = theme.TextSize { size: look.text.snippet.size, line: look.text.snippet.line }
+        let face = s.face_of(path, folder)
+        match r {
+            .Folder { count, .. } => {
+                let icon = if face.icon.is_empty() { Face { icon: "folder", ink: face.ink } } else { Face { icon: face.icon.clone(), ink: face.ink } }
+                let _ = v.paint_text(std.path.file_name(path) ?? path, mark_at(left + icon.wide(size.size), w - left - icon.wide(size.size) - 48.0, size, rgb(face.ink ?? c.text), .Bold))
+                let _ = v.paint_text("$count", mark_to(w - 44.0, 36.0, theme.TextSize { size: small.size, line: h }, rgb(c.muted), .Body, .Right))
+                draw_face(icon, left, size.size, h, c.muted, mut v)
+            }
+            .File { star, .. } => {
+                let g: Gist = s.way.glances.known.get_cloned(path) ?? Gist {}
+                let side = h - 12.0
+                let shown: Option<(ui.ImageId, f32, f32)> = if s.picture_for(path) is .Some(p) { match s.pics.items.get_view(p) { .Some(.Ready { id, w: iw, h: ih }) => .Some((id, iw, ih)), _ => .None } } else { .None }
+                let room = w - left - 6.0 - if shown is .Some(_) { side + 8.0 } else { 0.0 }
+                let lead = face.wide(size.size)
+                let name = if star { "★ ${s.name_of(path)}" } else { s.name_of(path) }
+                let top = mark_at(left + lead, std.num.max(room - lead, 1.0), size, rgb(face.ink ?? c.text), .Bold)
+                let _ = v.paint_text(name, ui.PaintText { at: ui.Rect { y: top.at.y + 3.0, ..top.at }, ..top })
+                let when = s.when_words(g.changed)
+                let words = if !g.words.is_empty() { g.words } else { sheet_sign(path) }
+                let low = mark_at(left, room, small, rgb(c.muted), .Body)
+                let y = low.at.y + 3.0 + size.line
+                let gone: f32 = if when.is_empty() { 0.0 } else { s.kind.kit.width(when, small.size, .Body) + 8.0 }
+                if !when.is_empty() { let _ = v.paint_text(when, ui.PaintText { at: ui.Rect { y, ..low.at }, color: rgb(c.text), ..low }) }
+                let _ = v.paint_text(words, ui.PaintText { at: ui.Rect { x: left + gone, y, w: std.num.max(room - gone, 1.0), h: low.at.h }, ..low })
+                draw_face(face, left, size.size, size.line + 6.0, c.muted, mut v)
+                if shown is .Some((id, iw, ih)) {
+                    // The middle of the picture fills the square.
+                    let by = side / std.num.max(std.num.min(iw, ih), 1.0)
+                    let spot = ui.Rect { x: w - side - 6.0, y: 6.0, w: side, h: side }
+                    v.stack("thumb", around(spot)) { mut v =>
+                        let clip = v.style(ui.Style { radius: 4.0, clip_children: true, pad: ui.Insets { left: (side - iw * by) / 2.0, top: (side - ih * by) / 2.0 } })
+                        v.stack("on", within(spot, clip)) { mut v => v.image("i", ui.Size { w: iw * by, h: ih * by }, id) }
+                    }
+                }
+            }
+        }
+    }
+    v.on_input() { move e => match e.kind {
+        .Down { button: .Right, .. } => .Send(.Folder { act: .Open { path: path.clone(), x: e.rect.x + e.x, y: e.rect.y + e.y } })
+        .Down { button: .Left, .. } => .Take
+        .Up { button: .Left } => if is_inside(e.x, e.y, e.rect) { .Send(view_act(.Open { row: i, tab: e.mods.cmd })) } else { .Take }
+        _ => .Pass
+    } }
+}
+
+fn State.view_commands(s: State, mut out: Vec<Command>) {
+    let on = s.way.views.on
+    if !(on is .Files) { out.push(command("Sidebar: files", "", view_act(.Show { view: .Files }))) }
+    if !(on is .Tags) { out.push(command("Sidebar: tags", "", view_act(.Show { view: .Tags }))) }
+    if !(on is .List) { out.push(command("Sidebar: this folder as a list", "", view_act(.Folder { path: s.new_list_place() }))) }
+    if !(on is .Recent) { out.push(command("Sidebar: recent notes", "", view_act(.Show { view: .Recent }))) }
+}
+
+priv fn State.new_list_place(s: State) -> str { if s.tidying.chosen is .Some((f, open)) && open == s.path() && s.is_folder(f) { f.clone() } else { std.path.parent(s.path()) ?? "" } }

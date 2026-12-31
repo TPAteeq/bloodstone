@@ -1,0 +1,101 @@
+/// The other views of the sidebar.
+namespace bloodsidian
+
+test "tags are a tree with counts, and several narrow the notes" {
+    let all: Vec<Vec<str>> = [["work/deep", "home"], ["work"], ["home"], ["home", "Home"], []]
+    assert std.text.join(["${t.name}:${t.count}:${t.depth}" for t in tag_lines(all, [])], " ") == "home:3:0 work:2:0 Home:1:0"
+    assert std.text.join([t.name.clone() for t in tag_lines(all, ["work"])], " ") == "home work work/deep Home"
+    assert has_tag(["a/b"], "a") && !has_tag(["ab"], "a") && has_tag(["a"], "a")
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = face_shelf()
+            tell(mut s, view_act(.Show { view: .Tags }))
+            read_faces(mut s)
+            assert s.way.views.tags.len() == 2 && s.way.views.rows.is_empty()
+            tell(mut s, view_act(.Tag { name: "work" }))
+            read_faces(mut s)
+            assert s.way.views.rows.len() == 3
+            tell(mut s, view_act(.Tag { name: "home" }))
+            read_faces(mut s)
+            assert s.way.views.rows == [ViewRow.File { path: "Boat/Boat.md", star: false }]
+            // A click on the note opens it, through the window.
+            let w = ui.Scene.new<Msg>(1200.0, 800.0)
+            w.prefer(.Instant)
+            let shell = ui.FakeShell {}
+            let top = s.look.space.sidebar_pad + s.look.text.vault.line + s.look.space.vault_gap + s.views_high() + VIEW_HEAD
+            let y = top + ui.engine.points(s.way.views.tag_list.view) + 12.0
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+            w.input_with(mut s, .Down { x: 100.0, y }, draw, update)
+            w.input_with(mut s, .Up { x: 100.0, y }, draw, update)
+            turn(mut s)
+            assert s.path() == "Boat/Boat.md"
+            // And one on a tag takes it out again.
+            w.invalidate()
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+            w.input_with(mut s, .Down { x: 100.0, y: top + 5.0 }, draw, update)
+            w.input_with(mut s, .Up { x: 100.0, y: top + 5.0 }, draw, update)
+            assert s.way.views.chosen.len() == 1
+            tell(mut s, view_act(.TagMenu { name: "work", x: 5.0, y: 5.0 }))
+            tell(mut s, .Folder { act: .Pick { at: 1 } })
+            assert s.sweep.on && s.sweep.text == "work"
+        }
+    }
+}
+
+test "a folder as a list has starred notes first, then the newest" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = face_shelf()
+            s.more.stars = ["c.md"]
+            // The vault's top is a folder too, also when the open note lies deeper.
+            s.open("Boat/Sail.md", "", false)
+            tell(mut s, view_act(.Folder { path: "" }))
+            read_faces(mut s)
+            assert s.way.views.rows[0] == .Folder { path: "Boat", count: 3 } && s.way.views.rows[2] == .File { path: "c.md", star: true }
+            tell(mut s, way(.Put { key: .ByName, to: 1 }))
+            read_faces(mut s)
+            assert s.way.views.rows[3] == .File { path: "2027-a.md", star: false }
+            // Keys: into a folder, up again, and to a note.
+            s.way.views.cursor = .Some(0)
+            tell(mut s, .Tree { step: .Enter })
+            read_faces(mut s)
+            assert s.way.views.folder == "Boat"
+            tell(mut s, .Tree { step: .Left })
+            read_faces(mut s)
+            assert s.way.views.folder == ""
+            // It is there again at the next start, and a folder that is gone is none.
+            tell(mut s, view_act(.Folder { path: "Boat" }))
+            let t = desk("One")
+            t.restore(s.to_save())
+            assert t.way.views.on is .List && t.way.views.folder == "Boat"
+            t.way.views.folder = "Gone"
+            read_faces(mut t)
+            assert t.way.views.folder == ""
+        }
+    }
+}
+
+test "recent notes, and the trail above a note" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = face_shelf()
+            s.open("b.md", "", false)
+            turn(mut s)
+            s.open("Boat/Deep/x.md", "", false)
+            tell(mut s, view_act(.Show { view: .Recent }))
+            read_faces(mut s)
+            assert s.way.views.rows[0] == .File { path: "Boat/Deep/x.md", star: false } && s.way.views.rows[1] == .File { path: "b.md", star: false }
+            let before = s.look.space.tabs
+            tell(mut s, way(.Put { key: .Crumbs, to: 1 }))
+            assert s.look.space.tabs == before + CRUMBS_HIGH
+            assert std.text.join([c.0.clone() for c in s.crumbs(s.path())], ">").ends_with(">Boat>Deep>x")
+            tell(mut s, way(.Beside { path: "Boat/Deep", x: 5.0, y: 5.0 }))
+            tell(mut s, .Folder { act: .Pick { at: menu_at(s, "Sail") } })
+            assert s.path() == "Boat/Sail.md" && s.tidying.menu is .None
+            s.fit_crumbs()
+            s.fit_crumbs()
+            tell(mut s, way(.Put { key: .Crumbs, to: 0 }))
+            assert s.look.space.tabs == before
+        }
+    }
+}

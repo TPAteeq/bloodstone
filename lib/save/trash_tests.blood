@@ -1,0 +1,60 @@
+/// The sidebar's file, and what comes out of the trash.
+namespace save
+
+priv fn here(path: str) -> Option<str> needs { std.sys.Fs } { try { .Some(std.sys.Fs.read_text(path)?) } catch { std.sys.IoError { .. } | std.Malformed { .. } => .None } }
+
+test "the sidebar's file is only replaced when it says what was read" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all("/v")?
+        provide { Notes.Disk("/v", "/b") } {
+            assert Notes.sidebar("", "one") == .Done && here("/v/.bloodstone-sidebar") == .Some("one")
+            assert Notes.sidebar("", "two") == .Changed { theirs: .Some("one") }
+            assert Notes.sidebar("one", "two") == .Done && here("/v/.bloodstone-sidebar") == .Some("two")
+            // Nothing is left beside it.
+            assert std.sys.Fs.list("/v")?.len() == 1
+        }
+        provide { Notes.ReadOnly } { assert Notes.sidebar("two", "x") is .Failed { .. } && Notes.erase("a") is .Failed { .. } }
+    }
+}
+
+test "things come back from the trash, and never in the place of others" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all("/v/.trash/Den/in")?
+        std.sys.write_text("/v/.trash/Den/in/x.md", "x")?
+        std.sys.write_text("/v/.trash/a.md", "old")?
+        std.sys.write_text("/v/a.md", "new")?
+        std.sys.write_text("/v/keep.md", "k")?
+        provide { Notes.Disk("/v", "/b") } {
+            assert Notes.bring_back("a.md", "a.md") is .Failed { .. } && here("/v/a.md") == .Some("new")
+            assert Notes.bring_back("a.md", "Far/off/a.md").is_done() && here("/v/Far/off/a.md") == .Some("old")
+            assert Notes.bring_back("Den", "Den").is_done() && here("/v/Den/in/x.md") == .Some("x")
+            for bad in ["../keep.md", "..", "", ".", "x/../../keep.md"] { assert Notes.erase(bad) is .Failed { .. } && Notes.bring_back(bad, "b.md") is .Failed { .. } }
+            assert Notes.bring_back("a.md", ".obsidian/a.md") is .Failed { .. }
+            assert here("/v/keep.md") == .Some("k")
+            assert Notes.trash("keep.md").is_done() && Notes.trash_folder("Den").is_done()
+            assert Notes.erase("keep.md").is_done() && Notes.erase("Den").is_done()
+            assert std.sys.Fs.list("/v/.trash")?.is_empty() && here("/v/a.md") == .Some("new")
+            assert Notes.erase("keep.md") is .Failed { .. }
+        }
+    }
+}
+
+test "erasing a folder does not follow a link in it" {
+    provide { std.sys.Host } {
+        let base = std.sys.Fs.resolve(std.sys.Env.var_non_empty("TMPDIR") ?? "/tmp")?
+        let (process, number) = std.sys.Fs.temp_seed("t")
+        let root = "$base/bloodstone-trash-$process-$number"
+        defer { try { std.sys.Fs.remove_tree(root)? } catch { std.sys.IoError { .. } => () } }
+        std.sys.Fs.make_dir_all("$root/v/.trash/Den")?
+        std.sys.Fs.make_dir_all("$root/out")?
+        std.sys.write_text("$root/out/mine.md", "mine")?
+        std.sys.Fs.symlink("$root/out", "$root/v/.trash/Den/link")?
+        std.sys.Fs.symlink("$root/out", "$root/v/.trash/top")?
+        std.sys.Fs.symlink("$root/out/mine.md", "$root/v/.bloodstone-sidebar")?
+        provide { Notes.Disk("$root/v", "$root/b") } {
+            assert Notes.erase("Den").is_done() && Notes.bring_back("top", "top") is .Failed { .. } && Notes.erase("top").is_done()
+            assert Notes.sidebar("mine", "x") is .Failed { .. }
+        }
+        assert here("$root/out/mine.md") == .Some("mine")
+    }
+}

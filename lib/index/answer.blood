@@ -179,6 +179,9 @@ priv fn Doc.holds(d: Doc, q: Query, k: Ask, hay: Hay, mut l: Look) -> bool {
             }
             some
         }
+        // Nobody has said what this is.
+        .Outer { .. } => false
+        .Among { paths } => among(paths, d.path)
         .Empty => hay is .Values { empty, .. } && empty
         .Than { less, same, text } => hay is .Values { all, .. } && all.any({ v => compares(v, text, less, same) })
     }

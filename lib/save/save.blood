@@ -45,6 +45,12 @@ pub shareable service Notes {
     /// Looks again for a place for what other programs wrote at the last moment of a save and what could not be stored then. Says
     /// where each one is now. It never goes into a note that is there.
     fn retry() -> Vec<Late> { [] }
+    /// Writes the small file with the order of the sidebar, in place of `was`. An empty `was` stands for no file.
+    fn sidebar(_was: str, _text: str) -> Outcome { read_only() }
+    /// Moves what is called `name` in `.trash` back into the vault. Nothing there is replaced.
+    fn bring_back(_name: str, _to: str) -> Outcome { read_only() }
+    /// Deletes what is called `name` in `.trash` for good.
+    fn erase(_name: str) -> Outcome { read_only() }
 }
 
 /// Where the text is that another program wrote into the note at `path` at the last moment of a save.
@@ -130,6 +136,15 @@ pub layer Notes.On(root: str, backup: str): Notes needs { Disk, std.sys.Fs, std.
             .Done
         } catch { std.sys.IoError { kind, .. } => .Failed { why: say_why(kind) } }
     }
+    fn sidebar(was: str, text: str) -> Outcome {
+        try { put_sidebar(root, was, text)? } catch { std.sys.IoError { kind, .. } => .Failed { why: say_why(kind) } }
+    }
+    fn bring_back(name: str, to: str) -> Outcome {
+        try { untrash(root, name, to)? } catch { std.sys.IoError { kind, .. } => .Failed { why: say_folder(kind) } }
+    }
+    fn erase(name: str) -> Outcome {
+        try { erase_trash(root, name)? } catch { std.sys.IoError { kind, .. } => .Failed { why: say_folder(kind) } }
+    }
 }
 
 /// The same without asking the disk what it can do.
@@ -144,6 +159,9 @@ pub layer Notes.Disk(root: str, backup: str): Notes needs { std.sys.Fs, std.sys.
     fn trash(path: str) -> Outcome { provide { Disk.Unknown } { provide { Notes.On(root, backup) } { Notes.trash(path) } } }
     fn trash_folder(path: str) -> Outcome { provide { Disk.Unknown } { provide { Notes.On(root, backup) } { Notes.trash_folder(path) } } }
     fn keep(path: str, text: str) -> Outcome { provide { Disk.Unknown } { provide { Notes.On(root, backup) } { Notes.keep(path, text) } } }
+    fn sidebar(was: str, text: str) -> Outcome { provide { Disk.Unknown } { provide { Notes.On(root, backup) } { Notes.sidebar(was, text) } } }
+    fn bring_back(name: str, to: str) -> Outcome { provide { Disk.Unknown } { provide { Notes.On(root, backup) } { Notes.bring_back(name, to) } } }
+    fn erase(name: str) -> Outcome { provide { Disk.Unknown } { provide { Notes.On(root, backup) } { Notes.erase(name) } } }
 }
 
 /// Changes nothing.
@@ -159,7 +177,7 @@ pub layer Notes.ReadOnly: Notes {
     fn keep(_path: str, _text: str) -> Outcome { read_only() }
 }
 
-priv fn read_only() -> Outcome { .Failed { why: "this vault is open for reading only" } }
+fn read_only() -> Outcome { .Failed { why: "this vault is open for reading only" } }
 
 fn say_why(kind: std.sys.IoKind) -> str {
     match kind {
@@ -231,17 +249,17 @@ priv fn free_place(root: str, path: str) -> str needs { std.sys.Fs } fails { std
 }
 
 /// The place for a new file whose path was checked.
-priv fn place_in(root: str, path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+fn place_in(root: str, path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     let dir = std.sys.Fs.resolve(folder_of("$root/$path"))?
     if !is_open_place(root, dir) { fail std.sys.io(.Denied, path) }
     "$dir/${std.path.file_name(path) ?? ""}"
 }
 
 /// Whether a real folder is in the vault, and not a hidden one that a link leads to, such as `.trash`.
-priv fn is_open_place(root: str, dir: str) -> bool { dir == root || (dir.starts_with("$root/") && !dir[root.len()..].contains("/.")) }
+fn is_open_place(root: str, dir: str) -> bool { dir == root || (dir.starts_with("$root/") && !dir[root.len()..].contains("/.")) }
 
 /// Fails when a part of `path` is a link. What is not there yet is none.
-priv fn no_links(root: str, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+fn no_links(root: str, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let at = root.clone()
     for part in path.split("/") {
         at = "$at/$part"
@@ -261,7 +279,7 @@ priv fn trash_of(root: str) -> str needs { std.sys.Fs } fails { std.sys.IoError 
 }
 
 /// After files moved: asks the disk to make that last.
-priv fn confirmed(folders: Vec<str>) -> Outcome needs { std.sys.Fs } {
+fn confirmed(folders: Vec<str>) -> Outcome needs { std.sys.Fs } {
     for f in folders { try { sync_folder(f)? } catch { std.sys.IoError { .. } => return .Unsure } }
     .Done
 }
@@ -276,12 +294,12 @@ priv fn text_at(at: str) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoE
 }
 
 /// A hidden name next to the note, which no program shows.
-priv fn spare_name(dir: str) -> str needs { std.sys.Fs } {
+fn spare_name(dir: str) -> str needs { std.sys.Fs } {
     let (process, number) = std.sys.Fs.temp_seed("note")
     "$dir/.bloodsidian-$process-$number.tmp"
 }
 
-priv fn put_text(at: str, text: str, how: std.sys.OpenHow) needs { std.sys.Fs } fails { std.sys.IoError } { put_bytes(at, std.bytes.of_str(text).view_of(), how)? }
+fn put_text(at: str, text: str, how: std.sys.OpenHow) needs { std.sys.Fs } fails { std.sys.IoError } { put_bytes(at, std.bytes.of_str(text).view_of(), how)? }
 
 priv fn put_bytes(at: str, bytes: [u8], how: std.sys.OpenHow) needs { std.sys.Fs } fails { std.sys.IoError } {
     let fd = std.sys.Fs.open(at, how)?
@@ -518,7 +536,7 @@ priv fn move_versions(backup: str, from: str, to: str) needs { Disk, std.sys.Fs,
 }
 
 /// Makes the folder `path`, one part after the other, so that no link can lead out of the vault.
-priv fn make_folder(root: str, path: str) -> Outcome needs { std.sys.Fs } fails { std.sys.IoError } {
+fn make_folder(root: str, path: str) -> Outcome needs { std.sys.Fs } fails { std.sys.IoError } {
     if path.is_empty() { return .Done }
     if !stays_inside(path) { fail std.sys.io(.Invalid, path) }
     let at = root.clone()
@@ -577,7 +595,7 @@ priv fn move_note(root: str, from: str, to: str) -> Outcome needs { Disk, std.sy
 }
 
 /// Gives a file a new name without ever replacing another one.
-priv fn give_name(old: str, new: str) -> Outcome needs { Disk, std.sys.Fs } fails { std.sys.IoError } {
+fn give_name(old: str, new: str) -> Outcome needs { Disk, std.sys.Fs } fails { std.sys.IoError } {
     // Only other capitals: to most Macs both names are this file.
     if is_respelled(old, new)? { std.sys.Fs.rename(old, new)? } else { take_name(old, new)? }
     confirmed([folder_of(new), folder_of(old)])

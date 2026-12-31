@@ -1,0 +1,151 @@
+/// Finding one's way in the vault: what the small features around the sidebar, names and tabs remember, and their one message.
+namespace bloodsidian
+
+@derive(Eq, Show)
+pub enum WayAct {
+    /// Changes a setting. `to` is its option.
+    Put { key: WaySet, to: u64 }
+    /// Moves what the cursor is on in the tree up or down among its neighbours.
+    Shift { down: bool }
+    View { act: ViewAct }
+    /// Opens or closes a folder whose name opens a note.
+    Twist { row: u64 }
+    /// Lists what stands beside a part of the trail.
+    Beside { path: str, x: f32, y: f32 }
+    Bin { act: BinAct }
+    Desk { act: DeskAct }
+    /// Keeps a search in the sidebar, or takes it out.
+    Search { text: str, on: bool }
+}
+
+/// The settings that are kept in the app's state.
+@derive(Copy, Eq, Show)
+pub enum WaySet { Mixed, Titles, Icons, FolderNotes, Counts, Crumbs, Views, ByName, LinkTabs, SameTab, StartHome }
+
+pub struct Ways {
+    /// The app's part: settings, and what belongs to this Mac alone.
+    keep: state.Way = state.Way {}
+    /// The part in the vault: orders by hand, icons and colours of folders.
+    arranged: vault.Arranged = vault.Arranged {}
+    /// Where a dragged row would go between two others.
+    slot: Option<Slot> = .None
+    glances: Glances = Glances {}
+    views: Views = Views {}
+    bin: Bin = Bin {}
+    /// When files were made and changed, for the search.
+    times: std.Map<str, (i64, i64)> = std.Map.new()
+    /// The strip of tabs has room for the trail.
+    widened: bool = false
+}
+
+fn way(move act: WayAct) -> Msg { .Way { act } }
+
+fn State.act_on_way(mut s: State, act: WayAct, mut cmds: ui.Cmds<Msg>) {
+    match act {
+        .Put { key, to } => s.put_way(key, to)
+        .Shift { down } => s.shift_row(down)
+        .View { act } => {
+            let was = s.tidying.menu is .Some(_)
+            s.act_on_view(act)
+            if s.tidying.menu is .Some(_) && !was { cmds.focus(ui.Id.none()) }
+        }
+        .Bin { act } => s.act_on_bin(act)
+        .Desk { act } => s.act_on_desk(act)
+        .Search { text, on } => {
+            s.way.keep.searches.retain() { q => q != text }
+            if on { s.way.keep.searches.push(text.clone()) }
+            s.touched = true
+            s.follow_tree()
+        }
+        .Twist { row } => s.twist(row)
+        .Beside { path, x, y } => {
+            s.tidying.menu = .Some(TreeMenu { path: path.clone(), folder: false, x, y, items: s.beside_items(path) })
+            cmds.focus(ui.Id.none())
+        }
+    }
+}
+
+fn State.put_way(mut s: State, key: WaySet, to: u64) {
+    s.touched = true
+    match key {
+        .Mixed => {
+            s.way.keep.mixed = to == 1
+            s.jobs.push(.Vault { job: .Sort })
+        }
+        .Titles => {
+            s.way.keep.titles = to
+            s.graph.rev = .None
+        }
+        .Icons => { s.way.keep.icons = to == 1 }
+        .FolderNotes => { s.way.keep.plain_folders = to == 0 }
+        .Counts => { s.way.keep.counts = to == 1 }
+        .Crumbs => {
+            s.way.keep.crumbs = to == 1
+            s.fit_crumbs()
+        }
+        .Views => {
+            s.way.keep.views = to == 1
+            s.way.views.stale = true
+            s.fit_tree()
+        }
+        .LinkTabs => { s.way.keep.link_tabs = to == 1 }
+        .SameTab => { s.way.keep.same_tab = to == 1 }
+        .StartHome => {
+            s.way.keep.start_home = to == 1
+            // Without one, the open note is it.
+            if to == 1 && s.way.keep.home.is_empty() { s.way.keep.home = s.path() }
+        }
+        .ByName => {
+            s.way.keep.by_name = to == 1
+            s.way.views.stale = true
+        }
+    }
+}
+
+/// Their rows in the settings panel.
+fn State.way_rows(s: State, mut out: Vec<SetRow>) {
+    let k = s.way.keep
+    out.push(heading("Finding notes"))
+    out.push(one_of(.Way { key: .Mixed }, "Folders in the sidebar", ["First", "Among notes"], .Some(if k.mixed { 1 } else { 0 }), "Where folders stand. What was dragged to its place stays there."))
+    out.push(one_of(.Way { key: .Titles }, "Names in lists", ["File name", "Title", "Title or heading"], .Some(k.titles), "The property title, or else the first heading. Files keep their names."))
+    out.push(turned(.Way { key: .Icons }, "Icons of notes", k.icons, "From the properties icon and color. Right-click a row to set them."))
+    out.push(turned(.Way { key: .FolderNotes }, "Folder notes", !k.plain_folders, "A click on a folder opens the note with its name inside it."))
+    out.push(turned(.Way { key: .Counts }, "Numbers beside folders", k.counts, "How many notes and canvases are in each folder."))
+    out.push(turned(.Way { key: .Views }, "Views above the sidebar", k.views, "Files, Tags, List and Recent, to switch with a click."))
+    out.push(turned(.Way { key: .LinkTabs }, "Links open in a new tab", k.link_tabs, "Also without the Command key."))
+    out.push(turned(.Way { key: .SameTab }, "Go to the open tab", k.same_tab, "A note that has a tab already is shown there, not a second time."))
+    out.push(one_of(.Way { key: .StartHome }, "Start with", ["Last tabs", "Home note"], .Some(if k.start_home { 1 } else { 0 }), if k.home.is_empty() { "The open note becomes the home note. The commands can choose another." } else { "The home note is ${file_title(k.home)}." }))
+    if !s.is_slim() { out.push(turned(.Way { key: .Crumbs }, "Folders above the note", k.crumbs, "The trail to the open note. A click shows what stands beside it.")) }
+}
+
+/// Their rows in the palette.
+fn State.way_commands(s: State, mut out: Vec<Command>) {
+    s.view_commands(mut out)
+    s.desk_commands(mut out)
+    if s.may_edit && !s.in_page { out.push(command("Look into the trash", "", bin(.Open))) }
+    s.order_commands(mut out)
+}
+
+/// Before the first frame: the order of the tree. An order by time waits, because it has to ask for every note.
+fn State.first_order(mut s: State, saved: state.Saved) needs { vault.Files } {
+    let order = vault.order_from(saved.order)
+    if order is .Newest | .Oldest { return }
+    s.tools.order = order
+    s.way.keep.mixed = saved.way.mixed
+    s.way.arranged = vault.read_arranged(s.lib.root)
+    if order is .Name && !saved.way.mixed && s.way.arranged.rooms.is_empty() { return }
+    let entries: Vec<vault.Entry> = []
+    std.mem.swap(mut entries, mut s.tree.entries)
+    s.tree = Tree.new(s.in_my_order(move entries))
+    s.fit_tree()
+}
+
+fn State.restore_way(mut s: State, saved: state.Way) {
+    s.way.keep = saved.clone()
+    s.way.views.on = view_from(saved.view)
+    s.way.views.folder = saved.folder.clone()
+    s.way.glances.tagged = s.way.views.on is .Tags
+    s.fit_crumbs()
+}
+
+fn State.save_way(s: State) -> state.Way { state.Way { view: s.way.views.on.word(), folder: s.way.views.folder.clone(), ..s.way.keep.clone() } }

@@ -262,6 +262,8 @@ fn web_ready(mut s: State, store: u64, now: u64) -> bool {
         if s.run_graph() { news = true }
         if s.run_around() { news = true }
         if s.run_peek() { news = true }
+        if s.run_glances() { news = true }
+        if s.run_views() { news = true }
         for job in s.pics.script_jobs() {
             s.script_done(run_script(ScriptJob { path: job.path.clone(), nth: job.nth, src: job.src.clone(), values: job.values.clone(), steps: .Some(SCRIPT_STEPS) }))
             news = true

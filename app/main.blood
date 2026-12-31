@@ -14,13 +14,14 @@ fn start(args: Args, saved: state.Saved, mut sh: ui.Window) -> State needs { ui.
     s.lib.look = dataview.read_look(vault.read_plugin(args.root, "dataview"))
     s.folders = coderef.folders(args.root)
     s.calendar.system = system_week()
+    s.first_order(saved)
     s.restore(saved)
     if !args.note.is_empty() {
         match s.tree.find(args.note) {
             .Some(_) => s.open(args.note, "", false)
             .None => { s.pane.reader = Reader.say("There is no note called ${args.note}.") }
         }
-    }
+    } else { s.start_home() }
     s
 }
 
@@ -63,6 +64,9 @@ fn ready(mut s: State, sh: ui.Window) -> bool needs { ui.WindowHost, vault.Files
         if s.run_peek() { loaded = true }
         if s.tend_ask() { loaded = true }
         if s.tend_plugs() { loaded = true }
+        if s.run_glances() { loaded = true }
+        if s.run_views() { loaded = true }
+        if s.run_bin() { loaded = true }
         loaded
     }
 }

@@ -136,7 +136,7 @@ test "what is done for the Tasks plugin is opened again by a click, and what is 
             settle_query(mut s)
             tick_found(mut s, "- [n] Words 🔁 every day 📅 2026-12-29")
             assert file_says("/v/a.md") == src && s.notice.contains("[n] is no task")
-            for t in s.pane.reader.page.ticks { if t.tick.raw == "- [^] Seen" { let _ = s.act_on_tasks(tick_act(t.tick)) } }
+            for t in s.pane.reader.page.ticks.clone() { if t.tick.raw == "- [^] Seen" { let _ = s.act_on_tasks(tick_act(t.tick)) } }
             assert s.notice.contains("[^] is not a plain one")
             tick_found(mut s, "- [d] Water 🔁 every day 📅 2026-12-29")
             let open = src.replace("[d]", "[ ]")

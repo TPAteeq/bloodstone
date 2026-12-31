@@ -413,7 +413,7 @@ priv fn draw_dot_names(s: State, g: Graph, all: Vec<draw.Pt>, lit: Vec<bool>, ca
     for i in order {
         if !g.has(i) { continue }
         if taken.len() >= NAMES_SHOWN { break }
-        let name = s.kind.kit.cut(g.facts[i].title, size, .Body, 220.0)
+        let name = s.kind.kit.cut(if g.facts[i].kind is .Page { s.title_of(g.facts[i].path) ?? g.facts[i].title } else { g.facts[i].title }, size, .Body, 220.0)
         let w = s.kind.kit.width(name, size, .Body) + 4.0
         // At the right edge the name stands on the other side.
         let left = all[i].x + g.radius(i) + 4.0 + w > s.width - 4.0

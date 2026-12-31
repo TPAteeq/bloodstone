@@ -41,6 +41,8 @@ priv fn State.wear(mut s: State, changes: Vec<theme.Change>, text: str) -> Resul
     // A width that was asked for counts more than one that was dragged before.
     if new.space.sidebar != s.look.space.sidebar { s.side = .None }
     s.look = new.clone()
+    s.way.widened = false
+    s.fit_crumbs()
     s.kind.kit.look = move new
     s.calendar.stale = true
     s.queries.tied = 0

@@ -181,6 +181,7 @@ fn State.more_commands(s: State, mut out: Vec<Command>) {
     s.capture_commands(mut out)
     s.spell_commands(mut out)
     s.reach_commands(mut out)
+    s.way_commands(mut out)
     if s.path().is_empty() { return }
     out.push(command(if s.more.stars.contains(s.path()) { "Take the star from this note" } else { "Give this note a star" }, "Ctrl+Shift+S", .More { act: .Star }))
     if !s.pane.reader.message.is_empty() || !(s.pane.sheet() is .Note) { return }
@@ -273,7 +274,7 @@ fn State.show_more(mut s: State, name: str) -> bool {
             if name == "settings-end" { for _ in 0..40 { let _ = s.act_on_settings(.Step { down: true }) } }
             s.now += 1_000_000_000
         }
-        _ => return s.show_reach(name) || s.show_plug(name)
+        _ => return s.show_reach(name) || s.show_plug(name) || s.show_way(name)
     }
     true
 }

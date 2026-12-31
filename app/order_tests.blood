@@ -1,0 +1,131 @@
+/// The order of one's own in the tree, with the real pointer and the real way of saving on a vault in memory.
+namespace bloodsidian
+
+fn rows_now(s: State) -> str { std.text.join([s.tree.entries[i].path.clone() for i in s.tree.rows], " ") }
+
+fn order_shelf() -> State needs { std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    put("/e/Boat/Plan.md", "Up: [[b]]")
+    put("/e/Den/x.md", "x")
+    put("/e/a.md", "See [[Boat/Plan]].")
+    put("/e/b.md", "b")
+    put("/e/c.md", "c")
+    let s = desk("One")
+    s.refresh(vault.list_all("/e"))
+    turn(mut s)
+    s
+}
+
+/// Drags from the middle of one row to a height, both counted in rows.
+priv fn drag_row(mut s: State, from: f32, to: f32) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    let w = ui.Scene.new<Msg>(1200.0, 800.0)
+    w.prefer(.Instant)
+    let shell = ui.FakeShell {}
+    let top = s.look.space.sidebar_pad + s.look.text.vault.line + s.look.space.vault_gap
+    let line = s.tree_row()
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Down { x: 70.0, y: top + from * line }, draw, update)
+    w.input_with(mut s, .Move { x: 72.0, y: top + (from + to) / 2.0 * line }, draw, update)
+    w.input_with(mut s, .Move { x: 72.0, y: top + to * line }, draw, update)
+    w.invalidate()
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Up { x: 72.0, y: top + to * line }, draw, update)
+    tell(mut s, .FindClose)
+}
+
+test "a note dragged between two others stays there, and undo takes it back" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = order_shelf()
+            assert rows_now(s) == "Boat Den a.md b.md c.md n.md other.md"
+            drag_row(mut s, 4.5, 2.1)
+            assert rows_now(s) == "Boat Den c.md a.md b.md n.md other.md" && s.notice.contains(vault.ARRANGED)
+            assert on_disk("/e/.bloodstone-sidebar") is .Some(t) && t.contains("  - c.md\n  - a.md\n")
+            // Between the same neighbours nothing happens.
+            let was = on_disk("/e/.bloodstone-sidebar")
+            drag_row(mut s, 2.5, 3.2)
+            assert on_disk("/e/.bloodstone-sidebar") == was
+            // A folder may stand below notes.
+            drag_row(mut s, 0.5, 5.9)
+            assert rows_now(s) == "Den c.md a.md b.md n.md Boat other.md"
+            // It is there at the next start, before the first frame.
+            let t = desk("One")
+            let all = vault.list_all("/e")
+            t.tree = Tree.new([e.clone() for e in all.entries])
+            t.first_order(state.Saved {})
+            assert rows_now(t) == rows_now(s)
+            tell(mut s, .Edit { op: .Undo })
+            assert rows_now(s) == "Boat Den c.md a.md b.md n.md other.md"
+            // A new note stands behind its neighbour, and one with a new name keeps its place.
+            put("/e/bb.md", "")
+            s.refresh(vault.list_all("/e"))
+            assert rows_now(s) == "Boat Den c.md a.md b.md bb.md n.md other.md"
+            tell(mut s, .Ask { question: .Rename { path: "c.md" } })
+            tell(mut s, .AskType { text: "zz" })
+            tell(mut s, .AskEnter)
+            assert rows_now(s) == "Boat Den zz.md a.md b.md bb.md n.md other.md"
+        }
+    }
+}
+
+test "a drag into another folder moves the note to that very place, with its links" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = order_shelf()
+            tell(mut s, .Row { row: 0, tab: false })
+            assert rows_now(s) == "Boat Boat/Plan.md Den a.md b.md c.md n.md other.md"
+            // To the lower edge of the open folder's row: its first place.
+            drag_row(mut s, 5.5, 0.9)
+            assert rows_now(s) == "Boat Boat/c.md Boat/Plan.md Den a.md b.md n.md other.md"
+            // The middle of a folder's row takes it in as before.
+            drag_row(mut s, 4.5, 3.5)
+            assert on_disk("/e/Den/a.md") == .Some("See [[Boat/Plan]].")
+            tell(mut s, .Edit { op: .Undo })
+            assert on_disk("/e/a.md") is .Some(_)
+            // Nothing goes over what is there.
+            put("/e/Boat/a.md", "other")
+            s.refresh(vault.list_all("/e"))
+            let at = s.tree.row_of(s.tree.find("a.md") ?? 0) ?? 0
+            drag_row(mut s, at.to_f32() + 0.5, 1.1)
+            assert s.notice.contains("already") && on_disk("/e/Boat/a.md") == .Some("other") && on_disk("/e/a.md") is .Some(_)
+        }
+    }
+}
+
+test "folders are sorted in their own way, and rows move with the keyboard" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = order_shelf()
+            put("/e/Boat/Sail.md", "")
+            s.refresh(vault.list_all("/e"))
+            tell(mut s, .Row { row: 0, tab: false })
+            tell(mut s, .Folder { act: .Open { path: "Boat", x: 5.0, y: 5.0 } })
+            let at = s.tidying.menu is .Some(m) && m.rows().find_index() { r => r.0 == "Sort this folder" } is .Some(i)
+            assert at
+            tell(mut s, .Folder { act: .Pick { at: 3 } })
+            let n: u64 = if s.tidying.menu is .Some(m) { m.rows().find_index() { r => r.0 == "Name, Z to A" } ?? 99 } else { 99 }
+            tell(mut s, .Folder { act: .Pick { at: n } })
+            assert rows_now(s) == "Boat Boat/Sail.md Boat/Plan.md Den a.md b.md c.md n.md other.md"
+            tell(mut s, .Unrename)
+            assert rows_now(s) == "Boat Boat/Plan.md Boat/Sail.md Den a.md b.md c.md n.md other.md"
+            s.tree.cursor = 1
+            tell(mut s, way(.Shift { down: true }))
+            assert rows_now(s) == "Boat Boat/Sail.md Boat/Plan.md Den a.md b.md c.md n.md other.md"
+            tell(mut s, way(.Put { key: .Mixed, to: 1 }))
+            assert rows_now(s) == "a.md b.md Boat Boat/Sail.md Boat/Plan.md c.md Den n.md other.md"
+            let t = desk("One")
+            t.restore(s.to_save())
+            assert t.way.keep.mixed
+        }
+    }
+}
+
+test "a vault that is only read keeps its order" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.ReadOnly } {
+            let s = order_shelf()
+            s.may_edit = false
+            drag_row(mut s, 4.5, 2.1)
+            assert rows_now(s) == "Boat Den a.md b.md c.md n.md other.md" && on_disk("/e/.bloodstone-sidebar") is .None
+        }
+    }
+}

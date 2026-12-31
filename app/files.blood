@@ -37,6 +37,7 @@ pub enum Question {
     Throw { paths: Vec<str> }
     /// Whether to put the notes into Spotlight.
     Spotlight
+    Way { ask: WayAsk }
     /// A name for a lane of a board or for a new one, or with `cards` whether to delete it.
     Lane { path: str, lane: Option<u64>, was: str, cards: Option<u64> }
     /// A name for a macro.
@@ -46,7 +47,7 @@ pub enum Question {
 }
 
 /// Whether the question has no field, only yes and no.
-fn Question.is_still(q: Question) -> bool { q is .Delete { .. } || q is .Folder { ask: .Delete { .. } | .DeleteAll { .. } } || q is .Run { .. } || q is .MergeInto { .. } || q is .Throw { .. } || q is .Spotlight || q is .Press { .. } || q is .Lane { cards: .Some(_), .. } }
+fn Question.is_still(q: Question) -> bool { q is .Delete { .. } || q is .Folder { ask: .Delete { .. } | .DeleteAll { .. } } || q is .Run { .. } || q is .MergeInto { .. } || q is .Throw { .. } || q is .Spotlight || q is .Press { .. } || q is .Lane { cards: .Some(_), .. } || (q is .Way { ask } && ask.is_still()) }
 
 /// The box that asks. `trouble` says why the last answer did not work.
 pub struct Ask {
@@ -93,6 +94,9 @@ pub enum FileJob {
     Trash { path: str }
     /// Makes a folder, or throws one away.
     Folder { ask: FolderAsk }
+    /// Changes the order of the sidebar, or takes that back.
+    Way { job: WayJob }
+    Arrange { ops: Vec<vault.ArrangeOp>, undoes: bool }
     /// Makes the note that a link leads to, and opens it.
     Grow { from: str, name: str, spot: Option<LinkSpot> }
     /// Makes a link to `to` of the words at `at`.
@@ -123,6 +127,7 @@ fn State.ask(mut s: State, q: Question) {
             .Rename { path } => without_ending(path)
             .Heading { was, .. } => was.clone()
             .Folder { ask } => ask.first_text()
+            .Way { .. } => ""
             .Extract { .. } => s.extract_name()
             .Delete { .. } | .NewProperty | .Spotlight | .FreshRow | .LaneLimit { .. } | .Press { .. } => ""
             .Number { .. } | .Run { .. } | .Cell { .. } | .Capture | .MergeInto { .. } | .Throw { .. } | .DrawWords { .. } => ""
@@ -198,6 +203,7 @@ fn State.answer(mut s: State) -> bool {
         return true
     }
     if q is .Folder { ask } { return s.answer_folder(ask) }
+    if q is .Way { ask } { return s.answer_way(ask) }
     if q is .Spotlight {
         s.agree_to_spotlight()
         return true
@@ -417,7 +423,12 @@ pub fn State.run_jobs(mut s: State) -> bool needs { save.Notes, vault.Files, std
                 } else { s.say_failed("Cannot make this note", outcome) }
             }
             .Fresh { path, template } => { if s.make_fresh(path, template) { changed = true } }
-            .Rename { from, to, undo } => { if s.rename_note(from, to, undo) { changed = true } }
+            .Rename { from, to, undo } => {
+                if s.rename_note(from, to, undo) {
+                    changed = true
+                    if undo.is_empty() { let _ = s.rename_folder_note(from, to) }
+                }
+            }
             .Heading { path, start, was, to } => {
                 s.rename_heading(path, start, was, to)
                 changed = true
@@ -441,15 +452,19 @@ pub fn State.run_jobs(mut s: State) -> bool needs { save.Notes, vault.Files, std
                     s.notice = "This note has changes that are not saved yet, so it was not deleted."
                     continue
                 }
+                let was = s.before_throwing()
                 let outcome = save.Notes.trash(path)
                 if outcome.is_done() {
                     changed = true
+                    s.has_thrown(was, path)
                     s.forget(path)
                     s.refresh(vault.list_all(s.lib.root))
                     if outcome is .Unsure { s.notice = "${file_title(path)} is in the folder .trash now.${unsure(outcome)}" }
                 } else { s.say_failed("Cannot delete this note", outcome) }
             }
             .Folder { ask } => { if s.run_folder(ask) { changed = true } }
+            .Way { job } => { if s.run_way_job(job) { changed = true } }
+            .Arrange { ops, undoes } => { if s.run_order(ops, undoes) { changed = true } }
             .Grow { from, name, spot } => { if s.grow(from, name, spot) { changed = true } }
             .Link { path, to, at, words } => { let _ = s.make_link(path, to, at, words) }
             .Take { path, beside } => { if s.take_theirs(path, beside) { changed = true } }
@@ -526,6 +541,7 @@ fn State.moved(mut s: State, from: str, to: str) {
     for p in mut s.recent { if p == from { p = to.clone() } }
     if s.readings.get_cloned(from) is .Some(spot) { s.readings.insert(to.clone(), spot) }
     s.more.renamed(from, to)
+    s.desks_moved(from, to)
     if s.draft_at(from) is .Some(i) { s.drafts[i].path = to.clone() }
     s.sweep.moved(from, to)
     s.inbox.moved(from, to)
@@ -669,6 +685,7 @@ pub fn draw_ask(s: State, q: Question, mut v: ui.View<Msg>) {
         .Heading { .. } => ("Rename this heading", s.heading_hint())
         .Extract { embed } => ("Move this text to a new note", if embed { "Enter makes the note, and shows it here in place of the text." } else { "Enter makes the note, and leaves a link here." })
         .Folder { ask } => s.folder_words(ask)
+        .Way { ask } => s.way_words(ask)
         .NewProperty => ("Add a property", "A name, a colon and a value, such as status: seed. Enter adds it.")
         .Delete { path } => ("Delete ${file_title(path)}?", "Enter moves it to the folder .trash in the vault. Escape keeps it.")
         .Property { at, name } => ("Change $name", s.prop_hint(at))

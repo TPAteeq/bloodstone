@@ -1,0 +1,167 @@
+/// Tabs, workspaces, the trash and what stands in the sidebar for the search.
+namespace bloodsidian
+
+fn open_tabs(s: State) -> str { std.text.join([t.path.clone() for t in s.pane.tabs], " ") }
+
+test "a pinned tab keeps its note, and a note is shown in the tab it has" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = face_shelf()
+            tell(mut s, desks(.Pin))
+            s.open("b.md", "", false)
+            assert open_tabs(s) == "n.md b.md" && s.path() == "b.md"
+            tell(mut s, .Tab { at: 0 })
+            tell(mut s, .CloseTab)
+            assert open_tabs(s) == "n.md b.md" && s.notice.contains("pinned")
+            // Without the setting a note may be open twice.
+            s.open("b.md", "", true)
+            assert open_tabs(s) == "n.md b.md b.md"
+            tell(mut s, .CloseTab)
+            tell(mut s, way(.Put { key: .SameTab, to: 1 }))
+            tell(mut s, .Tab { at: 0 })
+            s.open("b.md", "", true)
+            assert open_tabs(s) == "n.md b.md" && s.path() == "b.md"
+            // A pin follows a new name, and is there at the next start.
+            s.desks_moved("n.md", "m.md")
+            assert s.way.keep.pinned == ["m.md"]
+            s.desks_moved("m.md", "n.md")
+            let t = desk("One")
+            t.restore(s.to_save())
+            assert t.is_pinned("n.md") && t.way.keep.same_tab
+            tell(mut s, .Tab { at: 0 })
+            tell(mut s, desks(.Pin))
+            tell(mut s, .CloseTab)
+            assert open_tabs(s) == "b.md"
+            assert !s.link_tab(false)
+            tell(mut s, way(.Put { key: .LinkTabs, to: 1 }))
+            assert s.link_tab(false)
+        }
+    }
+}
+
+test "a workspace brings back its tabs, sides and sidebar, and loses nothing that was typed" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = face_shelf()
+            s.open("b.md", "", true)
+            tell(mut s, .Split)
+            s.open("c.md", "", false)
+            tell(mut s, view_act(.Folder { path: "Boat" }))
+            let (here, there) = (s.path(), s.other_path())
+            tell(mut s, .Ask { question: .Way { ask: .Space } })
+            tell(mut s, .AskEnter)
+            assert s.ask.on is .Some(_)
+            tell(mut s, .AskType { text: "Work" })
+            tell(mut s, .AskEnter)
+            s.close_side()
+            s.open("Den/y.md", "", false)
+            tell(mut s, view_act(.Show { view: .Files }))
+            s.now += 1
+            act(mut s, .Go { way: .End, extend: false, word: false })
+            type_in(mut s, "typed")
+            tell(mut s, desks(.Open { name: "Work" }))
+            assert s.path() == here && s.other_path() == there && s.way.views.on is .List && s.way.views.folder == "Boat"
+            for _ in 0..4 {
+                s.now += 3_000_000_000
+                tell(mut s, .Noted)
+            }
+            for job in s.take_saves(true) { s.save_done(job, save.Notes.write(job.path, job.base, job.text, job.keep)) }
+            assert on_disk("/e/Den/y.md") is .Some(t) && t.contains("typed")
+            let t = desk("One")
+            t.restore(s.to_save())
+            assert t.way.keep.spaces.len() == 1
+            tell(mut s, .Ask { question: .Way { ask: .NoSpace { name: "Work" } } })
+            tell(mut s, .AskEnter)
+            assert s.way.keep.spaces.is_empty()
+        }
+    }
+}
+
+test "the app starts with the home note, beside the last tabs" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = face_shelf()
+            tell(mut s, desks(.OpenHome))
+            assert s.notice.contains("no home note")
+            tell(mut s, desks(.Home))
+            s.open("b.md", "", false)
+            s.start_home()
+            assert s.path() == "b.md"
+            tell(mut s, way(.Put { key: .StartHome, to: 1 }))
+            s.start_home()
+            assert s.path() == "n.md" && open_tabs(s) == "b.md n.md"
+            s.way.keep.home = "gone.md"
+            s.start_home()
+            assert s.path() == "n.md"
+        }
+    }
+}
+
+test "the trash shows what is in it, brings it back to its place, and deletes only after a question" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = face_shelf()
+            put("/e/.trash/old.md", "from before")
+            tell(mut s, .Ask { question: .Delete { path: "Boat/Sail.md" } })
+            tell(mut s, .AskEnter)
+            tell(mut s, .Folder { act: .Open { path: "Den", x: 5.0, y: 5.0 } })
+            tell(mut s, .Folder { act: .Pick { at: menu_at(s, "Delete") } })
+            tell(mut s, .AskEnter)
+            assert on_disk("/e/Den/y.md") is .None && on_disk("/e/Boat/Sail.md") is .None
+            tell(mut s, bin(.Open))
+            let _ = s.run_bin()
+            assert std.text.join(["${t.name}<${t.from}" for t in s.way.bin.rows], " ") == "Den<Den old.md< Sail.md<Boat/Sail.md" && s.way.bin.words == "y.md"
+            // Keys: down to the note, and back with it.
+            let w = ui.Scene.new<Msg>(1200.0, 800.0)
+            w.prefer(.Instant)
+            let shell = ui.FakeShell {}
+            s.now += 1_000_000_000
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+            for _ in 0..2 { w.input_with(mut s, .Key { key: .Down, mods: ui.Mods {} }, draw, update) }
+            let _ = s.run_bin()
+            assert s.way.bin.words == "sail"
+            put("/e/Boat/Sail.md", "another one")
+            s.refresh(vault.list_all("/e"))
+            w.input_with(mut s, .Key { key: .Enter, mods: ui.Mods {} }, draw, update)
+            tell(mut s, .Noted)
+            assert on_disk("/e/Boat/Sail 2.md") == .Some("sail") && on_disk("/e/Boat/Sail.md") == .Some("another one")
+            let _ = s.run_bin()
+            tell(mut s, bin(.Show { row: 0 }))
+            tell(mut s, bin(.Back))
+            assert on_disk("/e/Den/y.md") == .Some("y")
+            let _ = s.run_bin()
+            tell(mut s, bin(.Erase))
+            assert on_disk("/e/.trash/old.md") is .Some(_)
+            tell(mut s, .AskClose)
+            assert on_disk("/e/.trash/old.md") is .Some(_)
+            tell(mut s, bin(.Empty))
+            tell(mut s, .AskEnter)
+            assert on_disk("/e/.trash/old.md") is .None && on_disk("/e/b.md") is .Some(_)
+            let _ = s.run_bin()
+            assert s.way.bin.rows.is_empty() && s.way.keep.thrown.is_empty()
+        }
+    }
+}
+
+test "a search stands in the sidebar, and finds by links" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = face_shelf()
+            put("/e/l.md", "See [[Sail]] and [[b]]")
+            s.refresh(vault.list_all("/e"))
+            s.seek_for("links-to:Sail")
+            for _ in 0..20 { if !s.run_find() { break } }
+            assert [h.path.clone() for h in s.find.hits] == ["l.md"]
+            s.seek_for("linked-from:l")
+            for _ in 0..20 { if !s.run_find() { break } }
+            assert s.find.hits.len() == 2
+            tell(mut s, way(.Search { text: "links-to:Sail", on: true }))
+            tell(mut s, .FindClose)
+            assert s.star_rows().len() == 1 && s.stars_height() > 0.0
+            tell(mut s, .More { act: .OpenStar { at: 0, tab: false } })
+            assert s.find.on && s.find.text == "links-to:Sail"
+            tell(mut s, way(.Search { text: "links-to:Sail", on: false }))
+            assert s.star_rows().is_empty()
+        }
+    }
+}
