@@ -1,0 +1,373 @@
+/// The day beside the note: what has a time in a daily note stands at its hours, and can be dragged to others. A drag changes the times
+/// in that one line, in the form of the plugin Day Planner.
+namespace bloodsidian
+
+@derive(Copy, Eq, Show)
+pub enum DaySpot { Nothing, Item { at: u64, end: bool }, Loose { at: u64 }, Make }
+
+/// What the button went down on. `from` and `to` are the times that it would get now, and `grip` how far below its start it is held.
+priv struct HeldItem { spot: DaySpot, item: note.Slot, x: f32, y: f32, grip: i64, moves: bool = false, stuck: bool = false, to: Option<(u64, u64)> = .None }
+
+/// A change that waits for the next frame.
+priv struct DayAsk { path: str, item: note.Slot, from: u64, to: Option<u64> }
+
+pub struct DayPlan {
+    path: str = ""
+    day: i64 = 0
+    /// The note of that day is not there yet.
+    missing: bool = false
+    items: Vec<note.Slot> = []
+    /// For each item its column, and how many there are.
+    lanes: Vec<(u64, u64)> = []
+    loose: Vec<note.Slot> = []
+    first: u64 = 0
+    deep: f32 = 0.0
+    held: Option<HeldItem> = .None
+    over: DaySpot = .Nothing
+    /// The minute that the line for now was drawn for.
+    minute: i64 = -1
+    asks: Vec<DayAsk> = []
+}
+
+@derive(Eq, Show)
+pub enum DayAct { Show, Press { x: f32, y: f32 }, Drag { x: f32, y: f32 }, Release, Drop, Over { spot: DaySpot }, Scroll { y: f32, dy: f32 } }
+
+const DAY_HOUR: f32 = 56.0
+priv const DAY_TITLE: f32 = 26.0
+priv const LOOSE_LINE: f32 = 24.0
+priv const LOOSE_MOST: u64 = 5
+/// Where the hours end and the items begin.
+priv const DAY_GUTTER: f32 = 40.0
+/// Times go in steps of this many minutes.
+priv const DAY_STEP: i64 = 15
+priv const DAY_LONG: i64 = 1440
+
+fn plan(act: DayAct) -> Msg { data(.Day { act: act.clone() }) }
+
+/// The day whose note this is, when it is not far from today.
+priv fn State.day_of(s: State, path: str) -> Option<i64> {
+    let folder = s.vault.day.folder
+    if path.is_empty() || (!folder.is_empty() && !path.starts_with("$folder/")) { return .None }
+    for far in 0i64..LOOKED * 2 {
+        let day = s.days.today + if far % 2 == 0 { -(far / 2) } else { far / 2 + 1 }
+        if diary_path(s.vault.day, day) == path { return .Some(day) }
+    }
+    .None
+}
+
+priv fn State.day_room(s: State) -> f32 { std.num.max(s.height - s.look.text.small.line - s.look.space.tight - (if s.around.over { s.look.space.sidebar_pad } else { s.look.space.tabs }), 1.0) }
+
+/// Where the tasks without a time end, and the hours begin.
+fn State.hours_top(s: State) -> f32 {
+    let n = std.num.min(s.data.plan.loose.len(), LOOSE_MOST)
+    DAY_TITLE + if n == 0 { 4.0 } else { n.to_f32() * LOOSE_LINE + 10.0 }
+}
+
+priv fn State.day_wide(s: State) -> f32 { s.around_width() - s.look.space.sidebar_pad }
+
+priv fn State.roll_day(mut s: State, dy: f32) {
+    let most = std.num.max(DAY_HOUR * 24.0 + 16.0 - (s.day_room() - s.hours_top()), 0.0)
+    s.data.plan.deep = std.num.clamp(s.data.plan.deep + dy, 0.0, most)
+}
+
+/// Where minutes stand, counted from the top of the hours.
+priv fn DayPlan.height_of(k: DayPlan, minute: u64) -> f32 { minute.to_f32() * DAY_HOUR / 60.0 + 8.0 - k.deep }
+
+fn State.item_box(s: State, i: u64) -> ui.Rect {
+    let k = s.data.plan
+    let (lane, of) = k.lanes[i]
+    s.span_box(k.items[i].from ?? 0, k.items[i].long(), lane, of)
+}
+
+priv fn State.span_box(s: State, from: u64, long: u64, lane: u64, of: u64) -> ui.Rect {
+    let k = s.data.plan
+    let wide = (s.day_wide() - DAY_GUTTER - 4.0) / of.to_f32()
+    let y = k.height_of(from)
+    let to = std.num.min(from + long, 1440)
+    ui.Rect { x: DAY_GUTTER + lane.to_f32() * wide, y, w: wide - 2.0, h: std.num.max(k.height_of(to) - y - 1.0, 17.0) }
+}
+
+/// What lies at a point of the column.
+priv fn State.day_spot(s: State, x: f32, y: f32) -> DaySpot {
+    let k = s.data.plan
+    let top = s.hours_top()
+    if x < 0.0 || x > s.day_wide() || y < DAY_TITLE { return .Nothing }
+    if k.missing { return if y < DAY_TITLE + 34.0 && s.may_edit { .Make } else { .Nothing } }
+    if y < top {
+        let at = k.first + ((y - DAY_TITLE) / LOOSE_LINE).to_u64()
+        return if at < k.loose.len() && at < k.first + LOOSE_MOST { .Loose { at } } else { .Nothing }
+    }
+    for n in 0..k.items.len() {
+        let i = k.items.len() - 1 - n
+        let r = s.item_box(i)
+        let down = y - top
+        if x >= r.x && x < r.x + r.w && down >= r.y && down < r.y + r.h { return .Item { at: i, end: down > r.y + r.h - std.num.min(7.0, r.h / 3.0) } }
+    }
+    .Nothing
+}
+
+priv fn in_steps(minute: i64) -> i64 { (minute + DAY_STEP / 2) / DAY_STEP * DAY_STEP }
+
+fn State.act_on_day(mut s: State, act: DayAct) -> Option<ui.Id> {
+    match act {
+        .Show => {
+            // Beside a note only: without one, today's opens.
+            if s.path().is_empty() || !(s.pane.sheet() is .Note) {
+                s.jobs.push(.Diary { week: false, day: .Some(s.days.today) })
+                s.around.tab = .Day
+                s.sections = true
+                s.around.stale = true
+            } else { s.show_side(.Day) }
+        }
+        .Press { x, y } => {
+            let spot = s.day_spot(x, y)
+            let minute = ((y - s.hours_top() - s.data.plan.height_of(0)) * 60.0 / DAY_HOUR).to_i64()
+            match spot {
+                .Item { at, .. } => {
+                    let item = s.data.plan.items[at].clone()
+                    let grip = minute - (item.from ?? 0).to_i64()
+                    s.data.plan.held = .Some(HeldItem { spot, item, x, y, grip })
+                }
+                .Loose { at } => { s.data.plan.held = .Some(HeldItem { spot, item: s.data.plan.loose[at].clone(), x, y, grip: 0 }) }
+                .Make => s.jobs.push(.Diary { week: false, day: .Some(s.data.plan.day) })
+                .Nothing => {}
+            }
+        }
+        .Drag { x, y } => {
+            let h = s.data.plan.held.clone() ?? return .None
+            if h.stuck || (!h.moves && std.f32.abs(x - h.x) + std.f32.abs(y - h.y) <= 5.0) { return .None }
+            if !s.may_edit {
+                s.notice = "This vault is open for reading only."
+                h.stuck = true
+                s.data.plan.held = .Some(h)
+                return .None
+            }
+            h.moves = true
+            let top = s.hours_top()
+            let inside = x > -30.0 && x < s.day_wide() + 30.0 && y >= top && y < s.day_room() + 30.0
+            if inside { s.roll_day(if y < top + 14.0 { -8.0 } else if y > s.day_room() - 14.0 { 8.0 } else { 0.0 }) }
+            let minute = ((y - top - s.data.plan.height_of(0)) * 60.0 / DAY_HOUR).to_i64()
+            let from = (h.item.from ?? 0).to_i64()
+            let long = h.item.long().to_i64()
+            h.to = if !inside { .None } else if h.spot is .Item { end: true, .. } {
+                let till = std.num.clamp(in_steps(minute), from + DAY_STEP, std.num.max(DAY_LONG, from + DAY_STEP))
+                .Some((from.to_u64(), till.to_u64()))
+            } else {
+                // Something that goes past midnight already may keep doing so.
+                let last = if from + long > DAY_LONG { DAY_LONG - DAY_STEP } else { std.num.max(DAY_LONG - long, 0) }
+                let start = std.num.clamp(in_steps(minute - h.grip), 0, last)
+                .Some((start.to_u64(), (start + long).to_u64()))
+            }
+            s.data.plan.held = .Some(h)
+        }
+        .Release => {
+            let h = s.data.plan.held.clone() ?? return .None
+            s.data.plan.held = .None
+            let path = s.data.plan.path.clone()
+            if !h.moves && !h.stuck {
+                s.around.over = false
+                s.open(path, "", false)
+                s.pane.wanted = .Some(Goal { path, found: .Some((h.item.at.1, h.item.start + h.item.raw.trim_end().len())) })
+                return .None
+            }
+            let (from, to) = h.to ?? return .None
+            let ends = h.spot is .Loose { .. } || h.item.to is .Some(_) || h.spot is .Item { end: true, .. }
+            if h.item.from == .Some(from) && h.item.from is .Some(f) && f + h.item.long() == to { return .None }
+            s.data.plan.asks.push(DayAsk { path, item: h.item, from, to: if ends { .Some(to) } else { .None } })
+        }
+        .Drop => { s.data.plan.held = .None }
+        .Over { spot } => {
+            s.data.plan.over = spot
+            s.over = !(spot is .Nothing)
+        }
+        .Scroll { y, dy } => {
+            if y < s.hours_top() && s.data.plan.loose.len() > LOOSE_MOST {
+                let most = s.data.plan.loose.len() - LOOSE_MOST
+                s.data.plan.first = if dy > 0.0 { std.num.min(s.data.plan.first + 1, most) } else { s.data.plan.first - std.num.min(s.data.plan.first, 1) }
+            } else { s.roll_day(dy) }
+        }
+    }
+    .None
+}
+
+/// Changes one line of a note that may not be open: one step, which Ctrl+Z takes back wherever the note is.
+fn State.change_line(mut s: State, path: str, i: u64, edits: Vec<index.Edit>) needs { vault.Files } {
+    let before = s.drafts[i].doc.to_str()
+    s.drafts[i].change(edits)
+    s.changed_draft(i)
+    if path == s.path() { return }
+    s.may_go_back(Swept { notes: [Followed { path: path.clone(), after: s.drafts[i].doc.to_str(), back: index.back(before, edits) }] })
+    s.notice = keys("Changed in ${file_title(path)}. Ctrl+Z takes it back.")
+}
+
+/// Brings the day up to date before a frame, while it is on show. True when there is something new to draw.
+fn State.run_day(mut s: State) -> bool needs { vault.Files } {
+    if s.days.today == 0 { return false }
+    let asks: Vec<DayAsk> = []
+    std.mem.swap(mut asks, mut s.data.plan.asks)
+    for a in asks {
+        let i = s.fresh_draft(a.path) ?? {
+            s.notice = "${file_title(a.path)} cannot be changed now."
+            continue
+        }
+        s.around.stale = true
+        let now = note.find_slot(s.drafts[i].doc.to_str(), a.item.raw, a.item.start) ?? {
+            s.notice = "This line changed in the meantime, so its times were left alone."
+            continue
+        }
+        let form = note.ClockForm {}
+        if !s.data.plan.items.is_empty() { form = s.data.plan.items[0].form }
+        let p = now.put(a.from, a.to, form)
+        s.change_line(a.path, i, [index.Edit { from: p.from, to: p.to, text: p.text }])
+    }
+    let minute = s.bases.clock / 60_000 % 1440
+    let here = s.path()
+    let typed = s.drafts.len() * 1_000_000
+    for d in s.drafts { typed += d.doc.rev() }
+    let turns = minute != s.data.plan.minute
+    if !s.around.stale && here == s.around.path && s.data.plan.day != 0 && (typed == s.around.typed || s.now < s.around.looked + TYPED_NS) && !(turns && minute == 0) {
+        s.data.plan.minute = minute
+        s.roll_day(0.0)
+        return turns
+    }
+    let was = s.data.plan.path.clone()
+    if here != s.around.path || s.data.plan.day == 0 || minute == 0 { s.data.plan.day = s.day_of(here) ?? s.days.today }
+    s.around.path = here
+    s.around.stale = false
+    s.around.typed = typed
+    s.around.looked = s.now
+    s.data.plan.minute = minute
+    let path = diary_path(s.vault.day, s.data.plan.day)
+    let text: Option<str> = if s.draft_at(path) is .Some(i) { .Some(s.drafts[i].doc.to_str()) } else if s.tree.find(path) is .None { .None } else if vault.read_note(s.lib.root, path) is .Ok(t) { .Some(t) } else { .None }
+    s.data.plan.path = path.clone()
+    s.data.plan.missing = text is .None
+    s.data.plan.items = []
+    s.data.plan.loose = []
+    for one in note.slots_of(text ?? "") { if one.from is .Some(_) { s.data.plan.items.push(one.clone()) } else { s.data.plan.loose.push(one.clone()) } }
+    s.data.plan.items.sort_by() { a, b =>
+        let (x, y) = (a.from ?? 0, b.from ?? 0)
+        if x != y { if x < y { .Less } else { .Greater } } else if a.long() != b.long() { if a.long() > b.long() { .Less } else { .Greater } } else if a.start < b.start { .Less } else { .Greater }
+    }
+    s.data.plan.lanes = note.lanes_of([(i.from ?? 0, (i.from ?? 0) + i.long()) for i in s.data.plan.items])
+    s.data.plan.first = std.num.min(s.data.plan.first, s.data.plan.loose.len() - std.num.min(s.data.plan.loose.len(), LOOSE_MOST))
+    if was != path {
+        let look: i64 = if s.data.plan.day == s.days.today { minute } else if s.data.plan.items.is_empty() { 540 } else { (s.data.plan.items[0].from ?? 0).to_i64() }
+        s.data.plan.deep = 0.0
+        if !was.is_empty() { s.data.plan.held = .None }
+        s.roll_day(std.num.max(look - 75, 0).to_f32() * DAY_HOUR / 60.0)
+    } else { s.roll_day(0.0) }
+    true
+}
+
+/// Words as they are read, without the signs of links.
+fn plain_words(text: str) -> str { line_text(index.HitLine { at: 0, line: 0, text: text.clone(), marks: [] }).plain }
+
+fn draw_day(s: State, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    let k = s.data.plan
+    let w = s.day_wide()
+    let room = s.day_room()
+    let left = look.space.row_corner * 2.0
+    let small = look.text.small.size
+    let top = s.hours_top()
+    let today = k.day == s.days.today
+    v.stack("day", ui.Box { w: .Fixed(w), h: .Fixed(room) }) { mut v =>
+        put_text(if today { "Today, ${note.date_text(k.day * 86400, "D MMM")}" } else { note.date_text(k.day * 86400, "ddd, D MMM YYYY") }, ui.Rect { x: left, y: 0.0, w: w - left, h: DAY_TITLE }, look.text.section.size, c.text, .Bold, .Left, mut v)
+        if k.missing {
+            put_text(if s.may_edit { "Make the note of this day" } else { "This day has no note." }, ui.Rect { x: left, y: DAY_TITLE, w: w - left, h: 30.0 }, look.text.section.size, if s.may_edit { c.link } else { c.muted }, .Body, .Left, mut v)
+        } else {
+            for i in k.first..std.num.min(k.loose.len(), k.first + LOOSE_MOST) {
+                let r = ui.Rect { x: 2.0, y: DAY_TITLE + (i - k.first).to_f32() * LOOSE_LINE, w: w - 2.0, h: LOOSE_LINE - 2.0 }
+                if k.over == (.Loose { at: i }) { put_rect(r, c.panel, look.space.row_corner, mut v) }
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: left, y: r.y + 6.0, w: 10.0, h: 10.0 }, fill: ui.Color.clear(), radius: 2.5, border_w: 1.2, border_color: rgb(c.muted) })
+                put_text(s.kind.kit.cut(plain_words(k.loose[i].words), small, .Body, w - left - 48.0), ui.Rect { x: left + 17.0, y: r.y, w: w - left - 40.0, h: r.h }, small, c.text, .Body, .Left, mut v)
+                if i == k.first + LOOSE_MOST - 1 && k.loose.len() > LOOSE_MOST { put_text("${i + 1}/${k.loose.len()}", ui.Rect { x: w - 44.0, y: r.y, w: 40.0, h: r.h }, small * 0.88, c.muted, .Body, .Right, mut v) }
+            }
+            let area = ui.Rect { x: 0.0, y: top, w, h: std.num.max(room - top, 1.0) }
+            let clip = v.style(ui.Style { clip_children: true })
+            v.stack("hours", around(area)) { mut v =>
+                v.stack("in", within(area, clip)) { mut v => draw_hours(s, area, today, mut v) }
+            }
+        }
+    }
+    v.on_input() { move e =>
+        let act: DayAct = match e.kind {
+            .Wheel { dy, .. } => .Scroll { y: e.y, dy }
+            .Down { button: .Left, .. } => .Press { x: e.x, y: e.y }
+            .Move => if k.held is .Some(_) { .Drag { x: e.x, y: e.y } } else {
+                let spot = s.day_spot(e.x, e.y)
+                if spot == k.over { return .Pass }
+                .Over { spot }
+            }
+            .Up { button: .Left } => if k.held is .Some(_) { .Release } else { return .Pass }
+            .Cancel => .Drop
+            .Leave => if k.over is .Nothing { return .Pass } else { .Over { spot: .Nothing } }
+            .Down { .. } => return .Take
+            _ => return .Pass
+        }
+        .Send(plan(act))
+    }
+}
+
+priv fn draw_hours(s: State, area: ui.Rect, today: bool, mut v: ui.View<Msg>) {
+    let c = s.look.color
+    let k = s.data.plan
+    let tiny = s.look.text.small.size * 0.88
+    let half = !k.items.is_empty() && k.items[0].form.half
+    for h in 0u64..25 {
+        let y = k.height_of(h * 60)
+        if y < -20.0 || y > area.h + 20.0 { continue }
+        put_rect(ui.Rect { x: DAY_GUTTER - 4.0, y, w: area.w - DAY_GUTTER + 4.0, h: 1.0 }, c.rule, 0.0, mut v)
+        let name = if half { note.ClockForm { half: true, bare: true, padded: false }.write(h * 60) } else if h == 24 { "24:00" } else { note.ClockForm {}.write(h * 60) }
+        put_text(name, ui.Rect { x: 0.0, y: y - 8.0, w: DAY_GUTTER - 8.0, h: 16.0 }, tiny, c.muted, .Body, .Right, mut v)
+    }
+    let held: Option<HeldItem> = if k.held is .Some(h) && h.moves { .Some(h.clone()) } else { .None }
+    for i in 0..k.items.len() {
+        let r = s.item_box(i)
+        if r.y > area.h || r.y + r.h < 0.0 { continue }
+        let away = held is .Some(h) && h.spot is .Item { at, .. } && at == i
+        paint_item(s, k.items[i], k.items[i].from ?? 0, k.items[i].long(), r, k.over is .Item { at, .. } && at == i, if away { 0.3 } else { 1.0 }, mut v)
+    }
+    if today && k.minute >= 0 {
+        let y = k.height_of(k.minute.to_u64())
+        put_rect(ui.Rect { x: DAY_GUTTER - 4.0, y: y - 0.5, w: area.w - DAY_GUTTER + 4.0, h: 1.5 }, c.removed, 0.0, mut v)
+        put_rect(ui.Rect { x: DAY_GUTTER - 8.0, y: y - 3.0, w: 7.0, h: 7.0 }, c.removed, 3.5, mut v)
+    }
+    if held is .Some(h) && h.to is .Some((from, to)) {
+        let r = s.span_box(from, to - from, 0, 1)
+        put_rect(r, c.ground, s.look.space.row_corner * 0.7, mut v)
+        paint_item(s, h.item, from, to - from, r, true, 1.0, mut v)
+        let _ = v.paint_rect(ui.PaintRect { at: r, radius: s.look.space.row_corner * 0.7, border_w: 1.5, fill: ui.Color.clear(), border_color: rgb(c.blue) })
+    }
+}
+
+priv fn paint_item(s: State, item: note.Slot, from: u64, long: u64, r: ui.Rect, hot: bool, clear: f32, mut v: ui.View<Msg>) {
+    let c = s.look.color
+    let tint = if item.done { c.muted } else { c.blue }
+    let corner = s.look.space.row_corner * 0.7
+    // The lines of the hours do not run through the words.
+    put_rect(r, c.ground, corner, mut v)
+    let _ = v.paint_rect(ui.PaintRect { at: r, radius: corner, fill: ui.Color.from_rgb(tint, (if hot { 0.32 } else { 0.18 }) * clear) })
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: r.x, y: r.y + 1.0, w: 3.0, h: r.h - 2.0 }, radius: 1.5, fill: ui.Color.from_rgb(tint, clear) })
+    let size = s.look.text.small.size
+    let room = r.w - 12.0
+    let words = plain_words(item.words)
+    let ink = ui.Color.from_rgb(if item.done { c.muted } else { c.text }, clear)
+    let line = size * 1.5
+    let _ = v.paint_text(s.kind.kit.cut(words, size, .Body, room), ui.PaintText { at: ui.Rect { x: r.x + 8.0, y: r.y + if r.h > 26.0 { 3.0 } else { (r.h - line) / 2.0 }, w: room, h: line }, color: ink, font: ui.Font.aligned(size, slot(.Body), .Left) })
+    if r.h < 40.0 { return }
+    let times = "${item.form.write(from)} – ${item.form.write(from + long)}"
+    let _ = v.paint_text(s.kind.kit.cut(times, size * 0.88, .Body, room), ui.PaintText { at: ui.Rect { x: r.x + 8.0, y: r.y + 3.0 + line, w: room, h: line }, color: ui.Color.from_rgb(c.muted, clear), font: ui.Font.aligned(size * 0.88, slot(.Body), .Left) })
+}
+
+/// Draws it for a picture, with something on its way to another hour when `drags`.
+fn State.show_plan(mut s: State, drags: bool) {
+    s.sections = false
+    s.show_side(.Day)
+    s.bases.clock = s.days.today * 86_400_000 + 640 * 60_000
+    s.now += 1_000_000_000
+    if !drags || s.path().is_empty() { return }
+    let src = if s.open_draft() is .Some(i) { s.drafts[i].doc.to_str() } else { return }
+    for item in note.slots_of(src) { if item.from is .None { s.data.plan.held = .Some(HeldItem { spot: .Loose { at: 0 }, item: item.clone(), x: 0.0, y: 0.0, grip: 0, moves: true, to: .Some((690, 720)) }) } }
+}

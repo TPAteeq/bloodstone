@@ -11,6 +11,8 @@ pub enum DataAct {
     Setup { act: SetupAct }
     /// Flashcards.
     Cards { act: CardsAct }
+    /// The day beside the note.
+    Day { act: DayAct }
 }
 
 @derive(Copy, Eq, Show)
@@ -24,6 +26,7 @@ pub struct Data {
     fresh: Option<FreshPlan> = .None
     cards: Cards = Cards {}
     kin: index.Kin = index.Kin.none("")
+    plan: DayPlan = DayPlan {}
 }
 
 fn data(act: DataAct) -> Msg { .Data { act: act.clone() } }
@@ -37,6 +40,7 @@ fn State.act_on_data(mut s: State, act: DataAct, mut cmds: ui.Cmds<Msg>) {
         .Sift { act: what } => s.act_on_sift(what)
         .Setup { act: what } => s.act_on_setup(what)
         .Cards { act: what } => s.act_on_cards(what)
+        .Day { act: what } => s.act_on_day(what)
     }
     if field is .Some(id) { cmds.focus(id) }
 }
@@ -73,6 +77,7 @@ fn draw_data(s: State, mut v: ui.View<Msg>) {
 /// Their rows in the palette.
 fn State.data_commands(s: State, mut out: Vec<Command>) {
     out.push(command("Review flashcards", "", cards(.Open { only: false })))
+    out.push(command("Show or hide the plan of the day", "", plan(.Show)))
     if s.pane.sheet() is .Note && s.may_edit { out.push(command("Review the flashcards of this note", "", cards(.Open { only: true }))) }
     if s.may_edit && !s.path().is_empty() { out.push(command("New note with the tasks of this folder", "", setup(.Tasks))) }
     s.setup_commands(mut out)
@@ -87,6 +92,7 @@ fn State.show_data(mut s: State, name: str) -> bool {
             s.list_sift()
             let _ = s.act_on_sift(.Type { text: "ro" })
         }
+        "day" | "day-drag" => s.show_plan(name == "day-drag")
         "decks" => { let _ = s.act_on_cards(.Open { only: false }) }
         "flashcard" | "answer" => {
             let _ = s.act_on_cards(.Open { only: true })

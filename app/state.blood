@@ -627,7 +627,7 @@ pub fn State.to_save(mut s: State) -> state.Saved {
     }
     let saved = state.Saved {
         calendar: match s.calendar.wish { .Some(w) => if w { 1 } else { 2 }, .None => 0 }
-        width: s.width, height: s.height, side: s.side ?? 0.0, sidebar: s.sidebar, sections: s.sections, beside: (match s.around.tab { .Links => "links", .Tags => "tags", .Sections => "" }), props: s.props, still: s.pics.still, order: s.tools.order.word()
+        width: s.width, height: s.height, side: s.side ?? 0.0, sidebar: s.sidebar, sections: s.sections, beside: (match s.around.tab { .Links => "links", .Tags => "tags", .Day => "day", .Sections => "" }), props: s.props, still: s.pics.still, order: s.tools.order.word()
         tabs: [t.path.clone() for t in s.pane.tabs], active: s.pane.active, second, second_active, right: s.right, share: s.share, folders: s.tree.open_folders()
         recent: [p.clone() for p in s.recent if exists.contains(p)], readings
     }
@@ -651,7 +651,7 @@ priv fn Pane.restore(mut p: Pane, tabs: Vec<str>, active: u64, tree: Tree) {
 pub fn State.restore(mut s: State, saved: state.Saved) {
     s.sidebar = saved.sidebar
     s.sections = saved.sections
-    s.around.tab = if saved.beside == "links" { .Links } else if saved.beside == "tags" { .Tags } else { .Sections }
+    s.around.tab = if saved.beside == "links" { .Links } else if saved.beside == "tags" { .Tags } else if saved.beside == "day" { .Day } else { .Sections }
     s.props = saved.props
     s.pics.still = saved.still
     s.calendar.wish = if saved.calendar == 0 { .None } else { .Some(saved.calendar == 1) }
