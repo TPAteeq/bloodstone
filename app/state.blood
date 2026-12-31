@@ -1118,6 +1118,8 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'x' }, ctrl_shift, .Tasks { act: .Open })
     v.key(.Char { ch: 'X' }, ctrl_shift, .Tasks { act: .Open })
     if !s.in_page { for ch in [0x61u32, 0x41] { v.key(.Char { ch }, ctrl_shift, inbox(.Open)) } }
+    if s.more.slides.on { return draw_slides_keys(mut v) }
+    if s.more.mind.on { return draw_mind_keys(mut v) }
     if s.large is .Some(_) {
         v.key(.Escape, plain, .Shrink)
         return
@@ -1252,7 +1254,7 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
         v.key(.Char { ch: 'v' }, ctrl_shift, .Base { block: .None, act: .NextView })
         v.key(.Char { ch: 'V' }, ctrl_shift, .Base { block: .None, act: .NextView })
     }
-    v.key(.F { n: 5 }, plain, .Reveal { act: .Toggle })
+    v.key(.F { n: 5 }, plain, .More { act: .Slides { act: .Present } })
     v.key(.Char { ch: 'm' }, ctrl_shift, .Motion)
     v.key(.Char { ch: 'M' }, ctrl_shift, .Motion)
     if s.pane.reveal is .Some(_) && !s.pane.editing && !s.here.on {
@@ -1387,6 +1389,8 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         if s.graph.on { draw_graph(s, s.graph, mut v) }
         if s.looks.on { draw_look(s, s.looks, mut v) }
         if s.more.settings.on { draw_settings(s, mut v) }
+        if s.more.slides.on { draw_slides(s, mut v) }
+        if s.more.mind.on { draw_mind(s, mut v) }
         if s.drawer { draw_drawer(s, mut v) }
         if s.around.over { draw_around_over(s, mut v) }
         draw_count(s, mut v)

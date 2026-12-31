@@ -2,7 +2,7 @@
 namespace bloodsidian
 
 /// The page is made for paper and other people's screens, so it always wears the light look, with the user's sizes.
-priv fn State.page_look(s: State) -> theme.Theme {
+fn State.page_look(s: State) -> theme.Theme {
     match theme.with_changes(theme.merge(s.looks.changes, theme.ready_changes(.Light))) { .Ok(t) => t, .Err(_) => theme.Theme.plain() }
 }
 
@@ -49,16 +49,16 @@ fn State.page_for_others(mut s: State, most: u64 = OTHERS_NS, raw: bool = false)
         others.insert(p.clone(), note.read(changed, true))
     }
     let art = s.art_for(page.note)
-    let html = export.page(page.note, file_title(path), art, s.page_look())
+    let html = export.page(page.note, file_title(path), art, s.page_look(), s.more.slides.exports)
     let out = ForOthers { html, cut: page.note.cut is .Some(_) || answers.cut, leaked: false, late: answers.late }
     if same { return out }
     let twin = s.page_with(note.read(other_src, true), path, mut answers.other, mut others)
     let twin_art = s.art_for(twin.note)
-    if export.page(twin.note, file_title(path), twin_art, s.page_look()) == out.html { return out }
+    if export.page(twin.note, file_title(path), twin_art, s.page_look(), s.more.slides.exports) == out.html { return out }
     out.leaked = true
     leave_out(mut page.note, mut art, mut twin.note, mut twin_art)
-    out.html = export.page(page.note, file_title(path), art, s.page_look())
-    if export.page(twin.note, file_title(path), twin_art, s.page_look()) != out.html { out.html = export.page(note.Note {}, file_title(path), export.Art {}, s.page_look()) }
+    out.html = export.page(page.note, file_title(path), art, s.page_look(), s.more.slides.exports)
+    if export.page(twin.note, file_title(path), twin_art, s.page_look(), s.more.slides.exports) != out.html { out.html = export.page(note.Note {}, file_title(path), export.Art {}, s.page_look(), s.more.slides.exports) }
     out
 }
 
@@ -139,15 +139,17 @@ priv fn add_formulas(t: note.Text, size: f32, kit: draw.Kit, mut art: export.Art
 
 /// Writes the page that was asked for. True when there was one.
 pub fn State.run_export(mut s: State) -> bool needs { vault.Files, export.Outbox, std.sys.Clock } {
+    if s.save_mind() { return true }
     if !s.more.exports { return false }
     s.more.exports = false
     let path = s.pane.reader.page.path.clone()
     if path.is_empty() { return true }
     let page = s.page_for_others()
+    let slides = std.mem.replace(mut s.more.slides.exports, false)
     let less = if page.cut { " A private remark (%% or <!--) is not closed, so what follows it was left out." } else { "" }
     if page.leaked { less.push(" A part that repeats a private remark was left out.") }
     if page.late { less.push(" A query took too long, and the page says so in the place of its answer.") }
-    s.notice = match export.Outbox.put(file_title(path), page.html) {
+    s.notice = match export.Outbox.put(if slides { "${file_title(path)} slides" } else { file_title(path) }, page.html) {
         .Ok(at) => "Saved as ${std.path.file_name(at) ?? at} in ${std.path.file_name(std.path.parent(at) ?? "") ?? "the folder for downloads"}. A browser opens it, and prints it or makes a PDF.$less"
         .Err(why) => "Cannot export this note: $why."
     }

@@ -1,0 +1,291 @@
+/// The open note as a map of thoughts: its headings and lists as a tree that can be moved, made larger and folded.
+namespace bloodsidian
+
+@derive(Eq, Show)
+pub enum MindAct {
+    Open
+    Close
+    Down { x: f32, y: f32 }
+    Move { x: f32, y: f32 }
+    Up { x: f32, y: f32 }
+    Leave
+    Pan { x: f32, y: f32 }
+    Grow { by: f32 }
+    Zoom { x: f32, y: f32, by: f32 }
+    Fit
+    /// Folds everything below the first branches, or opens all.
+    FoldAll
+    Save
+}
+
+/// One thought, and where it stands in the file.
+@derive(Eq, Show)
+struct Thought { text: str, deep: u64, start: u64, end: u64, key: str }
+
+pub struct Mind {
+    on: bool = false
+    all: Vec<Thought> = []
+    shut: std.Map<str, bool> = std.Map.new()
+    /// Which thoughts are on show, the picture, and the place of each in it.
+    shown: Vec<u64> = []
+    picture: draw.Drawing = draw.Drawing {}
+    areas: Vec<draw.Area> = []
+    x: f32 = 0.0
+    y: f32 = 0.0
+    zoom: f32 = 1.0
+    /// Where the pointer went down, where it was last, and whether it moved.
+    held: Option<(f32, f32, bool)> = .None
+    saves: bool = false
+}
+
+/// More than this is no help to anybody.
+const MOST_THOUGHTS: u64 = 3000
+const MIND_HEAD: f32 = 44.0
+
+/// The headings and list items of a note, below its name.
+fn thoughts_of(n: note.Note, title: str) -> Vec<Thought> {
+    let out: Vec<Thought> = [Thought { text: title.clone(), deep: 0, start: 0, end: 0, key: title.clone() }]
+    let seen: std.Map<str, u64> = std.Map.new()
+    // The levels of the headings above.
+    let above: Vec<u32> = []
+    for b in n.blocks {
+        if n.is_embedded(b) || b.is_veiled() || b.is_foot() || b.text.plain.trim_view().is_empty() || out.len() >= MOST_THOUGHTS { continue }
+        let deep: u64 = 0
+        match b.kind {
+            .Heading { level } if b.depth == 0 && b.group is .None => {
+                while !above.is_empty() && above[above.len() - 1] >= level.to_u32() { above.truncate(above.len() - 1) }
+                above.push(level.to_u32())
+                deep = above.len()
+                // The name of the note is the middle already.
+                if out.len() == 1 && deep == 1 && b.text.plain == title {
+                    above.clear()
+                    out[0].start = b.start
+                    out[0].end = b.end
+                    continue
+                }
+            }
+            _ => {
+                if b.marker is .None || b.depth == 0 || !(b.group is .None) { continue }
+                deep = above.len() + b.depth
+            }
+        }
+        let words = b.text.plain.split("\n")[0].trim()
+        let times = (seen.get_cloned(words) ?? 0) + 1
+        seen.insert(words.clone(), times)
+        deep = std.num.min(deep, out[out.len() - 1].deep + 1)
+        out.push(Thought { text: words, deep, start: b.start, end: b.end, key: if times == 1 { words.clone() } else { "$words again $times" } })
+    }
+    out
+}
+
+/// Places what is not folded away.
+priv fn Mind.place(mut m: Mind, kit: draw.Kit) {
+    let list: Vec<draw.Branch> = []
+    m.shown = []
+    let i: u64 = 0
+    while i < m.all.len() {
+        let t = m.all[i].clone()
+        let end = i + 1
+        while end < m.all.len() && m.all[end].deep > t.deep { end += 1 }
+        let shut = i > 0 && m.shut.contains(t.key) && end > i + 1
+        m.shown.push(i)
+        list.push(draw.Branch { key: t.key.clone(), text: t.text.clone(), deep: t.deep, hidden: if shut { end - i - 1 } else { 0 } })
+        i = if shut { end } else { i + 1 }
+    }
+    let (picture, areas) = draw.tree(list, list.len() > 6, kit)
+    m.picture = picture
+    m.areas = areas
+}
+
+priv fn State.fit_mind(mut s: State) {
+    let (pw, ph, a) = (s.more.mind.picture.w, s.more.mind.picture.h, s.more.mind.areas[0])
+    let (w, h) = (s.width - 32.0, s.height - MIND_HEAD - 32.0)
+    let z = std.num.clamp(std.num.min(w / std.num.max(pw, 1.0), h / std.num.max(ph, 1.0)), 0.35, 1.4)
+    s.more.mind.zoom = z
+    s.more.mind.x = (s.width - pw * z) / 2.0
+    s.more.mind.y = MIND_HEAD + (s.height - MIND_HEAD - ph * z) / 2.0
+    // The middle is never lost in a large one.
+    if pw * z > w || ph * z > h {
+        s.more.mind.x = (s.width - (2.0 * a.x + a.w) * z) / 2.0
+        s.more.mind.y = MIND_HEAD + (s.height - MIND_HEAD - (2.0 * a.y + a.h) * z) / 2.0
+    }
+}
+
+priv fn State.zoom_mind(mut s: State, x: f32, y: f32, by: f32) {
+    let was = s.more.mind.zoom
+    let z = std.num.clamp(was * by, 0.15, 4.0)
+    s.more.mind.x = x - (x - s.more.mind.x) * z / was
+    s.more.mind.y = y - (y - s.more.mind.y) * z / was
+    s.more.mind.zoom = z
+}
+
+/// The thought at a place of the window, and whether it is at its end, where it is folded.
+priv fn Mind.under(m: Mind, x: f32, y: f32) -> Option<(u64, bool)> {
+    let (px, py) = ((x - m.x) / m.zoom, (y - m.y) / m.zoom)
+    for i in 0..m.areas.len() {
+        let a = m.areas[i]
+        if !a.holds(px, py) { continue }
+        let n = m.shown[i]
+        let has = n > 0 && n + 1 < m.all.len() && m.all[n + 1].deep > m.all[n].deep
+        // A tree that grows to the left has its parent on the right.
+        let left = m.areas.len() > 0 && a.x + a.w < m.areas[0].x + 1.0
+        return .Some((n, has && if left { px < a.x + 14.0 } else { px > a.right() - (if m.shut.contains(m.all[n].key) { 34.0 } else { 14.0 }) }))
+    }
+    .None
+}
+
+fn State.act_on_mind(mut s: State, act: MindAct) {
+    match act {
+        .Open => {
+            if s.path().is_empty() || !(s.pane.sheet() is .Note) || !s.pane.reader.message.is_empty() { return }
+            // Read again, so that nothing private is in the picture, and nothing half open.
+            let src = match s.source_of(s.path()) { .Some(t) => t, .None => "" }
+            let n = if src.is_empty() { s.pane.reader.page.note.clone() } else { note.read(src, true) }
+            let all = thoughts_of(n, file_title(s.path()))
+            if all.len() < 2 {
+                s.notice = "This note has no headings or lists to make a map of."
+                return
+            }
+            s.stop_writing()
+            s.close_panels()
+            s.rose = s.now
+            s.more.mind = Mind { on: true, all }
+            // A very large note begins with its main branches.
+            if s.more.mind.all.len() > 150 { s.fold_mind() }
+            s.more.mind.place(s.kind.kit)
+            s.fit_mind()
+        }
+        .Close => { s.more.mind = Mind {} }
+        .Down { x, y } => { s.more.mind.held = .Some((x, y, false)) }
+        .Move { x, y } => {
+            let (px, py, moved) = s.more.mind.held ?? return
+            // A hand that shakes a little still clicks.
+            if !moved && std.f32.abs(x - px) + std.f32.abs(y - py) < 4.0 { return }
+            s.more.mind.x += x - px
+            s.more.mind.y += y - py
+            s.more.mind.held = .Some((x, y, true))
+        }
+        .Up { x, y } => {
+            let held = s.more.mind.held
+            s.more.mind.held = .None
+            let .Some((_, _, false)) = held else { return }
+            let (n, folds) = s.more.mind.under(x, y) ?? return
+            if folds {
+                let key = s.more.mind.all[n].key.clone()
+                let i = s.more.mind.shown.find_index({ k => k == n }) ?? 0
+                let was = s.more.mind.areas[i]
+                if s.more.mind.shut.remove(key) is .None { s.more.mind.shut.insert(key, true) }
+                s.more.mind.place(s.kind.kit)
+                // The thought stays under the pointer.
+                let now = s.more.mind.areas[s.more.mind.shown.find_index({ k => k == n }) ?? 0]
+                s.more.mind.x += (was.x - now.x) * s.more.mind.zoom
+                s.more.mind.y += (was.y - now.y) * s.more.mind.zoom
+                return
+            }
+            let t = s.more.mind.all[n].clone()
+            s.more.mind = Mind {}
+            s.pane.wanted = .Some(Goal { path: s.path(), found: .Some((t.start, t.end)) })
+        }
+        .Leave => { s.more.mind.held = .None }
+        .Pan { x, y } => {
+            s.more.mind.x -= x
+            s.more.mind.y -= y
+        }
+        .Grow { by } => s.zoom_mind(s.width / 2.0, s.height / 2.0, by)
+        .Zoom { x, y, by } => s.zoom_mind(x, y, by)
+        .Fit => s.fit_mind()
+        .FoldAll => {
+            if s.more.mind.shut.is_empty() { s.fold_mind() } else { s.more.mind.shut = std.Map.new() }
+            s.more.mind.place(s.kind.kit)
+            s.fit_mind()
+        }
+        .Save => { s.more.mind.saves = true }
+    }
+}
+
+/// Folds what is below the first branches.
+priv fn State.fold_mind(mut s: State) {
+    for i in 1..s.more.mind.all.len() {
+        let t = s.more.mind.all[i].clone()
+        if t.deep >= 1 && i + 1 < s.more.mind.all.len() && s.more.mind.all[i + 1].deep > t.deep { s.more.mind.shut.insert(t.key, true) }
+    }
+}
+
+/// Writes the map as a picture into the folder of exported pages. True when it was asked for.
+pub fn State.save_mind(mut s: State) -> bool needs { export.Outbox } {
+    if !s.more.mind.saves { return false }
+    s.more.mind.saves = false
+    let look = s.page_look()
+    let m = Mind { all: s.more.mind.all.clone(), shut: s.more.mind.shut.clone() }
+    m.place(draw.Kit { look: look.clone(), ..s.kind.kit.clone() })
+    let d = draw.Drawing { w: m.picture.w + 32.0, h: m.picture.h + 32.0 }
+    d.fill_box("ground", draw.Area { w: d.w, h: d.h }, draw.ink(look.color.ground), 0.0)
+    for x in m.picture.moved(16.0, 16.0).shapes { d.shapes.push(x.clone()) }
+    s.notice = match export.Outbox.put_picture("${file_title(s.path())} map", export.svg(d, file_title(s.path()), "font-family:Inter,sans-serif")) {
+        .Ok(at) => "Saved as ${std.path.file_name(at) ?? at} in ${std.path.file_name(std.path.parent(at) ?? "") ?? "the folder for downloads"}."
+        .Err(why) => "Cannot save this map: $why."
+    }
+    true
+}
+
+priv fn mind_msg(move act: MindAct) -> Msg { .More { act: .Mind { act: move act } } }
+
+fn draw_mind_keys(mut v: ui.View<Msg>) {
+    let plain = ui.Mods {}
+    v.key(.Escape, plain, mind_msg(.Close))
+    v.key(.Char { ch: '0' }, plain, mind_msg(.Fit))
+    v.key(.Char { ch: '+' }, plain, mind_msg(.Grow { by: 1.25 }))
+    v.key(.Char { ch: '=' }, plain, mind_msg(.Grow { by: 1.25 }))
+    v.key(.Char { ch: '+' }, ui.Mods { shift: true }, mind_msg(.Grow { by: 1.25 }))
+    v.key(.Char { ch: '-' }, plain, mind_msg(.Grow { by: 0.8 }))
+    v.key(.Char { ch: 'f' }, plain, mind_msg(.FoldAll))
+    v.key(.Left, plain, mind_msg(.Pan { x: -80.0, y: 0.0 }))
+    v.key(.Right, plain, mind_msg(.Pan { x: 80.0, y: 0.0 }))
+    v.key(.Up, plain, mind_msg(.Pan { x: 0.0, y: -80.0 }))
+    v.key(.Down, plain, mind_msg(.Pan { x: 0.0, y: 80.0 }))
+}
+
+fn draw_mind(s: State, mut v: ui.View<Msg>) {
+    let m = s.more.mind
+    let c = s.look.color
+    let ground = v.style(ui.Style { overlay: true, bg: .Some(rgb(c.ground)), opacity: s.risen(), transition: .Curve(gentle(s.look)), animate: true })
+    v.stack("mind", ui.Box { h: .Fill, style: ground }) { mut v =>
+        draw_keys(s, mut v)
+        // Only what is in the window is painted.
+        let seen = draw.Drawing { w: s.width, h: s.height, shapes: [x.clone() for x in m.picture.scaled(m.zoom).moved(m.x, m.y).shapes if x.is_in(s.width, s.height)] }
+        draw_shapes(seen, s.kind, mut v)
+        v.stack("head", ui.Box { w: .Fixed(s.width), h: .Fixed(MIND_HEAD) }) { mut v =>
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 0.0, y: 0.0, w: s.width, h: MIND_HEAD }, fill: ui.Color.from_rgb(c.ground, 0.92) })
+            let size = theme.TextSize { size: s.look.text.small.size, line: MIND_HEAD }
+            if !s.is_slim() {
+                let left = if s.buttons { BUTTONS_WIDE + 8.0 } else { 16.0 }
+                let _ = v.paint_text("A click goes there. The end of a branch folds it, and F folds all.", mark_to(left, s.width - 300.0 - left, size, rgb(c.muted), .Body, .Left))
+            }
+        }
+        let right = s.width - 12.0
+        for (name, words, w, act) in [("close", "Close", 64.0f32, MindAct.Close), ("save", "Save as a picture", 128.0, MindAct.Save), ("fit", "Show all", 76.0, MindAct.Fit)] {
+            right -= w
+            draw_word(name, words, ui.Rect { x: right, y: 8.0, w: w - 6.0, h: 28.0 }, s, .More { act: .Mind { act: act.clone() } }, mut v)
+        }
+    }
+    v.on_input() { move e => match e.kind {
+        .Down { button: .Left, .. } => .Send(.More { act: .Mind { act: .Down { x: e.x, y: e.y } } })
+        .Move => if s.more.mind.held is .Some(_) { .Send(.More { act: .Mind { act: .Move { x: e.x, y: e.y } } }) } else { .Take }
+        .Up { .. } => .Send(.More { act: .Mind { act: .Up { x: e.x, y: e.y } } })
+        .Leave | .Cancel => .Send(.More { act: .Mind { act: .Leave } })
+        .Wheel { dy, .. } => .Send(.More { act: .Mind { act: .Zoom { x: e.x, y: e.y, by: std.f32.exp(-dy * 0.0025) } } })
+        _ => .Pass
+    } }
+}
+
+/// A word with a frame that can be clicked.
+fn draw_word(name: str, words: str, at: ui.Rect, s: State, move act: Msg, mut v: ui.View<Msg>) {
+    let c = s.look.color
+    let style = v.style(ui.Style { radius: s.look.space.row_corner, bg: .Some(rgb(c.ground)), hover_bg: .Some(rgb(c.panel)), border_w: s.look.space.rule, border: .Some(rgb(c.strong_rule)) })
+    v.stack(name, around(at)) { mut v =>
+        v.stack("on", within(at, style)) { mut v =>
+            let _ = v.paint_text(words, mark_to(0.0, at.w, theme.TextSize { size: s.look.text.small.size, line: at.h }, rgb(c.text), .Body, .Center))
+            v.on_click(move act)
+        }
+    }
+}

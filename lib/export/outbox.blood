@@ -4,28 +4,34 @@ namespace export
 pub shareable service Outbox {
     /// Puts a page called `name` there, and says how the file is called. A file that exists is never touched: the new one gets a number.
     fn put(name: str, page: str) -> Result<str, str>
+    /// The same for a picture in SVG.
+    fn put_picture(name: str, picture: str) -> Result<str, str>
 }
 
 pub layer Outbox.Disk(folder: str): Outbox needs { std.sys.Fs } {
-    fn put(name: str, page: str) -> Result<str, str> {
-        let stem = safe_name(name)
-        for n in 1..1000 {
-            let file = if n == 1 { "$stem.html" } else { "$stem $n.html" }
-            match put_new("$folder/$file", page) {
-                .Ok(_) => return .Ok("$folder/$file")
-                .Err(.Exists) => continue
-                .Err(.NotFound) => return .Err("there is no folder $folder")
-                .Err(.Denied) => return .Err("$folder may not be written to")
-                .Err(_) => return .Err("the disk reported an error")
-            }
+    fn put(name: str, page: str) -> Result<str, str> { put_in(folder, name, "html", page) }
+    fn put_picture(name: str, picture: str) -> Result<str, str> { put_in(folder, name, "svg", picture) }
+}
+
+priv fn put_in(folder: str, name: str, ending: str, text: str) -> Result<str, str> needs { std.sys.Fs } {
+    let stem = safe_name(name)
+    for n in 1..1000 {
+        let file = if n == 1 { "$stem.$ending" } else { "$stem $n.$ending" }
+        match put_new("$folder/$file", text) {
+            .Ok(_) => return .Ok("$folder/$file")
+            .Err(.Exists) => continue
+            .Err(.NotFound) => return .Err("there is no folder $folder")
+            .Err(.Denied) => return .Err("$folder may not be written to")
+            .Err(_) => return .Err("the disk reported an error")
         }
-        .Err("there are too many pages with this name")
     }
+    .Err("there are too many pages with this name")
 }
 
 /// Writes nothing.
 pub layer Outbox.None: Outbox {
     fn put(_name: str, _page: str) -> Result<str, str> { .Err("there is no folder for downloads") }
+    fn put_picture(_name: str, _picture: str) -> Result<str, str> { .Err("there is no folder for downloads") }
 }
 
 /// Letters that no system refuses in a file's name.

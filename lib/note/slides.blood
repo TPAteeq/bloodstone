@@ -1,0 +1,35 @@
+/// Notes as slides, as Advanced Slides for Obsidian writes them: `---` begins the next one, `--` one below it, and what follows `note:` is
+/// only for the speaker.
+namespace note
+
+/// Whether a new slide begins after this block.
+pub fn Block.cuts_slides(b: Block) -> bool { b.group is .None && b.depth == 0 && (b.kind is .Rule || (b.kind is .Para && b.text.plain == "--")) }
+
+/// Whether the words for the speaker begin here.
+pub fn Block.is_speech(b: Block) -> bool { b.group is .None && b.depth == 0 && b.kind is .Para && b.text.plain.len() >= 5 && b.text.plain.is_char_boundary(5) && std.text.lower(b.text.plain[0..5].clone()) == "note:" }
+
+/// One slide: its blocks from `from` up to `speech`, and what is said to it up to `to`.
+@derive(Copy, Eq, Show)
+pub struct Slide { from: u64, speech: u64, to: u64 }
+
+/// The slides of a note. A slide without anything on it is left out.
+pub fn Note.slides(n: Note) -> Vec<Slide> {
+    let out: Vec<Slide> = []
+    let from: u64 = 0
+    for i in 0..n.blocks.len() + 1 {
+        if i < n.blocks.len() && !n.blocks[i].cuts_slides() { continue }
+        let speech = i
+        for k in from..i { if speech == i && n.blocks[k].is_speech() { speech = k } }
+        if i > from { out.push(Slide { from, speech, to: i }) }
+        from = i + 1
+    }
+    out
+}
+
+test "slides end at a rule, and the speaker's words stand apart" {
+    let n = read("---\na: b\n---\n# One\n\nText\n\nNote: say *this*\n\n- and that\n\n---\n\n---\n\n## Two\n\n--\n\n> x\n>\n> ---\n\nnotes: shown")
+    let s = n.slides()
+    assert s.len() == 3
+    assert s[0].speech - s[0].from == 2 && s[0].to - s[0].speech == 2 && n.blocks[s[1].from].text.plain == "Two" && s[2].speech == s[2].to
+    assert read("").slides().is_empty() && read("é").slides().len() == 1 && read("noté:").slides()[0].speech == 1
+}

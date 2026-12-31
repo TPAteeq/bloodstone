@@ -33,6 +33,8 @@ pub enum MoreAct {
     Settings { act: SettingsAct }
     /// The box of a task in an embed was clicked.
     TickIn { path: str, start: u64 }
+    Slides { act: SlidesAct }
+    Mind { act: MindAct }
 }
 
 /// What these helpers remember.
@@ -56,6 +58,8 @@ pub struct More {
     git_mine: bool = false
     settings: SettingsPanel = SettingsPanel {}
     embeds: Embeds = Embeds {}
+    slides: Slides = Slides {}
+    mind: Mind = Mind {}
 }
 
 fn State.act_on_more(mut s: State, act: MoreAct, mut cmds: ui.Cmds<Msg>) {
@@ -75,6 +79,16 @@ fn State.act_on_more(mut s: State, act: MoreAct, mut cmds: ui.Cmds<Msg>) {
         .OpenAny => s.open_any()
         .Export => { s.more.exports = true }
         .Bar { act } => s.act_on_bar(act, mut cmds)
+        .Slides { act } => {
+            let was = (s.more.slides.on, s.pane.editing)
+            s.act_on_slides(act)
+            if s.more.slides.on != was.0 || s.pane.editing != was.1 { cmds.focus(ui.Id.none()) }
+        }
+        .Mind { act } => {
+            let was = s.more.mind.on
+            s.act_on_mind(act)
+            if s.more.mind.on != was { cmds.focus(ui.Id.none()) }
+        }
         .TickIn { path, start } => s.more.embeds.ticks.push((path.clone(), start))
         .QuickCapture => s.turn_capture()
         .Spelling => s.turn_spelling()
@@ -153,6 +167,9 @@ fn State.more_commands(s: State, mut out: Vec<Command>) {
     out.push(command("Fold or unfold this section", "Ctrl+Alt+[", .More { act: .FoldHere }))
     out.push(command("Fold all headings and lists", if s.pane.reader.shut.is_empty() { "Ctrl+Alt+]" } else { "" }, .More { act: .FoldAll { shut: true } }))
     if !s.pane.reader.shut.is_empty() { out.push(command("Unfold all", "Ctrl+Alt+]", .More { act: .FoldAll { shut: false } })) }
+    out.push(command("Show this note as slides", if s.pane.reader.page.has_slides() { "F5" } else { "" }, .More { act: .Slides { act: .Open } }))
+    out.push(command("Show this note as a mind map", "", .More { act: .Mind { act: .Open } }))
+    if !s.in_page && s.pane.reader.page.has_slides() { out.push(command("Export the slides as one web page", "", .More { act: .Slides { act: .Export } })) }
     if !s.in_page { out.push(command("Export this note as a web page", "", .More { act: .Export })) }
     if !s.may_edit { return }
     s.table_commands(mut out)
@@ -219,6 +236,17 @@ fn State.show_more(mut s: State, name: str) -> bool {
         "export" => { s.more.exports = true }
         "focus" => { s.more.focus = true }
         "embed" => s.show_embed()
+        "slides" | "slides-next" | "speech" => {
+            s.act_on_slides(.Open)
+            if name != "slides" { s.act_on_slides(.Next) }
+            if name == "speech" { s.act_on_slides(.Speech) }
+            s.now += 1_000_000_000
+        }
+        "mind" | "mind-folded" => {
+            s.act_on_mind(.Open)
+            if name == "mind-folded" { s.act_on_mind(.FoldAll) }
+            s.now += 1_000_000_000
+        }
         "slash" => s.add_op(.Type { text: "/" })
         "hashtags" => {
             s.add_op(.Type { text: " #" })

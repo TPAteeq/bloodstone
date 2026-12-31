@@ -248,9 +248,11 @@ priv fn slug_of(target: str) -> str {
 }
 
 /// The page. `n` is the note as it is shown, with other notes in their places.
-pub fn page(n: note.Note, title: str, art: Art, look: theme.Theme) -> str {
+pub fn page(n: note.Note, title: str, art: Art, look: theme.Theme, slides: bool = false) -> str {
     let m = Maker {}
-    m.put("<!doctype html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta name=\"generator\" content=\"Bloodstone\">\n<title>${escaped(title)}</title>\n<style>\n${style(look)}</style>\n</head>\n<body>\n<main>\n")
+    m.put("<!doctype html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta name=\"generator\" content=\"Bloodstone\">\n<title>${escaped(title)}</title>\n<style>\n${style(look)}${if slides { SLIDES } else { "" }}</style>\n</head>\n<body>\n<main>\n")
+    if slides { m.put("<section><div>\n") }
+    let speech = false
     let used: std.Map<str, bool> = std.Map.new()
     m.ids = heading_ids(n, mut used)
     m.headings = n.headings()
@@ -258,6 +260,17 @@ pub fn page(n: note.Note, title: str, art: Art, look: theme.Theme) -> str {
     for i in 0..n.blocks.len() {
         let b = n.blocks[i].clone()
         if b.is_veiled() { continue }
+        if slides {
+            // What is written for the speaker stays with the speaker.
+            if b.is_speech() { speech = true }
+            if b.cuts_slides() {
+                while !m.open.is_empty() { m.close(n) }
+                m.put("</div></section>\n<section><div>\n")
+                speech = false
+                continue
+            }
+            if speech { continue }
+        }
         m.inside = n.embed_of(b)
         let id = if b.is_foot() && !(b.marker is .None) { slug_of("#^${b.id}") } else { "" }
         m.go_into(n, b, id)
@@ -303,9 +316,13 @@ pub fn page(n: note.Note, title: str, art: Art, look: theme.Theme) -> str {
         }
     }
     while !m.open.is_empty() { m.close(n) }
+    if slides { m.put("</div></section>\n") }
     m.put("</main>\n</body>\n</html>\n")
     m.out
 }
+
+/// Each slide fills the screen, and the keys that scroll turn the page. This needs no script.
+const SLIDES: str = "html{scroll-snap-type:y mandatory;font-size:max(12px,min(2.1vw,3.4vh))}body{font-size:1rem}main{max-width:none;padding:0}section{min-height:100vh;box-sizing:border-box;padding:5vh 8vw;display:flex;flex-direction:column;justify-content:center;scroll-snap-align:start;border-bottom:1px solid #8883}section>div>:first-child{margin-top:0}h1{font-size:2.2rem}h2{font-size:1.7rem}h3,h4,h5,h6{font-size:1.3rem}pre,table{font-size:.85rem}figure img,figure svg{max-height:70vh;width:auto;margin:auto}@media print{@page{size:landscape}section{min-height:0;height:100vh;break-after:page;border:0}}\n"
 
 priv fn style(t: theme.Theme) -> str {
     let c = t.color

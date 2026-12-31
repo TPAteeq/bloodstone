@@ -102,6 +102,7 @@ pub fn State.keep_step(mut s: State) needs { vault.Files } {
 pub fn State.pictures(s: State) -> Vec<str> {
     let out = s.pane.pictures()
     if s.peek.on { for p in s.peek.pane.reader.pictures() { if !out.contains(p) { out.push(p.clone()) } } }
+    if s.more.slides.on { for p in s.more.slides.pane.reader.pictures() { if !out.contains(p) { out.push(p.clone()) } } }
     if s.unused_picture() is .Some(p) { out.push(p) }
     for p in s.bases.covers { if !out.contains(p) { out.push(p.clone()) } }
     if s.other is .Some(o) { for p in o.pictures() { if !out.contains(p) { out.push(p.clone()) } } }
@@ -112,6 +113,7 @@ pub fn State.picture_changed(mut s: State, path: str) {
     if path.starts_with(SCENE_JOB) { return s.scene_came(path) }
     s.pane.picture_changed(path)
     if s.peek.on { s.peek.pane.reader.picture_changed(path) }
+    s.slides_changed()
     if s.other is .None { return }
     s.flip()
     s.pane.picture_changed(path)

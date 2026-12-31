@@ -60,6 +60,7 @@ fn ready(mut s: State, sh: ui.Window) -> bool needs { ui.WindowHost, vault.Files
         if s.run_graph() { loaded = true }
         if s.run_around() { loaded = true }
         if s.run_peek() { loaded = true }
+        if s.run_slides() { loaded = true }
         loaded
     }
 }
