@@ -103,10 +103,18 @@ fn Page.hush(mut p: Page) {
     }
 }
 
-/// Keeps only the blocks from `from` up to `to`, with the boxes in them.
+/// Keeps only the blocks from `from` up to `to`, with all that is known of places in them.
 fn Page.keep_blocks(mut p: Page, from: u64, to: u64) {
+    let places = places_kept(p.note.blocks.len(), from, to)
     p.note.blocks = [b.clone() for b in p.note.blocks[from..to]]
-    p.ticks = [TickSpot { block: t.block - from, tick: t.tick.clone() } for t in p.ticks if t.block >= from && t.block < to]
+    p.moved_to(places)
+}
+
+/// Where each of `n` blocks goes when only those from `from` up to `to` stay.
+fn places_kept(n: u64, from: u64, to: u64) -> Vec<Option<u64>> {
+    let out: Vec<Option<u64>> = []
+    for i in 0..n { out.push(if i >= from && i < to { .Some(i - from) } else { .None }) }
+    out
 }
 
 /// The line of the task whose box is in `block`.

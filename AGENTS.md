@@ -47,6 +47,8 @@
 - **After the page is made:** definitions behind an empty line (`Page.join_definitions`) and numbers of formulas (`Note.number_formulas`, `Block.tag`, `Inline.shown`) need more than one paragraph, so they are worked out in
   `make_page`, never in `note.read`, which reads only what changed. What such a pass shows must not move letters: `Inline.shown` is drawn, the text stays.
 - **Boxes that are no tasks:** `app/blocks/box_clicks.blood` ticks boxes in cells (`Style.box`) and in `ad-` code (`Page.boxed`); it looks at the file again and changes one byte.
+  `app/seen.blood` keeps what was on show at a click: when the note says something else by then, the row, line or comment must stand once in both texts, or nothing is done.
+  `Page.carry` there takes every list of places along when blocks are kept, moved or joined: a new list belongs in it, and nothing else may change `block` numbers.
 - **Comments:** `lib/note/comments.blood` says which `%%remarks%%` are for people (`Block.said`) and tries a new one on a copy; `app/comments.blood` draws and changes them. `--show comments|comment|viewer|linkcards`.
 - **Script blocks:** `lib/script` alone runs scripts, with Psychoscript, under limits, on a thread of its own. The prelude is
   one line, so that line numbers hold. Moving a control never changes the file; "Save as default" writes `//=` lines.
@@ -219,7 +221,8 @@
 - **Versions:** `lib/save/versions.blood` lists what `lib/save` kept and says what is let go (`to_drop`), by the number in a name, never by the clock; `repo.past` and `repo.text_at` only read git.
   `app/versions.blood` asks both on a thread of its own and restores through the draft; `app/versions_panel.blood` draws. Call
   `State.keep_outgoing` before another program's text replaces a draft's. `--show versions|versions-beside|deleted` draws them (set `XDG_STATE_HOME`).
-- **Exported pages:** `lib/export` makes one web page of a note, and its `outbox.blood` alone writes it (and the picture of a map), always as a new file, in `~/Downloads`
+- **Exported pages:** what a note says gets into a tag only through `attr`, `id_of` and `linked_to` in `lib/export/svg.blood`; `app/hostile_page_tests.blood` reads every tag of a page made of bad names.
+  `lib/export` makes one web page of a note, and its `outbox.blood` alone writes it (and the picture of a map), always as a new file, in `~/Downloads`
   or the folder in `BLOODSTONE_EXPORTS`. `--show export` writes one, so set that variable first.
 - **Find in the note:** `app/find_here.blood`. `--show here|newprop` draws the bar and the box for a new property.
 - **Blood traps met here:** `v.on_input` belongs after the node it is for, and its `e.x`, `e.y` start at that node's

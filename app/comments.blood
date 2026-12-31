@@ -20,8 +20,8 @@ pub enum CommentAct {
 /// What is to be done with the note once it can be read. `print` says which text was meant.
 priv enum CommentJob {
     Put { path: str, print: (u64, u32), at: u64, words: str }
-    Change { path: str, was: note.Comment, words: str }
-    Remove { path: str, was: note.Comment }
+    Change { path: str, was: SeenComment, words: str }
+    Remove { path: str, was: SeenComment }
 }
 
 pub struct Comments {
@@ -37,8 +37,12 @@ pub struct Comments {
     jobs: Vec<CommentJob> = []
 }
 
+/// A comment as it was seen, and the lines it stood on.
+@derive(Eq, Show)
+pub struct SeenComment { it: note.Comment, lines: SeenLines }
+
 /// A comment, and the words before it.
-pub struct Said { it: note.Comment, near: str }
+pub struct Said { it: note.Comment, near: str, lines: SeenLines }
 
 /// Most lines of one comment in the list.
 const SAID_LINES: u64 = 8
@@ -47,11 +51,13 @@ fn comments(move act: CommentAct) -> Msg { .More { act: .Comments { act } } }
 fn all_comments() -> Msg { comments(.Open { near: .None, at: Spot { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }) }
 
 /// The comment that the cursor touches.
-priv fn State.comment_here(s: State) -> Option<note.Comment> {
+priv fn State.comment_here(s: State) -> Option<SeenComment> {
     let i = s.open_draft() ?? return .None
     if !s.pane.editing || !(s.pane.inner is .None) { return .None }
     let at = s.drafts[i].sel.caret
-    note.comments_of(s.drafts[i].doc.to_str()).find({ c => c.from <= at && at <= c.to })
+    let src = s.drafts[i].doc.to_str()
+    let it = note.comments_of(src).find({ c => c.from <= at && at <= c.to })?
+    .Some(SeenComment { lines: seen_lines(src, print_all(src), it.from, it.to), it })
 }
 
 fn State.act_on_comments(mut s: State, act: CommentAct) {
@@ -86,14 +92,14 @@ fn State.act_on_comments(mut s: State, act: CommentAct) {
         }
         .Change { at } => {
             let c = s.more.comments.all.get_view(at) ?? return
-            let was = c.it.clone()
+            let was = SeenComment { it: c.it.clone(), lines: c.lines.clone() }
             let path = s.more.comments.path.clone()
             s.more.comments.on = false
             s.ask(.Comment { path, print: (0, 0), at: 0, was: .Some(was) })
         }
         .Remove { at } => {
             let c = s.more.comments.all.get_view(at) ?? return
-            s.more.comments.jobs.push(.Remove { path: s.more.comments.path.clone(), was: c.it.clone() })
+            s.more.comments.jobs.push(.Remove { path: s.more.comments.path.clone(), was: SeenComment { it: c.it.clone(), lines: c.lines.clone() } })
         }
         .RemoveHere => match s.comment_here() {
             .Some(was) => s.more.comments.jobs.push(.Remove { path, was })
@@ -103,7 +109,7 @@ fn State.act_on_comments(mut s: State, act: CommentAct) {
 }
 
 /// The answer to the question for words.
-fn State.answer_comment(mut s: State, path: str, print: (u64, u32), at: u64, was: Option<note.Comment>) -> bool {
+fn State.answer_comment(mut s: State, path: str, print: (u64, u32), at: u64, was: Option<SeenComment>) -> bool {
     let words = s.ask.text.clone()
     if words.trim_view().is_empty() {
         s.ask.trouble = "A comment needs a few words."
@@ -113,17 +119,10 @@ fn State.answer_comment(mut s: State, path: str, print: (u64, u32), at: u64, was
     true
 }
 
-priv fn gap_of(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }
-
-/// Finds a comment again, also when it moved: the one that says the same and stands nearest.
-priv fn comment_again(src: str, was: note.Comment) -> Option<note.Comment> {
-    let best: Option<note.Comment> = .None
-    for c in note.comments_of(src) {
-        if c.text != was.text { continue }
-        if best is .Some(b) && gap_of(b.from, was.from) <= gap_of(c.from, was.from) { continue }
-        best = .Some(c.clone())
-    }
-    best
+/// The comment that was seen, in the note as it is now.
+priv fn SeenComment.again(x: SeenComment, src: str) -> Option<note.Comment> {
+    let at = x.lines.again(src)?
+    note.comments_of(src).find({ c => c.from == at && c.text == x.it.text })
 }
 
 /// Does what was asked for, and reads the list. Every change is one step for undo.
@@ -139,8 +138,8 @@ fn State.tend_comments(mut s: State) needs { vault.Files } {
             let gone = "The note changed in the meantime, so it was left alone."
             let edit: Result<index.Edit, str> = match j {
                 .Put { print, at, words, .. } => if print_all(src) != print { .Err(gone) } else { match note.add_comment(src, at, words) { .Ok((to, text)) => .Ok(index.Edit { from: to, to, text }), .Err(why) => .Err(why) } }
-                .Change { was, words, .. } => match comment_again(src, was) { .None => .Err(gone), .Some(c) => match note.change_comment(src, c, words) { .Ok(text) => .Ok(index.Edit { from: c.from, to: c.to, text }), .Err(why) => .Err(why) } }
-                .Remove { was, .. } => match comment_again(src, was) { .None => .Err(gone), .Some(c) => .Ok(index.Edit { from: c.from, to: c.to, text: "" }) }
+                .Change { was, words, .. } => match was.again(src) { .None => .Err(gone), .Some(c) => match note.change_comment(src, c, words) { .Ok(text) => .Ok(index.Edit { from: c.from, to: c.to, text }), .Err(why) => .Err(why) } }
+                .Remove { was, .. } => match was.again(src) { .None => .Err(gone), .Some(c) => .Ok(index.Edit { from: c.from, to: c.to, text: "" }) }
             }
             match edit {
                 .Err(why) => { s.notice = why }
@@ -157,10 +156,11 @@ fn State.tend_comments(mut s: State) needs { vault.Files } {
     s.more.comments.asks = false
     let path = s.more.comments.path.clone()
     let src = if s.draft_at(path) is .Some(i) { s.drafts[i].doc.to_str() } else { match vault.read_note(s.lib.root, path) { .Ok(t) => t, .Err(_) => "" } }
+    let print = print_all(src)
     let all: Vec<Said> = []
     for c in note.comments_of(src) {
         if s.more.comments.near is .Some((from, to)) && (c.from < from || c.from >= to) { continue }
-        all.push(Said { near: near_words(src, c.from), it: c.clone() })
+        all.push(Said { near: near_words(src, c.from), lines: seen_lines(src, print, c.from, c.to), it: c.clone() })
     }
     // A card with nothing left in it goes away.
     if all.is_empty() && s.more.comments.near is .Some(_) { s.more.comments.on = false }

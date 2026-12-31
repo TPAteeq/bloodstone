@@ -1,9 +1,9 @@
 /// Letters of every length beside the signs of all that the app reads. A text may only be cut between letters.
 namespace bloodsidian
 
-priv struct Rolls { n: u64 }
+struct Rolls { n: u64 }
 
-priv fn Rolls.below(mut r: Rolls, most: u64) -> u64 {
+fn Rolls.below(mut r: Rolls, most: u64) -> u64 {
     r.n = r.n.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
     (r.n / 8589934592) % most
 }

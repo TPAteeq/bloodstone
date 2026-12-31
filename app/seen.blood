@@ -1,0 +1,141 @@
+/// What was on show when something was clicked, so that a note that changed since is only changed where the same thing surely stands.
+/// The rule is the one for clicks in notes: in the same text it is the same place; in another one the lines are looked for, and they
+/// have to stand once in both.
+namespace bloodsidian
+
+/// Some place in a text: the lines around it, where they begin, and how far behind that the place is.
+@derive(Eq, Show)
+pub struct SeenLines { print: (u64, u32), from: u64, lead: u64, words: str, only: bool }
+
+/// The lines of `from..to` in `src`, of which `print` is `print_all`.
+fn seen_lines(src: str, print: (u64, u32), from: u64, to: u64) -> SeenLines {
+    let start = note.line_around(src, from).0
+    let words = src[start..note.line_around(src, to).1].clone()
+    SeenLines { print, from: start, lead: from - start, only: once_in(src, words) == .Some(start), words }
+}
+
+/// Where the place is in `now`.
+fn SeenLines.again(x: SeenLines, now: str) -> Option<u64> {
+    if print_all(now) == x.print { return .Some(x.from + x.lead) }
+    if !x.only { return .None }
+    .Some(once_in(now, x.words)? + x.lead)
+}
+
+/// Where `words` are whole lines of `text`, when that is so in one place only.
+priv fn once_in(text: view str, words: str) -> Option<u64> {
+    if words.trim_view().is_empty() { return .None }
+    let found: Option<u64> = .None
+    let at: u64 = 0
+    while at + words.len() <= text.len() {
+        let end = at + words.len()
+        if text.is_char_boundary(end) && (end == text.len() || text.byte(end) == '\n' || text.byte(end) == '\r') && text[at..end] == words {
+            if found is .Some(_) { return .None }
+            found = .Some(at)
+        }
+        let next = note.next_line(text, at)
+        if next <= at { break }
+        at = next
+    }
+    found
+}
+
+/// A row of a table with a box in it, or a line with a task in an `ad-` box. `start` is where the table or the code begins, `line` which
+/// row or line of it this is, and `words` what stands in it.
+@derive(Eq)
+pub struct SeenRow { start: u64 = 0, line: u64 = 0, cols: u64 = 0, words: str = ""
+    /// What the whole note said, and whether no other row or line of it says the same.
+    print: u64 = 0
+    only: bool = false
+}
+
+/// All such rows of the note at `path`, as a page shows it.
+pub struct SeenBoxes { path: str, rows: Vec<SeenRow> }
+
+/// The rows and lines with boxes in them. A note without any costs one look at its blocks.
+fn rows_with_boxes(n: note.Note) -> Vec<SeenRow> {
+    let out: Vec<SeenRow> = []
+    for k in 0..n.blocks.len() {
+        let b = n.blocks.get_view(k) ?? break
+        if b.kind is .Table { cols } && b.cells.any({ c => c.marks.any({ m => m.style.box }) }) {
+            for row in 0..b.cells.len() / std.num.max(cols, 1) {
+                let cells = b.cells[row * cols..(row + 1) * cols]
+                let boxed = false
+                let words = "row"
+                for c in cells {
+                    if c.marks.any({ m => m.style.box }) { boxed = true }
+                    words.push("\u{1}")
+                    words.push(c.plain)
+                }
+                if boxed { out.push(SeenRow { start: b.start, line: row, cols, words }) }
+            }
+        } else if is_admonition(b) {
+            let line: u64 = 1
+            for l in b.text.plain.split("\n") {
+                if note.box_on_line(l, 0) is .Some(_) { out.push(SeenRow { start: b.start, line, words: l.trim() }) }
+                line += 1
+            }
+        }
+    }
+    if out.is_empty() { return out }
+    let print = print_of_blocks(n)
+    let times: std.Map<str, u64> = std.Map.new()
+    for r in out { times.insert(r.words.clone(), (times.get_cloned(r.words) ?? 0) + 1) }
+    for r in mut out {
+        r.print = print
+        r.only = times.get_cloned(r.words) == .Some(1)
+    }
+    out
+}
+
+/// A number for all that a note shows and where it stands in the file.
+priv fn print_of_blocks(n: note.Note) -> u64 {
+    let h: u64 = 0xcbf29ce484222325
+    for k in 0..n.blocks.len() {
+        let b = n.blocks.get_view(k) ?? break
+        h = stirred(stirred(h, b.start), b.end)
+        h = stirred(h, state.print_of(b.text.plain).to_u64())
+        for c in b.cells { h = stirred(h, state.print_of(c.plain).to_u64()) }
+    }
+    h
+}
+
+priv fn stirred(h: u64, x: u64) -> u64 { (h ^ x).wrapping_mul(0x9e3779b97f4a7c15u64) ^ (h >> 29) }
+
+/// Keeps what the note at `path` says beside its boxes. `n` is all of it, also where the page shows only a part.
+fn Page.see(mut p: Page, path: str, n: note.Note) {
+    if p.boxes.any({ x => x.path == path }) { return }
+    let rows = rows_with_boxes(n)
+    if !rows.is_empty() { p.boxes.push(SeenBoxes { path: path.clone(), rows }) }
+}
+
+/// The row that a click is on.
+fn Page.seen_row(p: Page, path: str, start: u64, line: u64) -> SeenRow {
+    for x in p.boxes { if x.path == path { for r in x.rows { if r.start == start && r.line == line { return r.clone() } } } }
+    SeenRow {}
+}
+
+/// The same row in the note as it is now.
+fn SeenRow.again(x: SeenRow, n: note.Note) -> Option<SeenRow> {
+    let all = rows_with_boxes(n)
+    if all.is_empty() || x.print == 0 { return .None }
+    if all[0].print == x.print { return all.find({ r => r.start == x.start && r.line == x.line }) }
+    let r = all.find({ r => r.words == x.words })?
+    if x.only && r.only { .Some(r) } else { .None }
+}
+
+/// Everything that `from` says about places in its blocks, with block `i` of it as block `to[i]` of this page, or gone. All that keeps,
+/// moves or joins blocks comes here, so a new list of places belongs in here and nowhere else.
+fn Page.carry(mut p: Page, from: Page, to: Vec<Option<u64>>) {
+    for t in from.ticks { if to[t.block] is .Some(at) { p.ticks.push(TickSpot { block: at, tick: t.tick.clone() }) } }
+    for t in from.boxed { if to[t.block] is .Some(at) { p.boxed.push(BoxedTask { block: at, click: t.click.clone() }) } }
+    if from.live is .Some((i, places)) && to[i] is .Some(at) { p.live = .Some((at, places.clone())) }
+    if from.cell is .Some((i, nth, places)) && to[i] is .Some(at) { p.cell = .Some((at, nth, places.clone())) }
+    if from.inner is .Some(x) && to[x.first] is .Some(at) { p.inner = .Some(InnerAt { first: at, ..x }) }
+    for x in from.boxes { if !p.boxes.any({ y => y.path == x.path }) { p.boxes.push(SeenBoxes { path: x.path.clone(), rows: [r.clone() for r in x.rows] }) } }
+}
+
+/// The same for blocks that moved within the page.
+fn Page.moved_to(mut p: Page, to: Vec<Option<u64>>) {
+    let old = Page { ticks: std.mem.take(mut p.ticks), boxed: std.mem.take(mut p.boxed), live: std.mem.replace(mut p.live, .None), cell: std.mem.replace(mut p.cell, .None), inner: std.mem.replace(mut p.inner, .None) }
+    p.carry(old, to)
+}

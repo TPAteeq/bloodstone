@@ -48,6 +48,8 @@ pub struct Page { path: str = "", note: note.Note = note.Note {}, sources: Vec<S
     cell: Option<(u64, u64, Vec<u64>)> = .None
     /// The tasks in `ad-` boxes, and where they are written.
     boxed: Vec<BoxedTask> = []
+    /// What stands beside the boxes in cells and in `ad-` code, for each note on the page.
+    boxes: Vec<SeenBoxes> = []
     /// The embed with the cursor.
     inner: Option<InnerAt> = .None
 }
@@ -173,19 +175,20 @@ priv fn put_written(mut page: Page, host: note.Block, v: InnerView, lib: Library
     let own = make_page(n, v.path, lib, v.raw, mut inside, v.live, false, v.cell, .None, true)
     inside.insert(v.path.clone(), move n)
     let first = page.note.blocks.len()
+    let places: Vec<Option<u64>> = []
     let (group, first_group) = open_embed(mut page, host, v.path, v.part, own.note)
     page.inner = .Some(InnerAt { group, first, from: v.from, to: v.to })
     for a in own.asks { page.want(a) }
     for i in 0..own.note.blocks.len() {
         let b = own.note.blocks.get_view(i) ?? break
-        if !v.shows(b) || (b.group is .Some(g) && own.note.groups[g].kind is .Feet) { continue }
-        let at = page.note.blocks.len()
-        if own.live is .Some((block, places)) && block == i { page.live = .Some((at, places.clone())) }
-        if own.cell is .Some((block, nth, places)) && block == i { page.cell = .Some((at, nth, places.clone())) }
-        if own.tick_at(i) is .Some(tick) { page.ticks.push(TickSpot { block: at, tick }) }
-        if own.boxed_at(i) is .Some(click) { page.boxed.push(BoxedTask { block: at, click }) }
+        if !v.shows(b) || (b.group is .Some(g) && own.note.groups[g].kind is .Feet) {
+            places.push(.None)
+            continue
+        }
+        places.push(.Some(page.note.blocks.len()))
         page.note.blocks.push(moved(b, host, first_group, group))
     }
+    page.carry(own, places)
 }
 
 /// Puts the note at `path` in place of `host`.
@@ -203,6 +206,7 @@ priv fn put_note(mut page: Page, host: note.Block, path: str, part: str, lib: Li
     }
     let inner = inside.get_view(path) ?? return
     if page.note.cut is .None { page.note.cut = inner.cut }
+    if !strict { page.see(path, inner) }
     let from: u64 = 0
     let end = inner.blocks.len()
     if !part.is_empty() {
@@ -285,6 +289,7 @@ priv fn raw_block(n: note.Note, raw: RawPart, first: Option<u64>, count: u64) ->
 /// Makes the page for a note that was read before.
 pub fn make_page(n: note.Note, path: str, lib: Library, raw: Option<RawPart>, mut inside: std.Map<str, note.Note>, live: Option<note.Live> = .None, strict: bool = false, cell: Option<CellPart> = .None, inner: Option<InnerView> = .None, shallow: bool = false) -> Page needs { vault.Files } {
     let page = Page { path: path.clone(), note: note.Note { groups: n.groups.clone(), front: n.front, cut: n.cut } }
+    if !strict { page.see(path, n) }
     let waiting = raw is .Some(_)
     // The blocks that the raw part stands for.
     let (from, to) = (0u64, 0u64)

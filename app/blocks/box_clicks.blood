@@ -4,9 +4,10 @@ namespace bloodsidian
 /// A box that was clicked. The next frame turns it, once the note is there.
 @derive(Eq)
 pub enum BoxClick {
-    Cell { path: str, start: u64, cell: u64, mark: u64, ticked: bool }
-    /// A task on line `line` behind the one where the code at `start` begins. It reads `raw`.
-    Line { path: str, start: u64, line: u64, raw: str }
+    /// Box `nth` in column `col` of the row that was seen.
+    Cell { path: str, row: SeenRow, col: u64, nth: u64, ticked: bool }
+    /// A task on a line of an `ad-` box. It reads `raw`.
+    Line { path: str, start: u64, line: u64, raw: str, row: SeenRow }
 }
 
 /// Where a task in an `ad-` box is written.
@@ -26,12 +27,14 @@ fn paint_sign_box(at: ui.Rect, done: bool, state: str, look: theme.Theme, mut v:
 fn put_boxes(r: Reader, p: rich.Placed, b: note.Block, row: u64, cell: u64, x: f32, y: f32, mut v: ui.View<Msg>) {
     if r.page.note.is_answer(b) || !b.cells[cell].marks.any({ m => m.style.box }) { return }
     let path = r.page.path_of(r.rows[row].block)
+    let .Table { cols } = b.kind else { return }
+    let seen = r.page.seen_row(path, b.start, cell / cols)
     for i in 0..p.runs.len() {
         let .Some(m) = p.runs[i].mark else { continue }
         let mark = m.to_u64()
         if mark >= b.cells[cell].marks.len() || !b.cells[cell].marks[mark].style.box { continue }
         let spot = ui.Rect { x: x + p.runs[i].x - 2.0, y: y + p.runs[i].line.to_f32() * p.line, w: p.runs[i].w + 4.0, h: p.line }
-        let click: BoxClick = .Cell { path: path.clone(), start: b.start, cell, mark, ticked: b.cells[cell].is_ticked(mark) }
+        let click: BoxClick = .Cell { path: path.clone(), row: seen.clone(), col: cell % cols, nth: [k for k in 0..mark if b.cells[cell].marks[k].style.box].len(), ticked: b.cells[cell].is_ticked(mark) }
         v.stack("x$cell-$i", around(spot)) { mut v =>
             v.stack("on", within(spot, ui.StyleId.none())) { mut v => v.on_click(.More { act: .TickBox { click } }) }
         }
@@ -39,22 +42,27 @@ fn put_boxes(r: Reader, p: rich.Placed, b: note.Block, row: u64, cell: u64, x: f
 }
 
 fn Page.boxed_at(p: Page, block: u64) -> Option<BoxClick> {
-    for t in p.boxed { if t.block == block { return .Some(t.click.clone()) } }
-    .None
+    let t = p.boxed.find({ t => t.block == block })?
+    if t.click is .Line { path, start, line, raw, .. } { return .Some(.Line { path: path.clone(), start, line, raw: raw.clone(), row: p.seen_row(path, start, line) }) }
+    .Some(t.click.clone())
 }
 
-/// The byte of the sign that a click means, or nothing when the note says something else by now.
+/// The byte of the sign that a click means, or nothing when that is not sure in the note as it is now.
 fn BoxClick.sign_in(c: BoxClick, n: note.Note, src: view str) -> Option<u64> {
     match c {
-        .Cell { start, cell, mark, ticked, .. } => {
-            let b = n.blocks.find({ b => b.start == start && b.kind is .Table })?
-            if cell >= b.cells.len() || mark >= b.cells[cell].marks.len() || b.cells[cell].is_ticked(mark) != ticked { return .None }
-            b.cell_box(src, cell, mark)
+        .Cell { row, col, nth, ticked, .. } => {
+            let now = row.again(n)?
+            let b = n.blocks.find({ b => b.start == now.start && b.kind is .Table })?
+            let cell = now.line * now.cols + col
+            if col >= now.cols || cell >= b.cells.len() { return .None }
+            let boxes = [k for k in 0..b.cells[cell].marks.len() if b.cells[cell].marks[k].style.box]
+            if nth >= boxes.len() || b.cells[cell].is_ticked(boxes[nth]) != ticked { return .None }
+            b.cell_box(src, cell, boxes[nth])
         }
-        .Line { start, line, raw, .. } => {
-            if start > src.len() || !n.blocks.any({ b => b.start == start && b.kind is .Code }) { return .None }
-            let at = note.line_around(src, start).0
-            for _ in 0..line { at = note.next_line(src, at) }
+        .Line { raw, row, .. } => {
+            let now = row.again(n)?
+            let at = note.line_around(src, now.start).0
+            for _ in 0..now.line { at = note.next_line(src, at) }
             let (_, to) = note.line_around(src, at)
             if !src[at..to].clone().replace("\t", "    ").trim().ends_with(raw) { return .None }
             note.box_on_line(src, at)

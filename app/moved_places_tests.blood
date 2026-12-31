@@ -1,0 +1,178 @@
+/// Notes that change between a click and what it does, and lists of places that go along when blocks are kept, moved or joined.
+namespace bloodsidian
+
+/// The file changes after the click and before the next frame.
+priv fn click_late(mut s: State, mut w: ui.Scene<Msg>, x: f32, y: f32, now: str) needs { std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    for one in [ui.Input.Move { x, y }, .Down { x, y }, .Up { x, y }] { w.input_with(mut s, one, draw, update) }
+    put("/e/n.md", now)
+    s.refresh(vault.list_all("/e"))
+    turn(mut s)
+}
+
+test "a tick in a table goes to the row that was clicked, or nowhere" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let head = "| item | |\n|---|---|\n"
+            for (was, cell, now, want) in [
+                // A row comes in above, the table moves, and both.
+                ("$head| [ ] Alpha | |\n| [ ] Beta | |\n", 4u64, "$head| [ ] Alpha | |\n| [ ] New | |\n| [ ] Beta | |\n", "[ ] Beta")
+                ("$head| [ ] Alpha | |\n| [ ] Beta | |\n", 4, "More\n\n$head| [ ] Alpha | |\n| [ ] Beta | |\n", "[ ] Beta")
+                ("$head| [ ] Alpha | |\n| [ ] Beta | |\n", 4, "More\n\n| [ ] Beta |\n|---|\n\n$head| [ ] Beta | |\n| [ ] Alpha | |\n", "[ ] Beta | |")
+                // The row is gone, was ticked, says something else, or is not the only one of its kind.
+                ("$head| [ ] Alpha | |\n| [ ] Beta | |\n", 4, "$head| [ ] Alpha | |\n| [ ] New | |\n", "")
+                ("$head| [ ] Alpha | |\n| [ ] Beta | |\n", 4, "$head| [ ] Alpha | |\n| [x] Beta | |\n", "")
+                ("$head| [ ] Alpha | |\n| [ ] Beta | |\n", 4, "$head| [ ] Alpha | |\n| [ ] Beta | y |\n", "")
+                ("$head| [ ] Same | |\n| [ ] Same | |\n", 4, "$head| [ ] Same | |\n", "")
+                ("$head| [ ] Same | |\n", 2, "$head| [ ] Same | |\n| [ ] Same | |\n", "")
+            ] {
+                let s = desk(was)
+                let w = scene_of(mut s)
+                let (x, y) = box_spot(s, cell, 0)
+                assert x > 0.0
+                click_late(mut s, mut w, x, y, now)
+                let got = match s.draft_at("n.md") { .Some(i) => s.drafts[i].doc.to_str(), .None => "" }
+                let to = if want.is_empty() { now.clone() } else { now.replace(want, want.replace("[ ]", "[x]")) }
+                if got != to { std.test.fail_msg("$now became $got") }
+                assert s.notice.starts_with("This box changed") == want.is_empty()
+            }
+        }
+    }
+}
+
+test "a tick in an ad box goes to the task that was clicked, or nowhere" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            for (was, now, want) in [
+                ("```ad-tip\n- [ ] a\n- [ ] b\n```\n", "```ad-tip\n- [ ] a\n- [ ] new\n- [ ] b\n```\n", "- [ ] b")
+                ("```ad-tip\n- [ ] a\n- [ ] b\n```\n", "Up\n\n```ad-tip\n- [ ] a\n- [ ] b\n```\n", "- [ ] b")
+                ("```ad-tip\n- [ ] b\n- [ ] b\n```\n", "```ad-tip\n- [ ] b\n```\n", "")
+                // It ends alike, and is another one.
+                ("```ad-tip\n- [ ] a\n- [ ] b\n```\n", "```ad-tip\n- [ ] a\n- - [ ] b\n```\n", "")
+                ("```ad-tip\n- [ ] a\n- [ ] b\n```\n", "- [ ] a\n- [ ] b\n", "")
+            ] {
+                let s = desk(was)
+                turn(mut s)
+                let p = s.pane.reader.page
+                let click = p.boxed_at(p.boxed[p.boxed.len() - 1].block) ?? BoxClick.Line { path: "", start: 0, line: 0, raw: "none", row: SeenRow {} }
+                let _ = update(mut s, .More { act: .TickBox { click } }, ui.Cmds.new<Msg>())
+                put("/e/n.md", now)
+                s.refresh(vault.list_all("/e"))
+                turn(mut s)
+                let got = match s.draft_at("n.md") { .Some(i) => s.drafts[i].doc.to_str(), .None => "" }
+                let to = if want.is_empty() { now.clone() } else { now.replace(want, want.replace("[ ]", "[x]")) }
+                if got != to { std.test.fail_msg("$now became $got") }
+            }
+        }
+    }
+}
+
+test "a comment is changed or removed only when it is surely the one that was seen" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            for (was, at, now, want) in [
+                ("A%%same%%\n\nB%%same%%\n", 0u64, "A\n\nB%%same%%\n", "")
+                ("A%%same%%\n\nB%%same%%\n", 0, "New\n\nA%%same%%\n\nB%%same%%\n", "A%%same%%")
+                ("A%%same%%\n\nB%%same%%\n", 1, "A%%same%%\n\nNew\n\nB%%same%%\n", "B%%same%%")
+                ("A%%same%% %%same%%\n", 1, "New\n\nA%%same%% %%same%%\n", " %%same%%")
+                ("A%%same%%\n\nA%%same%%\n", 0, "A%%same%%\n", "")
+                ("A%%same%%\n", 0, "A%%same%%\n\nA%%same%%\n", "")
+                ("A%%same%%\n", 0, "A%%other%%\n\nB%%same%%\n", "")
+                ("A\n\n%%one\ntwo%%\n", 0, "New\n\nA\n\n%%one\ntwo%%\n", "\n%%one\ntwo%%")
+                ("A%%same%%\n", 0, "```\nA%%same%%\n```\n", "")
+            ] {
+                for gone in [false, true] {
+                    let s = desk(was)
+                    turn(mut s)
+                    tell(mut s, all_comments())
+                    if gone {
+                        let _ = update(mut s, comments(.Remove { at }), ui.Cmds.new<Msg>())
+                        put("/e/n.md", now)
+                        s.refresh(vault.list_all("/e"))
+                        tell(mut s, .Noted)
+                    } else {
+                        tell(mut s, comments(.Change { at }))
+                        put("/e/n.md", now)
+                        s.refresh(vault.list_all("/e"))
+                        s.ask.text = "new"
+                        tell(mut s, .AskEnter)
+                    }
+                    let got = match s.draft_at("n.md") { .Some(i) => s.drafts[i].doc.to_str(), .None => "" }
+                    let said = "${want.split("%%")[0]}${if gone || want.is_empty() { "" } else { "%%new%%" }}"
+                    let to = if want.is_empty() { now.clone() } else { now.replace(want, said) }
+                    if got != to { std.test.fail_msg("$now became $got") }
+                    assert s.notice.starts_with("The note changed in the meantime") == want.is_empty()
+                }
+            }
+        }
+    }
+}
+
+/// Some note with everything that has a place of its own. Each task has other words.
+priv fn odd_note(mut r: Rolls) -> str {
+    let out = if r.below(2) == 0 { "# N\n\n" } else { "" }
+    for i in 0..r.below(9) + 2 {
+        out.push(match r.below(12) {
+            0 => "[^f$i]: foot $i\n\n"
+            1 => "Word[^f${r.below(8)}] and ^[in place] %%said $i%%\n\n"
+            2 => "`````ad-note\ntitle: T\n- [ ] task a$i\n\n````x\n- [ ] no\n````\n- [x] task b$i\n`````\n\n"
+            3 => "````ad-tip\n- [ ] task c$i\n```ad-note\n1. [ ] task d$i\n```\n````\n\n"
+            4 => "$$$$x \\label{l$i}$$$$\n\nSee $$\\ref{l$i}$$\n\n"
+            5 => "Term $i\n: one\n\n: two $i\n\n"
+            6 => "| [ ] h$i | b |\n|---|---|\n| [ ][x] r$i | %%c%% |\n\n"
+            7 => "- [ ] own $i\n  - [x] own too $i\n\n"
+            8 => "## Part $i\n\n"
+            9 => "%%alone $i%%\n\n"
+            10 => "> ```ad-note\n> - [ ] task q$i\n> ```\n\n"
+            _ => "![[pic.png]] ![[pic.png]]\n\n"
+        })
+    }
+    out
+}
+
+/// Every task of an `ad-` box leads to its own words, and nothing else does.
+priv fn check_places(p: Page, where: str, src: str) needs { std.test.Asserts } {
+    let seen: u64 = 0
+    for i in 0..p.note.blocks.len() {
+        let b = p.note.blocks[i].clone()
+        let words = b.text.plain.clone()
+        let click = p.boxed_at(i)
+        if words.starts_with("task ") != (click is .Some(_)) { std.test.fail_msg("$where: “$words” in\n$src") }
+        if click is .Some(c) {
+            seen += 1
+            let n = note.read(src)
+            if c.sign_in(n, src) is .Some(at) { if !src[at..note.line_around(src, at).1].clone().ends_with("] $words") { std.test.fail_msg("$where: “$words” leads to $at in\n$src") } } else { std.test.fail_msg("$where: “$words” leads nowhere in\n$src") }
+        }
+        if b.info == "math" && b.kind is .Code && b.tag.is_empty() { std.test.fail_msg("$where: a formula lost its number in\n$src") }
+    }
+    if p.boxed.len() != seen { std.test.fail_msg("$where: ${p.boxed.len()} places for $seen tasks in\n$src") }
+}
+
+test "tasks in ad boxes keep their places in cards, embeds, slides and hover cards" (seed: u64) {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let r = Rolls { n: seed + 6 }
+            for k in 0u64..12 {
+                let src = if k == 0 { "# N\n\n[^a]: foot\n\n```ad-note\n- [ ] task\n```\n".replace("] task", "] task 1") } else { odd_note(mut r) }
+                put("/e/pic.png", "x")
+                put("/e/N.md", src)
+                put("/e/b.canvas", "{\"nodes\":[{\"id\":\"a\",\"type\":\"file\",\"file\":\"N.md\",\"x\":0,\"y\":0,\"width\":500,\"height\":300}],\"edges\":[]}")
+                let s = desk("Text[^t]\n\n[^t]: x\n\n![[N]]\n\nEnd\n")
+                s.refresh(vault.list_all("/e"))
+                turn(mut s)
+                check_places(s.pane.reader.page, "embed", src)
+                check_places(read_page(src, "N.md", s.lib), "hover card", src)
+                let mut_page = read_page(src, "N.md", s.lib)
+                let n = mut_page.note.blocks.len()
+                let (from, to) = (r.below(n + 1), r.below(n + 1))
+                if from <= to {
+                    check_places(mut_page.part_of(from, to), "slide", src)
+                    mut_page.keep_blocks(from, to)
+                    check_places(mut_page, "part", src)
+                }
+                s.open("b.canvas", "", false)
+                for _ in 0..3 { tell(mut s, .Noted) }
+                check_places(s.pane.canvas.cards[0].reader.page, "canvas", src)
+            }
+        }
+    }
+}

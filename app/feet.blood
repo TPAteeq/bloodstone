@@ -15,7 +15,7 @@ fn Page.feet_last(mut p: Page) {
     let written: Option<u64> = match p.inner { .Some(at) => .Some(at.group), .None => .None }
     if !p.note.blocks.any({ b => is_loose_foot(p.note, b) && (written is .None || p.note.embed_of(b) != written) }) { return }
     let out: Vec<note.Block> = []
-    let places: Vec<u64> = []
+    let places: Vec<Option<u64>> = []
     let open: Vec<FeetOf> = [FeetOf { inside: .None, quote: 0 }]
     for b in p.note.blocks {
         let inside = p.note.embed_of(b)
@@ -24,17 +24,13 @@ fn Page.feet_last(mut p: Page) {
         if open[open.len() - 1].inside != inside { open.push(FeetOf { inside, quote: b.quote }) }
         // Those that are written between the words come last.
         if own && open.len() == 1 { put_shelf(p.note, mut open, mut out) }
-        places.push(out.len())
+        places.push(.Some(out.len()))
         if is_loose_foot(p.note, b) && (inside is .None || inside != written) { open[open.len() - 1].feet.push(b.clone()) } else { out.push(b.clone()) }
     }
     while open.len() > 1 { put_shelf(p.note, mut open, mut out) }
     put_shelf(p.note, mut open, mut out)
     p.note.blocks = move out
-    for t in mut p.ticks { t.block = places[t.block] }
-    for t in mut p.boxed { t.block = places[t.block] }
-    if p.live is .Some((i, at)) { p.live = .Some((places[i], at.clone())) }
-    if p.cell is .Some((i, n, at)) { p.cell = .Some((places[i], n, at.clone())) }
-    if p.inner is .Some(at) { p.inner = .Some(InnerAt { first: places[at.first], ..at }) }
+    p.moved_to(places)
 }
 
 /// Puts down the footnotes of the innermost note. The outermost one stays open.
