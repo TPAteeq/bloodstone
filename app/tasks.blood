@@ -275,7 +275,12 @@ fn State.turn_tasks(mut s: State) -> bool needs { vault.Files } {
         if !known { s.tasks.stays.push(Stay { path: t.path.clone(), nth: t.nth, when: t.when, day: t.day }) }
         let before = s.drafts[i].doc.to_str()
         let patches = match t.what { .Turn => now.turn(s.days.today, s.drafts[i].line_break()), .Due { day } => now.set_due(day), .Rank { rank } => now.set_rank(rank) }
-        if patches.is_empty() { continue }
+        if patches.is_empty() {
+            // Only the signs behind the words are changed.
+            let words = match t.what { .Due { day } => day is .None && now.signs.due is .Some(_), .Rank { rank } => rank == 4 && now.signs.rank != 4, .Turn => false }
+            if words { s.notice = "This sign stands among the words of the task, so it was left alone. Change it in the note." }
+            continue
+        }
         s.drafts[i].change([index.Edit { from: p.from, to: p.to, text: p.text.clone() } for p in patches])
         if turns { s.tell_odd_rule(now) } else {
             s.tasks.follow = .Some((t.path.clone(), t.nth))

@@ -228,12 +228,12 @@ priv fn is_only_day(s: view str) -> bool { s[(s.find("::") ?? return false) + 2.
 /// The signs, fields and tags that end the line of a task. Only they count, as in the Tasks plugin: in front of a word, in code or in
 /// a link they are words themselves. `from` is where they start, and `ended` has the days when it was done or dropped, as
 /// `(from, to, done)`. `odd` is for a sign right in front of them whose day cannot be read.
-priv struct Tail { from: u64, ended: Vec<(u64, u64, bool)> = [], odd: bool = false }
+struct Tail { from: u64, ended: Vec<(u64, u64, bool)> = [], odd: bool = false }
 
 /// The days when a task was done or dropped.
 fn Task.last_days(t: Task) -> Vec<(u64, u64, bool)> { t.tail().ended }
 
-priv fn Task.tail(t: Task) -> Tail {
+fn Task.tail(t: Task) -> Tail {
     let out = Tail { from: t.raw.len() }
     let (words, _) = item_at(t.raw) ?? return out
     out.from = words

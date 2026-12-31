@@ -109,7 +109,7 @@ test "signs in code, in links and in front of words are words, and no tick touch
     assert next("- [ ] a 📅 2026-02-30 🔁 every day", "2026-12-31") == "none"
 }
 
-test "whatever the words of a task are, its next one has them byte for byte" (seed: u64) {
+test "whatever the words of a task are, no tick, day, priority or move changes them" (seed: u64) {
     let r = Dice { state: seed + 41000 }
     let today = d("2026-12-31")
     let signs: [str; 12] = ["✅ 2026-12-30", "❌ 2026-01-02", "📅 2026-02-03", "⏳ 2026-02-30", "🛫 2026-03-04", "➕ 2025-01-01", "🆔 ab1", "⛔ x,y", "🔁 every week", "🏁 delete", "[completion:: 2026-01-01]", "@{2026-05-06}"]
@@ -124,8 +124,20 @@ test "whatever the words of a task are, its next one has them byte for byte" (se
         // A bracket right behind would belong to the words.
         words.push(" end")
         let line = "- [ ] $words${ends[r.below(ends.len())]}"
-        let all = with_all(line, tasks_of(line)[0].turn(today)).split("\n")
+        let t = tasks_of(line)[0].clone()
+        let all = with_all(line, t.turn(today)).split("\n")
         for l in all { if !l[6..].starts_with(words) || (l[3..4] == " " && !l.contains("2027-01-01")) { std.test.fail_msg("$line\n$l") } }
+        for ps in [t.set_due(.Some(today + 5)), t.set_due(.None), t.set_rank(1), t.set_rank(4), Task { done: true, ..t.clone() }.turn(today)] {
+            let now = with_all(line, ps)
+            if !now[6..].starts_with(words) { std.test.fail_msg("$line\n$now") }
+        }
+        let set = tasks_of(with_all(line, t.set_due(.Some(today + 5))))[0].clone()
+        assert set.signs.due == .Some(today + 5) && tasks_of(with_all(line, t.set_rank(1)))[0].signs.rank == 1
+        // On a board, where the card is put with what is done, and taken out again.
+        let src = "---\nkanban-plugin: board\n---\n\n## Do\n\n$line\n\n## Done\n\n**Complete**\n- [x] $words ✅ 2026-01-01\n"
+        for (from, to) in [(0u64, 1u64), (1, 0)] {
+            for l in with_all(src, read_board(src).shift(src, from, 0, to, 0, today)).split("\n") { if l.starts_with("- [") && !l[6..].starts_with(words) { std.test.fail_msg("board: $line\n$l") } }
+        }
         assert all.len() == if line.contains(" 🏁 delete ⏳ 2026-12-31") || line.contains(" 🏁 delete 📅 2026-12-31") { 1 } else { 2 }
     }
 }
