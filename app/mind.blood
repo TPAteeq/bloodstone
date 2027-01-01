@@ -49,12 +49,8 @@ fn thoughts_of(n: note.Note, title: str) -> Vec<Thought> {
     let _ = names.take(title)
     // The levels of the headings above.
     let above: Vec<u32> = []
-    // In a note with slides, what is only for the speaker is not in a picture for others.
-    let slides = n.slides()
-    if slides.len() < 2 { slides = [] }
     for i in 0..n.blocks.len() {
         let b: view note.Block = n.blocks[i]
-        if slides.any({ x => i >= x.speech && i < x.to }) { continue }
         if n.is_embedded(b) || b.is_veiled() || b.is_foot() || b.text.plain.trim_view().is_empty() || out.len() >= MOST_THOUGHTS { continue }
         let deep: u64 = 0
         match b.kind {
@@ -145,6 +141,8 @@ fn State.act_on_mind(mut s: State, act: MindAct) {
             // Read again, so that nothing private is in the picture, and nothing half open.
             let src = match s.source_of(s.path()) { .Some(t) => t, .None => "" }
             let n = if src.is_empty() { s.pane.reader.page.note.clone() } else { note.read(src, true) }
+            // In a note with slides, what is only for the speaker is not in a picture for others.
+            if n.has_slides() && !src.is_empty() { n = note.talk_of(src, true).watched() }
             let all = thoughts_of(n, file_title(s.path()))
             if all.len() < 2 {
                 s.notice = "This note has no headings or lists to make a map of."

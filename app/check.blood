@@ -35,7 +35,7 @@ priv fn script(frame: u64) -> f32 {
 }
 
 /// Times scrolling through the open note. A frame's time covers the event, layout and drawing.
-priv fn time_scroll(mut s: State, mut sh: ui.Window, mut w: ui.Scene<Msg>) needs { ui.WindowHost, std.sys.Stdio, vault.Files, std.os.Libc } {
+priv fn time_scroll(mut s: State, mut sh: ui.Window, mut w: ui.Scene<Msg>) needs { ui.WindowHost, std.sys.Stdio, vault.Files, std.os.Libc, std.sys.Clock } {
     let built: Vec<u64> = []
     let cpu: Vec<u64> = []
     for f in 0..1000 {
@@ -53,7 +53,7 @@ priv fn time_scroll(mut s: State, mut sh: ui.Window, mut w: ui.Scene<Msg>) needs
 }
 
 /// Times typing in the middle of the open note. Nothing is saved, because only the window loop saves.
-priv fn time_typing(mut s: State, mut sh: ui.Window, mut w: ui.Scene<Msg>, name: str) needs { ui.WindowHost, std.sys.Stdio, vault.Files, Speller } {
+priv fn time_typing(mut s: State, mut sh: ui.Window, mut w: ui.Scene<Msg>, name: str) needs { ui.WindowHost, std.sys.Stdio, vault.Files, Speller, std.sys.Clock } {
     let _ = s.pane.reader.list.scroll_to(s.pane.reader.list.rows.total() / 2)
     let _ = ready(mut s, sh)
     w.invalidate()
@@ -89,7 +89,7 @@ priv fn time_typing(mut s: State, mut sh: ui.Window, mut w: ui.Scene<Msg>, name:
 }
 
 /// Ctrl+E must bring the keyboard to the side that is in use, wherever it is. Nothing is saved here either.
-priv fn try_sides(mut s: State, mut sh: ui.Window, mut w: ui.Scene<Msg>) -> bool needs { ui.WindowHost, std.sys.Stdio, vault.Files } {
+priv fn try_sides(mut s: State, mut sh: ui.Window, mut w: ui.Scene<Msg>) -> bool needs { ui.WindowHost, std.sys.Stdio, vault.Files, std.sys.Clock } {
     let fine = true
     for step in 0..3 {
         // One side, then the right one of two, then the left one.

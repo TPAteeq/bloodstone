@@ -26,62 +26,53 @@ fn State.web_page(mut s: State) -> str needs { vault.Files, std.sys.Clock } { s.
 
 /// A page, whether something was left out because a private remark has no clear end, whether because a remark was still in it, and
 /// whether a query took too long.
-struct ForOthers { html: str, cut: bool, leaked: bool, late: bool }
+/// `doubt` is true when words before a `note:` were left out with it.
+struct ForOthers { html: str, cut: bool, leaked: bool, late: bool, doubt: bool = false }
 
 /// Makes the page twice, the second time with other letters in all private remarks. Where the two differ, a remark came through by some
 /// way that nobody thought of, and that part is left out.
 fn State.page_for_others(mut s: State, most: u64 = OTHERS_NS, raw: bool = false) -> ForOthers needs { vault.Files, std.sys.Clock } {
     let path = s.pane.reader.page.path.clone()
     let src = s.source_of(path) ?? (match vault.read_note(s.lib.root, path) { .Ok(t) => t, .Err(_) => "" })
-    let inside: std.Map<str, Inlaid> = std.Map.new()
-    let unsure = false
-    if s.more.slides.exports {
-        // Taken out once and here, before anything reads the notes.
-        unsure = note.read(src, true).cut is .Some(_)
-        src = note.watched_text(src)
-        s.more.slides.watched = [path.clone()]
-        unsure = s.watch_inside(note.read(src, true), path, mut inside) || unsure
-    }
-    let own = note.read(src, true)
-    let page = make_page(own, path, s.lib, .None, mut inside, .None, true)
-    page.feet_last()
-    let answers = s.answers_for_others(page.asks, most, raw)
-    if !page.asks.is_empty() { page = s.page_with(own, path, mut answers.own, mut inside) }
-    let other_src = own.disguised(src)
-    let same = other_src == src && page.asks.is_empty()
-    let others: std.Map<str, Inlaid> = std.Map.new()
+    let slides = s.more.slides.exports
+    // Every note on the page is read for its slides once, before anything is put in it.
+    s.lib.watching = slides
+    let out = s.page_made_twice(path, src, slides, most, raw)
+    s.lib.watching = false
     s.more.slides.watched = []
-    for (p, n) in inside.entries() {
-        let changed = n.note.disguised(n.text)
-        if changed != n.text { same = false }
-        others.insert(p.clone(), Inlaid { note: note.read(changed, true), text: changed })
-    }
-    let art = s.art_for(page.note)
-    let html = export.page(page.note, file_title(path), art, s.page_look(), s.more.slides.exports)
-    let out = ForOthers { html, cut: unsure || page.note.cut is .Some(_) || answers.cut, leaked: false, late: answers.late }
-    if same { return out }
-    let twin = s.page_with(note.read(other_src, true), path, mut answers.other, mut others)
-    let twin_art = s.art_for(twin.note)
-    if export.page(twin.note, file_title(path), twin_art, s.page_look(), s.more.slides.exports) == out.html { return out }
-    out.leaked = true
-    leave_out(mut page.note, mut art, mut twin.note, mut twin_art)
-    out.html = export.page(page.note, file_title(path), art, s.page_look(), s.more.slides.exports)
-    if export.page(twin.note, file_title(path), twin_art, s.page_look(), s.more.slides.exports) != out.html { out.html = export.page(note.Note {}, file_title(path), export.Art {}, s.page_look(), s.more.slides.exports) }
     out
 }
 
-/// Reads all notes that are shown inside this one as those get them who watch the slides. True when a remark in one has no clear end.
-priv fn State.watch_inside(mut s: State, n: note.Note, path: str, mut inside: std.Map<str, Inlaid>) -> bool needs { vault.Files } {
-    let unsure = false
-    let all: std.Map<str, Inlaid> = std.Map.new()
-    let _ = make_page(n, path, s.lib, .None, mut all, .None, true)
-    for p in all.keys() {
-        let text = match vault.read_note(s.lib.root, p) { .Ok(t) => t, .Err(_) => "" }
-        if note.read(text, true).cut is .Some(_) { unsure = true }
-        inside.insert(p.clone(), watched_note(text, true))
-        s.more.slides.watched.push(p.clone())
+priv fn State.page_made_twice(mut s: State, path: str, src: str, slides: bool, most: u64, raw: bool) -> ForOthers needs { vault.Files, std.sys.Clock } {
+    let inside: std.Map<str, Inlaid> = std.Map.new()
+    let own = s.lib.inlaid(src, true)
+    let page = make_page(own.note, path, s.lib, .None, mut inside, .None, true)
+    page.feet_last()
+    if slides { s.more.slides.watched = [path.clone()]; for p in inside.keys() { s.more.slides.watched.push(p.clone()) } }
+    let answers = s.answers_for_others(page.asks, most, raw)
+    if !page.asks.is_empty() { page = s.page_with(own.note, path, mut answers.own, mut inside) }
+    let other_src = note.read(src, true).disguised(src)
+    let same = other_src == src && page.asks.is_empty()
+    let others: std.Map<str, Inlaid> = std.Map.new()
+    let doubt = own.doubt
+    for (p, n) in inside.entries() {
+        let changed = note.read(n.text, true).disguised(n.text)
+        if changed != n.text { same = false }
+        if n.doubt { doubt = true }
+        others.insert(p.clone(), s.lib.inlaid(changed, true))
     }
-    unsure
+    let art = s.art_for(page.note)
+    let html = export.page(page.note, file_title(path), art, s.page_look(), slides)
+    let out = ForOthers { html, cut: page.note.cut is .Some(_) || answers.cut, leaked: false, late: answers.late, doubt }
+    if same { return out }
+    let twin = s.page_with(s.lib.inlaid(other_src, true).note, path, mut answers.other, mut others)
+    let twin_art = s.art_for(twin.note)
+    if export.page(twin.note, file_title(path), twin_art, s.page_look(), slides) == out.html { return out }
+    out.leaked = true
+    leave_out(mut page.note, mut art, mut twin.note, mut twin_art)
+    out.html = export.page(page.note, file_title(path), art, s.page_look(), slides)
+    if export.page(twin.note, file_title(path), twin_art, s.page_look(), slides) != out.html { out.html = export.page(note.Note {}, file_title(path), export.Art {}, s.page_look(), slides) }
+    out
 }
 
 /// The page with these answers in the place of those that the app shows.
@@ -172,6 +163,7 @@ pub fn State.run_export(mut s: State) -> bool needs { vault.Files, export.Outbox
     let page = s.page_for_others()
     let slides = std.mem.replace(mut s.more.slides.exports, false)
     let less = if page.cut { " A private remark (%% or <!--) is not closed, so what follows it was left out." } else { "" }
+    if page.doubt { less.push(" Something was left out: words before a note: in the same paragraph or table could not be told apart from it. An empty line between them helps.") }
     if page.leaked { less.push(" A part that repeats a private remark was left out.") }
     if page.late { less.push(" A query took too long, and the page says so in the place of its answer.") }
     s.notice = match export.Outbox.put(if slides { "${file_title(path)} slides" } else { file_title(path) }, page.html) {

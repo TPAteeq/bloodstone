@@ -86,7 +86,13 @@ pub struct Block {
     piece: u64 = 0
     /// Where private remarks stand in it, counted from `start`. They are never in the text.
     veils: Vec<(u64, u64)> = []
+    /// What it is in a talk. Only `talk_of` says that, once, when the note is read for its slides.
+    role: Role = .Shown
 }
+
+/// A block on a slide, one that ends a slide, or words that are only for the speaker.
+@derive(Copy, Eq, Show)
+pub enum Role { Shown, Cut, Speech }
 
 @derive(Eq, Show)
 pub enum GroupKind {

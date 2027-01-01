@@ -9,6 +9,8 @@ pub struct Library { root: str = "", index: index.Index = index.Index {}, notes:
     hidden: Vec<str> = []
     /// The same files as links find them. They are apart from `index`, so that no list of notes has them.
     rest: index.Index = index.Index {}
+    /// The page is for those who watch the slides, so notes in it come without the words for their speaker.
+    watching: bool = false
 }
 
 pub fn Library.new(root: str, all: vault.Listing) -> Library {
@@ -43,7 +45,15 @@ fn Library.has(lib: Library, name: str, from: str) -> bool { lib.path_for(name, 
 struct Source { group: u64, path: str, part: str = "", text: str = "" }
 
 /// A note that is shown inside others, and the text it was read from.
-pub struct Inlaid { text: str, note: note.Note }
+/// `doubt` is true when more than the words for the speaker was left out, to be sure.
+pub struct Inlaid { text: str, note: note.Note, doubt: bool = false }
+
+/// Reads a note that is shown inside another one.
+fn Library.inlaid(lib: Library, text: str, strict: bool) -> Inlaid {
+    if !lib.watching { return Inlaid { note: note.read(text, strict), text: text.clone() } }
+    let t = note.talk_of(text, strict)
+    Inlaid { note: t.watched(), text: text.clone(), doubt: t.doubt }
+}
 
 pub struct Page { path: str = "", note: note.Note = note.Note {}, sources: Vec<Source> = [], asks: Vec<Asked> = [], ticks: Vec<TickSpot> = []
     /// The block with the cursor, and where each byte of its text stands in the file.
@@ -193,7 +203,7 @@ priv fn put_written(mut page: Page, host: note.Block, v: InnerView, lib: Library
 priv fn put_note(mut page: Page, host: note.Block, path: str, part: str, lib: Library, mut inside: std.Map<str, Inlaid>, strict: bool) needs { vault.Files } {
     if !inside.contains(path) {
         match vault.read_note(lib.root, path) {
-            .Ok(s) => { inside.insert(path.clone(), Inlaid { note: note.read(s, strict), text: s }) }
+            .Ok(s) => { inside.insert(path.clone(), lib.inlaid(s, strict)) }
             .Err(_) => {
                 let b = host.clone()
                 say_instead(mut b, "Cannot show $path here.")
