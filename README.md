@@ -296,7 +296,7 @@ These are in the command palette (`Cmd+P`).
   A link to another file that is new or changed at the remote is not brought in, and nothing else with it. Two lines are joined apart from your files, and that commit is not signed.
   No hook of git runs for it, and no setting for merges counts. Where more is needed it says so and leaves it to the Terminal: with a `pre-push` hook, a filter such as Git LFS or git-crypt, a program for merges,
   passwords or proxies in the repository's own settings, and copies with only a part of the history. When not all files can be written, those that were are put back, the branch stays, and you are told which; what cannot be put back
-  is not committed by itself or sent before you have put it in order. In the settings, the vault
+  is not committed by itself or sent before you have put it in order. A file that another program saves in the very moment of a pull can still be replaced if git ignores it. In the settings, the vault
   can be committed by itself every 10, 30 or 60 minutes when something changed. That is off at first, and never pushes.
 
 ### Join it with other programs
