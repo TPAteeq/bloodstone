@@ -329,7 +329,7 @@ These are in the command palette (`Cmd+P`).
 - A thin line in the accent colour marks what an agent wrote, and `Cmd+Z` takes it back. Each change names the note version it was
   made for. Agents cannot run code blocks, or make, rename or delete notes.
 - No password guards this way in: while Bloodstone is open, **every program that runs under your name on this Mac** can read all notes of the open vault through it, and change the note on screen,
-  without a question. Such a program could read and change the files themselves as well. Programs of other users cannot reach it. Bloodstone refuses notes that a link leads to outside the vault.
+  without a question. Such a program could read and change the files themselves as well, which is also why one that swaps folders for links again and again, in just the right moments, could still make Bloodstone read a note outside the vault. Programs of other users cannot reach it. Bloodstone refuses notes that a link leads to outside the vault.
 - Setup instructions are in [skills/bloodstone/README.md](skills/bloodstone/README.md).
 
 ### Make it yours
