@@ -92,6 +92,15 @@ fn Op.is_writing(op: Op) -> bool {
     }
 }
 
+/// Whether an op that changes the text is the person's own writing at the cursor.
+fn Op.is_by_hand(op: Op) -> bool {
+    match op {
+        .Type { .. } | .Commit { .. } | .EndCompose | .Late { .. } | .Enter | .Erase { .. } | .EraseLine { .. } | .Kill | .Indent { .. } | .Shift { .. } | .Table { .. } | .DropTable | .NextHeading | .Wrap { .. } | .Check | .DropLines | .Link | .Cut | .Paste | .PutName { .. } => true
+        .Write { act } => !(act is .Tidy { .. } | .Carry { .. })
+        _ => false
+    }
+}
+
 /// The clipboard.
 pub service Board {
     fn read() -> str
@@ -466,7 +475,7 @@ priv fn State.run_side(mut s: State, move ops: Vec<Wish>, first: u64) needs { va
         }
         if on_page && to is .Some(at) && (op.is_for_host() || is_same_pen(w.pen, s.pane.inner)) {
             // Saving, copying and letting go leave the view where it is.
-            if !(op is .Save || op is .Copy || op is .Release || op.is_for_host() && !(op is .AddBlock { .. })) { follow = true }
+            if !(op is .Save || op is .Copy || op is .Release || op.is_for_host()) { follow = true }
             if op.is_for_host() { s.run_wish(at, op) } else { s.run_inner(at, op) }
             s.pane.press.held = held
             if op is .Leave && !s.pane.editing { s.drop_inner() }
@@ -728,7 +737,7 @@ fn State.run_op(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, Board 
         .AddBlock { text } => {
             let end = s.drafts[i].doc.len()
             s.drafts[i].add_block(s.pane.editing, text)
-            s.lay_draft(i)
+            if s.pen_draft() == .Some(i) { s.lay_draft(i) }
             if !s.pane.editing { s.show_change(end) }
         }
         .Begin => {

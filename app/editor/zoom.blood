@@ -53,6 +53,10 @@ fn State.zoom_to(mut s: State, at: Option<u64>) {
 fn State.turn_zoom(mut s: State) {
     let i = s.open_draft() ?? return
     if s.drafts[i].zoom is .Some(_) { return s.zoom_to(.None) }
+    if s.pane.inner is .Some(_) {
+        s.notice = ONLY_OPEN_NOTE.clone()
+        return
+    }
     let from: Option<u64> = .None
     if s.pane.editing { from = s.pane.reader.block_with(s.drafts[i].sel.caret) } else {
         let all = s.pane.reader.sections()

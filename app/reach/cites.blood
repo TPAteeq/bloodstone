@@ -92,7 +92,7 @@ fn State.cite_job(mut s: State) -> Option<CiteJob> {
             s.more.reach.cites.check = false
             return .None
         }
-        let named = s.pane.names_sources() || (match s.open_draft() { .Some(i) => s.drafts[i].cite_start() is .Some(_), .None => false }) || (match s.other { .Some(o) => o.names_sources(), .None => false })
+        let named = s.pane.names_sources() || (match s.pen_draft() { .Some(i) => s.drafts[i].cite_start() is .Some(_), .None => false }) || (match s.other { .Some(o) => o.names_sources(), .None => false })
         if !named { return .None }
         s.more.reach.cites.wanted = true
     }
@@ -131,7 +131,7 @@ fn State.hear_cites(mut s: State, move said: CitesSaid) needs { vault.Files } {
         s.flip()
     }
     // Somebody writes a name, and waits.
-    if s.pane.editing && !s.names.on && s.open_draft() is .Some(i) { let _ = s.offer_cites(i) }
+    if s.pane.editing && !s.names.on && s.pen_draft() is .Some(i) { let _ = s.offer_cites(i) }
 }
 
 /// Draws the open note again when it names sources.
@@ -250,9 +250,8 @@ fn State.cite_commands(s: State, mut out: Vec<Command>) {
 
 /// The source that the cursor stands in.
 priv fn State.source_here(s: State) -> Option<str> {
-    if !s.pane.editing { return .None }
-    let i = s.open_draft()?
-    let at = s.drafts[i].sel.caret
+    let p = s.pen_at_work()?
+    let (i, at) = (p.draft, p.caret)
     let (from, to) = note.line_around(s.drafts[i].text(), at)
     let line = s.drafts[i].text()[from..to].clone()
     for c in cite.cited_in(line) {
@@ -276,7 +275,7 @@ fn State.act_on_cite(mut s: State, act: CiteAct) {
         .Show { key } => { let _ = s.ask_cite(key) }
         .Here => {
             let name = s.source_here() ?? return
-            if s.lib.path_for(name, s.path()) is .Some(path) { s.open(path, "", true) } else { let _ = s.ask_cite(name) }
+            if s.lib.path_for(name, s.chosen_in()) is .Some(path) { s.open(path, "", true) } else { let _ = s.ask_cite(name) }
         }
         .Note => {
             let name = s.more.reach.cites.on.clone() ?? return

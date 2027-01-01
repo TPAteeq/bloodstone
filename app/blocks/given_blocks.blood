@@ -108,12 +108,12 @@ priv fn put_box(mut page: Page, host: note.Block, path: str, lib: Library, deep:
     page.note.groups.push(note.Group { kind: .Found, parent: host.group, depth: host.depth })
     let group = outer + 1
     page.note.groups.push(note.Group { kind: .Callout { style, folds, open: set.get_cloned("collapse") != .Some("closed") }, parent: .Some(outer), depth: host.depth })
-    let head = note.read(title, true)
+    let head = lib.inlaid(title, true).note
     let words = if head.blocks.is_empty() { note.Text { plain: title } } else { head.blocks[0].text.clone() }
     check_links(mut words, path, lib)
     page.note.blocks.push(stand_in(host, note.Block { kind: .Title, start: 0, end: 0, quote: 1, text: move words }, group, true))
     // Read as for others, so that a remark without an end does not show what follows it.
-    let n = note.read(body, true)
+    let n = lib.inlaid(body, true).note
     let above = lines_above(host, body, line)
     let count = LineCount {}
     let first = page.note.groups.len()

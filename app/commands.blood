@@ -72,7 +72,7 @@ fn State.plain_commands(s: State) -> Vec<Command> {
     if here.is_empty() || s.pane.reader.page.path != here { return out }
     out.push(command("Find and replace in this note", if mac { "Ctrl+Alt+F" } else { "Ctrl+H" }, .Here { act: .Open { replace: true } }))
     out.push(command("Add a property", "Ctrl+;", .Ask { question: .NewProperty }))
-    if s.heading_here() is .Some(h) { out.push(command("Rename the heading “${h.words}” and all links to it", "", .Ask { question: .Heading { path: here.clone(), start: h.start, was: h.words.clone() } })) }
+    if s.heading_here() is .Some(h) { out.push(command("Rename the heading “${h.words}” and all links to it", "", .Ask { question: .Heading { path: h.path.clone(), start: h.start, was: h.words.clone() } })) }
     out.push(command("Rename or move this note", "F2", .Ask { question: .Rename { path: here.clone() } }))
     out.push(command("Delete this note", "", .Ask { question: .Delete { path: here } }))
     if s.pane.editing { out.push(command("Check or uncheck this line", "Ctrl+L", .Edit { op: .Check })) }

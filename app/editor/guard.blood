@@ -203,9 +203,16 @@ priv fn Draft.keep_try(mut d: Draft, move was: BeforeTry) {
     if d.lack is .Some(l) && l.rev == tried { d.lack = .Some(Lack { rev: d.doc.rev(), at: l.at, col: l.col }) }
 }
 
-/// Does `op`, and makes sure of the tables it starts in: what it comes to is worked out and read before the document changes.
+/// Does `op`. The steps that the person wrote with the keys are known as such.
 fn State.run_guarded(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, Board } {
     if s.vim_op(i, op) { return }
+    s.drafts[i].by_hand = op.is_by_hand()
+    s.run_tried(i, op)
+    for d in mut s.drafts { d.by_hand = false }
+}
+
+/// Makes sure of the tables that `op` starts in: what it comes to is worked out and read before the document changes.
+priv fn State.run_tried(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, Board } {
     let .Some(f) = s.fence(i, op) else {
         s.run_op(i, op)
         return

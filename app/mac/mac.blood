@@ -123,7 +123,7 @@ fn State.act_on_mac(mut s: State, act: MacAct) {
                 return
             }
             let day = if today { s.days.today } else { s.mac.events.shown(s.days.today) }
-            s.mac.events.into = .Some((s.path(), day))
+            s.mac.events.into = .Some((s.chosen_in(), day))
             if s.mac.events.got != .Some(day) {
                 s.mac.events.day = if day == s.days.today { 0 } else { day }
                 s.ask_events(false)
@@ -160,9 +160,9 @@ priv fn State.ask_events(mut s: State, may_ask: bool) {
 priv fn State.send_task(mut s: State) {
     if !s.mac.sends { return }
     let found: Option<note.Task> = .None
-    if s.open_draft() is .Some(i) && s.pane.editing {
-        let src = s.drafts[i].doc.text()
-        let from = s.drafts[i].sel.caret
+    if s.pen_at_work() is .Some(p) {
+        let src = s.drafts[p.draft].doc.text()
+        let from = p.caret
         while from > 0 && src.byte(from - 1) != '\n' { from -= 1 }
         found = note.task_at(src, from)
     }
@@ -178,7 +178,7 @@ priv fn State.send_task(mut s: State) {
     } else if t.signs.due is .Some(day) { a = day_ask("remind", day) }
     if words.is_empty() { return }
     a.title = words
-    a.text = "From the note ${file_title(s.path())}."
+    a.text = "From the note ${file_title(s.chosen_in())}."
     s.mac.ask(move a)
 }
 
@@ -198,7 +198,7 @@ fn spoken(src: str) -> str {
 
 priv fn State.read_aloud(mut s: State) {
     let text = s.chosen_anywhere()
-    if text.is_empty() && s.pane.sheet() is .Note && s.open_draft() is .Some(i) { text = s.drafts[i].doc.text().to_owned() }
+    if text.is_empty() && s.pane.sheet() is .Note && s.pen_place() is .Some(p) { text = s.text_on_show(p) }
     if !(s.pane.sheet() is .Pdf) { text = spoken(text) }
     if text.is_empty() {
         s.notice = "There are no words to read aloud."
@@ -216,9 +216,9 @@ priv fn State.read_aloud(mut s: State) {
 /// The Mac shows what its dictionaries say, beside the word.
 priv fn State.look_up(mut s: State) {
     let words = s.chosen_anywhere()
-    if words.is_empty() && s.pane.editing && s.open_draft() is .Some(i) {
-        let (from, to) = s.drafts[i].word_at(s.drafts[i].sel.caret)
-        words = s.drafts[i].doc.text()[from..to].clone()
+    if words.is_empty() && s.pen_at_work() is .Some(p) {
+        let (from, to) = s.drafts[p.draft].word_at(p.caret)
+        words = s.drafts[p.draft].doc.text()[from..to].clone()
     }
     words = eyes.one_line(words)
     if words.is_empty() || words.len() > 400 {
@@ -339,9 +339,12 @@ priv fn State.run_events(mut s: State) -> bool needs { vault.Files } {
     }
     let near = if s.drafts[i].sel.caret > 0 { s.drafts[i].raw_range().1 } else { s.drafts[i].doc.len() }
     let (from, whole) = s.drafts[i].block_at(near, events_text(s.mac.events.list))
-    s.drafts[i].swap(from, from, whole)
+    if s.edit_shown(i, [index.Edit { from, to: from, text: whole.clone() }]) is .Some(why) {
+        s.notice = why
+        return true
+    }
     s.drafts[i].go(from + whole.trim_end_view().len(), false)
-    s.changed_draft(i)
+    s.drafts[i].keep_in_span()
     true
 }
 

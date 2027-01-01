@@ -10,7 +10,8 @@ what you write appears there at once, and one press of Ctrl+Z takes your last ch
 
 ## How to change a note
 
-1. `get_context` tells the open note, its `version`, the section on screen, and `selection`: "this" means the selection.
+1. `get_context` tells the note the user works in, its `version`, the section on screen, and `selection`: "this" means the selection.
+   That note can be shown inside another one, which is then `shown_in`.
 2. `read_note` gives the whole text, when you need more than the selection.
 3. Write with `replace_selection` or `insert_block`, and give the `version` you last saw. Each answer has the new version.
    - Without a selection, give `old_text`: a text that is in the note exactly once.

@@ -53,10 +53,11 @@ struct Source { group: u64, path: str, part: str = "", text: str = "" }
 /// `doubt` is true when more than the words for the speaker was left out, to be sure.
 pub struct Inlaid { text: str, note: note.Note, doubt: bool = false }
 
-/// Reads a note that is shown inside another one.
+/// Reads what is shown inside a note: another note, the text of a card, or the inside of a box. This is the only way in, so that what people
+/// watch never has the speaker's words, nor a remark whose end is missing.
 fn Library.inlaid(lib: Library, text: str, strict: bool) -> Inlaid {
     if !lib.watching { return Inlaid { note: note.read(text, strict), text: text.clone() } }
-    let t = note.talk_of(text, strict)
+    let t = note.talk_of(text, true)
     Inlaid { note: t.watched(), text: text.clone(), doubt: t.doubt }
 }
 
@@ -295,7 +296,7 @@ priv fn put_note(mut page: Page, host: note.Block, path: str, part: str, lib: Li
 
 /// Puts a small picture of the canvas at `path` in place of `host`, under its name.
 priv fn put_board(mut page: Page, host: note.Block, path: str, lib: Library, mut inside: std.Map<str, Inlaid>, strict: bool) needs { vault.Files } {
-    let view = view_block(path, lib.root, mut inside, strict)
+    let view = view_block(path, lib, mut inside, strict)
     if view.info.is_empty() {
         let b = host.clone()
         say_instead(mut b, view.text.plain)

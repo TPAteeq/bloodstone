@@ -35,7 +35,7 @@ fn State.put_answer(mut s: State, move text: str) {
         return
     }
     s.more.reach.ask.puts += 1
-    s.more.reach.ask.put = .Some(PutText { text, path: s.path(), since: s.now, nth: s.more.reach.ask.puts })
+    s.more.reach.ask.put = .Some(PutText { text, path: s.chosen_in(), since: s.now, nth: s.more.reach.ask.puts })
 }
 
 /// The user has seen the exact text and says yes.
@@ -43,7 +43,7 @@ fn State.put_seen(mut s: State) {
     let .Some(p) = s.more.reach.ask.put else { return }
     if s.now < p.since + TOO_SOON_NS || !s.tell_read() { return }
     let text = s.more.reach.told.text.clone()
-    if p.path != s.path() { return s.put_answer(move text) }
+    if p.path != s.chosen_in() { return s.put_answer(move text) }
     s.more.reach.ask.put = .None
     s.more.reach.ask.on = false
     s.add_op(.AddBlock { text })

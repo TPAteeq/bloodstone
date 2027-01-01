@@ -63,10 +63,9 @@ fn all_comments() -> Msg { comments(.Open { near: .None, at: Spot { x: 0.0, y: 0
 
 /// The comment that the cursor touches.
 priv fn State.comment_here(s: State) -> Option<SeenComment> {
-    let i = s.open_draft() ?? return .None
-    if !s.pane.editing || !(s.pane.inner is .None) { return .None }
-    let at = s.drafts[i].sel.caret
-    let src = s.drafts[i].doc.to_str()
+    let p = s.pen_at_work()?
+    let at = p.caret
+    let src = s.drafts[p.draft].doc.to_str()
     let it = note.comments_of(src).find({ c => c.from <= at && at <= c.to })?
     .Some(SeenComment { lines: seen_lines(src, print_all(src), it.from, it.to), it })
 }
@@ -75,12 +74,15 @@ fn State.act_on_comments(mut s: State, act: CommentAct) {
     let path = s.path()
     match act {
         .Add => {
-            let i = s.open_draft() ?? return
-            if !s.pane.editing || !(s.pane.inner is .None) {
+            if !(s.pane.sheet() is .Note) {
+                s.notice = "Comments can only be written in notes."
+                return
+            }
+            let p = s.pen_at_work() ?? {
                 s.notice = "Click into the words that the comment is about first."
                 return
             }
-            s.ask(.Comment { path, print: print_all(s.drafts[i].doc.to_str()), at: s.drafts[i].high(), was: .None })
+            s.ask(.Comment { path: p.path.clone(), print: print_all(s.drafts[p.draft].doc.to_str()), at: p.to, was: .None })
         }
         .Open { near, at } => {
             s.close_panels()
@@ -112,7 +114,7 @@ fn State.act_on_comments(mut s: State, act: CommentAct) {
             s.more.comments.jobs.push(.Remove { path: s.more.comments.path.clone(), was })
         }
         .RemoveHere => match s.comment_here() {
-            .Some(was) => s.more.comments.jobs.push(.Remove { path, was })
+            .Some(was) => s.more.comments.jobs.push(.Remove { path: s.chosen_in(), was })
             .None => { s.notice = "There is no comment at the cursor." }
         }
     }
@@ -154,9 +156,7 @@ fn State.tend_comments(mut s: State) needs { vault.Files } {
             match edit {
                 .Err(why) => { s.notice = why }
                 .Ok(e) => {
-                    s.drafts[i].change([e])
-                    s.changed_draft(i)
-                    if j is .Remove { .. } { s.notice = keys("The comment is gone. Ctrl+Z takes it back.") }
+                    if s.edit_shown(i, [e]) is .Some(why) { s.notice = why } else if j is .Remove { .. } { s.notice = keys("The comment is gone. Ctrl+Z takes it back.") }
                 }
             }
         }
