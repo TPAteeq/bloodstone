@@ -95,6 +95,9 @@ fn is_same_pen(a: Option<Inner>, b: Option<Inner>) -> bool {
     if a is .Some(x) && b is .Some(y) { x.path == y.path && x.part == y.part } else { a is .None && b is .None }
 }
 
+/// Whether a click on this side was not heard yet.
+fn State.click_waits(s: State) -> bool { s.ops.any({ w => w.right == s.right && w.op is .Press { extend: false, .. } }) }
+
 /// The embed that has the cursor when all is done that waits on this side.
 fn State.pen_ahead(s: State) -> Option<Inner> {
     for back in 1..=s.ops.len() {

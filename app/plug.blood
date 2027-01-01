@@ -127,6 +127,8 @@ fn State.plug_run(s: State, id: str, what: plugin.What) -> Option<PlugRun> {
     if !r.runs() { return .None }
     let (open, shown): (Option<plugin.Open>, str) = (.None, "")
     let sees = r.may.contains(.ReadNote) || r.may.contains(.ChangeNote)
+    // Behind a click that was not heard yet it is not known which note is meant.
+    if sees && !(what is .Event { .. }) && s.click_waits() { return .None }
     if sees && s.pane.sheet() is .Note {
         // An event is about the open note, all else about the one with the cursor.
         let path = if what is .Event { .. } { s.path() } else { s.chosen_in() }

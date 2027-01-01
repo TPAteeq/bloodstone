@@ -287,3 +287,38 @@ test "comments, events, counts, links and agents mean the note with the cursor" 
         assert typed_in(s, "n.md").contains("For the host.") && typed_in(s, "in.md") == OWN_WORDS && s.chosen_in() == "in.md"
     } }
 }
+
+test "a command right behind a click, before the click was heard, does nothing in the note of before" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, plugin.Home.Disk("/c") } { provide { save.Notes.Disk("/e", "/b") } {
+        plant("aa", "\"commands\",\"read-note\",\"change-note\"", "plugin.command('Go', () => { app.edit(0, 0, 'X') })")
+        put("/e/in.md", "- [ ] Inner task\n")
+        let s = plug_desk("- [ ] Outer task\n\n![[in]]\n", ["aa"])
+        embed_tap(mut s, 9, "Outer task")
+        let was = typed_in(s, "n.md")
+        assert s.task_here() is .Some(t) && t.path == "n.md"
+        let (x, y) = embed_spot(s, 0, "Inner task")
+        s.add_op(.Press { x, y, clicks: 1, extend: false })
+        assert s.task_here() is .None && s.pen_place() is .None
+        go(mut s, "aa")
+        turn(mut s)
+        assert typed_in(s, "n.md") == was
+        // Once it was heard, all is as always.
+        assert s.task_here() is .Some(t) && t.path == "in.md"
+    } }
+}
+
+test "a change that is refused in a part of a note leaves what redo has" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } { provide { save.Notes.Disk("/e", "/b") } {
+        put("/e/in.md", "# Part\n\nKeep\n")
+        let s = desk("Host\n\n![[in#Part]]\n")
+        tell(mut s, .Noted)
+        embed_tap(mut s, 0, "Keep")
+        act(mut s, .Type { text: " more" })
+        let long = typed_in(s, "in.md")
+        act(mut s, .Undo)
+        let .Some(i) = s.draft_at("in.md") else { assert false }
+        assert s.edit_shown(i, [index.Edit { from: 2, to: 6, text: "Renamed" }]) == .Some(FOUND_BY)
+        act(mut s, .Redo)
+        assert long.contains("more") && typed_in(s, "in.md") == long
+    } }
+}

@@ -11,6 +11,8 @@ const ONLY_OPEN_NOTE: str = "This works only in the open note, not in one that i
 
 /// The one answer to which draft, place and note a command means. A card belongs to its canvas.
 fn State.pen_place(s: State) -> Option<PenPlace> {
+    // Where the cursor will be is not known before the click is heard, and where it was is not meant any more.
+    if s.click_waits() { return .None }
     let i = s.pen_draft()?
     let d = s.drafts.get_view(i)?
     let p = PenPlace { draft: i, path: s.chosen_in(), caret: d.sel.caret, from: d.low(), to: d.high() }
@@ -34,15 +36,17 @@ fn State.text_on_show(s: State, p: PenPlace) -> str {
 /// Changes a draft as one step and shows it, wherever it is on show. Says why when it would change what an embed does not show, or the
 /// heading it is found by, and then nothing is changed.
 fn State.edit_shown(mut s: State, i: u64, edits: Vec<index.Edit>) -> Option<str> needs { vault.Files } {
-    let (span, steps) = (s.drafts[i].span, s.drafts[i].trail.len())
+    let span = s.drafts[i].span
     let part = if s.pane.inner is .Some(n) && n.path == s.drafts[i].path { n.part.clone() } else { "" }
     if !part.is_empty() && span is .Some((a, z)) && edits.any({ e => e.from < a || e.to > z }) { return .Some(NOT_HERE) }
-    s.drafts[i].change(edits)
-    if !part.is_empty() && !s.drafts[i].part_stands(part) {
-        s.drafts[i].back_to(steps)
-        s.drafts[i].span = span
-        return .Some(FOUND_BY)
+    // Tried on a copy, so that a refusal takes nothing from undo and redo.
+    if !part.is_empty() {
+        let trial = Draft.new(s.drafts[i].path, s.drafts[i].doc.to_str())
+        trial.span = span
+        trial.change(edits)
+        if !trial.part_stands(part) { return .Some(FOUND_BY) }
     }
+    s.drafts[i].change(edits)
     s.names.on = false
     s.show_edited(i)
     .None
