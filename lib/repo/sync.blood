@@ -115,7 +115,8 @@ pub fn look(root: str, to: Way) -> Result<Pull, str> needs { std.sys.Process, st
     let now = match way(root) { .Ok(w) => w, .Err(why) => return .Err(why) }
     let address = match address_of(root, to.remote) { .Ok(a) => a, .Err(why) => return .Err(why) }
     if now != to || shown_url(address) != to.url { return .Err("the branch or its remote changed. Look again and press once more") }
-    let place = Place { name: "bloodstone-${std.perf.now_ns()}", address }
+    let (process, number) = std.sys.Fs.temp_seed("place")
+    let place = Place { name: "bloodstone-$process-$number", address }
     if is_halfway(root) { return .Err("git is in the middle of a merge or something like it. End that in the Terminal first") }
     let own = to.own()
     let head = match git(root, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]) { .Ok(h) => line_of(h), .Err(_) => return .Err("there are no commits yet") }
