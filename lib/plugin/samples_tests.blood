@@ -59,6 +59,11 @@ test "the sample for headings puts a list in and renews only that" {
         let t = "---\nx: 1\n---\n\n## One [a]\n~~~\n# not this\n~~~\n### Two\n"
         let put = What.Command { name: "Put in or renew the list of headings" }
         let list = "<!-- contents -->\n- [[#One a]]\n  - [[#Two]]\n<!-- /contents -->"
+        // With the cursor in a line, the list goes below that line.
+        for (t, at, want) in [("# One\nx\n", 5u64, "# One\n\nLIST\nx\n"), ("# One\r\nx", 3, "# One\r\n\r\nLIST\r\nx"), ("x\n# One", 7, "x\n# One\n\nLIST")] {
+            let eol = if t.contains("\r") { "\r\n" } else { "\n" }
+            assert after(t, sample("contents", put, on(t, at, at))) == want.replace("LIST", "<!-- contents -->$eol- [[#One]]$eol<!-- /contents -->")
+        }
         let first = after(t, sample("contents", put, on(t, 13, 13)))
         assert first == "---\nx: 1\n---\n$list\n\n## One [a]\n~~~\n# not this\n~~~\n### Two\n"
         assert after(first, sample("contents", put, on(first, 0, 0))) == "said: The list is up to date."

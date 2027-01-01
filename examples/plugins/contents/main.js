@@ -56,5 +56,11 @@ plugin.command('Put in or renew the list of headings', () => {
     if (note.text.slice(from, to + END.length) === list) app.say('The list is up to date.');
     else app.edit(from, to + END.length, list);
   } else if (from >= 0) app.say('The end of the list is missing: ' + END);
-  else app.insert(list + eol);
+  else {
+    const { from: here, to: last } = app.cursor();
+    if (here === 0 || note.text[here - 1] === '\n') return app.insert(list + eol);
+    // The cursor stands in a line, which stays whole: the list goes below it.
+    const end = last + note.text.slice(last).split('\n')[0].replace(/\r$/, '').length;
+    app.edit(end, end, eol + eol + list);
+  }
 });
