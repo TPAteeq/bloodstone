@@ -275,6 +275,40 @@ priv fn text_at(at: str) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoE
     try { .Some(std.text.from_utf8(bytes)?) } catch { std.Malformed { .. } => fail std.sys.io(.Invalid, at) }
 }
 
+/// The real place of a note and what it says, or nothing when there is none. Another program, such as a git, may put a link in its place
+/// between two looks, so the file that was open must still be the one at that place afterwards.
+priv fn text_in(root: str, path: str) -> Option<(str, str)> needs { std.sys.Fs } fails { std.sys.IoError } {
+    // A program that saves by a new file changes it as well. Then the new one is read.
+    for _ in 0..3 {
+        try {
+            let at = real_file(root, path)?
+            let (bytes, was) = read_open(at)?
+            // In this order: a link that came before the file was opened and is there until the last look is seen in the middle.
+            if real_file(root, path)? != at { continue }
+            let now = std.sys.Fs.stat(at)?
+            if now.inode == was.inode && now.dev == was.dev {
+                return .Some((at, try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => fail std.sys.io(.Invalid, path) }))
+            }
+        } catch {
+            std.sys.IoError { kind: .NotFound, .. } => return .None
+            _ => ?
+        }
+    }
+    fail std.sys.io(.Denied, path)
+}
+
+priv fn read_open(at: str) -> (Vec<u8>, std.sys.Stat) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(at, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let st = std.sys.Fs.stat_fd(fd)?
+    if st.kind != .File { fail std.sys.io(.Invalid, at) }
+    let all = std.bytes.Bytes.new()
+    loop { if std.sys.Fs.read_at(fd, all.len(), 1 << 20, mut all)? == 0 { break } }
+    (all.view_of().to_vec(), st)
+}
+
+priv fn theirs_in(root: str, path: str) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } { if text_in(root, path)? is .Some((_, t)) { .Some(t) } else { .None } }
+
 /// A hidden name next to the note, which no program shows.
 priv fn spare_name(dir: str) -> str needs { std.sys.Fs } {
     let (process, number) = std.sys.Fs.temp_seed("note")
@@ -373,15 +407,10 @@ priv fn is_kept(backup: str, h: Held) -> bool needs { std.sys.Fs, std.sys.Clock 
 priv fn write_note(root: str, backup: str, swap: Swap, mut held: Vec<Held>) -> Outcome needs { Disk, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let Swap { path, base, text, keep } = swap.clone()
     if !is_plain(path) && !is_plain_base(path) { fail std.sys.io(.Invalid, path) }
-    let at = try { real_file(root, path)? } catch {
-        std.sys.IoError { kind: .NotFound, .. } => return .Changed { theirs: .None }
-        _ => ?
-    }
-    match text_at(at)? {
-        .None => return .Changed { theirs: .None }
-        // An earlier save may have got this far before something else failed.
-        .Some(now) => if now == text { return .Done } else if now != base { return .Changed { theirs: .Some(now) } }
-    }
+    let .Some((at, now)) = text_in(root, path)? else { return .Changed { theirs: .None } }
+    // An earlier save may have got this far before something else failed.
+    if now == text { return .Done }
+    if now != base { return .Changed { theirs: .Some(now) } }
     // Without a place for the old version nothing is written.
     std.sys.Fs.make_dir_all("$backup/$path")?
     if keep { keep_text(backup, path, base)? }
@@ -394,6 +423,7 @@ priv fn write_note(root: str, backup: str, swap: Swap, mut held: Vec<Held>) -> O
     let swapped = false
     defer { if !swapped { let _ = drop_file(spare) } }
     put_text(spare, text, .Truncate)?
+    if real_file(root, path)? != at { fail std.sys.io(.Denied, path) }
     let can = Disk.has_swap(dir)
     if can {
         try { std.sys.Fs.exchange(spare, at)? } catch {
@@ -409,7 +439,7 @@ priv fn write_note(root: str, backup: str, swap: Swap, mut held: Vec<Held>) -> O
         std.sys.Fs.exchange(spare, at)?
         let ours = try { text_at(spare)? } catch { std.sys.IoError { .. } => .None }
         if ours is .Some(o) && o == text { let _ = drop_file(spare) } else { put_away(spare, backup, path)? }
-        return .Changed { theirs: text_at(at)? }
+        return .Changed { theirs: theirs_in(root, path)? }
     }
     sync_folder(dir)?
     // Moving the old file, and not a copy of it, also catches a program that still has it open.
@@ -433,13 +463,13 @@ priv fn replace_note(root: str, backup: str, swap: Swap, spare: str, at: str, mu
         }
         .No => ()
         .Over { theirs } => {
-            let back = settle(root, backup, Held { path, theirs }, std.bytes.of_str(swap.text).view_of(), mut held)
+            let back = settle(root, backup, Held { path: path.clone(), theirs }, std.bytes.of_str(swap.text).view_of(), mut held)
             if !held.is_empty() { return .Failed { why: "what another program wrote at the same moment has no place yet. Make room on the disk, and leave the app open" } }
             // Some later version may be in the note by now.
             if !back && text_at(at)? is .Some(now) && now == swap.text { return .Failed { why: "another program changed it at the same moment. What it wrote is with the older versions" } }
         }
     }
-    .Changed { theirs: text_at(at)? }
+    .Changed { theirs: theirs_in(root, path)? }
 }
 
 /// Keeps a version as it is, also when it is no text.

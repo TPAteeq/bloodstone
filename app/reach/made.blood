@@ -16,7 +16,7 @@ fn print_bytes(all: [u8]) -> (u64, u32) {
 priv fn State.print_now(s: State, path: str, most: u64) -> Option<(u64, u32)> needs { vault.Files } {
     if !s.is_settled(path) { return .None }
     if s.draft_at(path) is .Some(_) { return .Some(print_all(s.says(path)?)) }
-    try { .Some(print_bytes(vault.Files.read_small(vault.real_inside(s.lib.root, path)?, most)?.view_of())) } catch { std.sys.IoError { .. } => .None }
+    try { .Some(print_bytes(vault.read_inside(s.lib.root, path, most)?.view_of())) } catch { std.sys.IoError { .. } => .None }
 }
 
 /// Moves a new file to the folder .trash. False when it changed since or cannot be moved.
