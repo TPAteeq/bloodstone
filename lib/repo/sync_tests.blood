@@ -183,7 +183,8 @@ test "what a pull would replace is known before, and a remote that moves in betw
         let .Ok(q) = look(b, to) else { assert false; return }
         sh("$root/far.git", "git update-ref refs/heads/main main~1")?
         let far = sh("$root/far.git", "git rev-parse main")?
-        assert finish(b, to, q) is .Err(why) && why.contains("nothing was pushed") && sh("$root/far.git", "git rev-parse main")? == far
+        // Nothing of it is forced away, and it goes forward again.
+        assert finish(b, to, q) is .Ok(_) && sh("$root/far.git", "git merge-base --is-ancestor $far main && git rev-parse main")? == sh(b, "git rev-parse main")?
         assert sh(b, "git for-each-ref refs/bloodstone")? == ""
         std.sys.Fs.remove_tree(root)?
     }

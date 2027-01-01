@@ -94,6 +94,10 @@ priv fn shown_words(line: str) -> str { std.text.join([if w.contains("://") { sh
 /// A merge or something like it that was begun and not ended.
 pub fn is_halfway(root: str) -> bool needs { std.sys.Process, std.sys.Fs } {
     let at = match git(root, ["rev-parse", "--absolute-git-dir"]) { .Ok(t) => line_of(t), .Err(_) => return false }
+    is_halfway_at(at)
+}
+
+priv fn is_halfway_at(at: str) -> bool needs { std.sys.Fs } {
     ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD", "rebase-merge", "rebase-apply"].any({ n => kind_at("$at/$n") is .Some(_) })
 }
 
@@ -115,6 +119,8 @@ pub fn look(root: str, to: Way) -> Result<Pull, str> needs { std.sys.Process, st
     let now = match way(root) { .Ok(w) => w, .Err(why) => return .Err(why) }
     let address = match address_of(root, to.remote) { .Ok(a) => a, .Err(why) => return .Err(why) }
     if now != to || shown_url(address) != to.url { return .Err("the branch or its remote changed. Look again and press once more") }
+    if unfit(root) is .Some(why) { return .Err(why) }
+    if is_unfinished(root) { return .Err(BROKE_OFF) }
     if is_halfway(root) { return .Err("git is in the middle of a merge or something like it. End that in the Terminal first") }
     let own = to.own()
     let head = match git(root, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]) { .Ok(h) => line_of(h), .Err(_) => return .Err("there are no commits yet") }
@@ -130,14 +136,14 @@ pub fn look(root: str, to: Way) -> Result<Pull, str> needs { std.sys.Process, st
         return .Ok(p)
     }
     // What comes is not given a name: other windows may fetch into the same repository. What counts is the commit that the remote named.
-    if far(root, address, ["fetch", "--no-tags", "--no-recurse-submodules", "--no-auto-maintenance", "--no-write-fetch-head", "--refmap=", THERE.clone(), "refs/heads/${to.there}"]) is .Err(why) { return .Err(why) }
+    if far(root, address, ["fetch", "--no-tags", "--no-recurse-submodules", "--no-auto-maintenance", "--no-prune", "--no-write-fetch-head", "--refmap=", THERE.clone(), "refs/heads/${to.there}"]) is .Err(why) { return .Err(why) }
     if git(root, ["cat-file", "-e", "$tip^{commit}"]) is .Err(_) { return .Err("somebody pushed in the same moment. Try again") }
     if !was.is_empty() && !is_before(root, was, tip) { return .Err("$GONE_THERE at the last look: its history was written anew. Nothing was pulled or pushed. Look at it in the Terminal") }
     // The same, when something else has fetched since. Git keeps a diary of where the remote was.
     if has_dropped(root, own, head, tip) { return .Err("$GONE_THERE: some of your commits were there once, and somebody took them away. Nothing was pulled or pushed. Look at it in the Terminal") }
     let counts = match git(root, ["rev-list", "--left-right", "--count", "$head...$tip", "--"]) { .Ok(t) => t.trim().replace("\t", " ").split(" "), .Err(why) => return .Err(why) }
     let p = Pull { address, head: head.clone(), tip: tip.clone(), ahead: number_in(counts[0]), came: if counts.len() > 1 { number_in(counts[counts.len() - 1]) } else { 0 }, was }
-    if p.came == 0 { return .Ok(p) }
+    if p.came == 0 { return if filtered(root, [], head) is .Some(why) { .Err(why) } else { .Ok(p) } }
     // What the files will be: those of the remote, or of both lines joined. The latter first only in thought, which changes no file.
     let after = tip.clone()
     if p.ahead > 0 {
@@ -149,29 +155,17 @@ pub fn look(root: str, to: Way) -> Result<Pull, str> needs { std.sys.Process, st
                 else if why.contains("usage") || why.contains("unknown option") { "this git is too old to join two lines safely. Update it, or merge in the Terminal" } else { why })
         }
     }
-    if links_in(root, head, after) is .Some(why) { return .Err(why) }
+    let moves = match moves_of(root, head, after) { .Ok(m) => m, .Err(why) => return .Err(why) }
+    // Through a link this app and others would read and write what lies outside the vault.
+    for m in moves { if m.mode == "120000" { return .Err("${m.path} is a link to another file at the remote, and links are not brought in. Nothing was changed. Look at it, and pull in the Terminal if you want it") } }
+    if filtered(root, moves, after) is .Some(why) { return .Err(why) }
     if p.ahead > 0 { p.tree = after.clone() }
-    let changed = match changes(root, head, after, "ACDMRTUXB") { .Ok(all) => all, .Err(why) => return .Err(why) }
     // What goes away is not written. A file that is gone here already may have another in its place, which git leaves alone.
-    p.brings = match changes(root, head, after, "ACMRTUXB") { .Ok(all) => all, .Err(why) => return .Err(why) }
+    p.brings = [m.path.clone() for m in moves if m.kind != "D"]
     if stands_in_way(root, p.brings) is .Some(why) { return .Err(why) }
     let inside = match git(root, ["rev-parse", "--show-prefix"]) { .Ok(t) => line_of(t), .Err(why) => return .Err(why) }
-    for path in changed { if path.starts_with(inside) && kind_at("$root/${path[inside.len()..]}") is .Some(.File) { p.replaces.push(path[inside.len()..].clone()) } }
+    for m in moves { if m.path.starts_with(inside) && kind_at("$root/${m.path[inside.len()..]}") is .Some(.File) { p.replaces.push(m.path[inside.len()..].clone()) } }
     .Ok(p)
-}
-
-/// The files that differ between two commits or trees, of the `kinds` that git has letters for.
-priv fn changes(root: str, old: str, new: str, kinds: str) -> Result<Vec<str>, str> needs { std.sys.Process } {
-    match git(root, ["diff", "--name-only", "--no-renames", "--no-relative", "--no-ext-diff", "--diff-filter=$kinds", "-z", old.clone(), new.clone(), "--"]) { .Ok(t) => .Ok(names_of(t)), .Err(why) => .Err(why) }
-}
-
-/// Why a link that is new or leads elsewhere now may not come in: through one, this app and others would read and write what lies outside
-/// the vault.
-priv fn links_in(root: str, old: str, new: str) -> Option<str> needs { std.sys.Process } {
-    let all = match git(root, ["diff", "--raw", "--no-renames", "--no-relative", "--no-ext-diff", "--diff-filter=ACMRTUXB", "-z", old.clone(), new.clone(), "--"]) { .Ok(t) => t.split("\u{0}"), .Err(why) => return .Some(why) }
-    // Two parts for each: the kinds and ids, and the name.
-    for i in 0..all.len() / 2 { if all[2 * i].split(" ").get_cloned(1) == .Some("120000") { return .Some("${all[2 * i + 1]} is a link to another file at the remote, and links are not brought in. Nothing was changed. Look at it, and pull in the Terminal if you want it") } }
-    .None
 }
 
 /// Notes that the remote is at `tip`, while its name still means the place that was asked. Another window may have noted something newer.
@@ -182,12 +176,10 @@ priv fn note_tip(root: str, to: Way, p: Pull, tip: str, follow: bool) needs { st
     if follow { for (key, value) in [("remote", to.remote.clone()), ("merge", "refs/heads/${to.there}")] { let _ = git(root, ["config", "branch.${to.branch}.$key", value.clone()]) } }
 }
 
-/// Brings in what `look` found, joins it, and sends what is new here. The commit that joins two lines is made apart from all files. They
-/// change in one step, by going forward to it, which git does as a whole or not at all: so there is never anything to take back.
+/// Brings in what `look` found, joins it, and sends what is new here. The commit that joins two lines is made apart from all files, and
+/// taken in like any other (`take_in`).
 pub fn finish(root: str, to: Way, p: Pull) -> Result<Synced, str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
-    let at = match git(root, ["rev-parse", "--verify", "--quiet", "refs/heads/${to.branch}"]) { .Ok(h) => line_of(h), .Err(_) => "" }
-    let on = match git(root, ["symbolic-ref", "--quiet", "HEAD"]) { .Ok(b) => line_of(b), .Err(_) => "" }
-    if at != p.head || on != "refs/heads/${to.branch}" || is_halfway(root) { return .Err("$MOVED. Nothing was changed. Try again") }
+    if !is_still(root, to.branch, p.head) { return .Err("$MOVED. Nothing was changed. Try again") }
     if stands_in_way(root, p.brings) is .Some(why) { return .Err(why) }
     let joined = p.came > 0 && p.ahead > 0
     let goal = p.tip.clone()
@@ -197,15 +189,13 @@ pub fn finish(root: str, to: Way, p: Pull) -> Result<Synced, str> needs { std.sy
             .Err(why) => return .Err("the two lines could not be joined, and nothing was changed: $why")
         }
     }
-    if p.came > 0 && git(root, ["merge", "--ff-only", "--no-squash", "--no-autostash", "--no-overwrite-ignore", "--quiet", goal.clone()]) is .Err(_) {
-        return .Err(if is_halfway(root) || (match git(root, ["rev-parse", "HEAD"]) { .Ok(h) => line_of(h) != p.head, .Err(_) => true }) { "$MOVED. Nothing was pulled. Try again" } else { "nothing was pulled: files that you changed and did not commit would be written over. Commit them first" })
-    }
+    if p.came > 0 && take_in(root, to.branch, p.head, goal) is .Err(why) { return .Err(why) }
     let went = p.ahead + if joined { 1 } else { 0 }
     if went > 0 {
         let sent = if joined { goal } else { p.head.clone() }
-        // The remote takes it only when it still is where it was a moment ago. Together with this look, nothing there is ever replaced.
+        // Nothing is forced, so the remote refuses whatever does not go on from where it is.
         if !p.tip.is_empty() && !is_before(root, p.tip, sent) { return .Err("$MOVED. Nothing was pushed. Try again") }
-        if far(root, p.address, ["push", "--no-recurse-submodules", "--quiet", "--force-with-lease=refs/heads/${to.there}:${p.tip}", THERE.clone(), "$sent:refs/heads/${to.there}"]) is .Err(why) {
+        if far(root, p.address, ["push", "--no-recurse-submodules", "--quiet", THERE.clone(), "$sent:refs/heads/${to.there}"]) is .Err(why) {
             note_tip(root, to, p, p.tip, false)
             return .Err(if p.came > 0 { "${count_words(p.came)} came in, but nothing was pushed: $why" } else { "nothing was pushed: $why" })
         }
@@ -249,7 +239,7 @@ priv fn kind_at(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } {
 }
 
 /// Why one of `paths` cannot come in: something is there that git does not track, so git has no other copy of it. It does not matter that
-/// git was told to ignore it: just then `git merge` writes over it without a word.
+/// git was told to ignore it: just then git itself writes over it without a word.
 priv fn stands_in_way(root: str, paths: Vec<str>) -> Option<str> needs { std.sys.Process, std.sys.Fs } {
     if paths.is_empty() { return .None }
     let top = match git(root, ["rev-parse", "--show-toplevel"]) { .Ok(t) => line_of(t), .Err(why) => return .Some(why) }
@@ -306,6 +296,7 @@ priv fn count_words(n: u64) -> str { if n == 1 { "1 commit" } else { "$n commits
 /// Commits everything that changed under `root`. Nothing when there is nothing, or something else is going on.
 pub fn commit_all(root: str, message: str) -> Result<Option<str>, str> needs { std.sys.Process, std.sys.Fs } {
     if is_halfway(root) { return .Ok(.None) }
+    if is_unfinished(root) { return .Err(BROKE_OFF) }
     let items = match status(root) { .Ok(i) => i, .Err(why) => return .Err(why) }
     if items.is_empty() { return .Ok(.None) }
     match commit(root, items, message) { .Ok(id) => .Ok(.Some(id)), .Err(why) => .Err(why) }

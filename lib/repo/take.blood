@@ -1,0 +1,172 @@
+/// Takes what came into the files and the branch. Only git's small tools are used, as they ask no settings how a merge should be made:
+/// `read-tree` changes the files, `update-ref` the branch. And it says what a repository may not have for that.
+namespace repo
+
+/// What becomes of a file: `old` and `new` are the ids of its text. `kind` is git's letter, such as `A` for a new one and `D` for one that goes.
+struct Move { path: str, kind: str, mode: str, old: str, new: str }
+
+/// The files that differ between two commits or trees.
+fn moves_of(root: str, old: str, new: str) -> Result<Vec<Move>, str> needs { std.sys.Process } {
+    let all = match git(root, ["diff", "--raw", "--no-abbrev", "--no-renames", "--no-relative", "--no-ext-diff", "-z", old.clone(), new.clone(), "--"]) { .Ok(t) => t.split("\u{0}"), .Err(why) => return .Err(why) }
+    let out: Vec<Move> = []
+    // Two parts for each: the kinds and ids, and the name.
+    for i in 0..all.len() / 2 {
+        let p = all[2 * i].split(" ")
+        if p.len() < 5 { return .Err("git said something that is not understood") }
+        out.push(Move { path: all[2 * i + 1].clone(), kind: p[4].clone(), mode: p[1].clone(), old: p[2].clone(), new: p[3].clone() })
+    }
+    .Ok(out)
+}
+
+const IN_PARTS: str = "this copy has only a part of its history, or git was told of another one, so it cannot be seen what would be lost. Pull and push in the Terminal"
+
+/// What a repository has that would start a program of its choice on the way, or leave what is true unknown. Then nothing is done.
+fn unfit(root: str) -> Option<str> needs { std.sys.Process, std.sys.Fs } {
+    let keys = match git(root, ["config", "--local", "--includes", "--name-only", "-z", "--list"]) { .Ok(t) => names_of(t), .Err(why) => return .Some(why) }
+    // One worktree may have settings of its own.
+    if git(root, ["config", "--worktree", "--includes", "--name-only", "-z", "--list"]) is .Ok(t) { keys.append_move(names_of(t)) }
+    for k in keys {
+        let key = std.text.lower(k)
+        if key == "extensions.partialclone" || (key.starts_with("remote.") && (key.ends_with(".promisor") || key.ends_with(".partialclonefilter"))) { return .Some(IN_PARTS) }
+        let harmless = ["http.postbuffer", "http.version", "http.lowspeedlimit", "http.lowspeedtime", "http.maxrequests"].any({ h => h == key })
+        if key.starts_with("credential.") || (key.starts_with("http.") && !harmless) || (key.starts_with("merge.") && key.ends_with(".driver")) || key == "core.alternaterefscommand" || key == "core.gitproxy" || key == "core.sparsecheckout" {
+            return .Some("this repository has the setting $k of its own, which changes how git works here. Pull and push in the Terminal")
+        }
+    }
+    if !(git(root, ["rev-parse", "--is-shallow-repository"]) is .Ok(t) && line_of(t) == "false") { return .Some(IN_PARTS) }
+    let common = match git(root, ["rev-parse", "--git-common-dir"]) { .Ok(t) => line_of(t), .Err(why) => return .Some(why) }
+    if kind_at("${from_here(root, common)}/info/grafts") is .Some(_) { return .Some(IN_PARTS) }
+    let top = match git(root, ["rev-parse", "--show-toplevel"]) { .Ok(t) => line_of(t), .Err(why) => return .Some(why) }
+    let real = try { std.sys.Fs.resolve(root)? } catch { std.sys.IoError { .. } => return .Some("the folder cannot be found") }
+    if real != top && !real.starts_with("$top/") { return .Some("this repository keeps its files in another folder. Pull and push in the Terminal") }
+    // A check that somebody has put before each push is not left out in silence.
+    let check = match git(root, ["rev-parse", "--git-path", "hooks/pre-push"]) { .Ok(t) => line_of(t), .Err(why) => return .Some(why) }
+    if kind_at(from_here(root, check)) is .Some(_) { return .Some("a program of this repository wants to look at each push (the hook pre-push). Pull and push in the Terminal") }
+    .None
+}
+
+priv fn from_here(root: str, path: str) -> str { if path.starts_with("/") { path.clone() } else { "$root/$path" } }
+
+/// Files that go through a program on their way to the disk, as with Git LFS or git-crypt. Without it their text would be wrong, and it is
+/// not ours to start.
+fn filtered(root: str, moves: Vec<Move>, new: str) -> Option<str> needs { std.sys.Process } {
+    let top = match git(root, ["rev-parse", "--show-toplevel"]) { .Ok(t) => line_of(t), .Err(why) => return .Some(why) }
+    let names = match git(top, ["ls-files", "-z"]) { .Ok(t) => names_of(t), .Err(why) => return .Some(why) }
+    for m in moves {
+        names.push(m.path.clone())
+        if std.text.lower(m.path).ends_with(".gitattributes") && m.kind != "D" {
+            match git(root, ["cat-file", "blob", m.new.clone()]) {
+                .Ok(t) => { if t.contains("filter") { return .Some("${m.path} would come in and sets a filter, which starts a program. Nothing was changed. Look at it, and pull in the Terminal if you want it") } }
+                .Err(why) => return .Some(why)
+            }
+        }
+    }
+    let at = 0u64
+    while at < names.len() {
+        let args: Vec<str> = ["check-attr", "-z", "filter", "--"]
+        let end = std.num.min(at + 500, names.len())
+        for i in at..end { args.push(names[i].clone()) }
+        at = end
+        let said = match git(top, args) { .Ok(t) => t.split("\u{0}"), .Err(why) => return .Some(why) }
+        for i in 0..said.len() / 3 { if said[3 * i + 2] != "unspecified" && said[3 * i + 2] != "unset" { return .Some("${said[3 * i]} goes through a program of its own (the filter ${said[3 * i + 2]}). Pull and push in the Terminal") } }
+    }
+    .None
+}
+
+/// Stands while files change, so that it is known later when that broke off. It is a ref, as those are kept whatever happens to the app.
+const UNFINISHED: str = "refs/bloodstone/unfinished"
+
+pub const BROKE_OFF: str = "a pull broke off in its middle, and some files may have the new text already. Look at them with git status, put them back or commit them in the Terminal, and try again"
+
+/// Whether a pull broke off here and the files were not put in order since.
+fn is_unfinished(root: str) -> bool needs { std.sys.Process } {
+    if git(root, ["rev-parse", "--verify", "--quiet", UNFINISHED.clone()]) is .Err(_) { return false }
+    // The branch has all of it: only the last step was missing.
+    if is_before(root, UNFINISHED, "HEAD") { return !all_done(root) }
+    let top = match git(root, ["rev-parse", "--show-toplevel"]) { .Ok(t) => line_of(t), .Err(_) => return true }
+    if !(status(top) is .Ok(all) && all.is_empty()) { return true }
+    !all_done(root)
+}
+
+priv fn all_done(root: str) -> bool needs { std.sys.Process } { git(root, ["update-ref", "-d", UNFINISHED.clone()]) is .Ok(_) }
+
+/// Whether the branch is out, at `head`, and nothing else is going on.
+fn is_still(root: str, branch: str, head: str) -> bool needs { std.sys.Process, std.sys.Fs } {
+    let said = match git(root, ["rev-parse", "--absolute-git-dir", "HEAD", "--symbolic-full-name", "HEAD"]) { .Ok(t) => t.split("\n"), .Err(_) => return false }
+    said.len() >= 3 && said[1] == head && said[2] == "refs/heads/$branch" && !is_halfway_at(said[0])
+}
+
+priv fn is_out(root: str, branch: str) -> bool needs { std.sys.Process } { git(root, ["symbolic-ref", "--quiet", "HEAD"]) is .Ok(b) && line_of(b) == "refs/heads/$branch" }
+
+/// Changes the files from `head` to `goal`, and then the branch. Nothing of what the user has not committed is touched: those files are
+/// looked for first, and `read-tree` refuses them once more.
+fn take_in(root: str, branch: str, head: str, goal: str) -> Result<(), str> needs { std.sys.Process, std.sys.Fs } {
+    let moves = match moves_of(root, head, goal) { .Ok(m) => m, .Err(why) => return .Err(why) }
+    let own = match changed_here(root, head) { .Ok(all) => all, .Err(why) => return .Err(why) }
+    for m in moves { if own.contains(m.path) { return .Err("nothing was pulled: ${m.path} was changed here and not committed. Commit them first") } }
+    if git(root, ["update-ref", UNFINISHED.clone(), goal.clone()]) is .Err(why) { return .Err("nothing was pulled: $why") }
+    // Only looks at the files again. It fails when some of them differ, which is no matter here.
+    let _ = git(root, ["update-index", "-q", "--refresh"])
+    if !is_still(root, branch, head) {
+        let _ = all_done(root)
+        return .Err("$MOVED. Nothing was pulled. Try again")
+    }
+    if git(root, ["read-tree", "-m", "-u", head.clone(), goal.clone()]) is .Err(why) { return .Err(put_back(root, branch, head, goal, moves, why)) }
+    if !is_still(root, branch, head) || git(root, ["update-ref", "-m", "pull by Bloodstone", "refs/heads/$branch", goal.clone(), head.clone()]) is .Err(_) {
+        return .Err(if go_back(root, goal) { "$MOVED: the branch $branch did not move, and the files are as before. Try again" } else { "$MOVED: the branch $branch did not move, but files that came are still here. Look at them with git status" })
+    }
+    if !is_out(root, branch) {
+        return .Err(if go_back(root, goal) { "another branch was switched to in the same moment. What came is in $branch, and the files are those of the other branch" } else { "another branch was switched to in the same moment. What came is in $branch, but some of its files are here as well. Look at them with git status" })
+    }
+    let _ = all_done(root)
+    .Ok(())
+}
+
+/// From the files of `goal` to those of the commit that is out now, in the same careful way.
+priv fn go_back(root: str, goal: str) -> bool needs { std.sys.Process } {
+    let _ = git(root, ["update-index", "-q", "--refresh"])
+    git(root, ["read-tree", "-m", "-u", goal.clone(), "HEAD"]) is .Ok(_) && all_done(root)
+}
+
+/// The tracked files that do not say what they say in `head`.
+priv fn changed_here(root: str, head: str) -> Result<std.Set<str>, str> needs { std.sys.Process } {
+    match git(root, ["diff", "--name-only", "--no-renames", "--no-relative", "--no-ext-diff", "-z", head.clone(), "--"]) {
+        .Ok(t) => {
+            let out: std.Set<str> = std.Set.new()
+            for n in names_of(t) { let _ = out.insert(n.clone()) }
+            .Ok(out)
+        }
+        .Err(why) => .Err(why)
+    }
+}
+
+/// Git could not write all files, and its own list still has the old ones. Those with exactly the new text get the old one again. What to
+/// tell the user comes back.
+priv fn put_back(root: str, branch: str, head: str, goal: str, moves: Vec<Move>, why: str) -> str needs { std.sys.Process, std.sys.Fs } {
+    let broke = "not all files could be written, so the branch $branch did not move ($why). $BROKE_OFF"
+    let top = match git(root, ["rev-parse", "--show-toplevel"]) { .Ok(t) => line_of(t), .Err(_) => return broke }
+    let (written, missed): (Vec<str>, Vec<str>) = ([], [])
+    for m in moves {
+        let kind = kind_at("$top/${m.path}")
+        let is_new = if m.kind == "D" { kind is .None } else { kind is .Some(.File) && git(top, ["hash-object", "--", m.path.clone()]) is .Ok(id) && line_of(id) == m.new }
+        if !is_new && !(kind is .None && m.kind != "A") {
+            missed.push(m.path.clone())
+            continue
+        }
+        // Without `-f` git only makes what is not there.
+        let args: Vec<str> = if m.kind == "A" { ["clean", "-f", "-q", "-x", "--", m.path.clone()] } else if kind is .None { ["checkout-index", "-q", "-u", "--", m.path.clone()] } else { ["checkout-index", "-q", "-u", "-f", "--", m.path.clone()] }
+        if is_new { written.push(m.path.clone()) } else { missed.push(m.path.clone()) }
+        let _ = git(top, args)
+    }
+    let own = match changed_here(root, head) { .Ok(all) => all, .Err(_) => return broke }
+    let left = [m.path.clone() for m in moves if own.contains(m.path) || (m.kind == "A" && kind_at("$top/${m.path}") is .Some(_))]
+    // Another window may have taken the sign away before the files changed.
+    let _ = if left.is_empty() { all_done(root) } else { git(root, ["update-ref", UNFINISHED.clone(), goal.clone()]) is .Ok(_) }
+    if written.is_empty() && left.is_empty() { return "nothing was pulled, and the branch $branch did not move: $why" }
+    "not all files could be written, so the branch $branch did not move. Not written: ${some_of(missed)}. ${if left.is_empty() { "${some_of(written)}: written, and now as before again" } else { "Look at these, they are not as before: ${some_of(left)}" }}"
+}
+
+priv fn some_of(names: Vec<str>) -> str {
+    let out = std.text.join([names[i].clone() for i in 0..std.num.min(names.len(), 5)], ", ")
+    if names.len() > 5 { "$out and ${names.len() - 5} more" } else { out }
+}
