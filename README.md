@@ -407,7 +407,10 @@ These are in the command palette (`Cmd+P`).
 - `Cmd+Shift+G` opens the git panel: tick the files to commit, or put a commit into the open note. Committing pushes nothing.
   *Pull and push* works only when you click it, and names the remote and the branch before the first time. It goes forward or joins cleanly; it
   never forces and never settles a conflict: then nothing changes and you are told. The same happens when a file would come in where you have one that git does not track, even an ignored one,
-  and when the remote dropped commits that it had. A note that a pull replaces keeps a version. It never asks for a password. In the settings, the vault
+  and when the remote dropped commits that it had. A note that a pull replaces keeps a version. It never asks for a password.
+  It goes to the address that you agreed to, also when the remote's name leads elsewhere a moment later; a remote that pulls from one address and pushes to another is left to the Terminal.
+  A link to another file that is new or changed at the remote is not brought in, and nothing else with it. Two lines are joined apart from your files, so git's hooks
+  `pre-merge-commit`, `prepare-commit-msg` and `commit-msg` do not run for the commit that joins them, and it is not signed; `pre-push` and `post-merge` run as always. In the settings, the vault
   can be committed by itself every 10, 30 or 60 minutes when something changed. That is off at first, and never pushes.
 
 ### Join it with other programs
@@ -422,6 +425,7 @@ These are in the command palette (`Cmd+P`).
 - **Ask about your notes:** the palette opens a panel that asks your own installed `claude` or `codex` about the open note or all notes. It can only read, and
   a change it proposes waits in the review list until you accept it, also in the open note. Before the first question in a vault it tells you that notes go to that program's company, and asks.
   Each question gets a way into Bloodstone that only it can use; when that cannot be made, nothing is asked.
+  **Put into the note** adds the answer to the open note. When the page with the answer hid or changed something (a link's address, a picture, HTML, a remark, a sign that nobody sees), its exact text is shown first, as for a link.
 - **Import** (palette): an unpacked Notion export, an Evernote `.enex`, a Kindle's `My Clippings.txt` or a Readwise CSV. You see what would be made and where,
   everything goes into a new folder, and `Cmd+Z` takes it back. Books get one note each in `Books`, and importing again adds only what is new, wherever you moved the note: it is known by its property `book-id`.
   A file that is too large, or has a table that is too long, is refused as a whole, with the line.
@@ -463,6 +467,8 @@ Everything here is in the command palette, and every switch is in the settings u
   still there after a restart, and the agent can ask what became of it.
 - A thin line in the accent colour marks what an agent wrote, and `Cmd+Z` takes it back. Each change names the note version it was
   made for. Agents cannot run code blocks, or make, rename or delete notes.
+- No password guards this way in: while Bloodstone is open, **every program that runs under your name on this Mac** can read all notes of the open vault through it, and change the note on screen,
+  without a question. Such a program could read and change the files themselves as well, which is also why one that swaps folders for links again and again, in just the right moments, could still make Bloodstone read a note outside the vault. Programs of other users cannot reach it. Bloodstone refuses notes that a link leads to outside the vault.
 - Setup instructions are in [skills/bloodstone/README.md](skills/bloodstone/README.md).
 
 ### Make it yours

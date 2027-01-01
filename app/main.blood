@@ -1038,7 +1038,8 @@ pub fn main() -> u8 {
             args.root = vault_from_dock() ?? return 0
             args.edit = true
         }
-        let ok = provide { ui.WindowHost, vault.MadeCalls, vault.Files.Real, Browser.Desktop } {
+        // A copy of the environment that other threads may read.
+        let ok = provide { ui.WindowHost, std.sys.Env.Snapshot, vault.MadeCalls, vault.Files.Real, Browser.Desktop } {
             args.root = vault.real_path(args.root)
             if app is .Some(_) && args.shot.is_empty() && !args.check && !args.bench && args.off_screen == 0 && own_folder() is .Some(folder) { state.keep_last_vault(folder, args.root) }
             if args.check { check_vault(args) } else if args.bench { bench_vault(args) } else if !args.shot.is_empty() { take_shot(args) } else {

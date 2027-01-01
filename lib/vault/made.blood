@@ -18,4 +18,5 @@ pub layer Files.Real: Files needs { std.sys.Fs, MadeCalls } {
         out.made = MadeCalls.made(std.bytes.of_str(path).view_of())
         out
     }
+    fn opened(path: str, most: u64) -> (std.bytes.Bytes, About) fails { std.sys.IoError } { read_open(path, most)? }
 }

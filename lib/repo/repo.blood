@@ -161,15 +161,49 @@ pub fn commit(root: str, items: Vec<Item>, message: str) -> Result<str, str> nee
     match git(root, ["rev-parse", "--short", "HEAD"]) { .Ok(id) => .Ok(id.trim()), .Err(why) => .Err(why) }
 }
 
-/// Runs git so that it can reach the remote, and never stops for a question.
-fn far(root: str, args: Vec<str>) -> Result<str, str> needs { std.sys.Process } {
-    let c = std.sys.command("env")
-    for a in ["GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=", "SSH_ASKPASS=", "SSH_ASKPASS_REQUIRE=never", "GCM_INTERACTIVE=never", "GIT_SSH_COMMAND=ssh -oBatchMode=yes -oConnectTimeout=15", "GIT_ALLOW_PROTOCOL=https:ssh:file", "LC_ALL=C", "git", "-c", "core.fsmonitor=false", "-c", "core.askPass=", "-c", "submodule.recurse=false", "-c", "push.followTags=false", "-c", "push.gpgSign=false", "-c", "color.ui=false"] { std.sys.arg(mut c, a) }
-    for a in args { std.sys.arg(mut c, a) }
+/// Stands for the remote in what `far` is given.
+const THERE: str = "{there}"
+
+/// A name for the remote that nobody can guess. Settings that somebody writes for a name that was seen do nothing to the next one.
+priv fn new_name() -> Option<str> needs { std.sys.Fs } {
+    let some = std.bytes.Bytes.new()
+    try {
+        let fd = std.sys.Fs.open("/dev/urandom", .ReadNonBlockNoFollow)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let _ = std.sys.Fs.read_at(fd, 0, 16, mut some)?
+    } catch { std.sys.IoError { .. } => return .None }
+    if some.len() < 16 { return .None }
+    let name = "bloodstone"
+    for b in some.view_of().to_vec() { name.push("-$b") }
+    .Some(name)
+}
+
+/// Runs git so that it can reach the remote at `address`, and never stops for a question. The address may hold a password, so git hears it
+/// only through its surroundings, and not among its words, which every program can see. There it has a name that is made for this run alone.
+fn far(root: str, address: str, args: Vec<str>) -> Result<str, str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let name = match new_name() { .Some(n) => n, .None => return .Err("this computer gave no random numbers, so nothing was sent or fetched") }
+    let c = std.sys.command("git")
+    let around: Vec<str> = []
+    // The user's own settings of this kind stay.
+    let n: u64 = 0
+    for (key, value) in std.sys.Env.vars() {
+        if key == "GIT_CONFIG_COUNT" { n = number_in(value) } else { around.push("$key=$value") }
+    }
+    // With a place to push to of its own, no `pushInsteadOf` counts. Of several `insteadOf` the longest does, and that is the whole name.
+    for (key, value) in [("remote.$name.url", name.clone()), ("remote.$name.pushurl", name.clone()), ("url.$address.insteadOf", name.clone())] {
+        around.push("GIT_CONFIG_KEY_$n=$key")
+        around.push("GIT_CONFIG_VALUE_$n=$value")
+        n += 1
+    }
+    around.push("GIT_CONFIG_COUNT=$n")
+    for a in ["GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=", "SSH_ASKPASS=", "SSH_ASKPASS_REQUIRE=never", "GCM_INTERACTIVE=never", "GIT_SSH_COMMAND=ssh -oBatchMode=yes -oConnectTimeout=15", "GIT_ALLOW_PROTOCOL=https:ssh:file", "LC_ALL=C"] { around.push(a.clone()) }
+    c.env = .Some(around)
+    for a in ["-c", "core.fsmonitor=false", "-c", "core.askPass=", "-c", "submodule.recurse=false", "-c", "push.followTags=false", "-c", "push.gpgSign=false", "-c", "color.ui=false"] { std.sys.arg(mut c, a) }
+    for a in args { std.sys.arg(mut c, if a == THERE { name.clone() } else { a.clone() }) }
     std.sys.in_dir(mut c, root)
     std.sys.timeout(mut c, NET_NS)
     let out = try { std.sys.run_bytes(c, MOST)? } catch { std.sys.IoError { .. } => return .Err("git could not be started") }
     if out.timed_out { return .Err("the remote did not answer in two minutes") }
     if out.status is .Code { code: 0 } { return .Ok(std.text.from_utf8_lossy(out.stdout.view_of())) }
-    .Err(plainly(std.text.from_utf8_lossy(out.stderr.view_of())))
+    .Err(plainly(std.text.from_utf8_lossy(out.stderr.view_of()).replace(name, "the remote")))
 }

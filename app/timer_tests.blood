@@ -272,6 +272,12 @@ priv layer SwappedDisk: vault.Files needs { std.sys.Fs } {
         turn_over_file(path)
         out
     }
+    fn opened(path: str, most: u64) -> (std.bytes.Bytes, vault.About) fails { std.sys.IoError } {
+        let st = std.sys.Fs.stat(path)?
+        let out = std.sys.Fs.read_regular_bounded(path, most)?
+        turn_over_file(path)
+        (out, vault.About { size: st.len, changed: st.modified.ns / 1_000_000, file: st.inode, disk: st.dev })
+    }
     fn resolve(path: str) -> str fails { std.sys.IoError } { std.sys.Fs.resolve(path)? }
     fn changed(path: str) -> i64 fails { std.sys.IoError } { std.sys.Fs.stat(path)?.modified.ns }
     fn about(path: str) -> vault.About fails { std.sys.IoError } {

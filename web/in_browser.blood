@@ -119,6 +119,13 @@ layer HeldNotes(store: u64): vault.Files {
         defer { std.hot.box_put<Store>(store, move st) }
         vault.About { size: st.read(path)?.len(), changed: 0 }
     }
+    fn opened(path: str, _most: u64) -> (std.bytes.Bytes, vault.About) fails { std.sys.IoError } {
+        let .Some(st) = std.hot.try_box_take<Store>(store) else { fail missing(path) }
+        defer { std.hot.box_put<Store>(store, move st) }
+        let all = st.read(path)?
+        let n = all.len()
+        (std.bytes.Bytes.from_vec(all), vault.About { size: n, changed: 0 })
+    }
 }
 
 fn exists_already() -> save.Outcome { .Failed { why: "a file with this name exists" } }

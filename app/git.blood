@@ -78,14 +78,14 @@ const GIT_ROWS: u64 = 10
 const MOST_PATCH: u64 = 100000
 
 /// Runs on its own thread.
-pub fn serve_git(jobs: std.sync.Channel<GitJob>, said: std.sync.Channel<GitSaid>) needs { std.sys.Process, std.sys.Fs, save.Notes, vault.Files } {
+pub fn serve_git(jobs: std.sync.Channel<GitJob>, said: std.sync.Channel<GitSaid>) needs { std.sys.Process, std.sys.Env, std.sys.Fs, save.Notes, vault.Files } {
     loop {
         let job = try { jobs.recv()? } catch { std.sync.ChannelClosed { .. } => return }
         if said.send(do_git(job)) is .Err(_) { return }
     }
 }
 
-fn do_git(job: GitJob) -> GitSaid needs { std.sys.Process, std.sys.Fs, save.Notes, vault.Files } {
+fn do_git(job: GitJob) -> GitSaid needs { std.sys.Process, std.sys.Env, std.sys.Fs, save.Notes, vault.Files } {
     match job {
         .Status { root } => match repo.status(root) { .Ok(items) => .Status { items }, .Err(why) => .Trouble { why } }
         .Commit { root, items, message } => match repo.commit(root, items, message) { .Ok(id) => .Done { id }, .Err(why) => .Trouble { why } }
