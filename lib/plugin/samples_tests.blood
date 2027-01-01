@@ -64,6 +64,9 @@ test "the sample for headings puts a list in and renews only that" {
             let eol = if t.contains("\r") { "\r\n" } else { "\n" }
             assert after(t, sample("contents", put, on(t, at, at))) == want.replace("LIST", "<!-- contents -->$eol- [[#One]]$eol<!-- /contents -->")
         }
+        // Chosen words are never written over.
+        assert after("# One\nx\n", sample("contents", put, on("# One\nx\n", 0, 5))) == "# One\n\n<!-- contents -->\n- [[#One]]\n<!-- /contents -->\nx\n"
+        assert after("# One\nx\n", sample("contents", put, on("# One\nx\n", 0, 6))) == "# One\n<!-- contents -->\n- [[#One]]\n<!-- /contents -->\nx\n"
         let first = after(t, sample("contents", put, on(t, 13, 13)))
         assert first == "---\nx: 1\n---\n$list\n\n## One [a]\n~~~\n# not this\n~~~\n### Two\n"
         assert after(first, sample("contents", put, on(first, 0, 0))) == "said: The list is up to date."
