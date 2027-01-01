@@ -141,3 +141,35 @@ test "the slider shows the notes that were there on a day" {
         assert on_show(s) == all
     } }
 }
+
+/// New York, with summer time from 8 March to 1 November 2026.
+priv fn in_new_york(mut s: State) {
+    s.bases.world.zones = base.Zones { from: [0, 1_772_953_200_000, 1_793_512_800_000], shift: [-18_000_000, -14_400_000, -18_000_000] }
+    s.bases.zone = -18_000_000
+    s.data.graph.first = 1_500_000_000_000
+    s.data.graph.last = 1_798_800_000_000
+}
+
+test "the slider names the day that it was here at that time" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = pick_desk()
+        in_new_york(mut s)
+        // 2026-07-01T04:30:00Z
+        s.data.graph.until = .Some(1_782_880_200_000)
+        assert s.slide_day() == "1 Jul 2026"
+    }
+}
+
+test "a step of the slider is a month of the calendar, at the same time of day" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = pick_desk()
+        in_new_york(mut s)
+        s.data.graph.time = true
+        // 2026-03-31, half past midnight in New York.
+        s.data.graph.until = .Some(1_774_931_400_000)
+        for (on, want, utc) in [(false, "28 Feb 2026", 1_772_256_600_000i64), (false, "28 Jan 2026", 1_769_578_200_000), (true, "28 Feb 2026", 1_772_256_600_000), (true, "28 Mar 2026", 1_774_672_200_000)] {
+            s.act_on_pick(.Month { on })
+            assert s.slide_day() == want && s.data.graph.until == .Some(utc)
+        }
+    }
+}

@@ -65,3 +65,17 @@ test "after the last year of the table the clocks keep to its rule" {
     assert Zones { from: [0], shift: [19800000] }.at(change_in(2070, 6)) == 19800000
     assert Zones { from: [0, 5], shift: [0, 3600000] }.at(change_in(2070, 6)) == 3600000
 }
+
+test "a time of the clock here is found in UTC, also where the clocks change, and a month on is the same time of day" {
+    let z = Zones { from: [0, change_in(2026, 3), change_in(2026, 10)], shift: [3_600_000, 7_200_000, 3_600_000] }
+    for at in [change_in(2026, 3), change_in(2026, 10)] {
+        for h in -30i64..30 {
+            let utc = at + h * 1_800_000
+            let back = z.utc(z.local(utc))
+            // Of an hour that comes twice, one is given.
+            assert z.local(back) == z.local(utc) && (back == utc || back == utc - 3_600_000)
+        }
+    }
+    let start = z.utc((day_number(2026, 1, 31)) * DAY + 1_800_000)
+    assert [date_shown(z.local(z.month_on(start, by)), true)[0..16].clone() for by in [0i64, 1, 3, 6, 11, -1]] == ["2026-01-31 00:30", "2026-02-28 00:30", "2026-04-30 00:30", "2026-07-31 00:30", "2026-12-31 00:30", "2025-12-31 00:30"]
+}

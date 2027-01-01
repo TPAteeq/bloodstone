@@ -38,6 +38,24 @@ pub fn Zones.at(z: Zones, time: i64) -> i64 {
 /// A time of UTC as the clocks here show it.
 pub fn Zones.local(z: Zones, utc: i64) -> i64 { utc + z.at(utc) }
 
+/// The time of UTC at which the clocks here show `local`. An hour that they leave out or show twice is taken by the clock before it changed.
+pub fn Zones.utc(z: Zones, local: i64) -> i64 {
+    let first = local - z.at(local - DAY)
+    if z.local(first) == local { return first }
+    let after = local - z.at(local + DAY)
+    if z.local(after) == local { after } else { first }
+}
+
+/// The same time of day `by` months later, as the clocks here show it. A month that is too short has its last day.
+pub fn Zones.month_on(z: Zones, utc: i64, by: i64) -> i64 {
+    let local = z.local(utc)
+    let day = days_in(local)
+    let (_, _, nth) = note.date_of(day)
+    let first = note.month_beside(day - nth + 1, by)
+    let long = note.month_beside(first, 1) - first
+    z.utc((first + std.num.min(nth, long) - 1) * DAY + local - day * DAY)
+}
+
 /// Reads a date with a zone behind its time, such as `2026-07-01T10:00:00+02:00` or one with a `Z`. Gives milliseconds of UTC.
 pub fn read_instant(text: str) -> Option<i64> {
     let s = text.trim()

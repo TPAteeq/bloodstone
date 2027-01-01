@@ -51,7 +51,8 @@ priv fn State.track_value(s: State, file: u64, by: draw.TrackBy, name: str) -> O
 
 fn State.track(s: State, src: str, code: note.Block) -> dataview.Answer {
     let t = match draw.read_tracker(src) { .Ok(t) => t, .Err(why) => return dataview.refused(why.text(), code) }
-    let today = std.num.max(s.bases.clock, s.bases.world.now) / 86_400_000
+    // The clock may go back too, on a way to the west.
+    let today = (if s.bases.clock > 0 { s.bases.clock } else { s.bases.world.now }) / 86_400_000
     let (first, last) = t.span(today)
     if diary_path(s.vault.day, today).is_empty() { return dataview.refused("The names of the daily notes in this vault are not understood, so no days can be found.", code) }
     let files = [s.bases.at.get_cloned(diary_path(s.vault.day, d)) for d in first..last + 1]
