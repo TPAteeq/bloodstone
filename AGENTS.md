@@ -39,10 +39,12 @@
   Names come from `Names.take` in `lib/draw/names.blood`, one per shape. Numbers of a reader are checked (`count_in`), and text is cut at letters only.
 - **Notes in notes:** `app/embeds.blood`. `Pane.inner` is the shown note that has the cursor; its text is that note's own draft.
   `app/editor/aimed.blood` decides once which note a click or key is for, when it comes (`State.wish_here`, `State.wish`): never push a bare `Wish`,
-  and never look for the note again later. A place that cannot be found for sure is refused with a line. What is drawn on a block and changes it (a box, a button) asks `State.ask_block`. A tool that takes chosen text asks `State.chosen_in` which note it is from. `--show embed` puts the cursor in the first one.
+  and never look for the note again later. A place that cannot be found for sure is refused with a line. What is drawn on a block and changes it (a box, a button) asks `State.ask_block`. Everything that reads or changes the text at the cursor asks `State.pen_place` (`app/pen_place.blood`) for the draft, the place and the note, and writes links for that
+  note; `State.edit_shown` makes a change of several places there and refuses what the embed does not show. `State.path` and `open_draft` are only for what is about the tab: its name, star, versions, properties, export.
+  What was previewed is compared by path and text before it is written. `app/meet_tests.blood` runs every command of the palette with the cursor in an embed; one that changes the open note needs a reason in `FOR_HOST`. `--show embed` puts the cursor in the first one.
 - **Slides and the map:** `lib/note/slides.blood` says where slides end, `app/slides.blood` and `app/mind.blood` draw over the whole window.
   `note.talk_of` decides once, on each note's own blocks as they were read, and writes it in `Block.role`. Nothing that is put in later (an embed, an answer) makes or unmakes speech or a slide.
-  What others may see is made from `Talk.watched`; while `Library.watching` is set, notes inside come like that too. In doubt a whole block is speech, and the message after the export says so.
+  What others may see is made from `Talk.watched`; while `Library.watching` is set, all that is shown inside (notes, cards of a canvas, `ad-` boxes) comes like that too, through `Library.inlaid` alone, and a remark without an end hides the rest. In doubt a whole block is speech, and the message after the export says so.
   `--show slides|slides-next|speech|mind|mind-folded|export-slides|save-mind`; the last two write a file, so set `BLOODSTONE_EXPORTS`.
 - **Stand-ins:** `app/blocks/given_blocks.blood` puts blocks in the place of `ad-` and `toc` code, in a group `Found` like a query's answer,
   so that they take no cursor; `Page.boxed` says where their tasks are written. `app/blocks/captions.blood` reads what stands behind the `|` of a picture.
@@ -269,7 +271,7 @@
 - **Vim keys:** `app/editor/vim.blood` knows only a text, a cursor and a key, and its table in `vim_tests.blood` comes from Vim's documentation: add a row there first.
   The large table with numbers was made by Vim 9.1 itself (`/usr/bin/vim -u NONE`, `:normal`), which is the way to settle a doubt.
   `vim_keys.blood` turns its answers into guarded ops. Keys become commands in `vim_op`, when their turn comes, never when they are heard: several can wait for one frame.
-  `takes_letters` is false in normal mode, which lets the input method rest. All typed in insert mode gets one undo step at `VimDo.Typed`.
+  `takes_letters` is false in normal mode, which lets the input method rest. All typed in insert mode gets one undo step at `VimDo.Typed`, but only steps with `Trail.by_hand`: what an agent, a plugin or a timer wrote meanwhile stays its own.
   `--show fresh-template|template-asks|days|emoji|words|zoom|levels|handle|colors|tidy|dim|goal|vim` draws all of this, with `--edit --at`.
 - **Versions:** `lib/save/versions.blood` lists what `lib/save` kept and says what is let go (`to_drop`), by the number in a name, never by the clock; `repo.past` and `repo.text_at` only read git.
   `app/versions.blood` asks both on a thread of its own and restores through the draft; `app/versions_panel.blood` draws. Call

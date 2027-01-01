@@ -1,0 +1,289 @@
+/// Where the parts of the app meet: a command and the note with the cursor, a slide and all that is shown on it, Vim and agents.
+namespace bloodsidian
+
+priv const OWN_WORDS: str = "# Garden\n\nWords to use @smith here\n\n- [ ] Water the beds\n\n### Deep\n\n| aa | bb |\n|---|---|\n| cc | dd |\n"
+
+/// The open note and one shown in it say the same. The cursor was in the open note, and is in the other one now.
+priv fn twin_desk(words: str) -> State needs { std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    put("/e/in.md", OWN_WORDS)
+    let s = desk("$OWN_WORDS\n![[in]]\n")
+    tell(mut s, .Noted)
+    embed_tap(mut s, 9, words)
+    embed_tap(mut s, 0, words)
+    assert s.chosen_in() == "in.md" && s.pane.editing
+    s
+}
+
+/// All that waits is done: what was asked of the plugins, the clock and the disk.
+priv fn let_run(mut s: State) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    for _ in 0..3 {
+        let _ = s.run_data()
+        let _ = s.run_ask()
+        let _ = s.lay_tidy()
+        let _ = s.run_offers()
+        tell(mut s, .Noted)
+    }
+}
+
+/// The commands that change the open note, or its file, while a note inside it has the cursor, and why.
+const FOR_HOST: [(str, str); 3] = [
+    ("Add a property", "the properties on show are those of the open note")
+    ("Rename or move this note", "the tab, and its name in the question, is the open note")
+    ("Delete this note", "the same")
+]
+
+test "no command of the palette changes the open note while a note inside it has the cursor" {
+    let names: Vec<str> = []
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } { provide { save.Notes.Disk("/e", "/b") } {
+        let s = full_desk("Water", false)
+        names = [c.name.clone() for c in s.commands()]
+    } }
+    assert names.len() > 70
+    let (bad, used): (Vec<str>, Vec<str>) = ([], [])
+    for name in names {
+        for (words, chosen) in [("Water", false), ("Words", true), ("cc", false)] {
+            provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } { provide { save.Notes.Disk("/e", "/b"), export.Outbox.Disk("/out") } {
+                let s = full_desk(words, chosen)
+                let was = on_disk("/e/n.md") ?? ""
+                let c = s.commands().find({ c => c.name == name }) ?? continue
+                tell(mut s, c.msg.clone())
+                let_run(mut s)
+                // The answer to what it asks.
+                if s.names.on { act(mut s, .PutName { hit: 0 }) }
+                if s.more.assist.tidy.on { tell(mut s, tidy_msg(.Do)) }
+                if s.ask.on is .Some(_) {
+                    s.ask.text = if name.starts_with("Add a property") { "new: 1" } else { "Fresh words" }
+                    let_run(mut s)
+                    tell(mut s, .AskEnter)
+                }
+                let_run(mut s)
+                let now = match s.draft_at("n.md") { .Some(i) => s.drafts[i].doc.to_str(), .None => "$was" }
+                if now == was && on_disk("/e/n.md") == .Some(was) { continue }
+                if FOR_HOST.any({ h => h.0 == name }) { used.push(name.clone()) } else { bad.push("$name at $words") }
+            } }
+        }
+    }
+    if !bad.is_empty() { std.test.fail_msg("these change the open note: ${std.text.join(bad, "; ")}") }
+    for (name, _) in FOR_HOST { assert used.contains(name) }
+}
+
+/// With as much turned on as there is, so that the palette has all its rows.
+priv fn full_desk(words: str, chosen: bool) -> State needs { std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    put("/e/.obsidian/templates.json", "{\"folder\":\"forms\"}")
+    put("/e/forms/Line.md", "Put by a template\n")
+    put("/e/talk.m4a", "x")
+    let s = twin_desk(words)
+    s.lib.cites.insert("@smith", cite.Source { key: "smith", title: "Beds" })
+    s.mac.may = true
+    s.mac.sends = true
+    s.days.today = 20823
+    s.mac.events = DayEvents { on: true, got: .Some(20823), list: [DayEvent { title: "Market", whole: 1 }] }
+    s.pics.sound.on = true
+    s.pics.sound.path = "talk.m4a"
+    s.pics.sound.long = 60.0
+    s.more.plug.may = true
+    if chosen {
+        act(mut s, .Go { way: .Start, extend: false, word: false })
+        act(mut s, .Go { way: .End, extend: true, word: false })
+    }
+    s
+}
+
+test "a canvas on a slide shows nothing that is for the speaker, and no remark without an end" {
+    for (src, inner) in [("# One\n\n![[Board.canvas]]\n\n---\n\n# Two", ""), ("# One\n\n![[in]]\n\n---\n\n# Two", "Visible\n\n%% SECRET"), ("# One\n\n![[Cards.canvas]]\n\n---\n\n# Two", "Visible\n\nnote: SECRET"), ("# One\n\nVisible\n\n%% SECRET", ""), ("# One\n\n```ad-note\nVisible\n\nnote: SECRET\n```\n\n---\n\n# Two", "")] {
+        provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } { provide { save.Notes.Disk("/e", "/b"), export.Outbox.Disk("/out") } {
+            put("/e/Board.canvas", "{\"nodes\":[{\"id\":\"a\",\"type\":\"text\",\"text\":\"Visible\\n\\nnote: SECRET\",\"x\":0,\"y\":0,\"width\":200,\"height\":90},{\"id\":\"b\",\"type\":\"text\",\"text\":\"More\\n\\n%% SECRET\",\"x\":0,\"y\":200,\"width\":200,\"height\":90}],\"edges\":[]}")
+            put("/e/Cards.canvas", "{\"nodes\":[{\"id\":\"a\",\"type\":\"file\",\"file\":\"in.md\",\"x\":0,\"y\":0,\"width\":200,\"height\":90}],\"edges\":[]}")
+            put("/e/in.md", inner)
+            std.sys.Fs.make_dir_all("/out")?
+            let s = desk(src)
+            tell(mut s, .Noted)
+            tell(mut s, .More { act: .Slides { act: .Open } })
+            let _ = s.run_slides()
+            let shown = ""
+            for p in s.more.slides.pages { for b in p.note.blocks { shown.push("${b.text.plain}/") } }
+            if shown.contains("SECRET") || !shown.contains("Visible") { std.test.fail_msg("the slides of ${std.json.encode(src)} show $shown") }
+            tell(mut s, .More { act: .Slides { act: .Close } })
+            tell(mut s, .More { act: .Slides { act: .Export } })
+            let _ = s.run_export()
+            assert !std.sys.Fs.read_text("/out/n slides.html")?.contains("SECRET")
+        } }
+    }
+}
+
+test "a plugin writes into the note with the cursor, as it was given it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, plugin.Home.Disk("/c") } { provide { save.Notes.Disk("/e", "/b") } {
+        plant("aa", "\"commands\",\"read-note\",\"change-note\"", "plugin.command('Go', () => { const n = app.note(); const at = n.text.indexOf('Words'); app.edit(at, at, n.path + ': ') })")
+        put("/e/in.md", OWN_WORDS)
+        let s = plug_desk("$OWN_WORDS\n![[in]]\n", ["aa"])
+        embed_tap(mut s, 9, "Words")
+        embed_tap(mut s, 0, "Words")
+        assert s.chosen_in() == "in.md"
+        let was = typed_in(s, "n.md")
+        go(mut s, "aa")
+        assert typed_in(s, "n.md") == was && typed_in(s, "in.md") == OWN_WORDS.replace("Words", "in.md: Words")
+        act(mut s, .Undo)
+        assert typed_in(s, "in.md") == OWN_WORDS
+    } }
+}
+
+test "tidying shows and changes the note with the cursor" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } { provide { save.Notes.Disk("/e", "/b") } {
+        let s = twin_desk("Words")
+        put("/e/in.md", OWN_WORDS)
+        s.more.assist.tidy.rules = [false, false, false, false, true]
+        let was = typed_in(s, "n.md")
+        assert by_name(mut s, "Tidy this note") && s.lay_tidy() && !s.more.assist.tidy.did.is_empty() && s.more.assist.tidy.path == "in.md"
+        tell(mut s, tidy_msg(.Do))
+        assert typed_in(s, "n.md") == was && typed_in(s, "in.md") == OWN_WORDS.replace("### Deep", "## Deep")
+        // The same number of steps in another note is not the same note.
+        act(mut s, .Undo)
+        assert by_name(mut s, "Tidy this note") && s.lay_tidy()
+        embed_tap(mut s, 9, "Words")
+        tell(mut s, tidy_msg(.Do))
+        assert typed_in(s, "n.md") == was
+    } }
+}
+
+test "the timer and Reminders get the task with the cursor in a note inside" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } { provide { save.Notes.Disk("/e", "/b") } {
+        put("/e/in.md", "- [ ] Inner task\n")
+        let s = desk("- [ ] Outer task\n\n![[in]]\n")
+        tell(mut s, .Noted)
+        embed_tap(mut s, 9, "Outer task")
+        embed_tap(mut s, 0, "Inner task")
+        assert s.task_here() is .Some(t) && t.path == "in.md" && t.raw.contains("Inner task")
+        s.mac.may = true
+        s.mac.sends = true
+        tell(mut s, .Mac { act: .Send })
+        assert s.mac.asks.len() == 1 && s.mac.asks[0].title == "Inner task" && s.mac.asks[0].text.contains(" in.")
+    } }
+}
+
+test "the link to a moment leads to the same sound from the note it goes into" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } { provide { save.Notes.Disk("/e", "/b") } {
+        put("/e/A/talk.m4a", "x")
+        put("/e/B/talk.m4a", "x")
+        put("/e/B/Inner.md", "Inner words\n")
+        put("/e/A/Host.md", "Host words\n\n![[Inner]]\n")
+        let s = desk("x")
+        s.open("A/Host.md", "", false)
+        tell(mut s, .Noted)
+        s.pics.sound.on = true
+        s.pics.sound.path = "A/talk.m4a"
+        s.pics.sound.long = 60.0
+        embed_tap(mut s, 0, "Inner words")
+        tell(mut s, .Sound { act: .Time })
+        turn(mut s)
+        let now = typed_in(s, "B/Inner.md")
+        let name = now[(now.find("[[") ?? 0) + 2..now.find("#t=") ?? now.len()].clone()
+        assert s.lib.outside_for(name, "B/Inner.md") == .Some("A/talk.m4a") && !typed_in(s, "A/Host.md").contains("#t=")
+    } }
+}
+
+test "Escape in Vim joins only what the person typed, and what others wrote stays a step of its own" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        // Before the first letter, between letters, and behind the last one.
+        for part in 0..3u64 {
+            let s = desk("One two\n")
+            turn(mut s)
+            s.pane.editing = true
+            s.turn_assist(.Vim)
+            act(mut s, .Go { way: .Top, extend: false, word: false })
+            vim_keys(mut s, "i")
+            if part > 0 { vim_keys(mut s, "my own ") }
+            let i = s.draft_at("n.md") ?? 0
+            let end = s.drafts[i].doc.len()
+            s.drafts[i].agent_swap(end, end, "\nFrom an agent.\n")
+            turn(mut s)
+            if part < 2 { vim_keys(mut s, "last words ") }
+            vim_keys(mut s, "~")
+            let all = typed_in(s, "n.md")
+            vim_keys(mut s, "u")
+            let one = typed_in(s, "n.md")
+            vim_keys(mut s, "u")
+            let two = typed_in(s, "n.md")
+            vim_keys(mut s, "u")
+            if part == 2 { assert one == "my own One two\n" && two == "One two\n" } else { assert one == all.replace("last words ", "") && one.contains("From an agent.") && !two.contains("From an agent.") }
+            assert typed_in(s, "n.md") == "One two\n"
+        }
+    }
+}
+
+test "Vim is in insert mode also in a note that is shown inside" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } { provide { save.Notes.Disk("/e", "/b") } {
+        let s = twin_desk("Words")
+        s.turn_assist(.Vim)
+        vim_keys(mut s, "i")
+        assert s.vim_sign() == "INSERT" && !s.vim_waits()
+        vim_keys(mut s, "my ~")
+        assert s.vim_sign() == "NORMAL" && s.vim_waits() && typed_in(s, "in.md").contains("my ") && !typed_in(s, "n.md").contains("my ")
+    } }
+}
+
+priv fn vim_keys(mut s: State, keys: str) needs { vault.Files, Ruler, Board } {
+    for c in keys.chars() {
+        let one = std.text.from_scalar(c)
+        act(mut s, if one == "~" { key_op(s, .Escape, ui.Mods {}) ?? return } else { .Commit { text: one } })
+    }
+}
+
+test "the map of a note that is only read has nothing of the speaker either" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } { provide { save.Notes.Disk("/e", "/b") } {
+        put("/e/talk.md", "# One\n\n- Visible\n\nnote: SECRET\n\n---\n\n# Two\n\n%% SECRET\n")
+        let s = desk("x")
+        s.may_edit = false
+        s.open("talk.md", "", false)
+        tell(mut s, .Noted)
+        tell(mut s, .More { act: .Mind { act: .Open } })
+        let all = std.text.join([t.text.clone() for t in s.more.mind.all], "/")
+        assert s.more.mind.on && all.contains("Visible") && all.contains("Two") && !all.contains("SECRET")
+    } }
+}
+
+test "where only a part of a note is shown, nothing else of it changes, and it is said" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, plugin.Home.Disk("/c") } { provide { save.Notes.Disk("/e", "/b") } {
+        let inner = "Before\n\n# Part\n\nWords here\n\n# After\n\nend\n"
+        plant("aa", "\"commands\",\"read-note\",\"change-note\"", "plugin.command('Go', () => { const at = app.note().text.indexOf('Before'); app.edit(at, at, 'X') })")
+        plant("bb", "\"commands\",\"read-note\",\"change-note\"", "plugin.command('Go', () => { const at = app.note().text.indexOf('Part'); app.edit(at, at, 'X') })")
+        put("/e/in.md", inner)
+        let s = plug_desk("Host\n\n![[in#Part]]\n", ["aa", "bb"])
+        embed_tap(mut s, 0, "Words here")
+        assert s.chosen_in() == "in.md"
+        let was = typed_in(s, "n.md")
+        for (id, why) in [("aa", NOT_HERE), ("bb", FOUND_BY)] {
+            s.notice = ""
+            go(mut s, id)
+            assert s.notice.contains(why) && typed_in(s, "in.md") == inner && typed_in(s, "n.md") == was
+        }
+        assert by_name(mut s, "Tidy this note") && s.notice == ONLY_A_PART && !s.more.assist.tidy.on
+        // An agent's change of what is not on show waits for a yes.
+        let v = version_of(inner)
+        let said = match s.answer_agent("insert_block", "{\"text\":\"By an agent.\",\"version\":\"$v\",\"after_text\":\"Before\"}") { .Ok(t) => t, .Err(t) => t.message.clone() }
+        assert said.contains("waits") && typed_in(s, "in.md") == inner
+        said = match s.answer_agent("insert_block", "{\"text\":\"By an agent.\",\"version\":\"$v\"}") { .Ok(t) => t, .Err(t) => t.message.clone() }
+        assert said.contains("applied") && typed_in(s, "in.md") == inner.replace("here\n", "here\n\nBy an agent.\n") && typed_in(s, "n.md") == was
+    } }
+}
+
+test "comments, events, counts, links and agents mean the note with the cursor" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } { provide { save.Notes.Disk("/e", "/b") } {
+        let s = full_desk("Words", false)
+        let was = typed_in(s, "n.md")
+        tell(mut s, comments(.Add))
+        s.ask.text = "Is it so?"
+        tell(mut s, .AskEnter)
+        assert typed_in(s, "n.md") == was && note.comments_of(typed_in(s, "in.md")).len() == 1
+        act(mut s, .Undo)
+        assert typed_in(s, "in.md") == OWN_WORDS
+        assert s.heading_here() is .Some(h) && h.path == "in.md"
+        let said = match s.answer_agent("get_context", "{}") { .Ok(t) => t, .Err(t) => t.message.clone() }
+        assert said.contains("\"note\":\"in.md\"") && said.contains("\"shown_in\":\"n.md\"") && said.contains("\"section\":\"Garden\"") && said.contains(version_of(OWN_WORDS))
+        s.count_note()
+        assert s.more.count.path == "in.md"
+        // What is for the open note by name goes there, although the cursor is elsewhere.
+        let v = version_of(was)
+        let _ = s.answer_agent("insert_block", "{\"path\":\"n.md\",\"text\":\"For the host.\",\"version\":\"$v\"}")
+        assert typed_in(s, "n.md").contains("For the host.") && typed_in(s, "in.md") == OWN_WORDS && s.chosen_in() == "in.md"
+    } }
+}
