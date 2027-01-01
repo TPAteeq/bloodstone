@@ -21,13 +21,13 @@ const MOST: u64 = 8388608
 /// - `log`, `show`, `diff`, `status`: no colours, no program for differences or for showing text (`--no-ext-diff`, `--no-textconv`), no signatures
 ///   looked at, names and signs as git has them. `status` and `diff` may start a filter (`clean`) for a file whose time changed; sync refuses filters.
 /// - `merge-tree`: renames as git has them, and the usual way to merge. Drivers in a repository's settings are refused (`unfit`).
-/// - `commit-tree`, `update-ref`, `read-tree`, `update-index`, `checkout-index`, `hash-object`, `clean`: read none that start anything but hooks
+/// - `commit-tree`, `update-ref`, `read-tree`, `update-index`, `checkout-index`, `hash-object`: read none that start anything but hooks
 ///   and filters. Ends of lines (`autocrlf`) stay as the user has them.
 /// - `commit`: hooks, signing and filters are the user's checks of their own commits, so they work as in the Terminal. With `-m` no template is read.
 /// - `ls-remote`, `fetch`, `push` (`far`): see there.
-const SWITCHED_OFF: [str; 16] = [
+const SWITCHED_OFF: [str; 15] = [
     "core.fsmonitor=false", "core.commitGraph=false", "core.protectHFS=true", "core.protectNTFS=true", "core.quotepath=false", "submodule.recurse=false", "log.showSignature=false", "color.ui=false", "color.diff=false"
-    "color.status=false", "diff.noprefix=false", "diff.mnemonicPrefix=false", "merge.default=text", "merge.renames=true", "merge.directoryRenames=conflict", "clean.requireForce=true"
+    "color.status=false", "diff.noprefix=false", "diff.mnemonicPrefix=false", "merge.default=text", "merge.renames=true", "merge.directoryRenames=conflict"
 ]
 
 priv fn git(root: str, args: Vec<str>) -> Result<str, str> needs { std.sys.Process } {
@@ -58,8 +58,11 @@ priv fn git_bytes(root: str, args: Vec<str>) -> Result<Vec<u8>, str> needs { std
     if out.status is .Code { code: 127 } { return .Err("git could not be started") }
     let why = std.text.from_utf8_lossy(out.stderr.view_of()).trim()
     if why.is_empty() { why = std.text.from_utf8_lossy(out.stdout.view_of()).trim() }
-    .Err(if why.is_empty() { "git did not work" } else { why.split("\n")[0].clone() })
+    .Err(if why.is_empty() { NO_WORDS } else { why.split("\n")[0].clone() })
 }
+
+/// When git says no and nothing else.
+const NO_WORDS: str = "git did not work"
 
 /// A path git printed, without the end of its line. Spaces belong to the path.
 priv fn line_of(text: str) -> str { if text.ends_with("\n") { text[0..text.len() - 1].clone() } else { text.clone() } }

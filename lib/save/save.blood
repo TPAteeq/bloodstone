@@ -55,6 +55,13 @@ pub shareable service Notes {
     fn bring_back(_name: str, _to: str, _mark: str) -> Outcome { read_only() }
     /// Deletes what is called `name` in `.trash` for good, if it still has this mark.
     fn erase(_name: str, _mark: str) -> Outcome { read_only() }
+    /// For a pull that broke off, and only for what git itself has put at `at`, a full path. Takes the file or folder out of its place under
+    /// a hidden name beside it, in one step, and says that name. So what is looked at afterwards is what was taken.
+    fn take_aside(_at: str) -> Result<str, str> { .Err("this cannot be changed here") }
+    /// Gives it its place again. False when something else is there by now: then it stays where it is.
+    fn give_back(_from: str, _at: str) -> bool { false }
+    /// Moves it from its hidden name to the backup folder. False when it stays.
+    fn store_aside(_from: str) -> bool { false }
 }
 
 /// Where the text is that another program wrote into the note at `path` at the last moment of a save.
@@ -143,6 +150,27 @@ pub layer Notes.On(root: str, backup: str): Notes needs { Disk, std.sys.Fs, std.
     fn erase(name: str, mark: str) -> Outcome {
         try { erase_trash(root, name, mark)? } catch { std.sys.IoError { kind, .. } => .Failed { why: say_folder(kind) } }
     }
+    fn take_aside(at: str) -> Result<str, str> {
+        try {
+            let to = spare_name(folder_of(at))
+            take_name(at, to)?
+            .Ok(to)
+        } catch { std.sys.IoError { kind, .. } => .Err(say_why(kind)) }
+    }
+    fn give_back(from: str, at: str) -> bool {
+        try {
+            take_name(from, at)?
+            true
+        } catch { std.sys.IoError { .. } => false }
+    }
+    fn store_aside(from: str) -> bool {
+        try {
+            let folder = "$backup/.from-pulls"
+            std.sys.Fs.make_dir_all(folder)?
+            move_all(from, spare_name(folder))?
+            true
+        } catch { std.sys.IoError { .. } => false }
+    }
 }
 
 /// The same without asking the disk what it can do.
@@ -162,6 +190,24 @@ pub layer Notes.Disk(root: str, backup: str): Notes needs { std.sys.Fs, std.sys.
     fn mark(name: str) -> Option<str> { provide { Disk.Unknown } { provide { Notes.On(root, backup) } { Notes.mark(name) } } }
     fn bring_back(name: str, to: str, mark: str) -> Outcome { provide { Disk.Unknown } { provide { Notes.On(root, backup) } { Notes.bring_back(name, to, mark) } } }
     fn erase(name: str, mark: str) -> Outcome { provide { Disk.Unknown } { provide { Notes.On(root, backup) } { Notes.erase(name, mark) } } }
+    fn take_aside(at: str) -> Result<str, str> { provide { Disk.Unknown } { provide { Notes.On(root, backup) } { Notes.take_aside(at) } } }
+    fn give_back(from: str, at: str) -> bool { provide { Disk.Unknown } { provide { Notes.On(root, backup) } { Notes.give_back(from, at) } } }
+    fn store_aside(from: str) -> bool { provide { Disk.Unknown } { provide { Notes.On(root, backup) } { Notes.store_aside(from) } } }
+}
+
+/// Moves a file or folder, also to another disk. There each file is copied first, and an empty folder with a hidden name stays.
+priv fn move_all(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    try {
+        std.sys.Fs.rename(from, to)?
+        return
+    } catch { std.sys.IoError { .. } => () }
+    if std.sys.Fs.lstat(from)?.kind is .Dir {
+        std.sys.Fs.make_dir_all(to)?
+        for e in std.sys.Fs.list(from)? { move_all("$from/${e.name}", "$to/${e.name}")? }
+        return
+    }
+    let _ = std.sys.Fs.copy_file_with(from, to, std.sys.CopyOptions {})?
+    let _ = drop_file(from)
 }
 
 /// Changes nothing.

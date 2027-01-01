@@ -25,7 +25,7 @@ priv fn false_git(root: str) needs { std.sys.Process, std.sys.Fs } fails { std.s
 priv fn steps_done(root: str) -> u64 needs { std.sys.Process } fails { std.sys.IoError } { number_in(sh(root, "cat n")?) }
 
 /// Pushes again and again. Each time the branch moves before another step, to `to`.
-priv fn race(root: str, joined: bool) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn race(root: str, joined: bool) needs { save.Notes, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
     let (a, far) = ("$root/a", "$root/far.git")
     if std.sys.Env.var("RACE") is .None {
         sh(a, "git tag old && echo 6 >> n.md && git commit -qam first2 && git tag first && git push -q origin first:refs/heads/main && echo o > o.md && git add . && git commit -qm other && git push -q origin HEAD:refs/heads/other && git reset -q --hard first && echo own > own.md && git add . && git commit -qm own && git tag own && echo m > m.md && git add . && git commit -qm more && git tag more && git reset -q --hard own")?
@@ -65,7 +65,7 @@ priv fn race(root: str, joined: bool) needs { std.sys.Process, std.sys.Fs, std.s
 }
 
 test "a push sends only the commits that were looked at, whatever moves the branch meanwhile" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, save.Notes.Disk("/", "/tmp/bloodstone-kept") } {
         let root = std.sys.Env.var("RACE") ?? two_copies()?
         race(root, false)?
         if std.sys.Env.var("RACE") is .None { std.sys.Fs.remove_tree(root)? }
@@ -73,7 +73,7 @@ test "a push sends only the commits that were looked at, whatever moves the bran
 }
 
 test "a push of two joined lines sends only the commit that joined them" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, save.Notes.Disk("/", "/tmp/bloodstone-kept") } {
         let root = std.sys.Env.var("RACE") ?? two_copies()?
         race(root, true)?
         if std.sys.Env.var("RACE") is .None { std.sys.Fs.remove_tree(root)? }
@@ -81,7 +81,7 @@ test "a push of two joined lines sends only the commit that joined them" {
 }
 
 test "a pull brings in only its own branch, also when another window pulls into the same repository" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, save.Notes.Disk("/", "/tmp/bloodstone-kept") } {
         if std.sys.Env.var("RACE") is .Some(root) {
             assert go("$root/a") == .Ok(Synced { came: 1, went: 0 })
             return
@@ -102,7 +102,7 @@ test "a pull brings in only its own branch, also when another window pulls into 
 }
 
 test "a branch whose name only ends like ours is another one, and nothing of a look stays" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, save.Notes.Disk("/", "/tmp/bloodstone-kept") } {
         let root = two_copies()?
         let a = "$root/a"
         assert go(a) is .Ok(_)
@@ -115,7 +115,7 @@ test "a branch whose name only ends like ours is another one, and nothing of a l
 }
 
 test "only what a merge would write can be in its way" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, save.Notes.Disk("/", "/tmp/bloodstone-kept") } {
         let root = two_copies()?
         let (a, b) = ("$root/a", "$root/b")
         sh(a, "echo p > Private.md && echo q > Same.md && git add . && git commit -qm private")?
@@ -136,7 +136,7 @@ test "only what a merge would write can be in its way" {
 
 /// Runs `finish` with something else before each of its steps in turn, and `check` in a shell after each. `reset` puts all back first.
 /// In both the folder is `$root/a`, and `check` prints nothing when all is well.
-priv fn at_each_step(root: str, reset: str, event: str, check: str) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn at_each_step(root: str, reset: str, event: str, check: str) needs { save.Notes, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
     let a = "$root/a"
     sh(root, "export RACING=1; cd a; $reset")?
     std.sys.Fs.write("$root/before", std.bytes.of_str("echo \"$$*\" >> $root/asked\n"))?
@@ -164,7 +164,7 @@ priv const APART: str = "git push -q origin main && git tag base && echo own > o
 priv const APART_AGAIN: str = "rm -f .git/began .git/MERGE_HEAD .git/MERGE_MSG .git/MERGE_MODE; git reset -q --hard mine; git config --remove-section branch.main; git remote remove origin; git config --remove-section url.../r2.git; git remote add origin ../far.git; git -C ../far.git update-ref refs/heads/main start"
 
 test "a merge that somebody else began meanwhile stays, with all that was settled in it" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, save.Notes.Disk("/", "/tmp/bloodstone-kept") } {
         if std.sys.Env.var("RACE") is .Some(root) {
             // While the files are new and the branch is not yet, git itself refuses to begin a merge. The text stays then, too.
             at_each_step(root, APART_AGAIN, "git merge -q x; [ -f .git/MERGE_HEAD ] && touch .git/began; echo RESOLUTION ONLY > n.md; git add n.md", "[ $$CAME = false ] || { [ \"$$(cat n.md)\" = 'RESOLUTION ONLY' ] && [ \"$$(git show :n.md)\" = 'RESOLUTION ONLY' ] && { [ -f .git/MERGE_HEAD ] || ! [ -f .git/began ]; }; } || echo 'the settled text is gone'")?
@@ -179,7 +179,7 @@ test "a merge that somebody else began meanwhile stays, with all that was settle
 }
 
 test "commits go only to the address that was agreed to, whatever becomes of the remote's name" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, save.Notes.Disk("/", "/tmp/bloodstone-kept") } {
         if std.sys.Env.var("RACE") is .Some(root) {
             // The address is in no words that git was started with, as it could hold a password.
             let check = "[ \"$$(git -C ../r2.git rev-parse main)\" = \"$$(git -C ../r2.git rev-parse start)\" ] || echo 'the other place got it'; grep -q far.git ../words && echo 'the address was shown'; true"
@@ -197,7 +197,7 @@ test "commits go only to the address that was agreed to, whatever becomes of the
 }
 
 test "settings for a name that git had before lead no commit elsewhere" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, save.Notes.Disk("/", "/tmp/bloodstone-kept") } {
         if std.sys.Env.var("RACE") is .Some(root) {
             let check = "[ \"$$(git -C ../r2.git rev-parse main)\" = \"$$(git -C ../r2.git rev-parse start)\" ] || echo 'the other place got it'; true"
             // Every name that git was given in an earlier step gets another place to push to, and so does whatever begins like them.
@@ -214,7 +214,7 @@ test "settings for a name that git had before lead no commit elsewhere" {
 }
 
 test "settings for all names that begin like ours lead no commit elsewhere" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, save.Notes.Disk("/", "/tmp/bloodstone-kept") } {
         if std.sys.Env.var("RACE") is .Some(root) {
             let check = "[ \"$$(git -C ../r2.git rev-parse main)\" = \"$$(git -C ../r2.git rev-parse start)\" ] || echo 'the other place got it'; true"
             at_each_step(root, APART_AGAIN, "git config url.../r2.git.pushInsteadOf bloodstone-", check)?
@@ -229,7 +229,7 @@ test "settings for all names that begin like ours lead no commit elsewhere" {
 }
 
 test "where the remote is is only noted while its name still means that address" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, save.Notes.Disk("/", "/tmp/bloodstone-kept") } {
         let root = two_copies()?
         let a = "$root/a"
         sh(a, APART)?
@@ -247,7 +247,7 @@ test "where the remote is is only noted while its name still means that address"
 }
 
 test "many things at once, in any order, lose nothing and send nothing elsewhere" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, save.Notes.Disk("/", "/tmp/bloodstone-kept") } {
         if std.sys.Env.var("RACE") is .Some(root) {
             let a = "$root/a"
             let events: Vec<str> = [

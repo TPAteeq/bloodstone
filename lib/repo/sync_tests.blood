@@ -10,13 +10,13 @@ priv fn two_copies() -> str needs { std.sys.Process, std.sys.Fs } fails { std.sy
     root
 }
 
-priv fn go(root: str) -> Result<Synced, str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+priv fn go(root: str) -> Result<Synced, str> needs { save.Notes, std.sys.Process, std.sys.Env, std.sys.Fs } {
     let to = match way(root) { .Ok(w) => w, .Err(why) => return .Err(why) }
     match look(root, to) { .Ok(p) => finish(root, to, p), .Err(why) => .Err(why) }
 }
 
 test "pull and push: first push, forward, a clean join, and a conflict that changes nothing" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, save.Notes.Disk("/", "/tmp/bloodstone-kept") } {
         let root = two_copies()?
         let (a, b) = ("$root/a", "$root/b")
         assert way(a) == .Ok(Way { remote: "origin", url: "../far.git", branch: "main", there: "main", new: true })
@@ -46,7 +46,7 @@ test "pull and push: first push, forward, a clean join, and a conflict that chan
 }
 
 test "what is not committed is never lost, and a history written anew is refused" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, save.Notes.Disk("/", "/tmp/bloodstone-kept") } {
         let root = two_copies()?
         let (a, b) = ("$root/a", "$root/b")
         assert go(a) is .Ok(_)
@@ -68,7 +68,7 @@ test "what is not committed is never lost, and a history written anew is refused
 }
 
 test "remotes that would start programs, hide or are missing are refused, and passwords are not shown" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, save.Notes.Disk("/", "/tmp/bloodstone-kept") } {
         let root = two_copies()?
         let a = "$root/a"
         sh(a, "git remote set-url origin 'ext::sh -c touch% $root/bad'")?
@@ -95,7 +95,7 @@ test "remotes that would start programs, hide or are missing are refused, and pa
 }
 
 test "everything that changed is committed by itself, and nothing when nothing did" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, save.Notes.Disk("/", "/tmp/bloodstone-kept") } {
         let root = two_copies()?
         let a = "$root/a"
         assert commit_all(a, "x") == .Ok(.None)
@@ -106,7 +106,7 @@ test "everything that changed is committed by itself, and nothing when nothing d
 }
 
 /// Each time something else of the user's own stands where the remote has a file.
-priv fn meet(cases: Vec<(str, str)>) needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+priv fn meet(cases: Vec<(str, str)>) needs { save.Notes, std.sys.Process, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
     let root = two_copies()?
     let (a, b) = ("$root/a", "$root/b")
     assert go(a) is .Ok(_)
@@ -134,19 +134,19 @@ priv fn meet(cases: Vec<(str, str)>) needs { std.sys.Process, std.sys.Env, std.s
 }
 
 test "an ignored note is never written over by a pull, also in other letters" {
-    provide { std.sys.Host } { meet([("printf own > Private.md", "echo far > Private.md && git add -f Private.md"), ("printf own > Private.md", "echo far > private.md && git add -f private.md")])? }
+    provide { std.sys.Host, save.Notes.Disk("/", "/tmp/bloodstone-kept") } { meet([("printf own > Private.md", "echo far > Private.md && git add -f Private.md"), ("printf own > Private.md", "echo far > private.md && git add -f private.md")])? }
 }
 
 test "an ignored folder, or a file where a folder comes, is never written over by a pull" {
-    provide { std.sys.Host } { meet([("mkdir -p out && printf own > out/x", "echo far > out && git add -f out"), ("printf own > link", "mkdir link && echo far > link/x && git add -f link/x")])? }
+    provide { std.sys.Host, save.Notes.Disk("/", "/tmp/bloodstone-kept") } { meet([("mkdir -p out && printf own > out/x", "echo far > out && git add -f out"), ("printf own > link", "mkdir link && echo far > link/x && git add -f link/x")])? }
 }
 
 test "an ignored link is never written over by a pull, and never followed" {
-    provide { std.sys.Host } { meet([("ln -s /nowhere link", "echo far > link && git add -f link"), ("mkdir -p ROOT/away && ln -s ROOT/away link", "mkdir link && echo far > link/x && git add -f link/x")])? }
+    provide { std.sys.Host, save.Notes.Disk("/", "/tmp/bloodstone-kept") } { meet([("ln -s /nowhere link", "echo far > link && git add -f link"), ("mkdir -p ROOT/away && ln -s ROOT/away link", "mkdir link && echo far > link/x && git add -f link/x")])? }
 }
 
 test "commits that the remote dropped are not sent again" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, save.Notes.Disk("/", "/tmp/bloodstone-kept") } {
         let root = two_copies()?
         let (a, b) = ("$root/a", "$root/b")
         sh(a, "echo 6 >> n.md && git commit -qam six")?
@@ -166,7 +166,7 @@ test "commits that the remote dropped are not sent again" {
 }
 
 test "what a pull would replace is known before, and a remote that moves in between gets nothing" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, save.Notes.Disk("/", "/tmp/bloodstone-kept") } {
         let root = two_copies()?
         let (a, b) = ("$root/a", "$root/b")
         sh(a, "mkdir notes && echo x > notes/é.md && echo y > notes/gone.md && git add . && git commit -qm more")?
@@ -191,7 +191,7 @@ test "what a pull would replace is known before, and a remote that moves in betw
 }
 
 test "a link that would come in is refused, and named" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, save.Notes.Disk("/", "/tmp/bloodstone-kept") } {
         let root = two_copies()?
         let (a, b) = ("$root/a", "$root/b")
         sh(a, "ln -s n.md old && git add . && git commit -qm old")?
@@ -219,7 +219,7 @@ test "a link that would come in is refused, and named" {
 }
 
 test "an address is taken as git means it, or refused" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, save.Notes.Disk("/", "/tmp/bloodstone-kept") } {
         let root = two_copies()?
         let a = "$root/a"
         // A short name for it.
