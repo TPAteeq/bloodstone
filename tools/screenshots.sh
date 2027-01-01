@@ -37,6 +37,11 @@ shot board "Release board.md" 1440x900
 shot tasks "Release board.md" 1440x900 --show tasks
 shot base "Reading/Bookshelf.base" 1440x900 --show cards
 shot canvas "How a job runs.canvas" 1440x900
+shot day "Daily/2026-12-16.md" 1440x900 --show day
+shot flashcards "Flashcards.md" 1440x900 --show answer
+shot slides "Talk.md" 1440x900 --show slides-next
+# The question and its answer are made up: no agent is asked.
+shot ask "Architecture/Workers.md" 1440x900 --show ask
 shot links "Architecture/Job queue.md" 1440x900 --show links
 shot light "Architecture/Job queue.md" 1440x1000 --show light
 shot dark "Architecture/Job queue.md" 1440x1000 --show dark
