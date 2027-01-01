@@ -139,10 +139,9 @@ fn State.act_on_mind(mut s: State, act: MindAct) {
         .Open => {
             if s.path().is_empty() || !(s.pane.sheet() is .Note) || !s.pane.reader.message.is_empty() { return }
             // Read again, so that nothing private is in the picture, and nothing half open.
-            let src = match s.source_of(s.path()) { .Some(t) => t, .None => "" }
-            let n = if src.is_empty() { s.pane.reader.page.note.clone() } else { note.read(src, true) }
+            let talk = note.talk_of(s.source_of(s.path()) ?? s.pane.text, true)
             // In a note with slides, what is only for the speaker is not in a picture for others.
-            if n.has_slides() && !src.is_empty() { n = note.talk_of(src, true).watched() }
+            let n = if talk.note.has_slides() { talk.watched() } else { talk.note.clone() }
             let all = thoughts_of(n, file_title(s.path()))
             if all.len() < 2 {
                 s.notice = "This note has no headings or lists to make a map of."

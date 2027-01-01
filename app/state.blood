@@ -539,6 +539,7 @@ priv fn State.read_into_reader(mut s: State, path: str, view: f32) needs { vault
         s.pane.reader = match vault.read_note(s.lib.root, path) {
             .Ok(src) => {
                 let r = Reader.open(read_page(src, path, s.lib), view, s.look)
+                s.pane.text = src.clone()
                 r.set_props(note.read_props(src, note.front_end(src)), PropsShown { open: s.props, may_add: false }, s.look, view)
                 move r
             }

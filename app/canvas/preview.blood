@@ -37,18 +37,19 @@ priv fn plain_start(n: note.Note, from: u64 = 0, to: u64 = 1_000_000) -> str {
 priv fn split_color(c: Option<canvas.Color>) -> (Option<u32>, Option<u64>) { match c { .Some(.Own { rgb: own }) => (.Some(own), .None), .Some(.Preset { n }) => (.None, .Some(n)), .None => (.None, .None) } }
 
 /// The canvas at `path` as a block that can be drawn. When there is none its `info` is empty, and its text says why. For others (`strict`)
-/// private remarks are left out, and so is the text of notes on cards.
-fn view_block(path: str, root: str, mut inside: std.Map<str, Inlaid>, strict: bool) -> note.Block needs { vault.Files } {
+/// private remarks are left out, and so is the text of notes on cards. Every text goes through `Library.inlaid`, as all that is shown inside.
+fn view_block(path: str, lib: Library, mut inside: std.Map<str, Inlaid>, strict: bool) -> note.Block needs { vault.Files } {
     if inside.get_view(path) is .Some(n) && n.note.blocks.len() == 1 { return n.note.blocks[0].clone() }
-    let made = try_view(path, root, mut inside, strict)
-    inside.insert(path.clone(), Inlaid { note: note.Note { blocks: [made.clone()] }, text: "" })
+    let doubt = false
+    let made = try_view(path, lib, mut inside, strict, mut doubt)
+    inside.insert(path.clone(), Inlaid { note: note.Note { blocks: [made.clone()] }, text: "", doubt })
     made
 }
 
 priv fn say_view(why: str) -> note.Block { note.Block { kind: .Para, start: 0, end: 0, text: note.Text { plain: why.clone() } } }
 
-priv fn try_view(path: str, root: str, mut inside: std.Map<str, Inlaid>, strict: bool) -> note.Block needs { vault.Files } {
-    let src = match vault.read_note(root, path) { .Ok(s) => s, .Err(_) => return say_view("Cannot show $path here.") }
+priv fn try_view(path: str, lib: Library, mut inside: std.Map<str, Inlaid>, strict: bool, mut doubt: bool) -> note.Block needs { vault.Files } {
+    let src = match vault.read_note(lib.root, path) { .Ok(s) => s, .Err(_) => return say_view("Cannot show $path here.") }
     let b = match canvas.read(src) { .Ok(b) => move b, .Err(t) => return say_view("Cannot show this canvas: line ${t.line} is damaged. ${t.why}") }
     let d = Desk {}
     d.stands = b.stand_ins()
@@ -64,12 +65,16 @@ priv fn try_view(path: str, root: str, mut inside: std.Map<str, Inlaid>, strict:
             let (color, preset) = split_color(n.color)
             let card = ViewCard { at: [a.x, a.y, a.w, a.h], group: groups, color, preset }
             match n.what {
-                .Text { text } => { card.words = plain_start(note.read(text, strict)) }
+                .Text { text } => {
+                    let t = lib.inlaid(text, strict)
+                    if t.doubt { doubt = true }
+                    card.words = plain_start(t.note)
+                }
                 .File { path: file, part } => {
                     card.title = title_of(n.what)
                     if strict || read >= VIEW_NOTES || !(sheet_of(file) is .Note) || !file.ends_with(".md") { view.cards.push(move card); continue }
                     read += 1
-                    if !inside.contains(file) && vault.read_note(root, file) is .Ok(text) { inside.insert(file.clone(), Inlaid { note: note.read(text, strict), text }) }
+                    if !inside.contains(file) && vault.read_note(lib.root, file) is .Ok(text) { inside.insert(file.clone(), lib.inlaid(text, strict)) }
                     if inside.get_view(file) is .Some(shown) {
                         let name = part.strip_prefix("#") ?? part
                         let (from, to) = if name.is_empty() { (0u64, shown.note.blocks.len()) } else { shown.note.find_part(name) ?? (0, 0) }
