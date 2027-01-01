@@ -194,3 +194,13 @@ test "taking the tick away takes only the days at the end of the line, and no wo
     for x in bad { dbg(x.clone()) }
     assert bad.is_empty()
 }
+
+test "taking the tick away takes the day from a task with only fields" {
+    let today = read_day("2026-12-31") ?? 0
+    for (line, want) in [
+        ("- [x] Call [due:: 2026-01-02] [completion:: 2026-01-03]", "- [ ] Call [due:: 2026-01-02]"), ("- [-] Call (cancelled:: 2026-01-03) ^id", "- [ ] Call ^id")
+        ("- [x] Call [completion:: 2026-01-03 by phone]", "- [ ] Call [completion:: 2026-01-03 by phone]"), ("- [x] Call [completion:: 2026-01-03] back", "- [ ] Call [completion:: 2026-01-03] back")
+        // Ticking still writes no day where there are no signs.
+        ("- [ ] Call [due:: 2026-01-02]", "- [x] Call [due:: 2026-01-02]")
+    ] { assert changed_by(line, (task_at(line, 0) ?? return).turn(today)) == want }
+}

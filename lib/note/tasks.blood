@@ -252,14 +252,14 @@ pub fn find_task(src: str, raw: str, start: u64) -> Option<Task> {
     best
 }
 
-/// What ticks a task or takes the tick away. Only a task with the plugin's signs gets the day, or loses it. One that comes again
-/// gets the next one above it. `eol` is how the note ends its lines.
+/// What ticks a task or takes the tick away. Only a task with the plugin's signs gets the day. Any task loses it, also from a
+/// field. One that comes again gets the next one above it. `eol` is how the note ends its lines.
 pub fn Task.turn(t: Task, today: i64, eol: str = "\n") -> Vec<Patch> {
     let out: Vec<Patch> = []
     if !t.done && t.next_line(today) is .Some(line) { out.push(Patch { from: t.start, to: t.start, text: "$line$eol" }) }
     out.push(Patch { from: t.mark, to: t.mark + t.letter.len(), text: if t.done { " " } else { "x" } })
-    if !t.signs.signed { return out }
     if !t.done {
+        if !t.signs.signed { return out }
         let at = t.start + words_end(t.raw)
         if !t.last_days().any({ d => d.2 }) { out.push(Patch { from: at, to: at, text: " ✅ ${day_text(today)}" }) }
         return out
