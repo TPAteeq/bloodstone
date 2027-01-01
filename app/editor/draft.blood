@@ -10,6 +10,8 @@ struct Trail {
     group: u64, before: ui.doc.Selection, after: ui.doc.Selection
     /// The change by an agent that this step put in or took out.
     agent: u64 = 0, puts: bool = false
+    /// The person wrote it with the keys, and no agent, plugin, timer or other program.
+    by_hand: bool = false
     /// Agents' texts that this step touched, where they were before it. The step alone does not tell on which side of its bytes
     /// an empty one was.
     spots: Vec<AgentSpot> = []
@@ -56,6 +58,8 @@ pub struct Draft {
     late: Option<(u64, u64)> = .None
     /// The column of a clicked table cell that its row does not have. All of those are at one place, the line's end.
     lack: Option<Lack> = .None
+    /// What is written now comes from the keys.
+    by_hand: bool = false
     /// The places of clicks that wait behind changes of the text, and the one whose turn it is.
     aims: Vec<Aim> = []
     aim: Option<Aim> = .None
@@ -207,7 +211,7 @@ fn Draft.put(mut d: Draft, from: u64, to: u64, text: str) {
     // Places in the note go along with what really changed.
     d.follow(ui.doc.EditDelta { at: from, deleted_len: to - from, inserted_len: text.len(), rev: delta.rev })
     d.sel = ui.doc.Selection { anchor: at, caret: at }
-    d.trail.push(Trail { group: d.group, before, after: d.sel, spots: move spots })
+    d.trail.push(Trail { group: d.group, before, after: d.sel, spots: move spots, by_hand: d.by_hand })
     d.note_place(0)
     d.undone = []
 }
@@ -862,6 +866,8 @@ pub fn Draft.replace_all(mut d: Draft, text: str) {
     fresh.late = d.late
     fresh.hop = d.hop.clone()
     fresh.age = d.version() + 1
+    // Steps are told apart by their number, also across this.
+    fresh.group = d.group
     if std.mem.take(mut d.held) is .Some(k) {
         k.look(text)
         fresh.held = .Some(move k)

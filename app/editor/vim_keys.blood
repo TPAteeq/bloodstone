@@ -5,15 +5,18 @@ namespace bloodsidian
 /// Whether Vim's keys hold in the text that has the keyboard. A card on a canvas is written as always.
 fn State.has_vim(s: State) -> bool { s.more.assist.vim.on && s.pane.sheet() is .Note }
 
+/// Whether the last key was for the note that has the cursor now, which may be one shown inside. In another one it begins anew.
+priv fn State.vim_knows_pen(s: State) -> bool { s.pen_draft() is .Some(i) && s.drafts[i].path == s.more.assist.vim.path }
+
 /// Whether letters are commands now. The input method rests then, so that no accent and no Japanese word begins.
 fn State.vim_waits(s: State) -> bool {
     let v = s.more.assist.vim
-    s.has_vim() && (v.path != s.pane.reader.page.path || v.is_waiting())
+    s.has_vim() && (!s.vim_knows_pen() || v.is_waiting())
 }
 
 fn State.vim_sign(s: State) -> str {
     if !s.pane.editing || !s.has_vim() { return "" }
-    if s.more.assist.vim.path != s.pane.reader.page.path { "NORMAL" } else { s.more.assist.vim.sign() }
+    if !s.vim_knows_pen() { "NORMAL" } else { s.more.assist.vim.sign() }
 }
 
 /// The keys that Vim takes. All with Command go on to the note.
@@ -150,6 +153,7 @@ priv fn State.vim_do(mut s: State, i: u64, x: VimDo) -> bool needs { vault.Files
                 }
                 s.drafts[i].go(at, false)
                 if waits { s.drafts[i].vim_go(at) }
+                for n in steps..s.drafts[i].trail.len() { s.drafts[i].trail[n].by_hand = true }
                 s.drafts[i].end_step(steps)
             } else { s.drafts[i].go(at, false) }
         }
@@ -181,8 +185,13 @@ priv fn State.vim_do(mut s: State, i: u64, x: VimDo) -> bool needs { vault.Files
         .Close => { s.more.assist.vim.closes = true }
         .Say { words } => { s.notice = words.clone() }
         .Typed => {
-            let first = s.more.assist.vim.group
-            for t in mut s.drafts[i].trail { if t.group > first { t.group = first } }
+            // Only what the person typed since is one step. What an agent or a timer wrote in the meantime stays its own.
+            let (since, one) = (s.more.assist.vim.group, Option<u64>.None)
+            for t in mut s.drafts[i].trail {
+                if t.group < since || !t.by_hand { continue }
+                if one is .None { one = .Some(t.group) }
+                t.group = one ?? t.group
+            }
             s.drafts[i].doing = .Nothing
         }
         .Screen { .. } | .Page { .. } => {
