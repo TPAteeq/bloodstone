@@ -266,3 +266,18 @@ test "without a socket of its own the question is not asked" {
         std.sys.Fs.remove_tree(room)?
     }
 }
+
+test "a program and a folder are found behind a link, which is how installers put them" {
+    provide { std.sys.Host } {
+        let room = "/tmp/bs-link-${std.perf.now_ns()}"
+        std.sys.Fs.make_dir_all("$room/bin")?
+        std.sys.Fs.symlink("/bin/sh", "$room/bin/claude")?
+        std.sys.Fs.symlink("$room/gone", "$room/bin/codex")?
+        std.sys.Fs.symlink("$room/bin", "$room/notes")?
+        assert find_program("claude", ["$room/none", "$room/bin"]) == .Some("$room/bin/claude")
+        // A link to nothing, a folder and a file that is no program are none.
+        assert find_program("codex", ["$room/bin"]) is .None && find_program("bin", [room.clone()]) is .None && find_program("hosts", ["/etc"]) is .None
+        assert is_folder_here("$room/notes") && is_folder_here("$room/bin") && !is_folder_here("$room/bin/claude") && !is_folder_here("$room/bin/codex")
+        std.sys.Fs.remove_tree(room)?
+    }
+}

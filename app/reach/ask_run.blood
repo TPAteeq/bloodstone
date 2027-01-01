@@ -45,7 +45,8 @@ fn ask_places(home: str, path: str) -> Vec<str> {
 priv fn find_program(name: str, places: Vec<str>) -> Option<str> needs { std.sys.Fs } {
     for p in places {
         let at = "$p/$name"
-        let mode = try { std.sys.Fs.stat(at)?.mode } catch { std.sys.IoError { .. } => continue }
+        // `stat` tells about a link itself, and installers put links here.
+        let mode = try { std.sys.Fs.stat(std.sys.Fs.resolve(at)?)?.mode } catch { std.sys.IoError { .. } => continue }
         if mode & 0xF000u16 == 0x8000u16 && mode & 0x49u16 != 0u16 { return .Some(at) }
     }
     .None
