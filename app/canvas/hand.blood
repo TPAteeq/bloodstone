@@ -220,9 +220,9 @@ priv fn State.canvas_up(mut s: State) {
                 let at = s.pane.canvas.board.nodes[n].at
                 all.push((n, canvas.Area { x: at.x + dx, y: at.y + dy, ..at }))
             }
-            s.change_canvas(s.pane.canvas.with_unfolded(s.pane.canvas.board.place(all), all))
+            let _ = s.move_cards(all)
         }
-        .Edge { node, at, .. } => { if moved { s.change_canvas(s.pane.canvas.board.place([(node, at)])) } }
+        .Edge { node, at, .. } => { if moved { let _ = s.move_cards([(node, at)]) } }
         .Line { from, side, x, y, to } => {
             if !moved { return }
             if to is .Some(t) {
@@ -346,7 +346,7 @@ const NEW_H: f32 = 120.0
 fn State.add_node(mut s: State, what: canvas.What, at: canvas.Area) -> Option<u64> {
     let count = s.pane.canvas.board.nodes.len()
     let id = s.pane.canvas.board.free_id(s.now)
-    s.change_canvas(s.pane.canvas.with_unfolded(s.pane.canvas.board.add_node(canvas.NewNode { id, what: what.clone(), at }), [(count, at)]), .Card)
+    if !s.move_cards([], .Some(canvas.NewNode { id, what: what.clone(), at }), .Card) { return .None }
     if s.pane.canvas.board.nodes.len() != count + 1 { return .None }
     s.pane.canvas.chosen = [count]
     s.pane.canvas.line = .None
@@ -403,7 +403,7 @@ priv fn State.change_by(mut s: State, act: CanvasAct) {
                 let at = s.pane.canvas.board.nodes[n].at
                 all.push((n, canvas.Area { x: at.x + x * STEP, y: at.y + y * STEP, ..at }))
             }
-            s.change_canvas(s.pane.canvas.board.place(all))
+            let _ = s.move_cards(all)
         }
         .AddText => {
             s.leave_card()

@@ -112,9 +112,9 @@ test "a line that changed meanwhile is left alone, and a day without a note offe
     provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
         provide { save.Notes.Disk("/v", "/b") } {
             let (s, w) = plan_desk("A.md")
-            let item = s.data.plan.items[0].clone()
+            let line = note.keep_line(s.data.plan.text, s.data.plan.items[0].start) ?? return
             put("/v/1970-01-02.md", PLANNED.replace("Write", "Read"))
-            s.data.plan.asks.push(DayAsk { path: "1970-01-02.md", item, from: 600, to: .None })
+            s.data.plan.asks.push(DayAsk { path: "1970-01-02.md", line: move line, from: 600, to: .None })
             step_plan(mut s, mut w, .Move { x: 3.0, y: 1.0 })
             assert s.notice.contains("changed in the meantime") && file_text("/v/1970-01-02.md") == PLANNED.replace("Write", "Read")
             s.vault.day.format = "[Log] YYYY-MM-DD"
@@ -124,6 +124,74 @@ test "a line that changed meanwhile is left alone, and a day without a note offe
             let at = plan_point(s, 60.0, 36.0)
             plan_drag(mut s, mut w, at, at)
             assert s.path() == "Log 1970-01-02.md"
+        }
+    }
+}
+
+test "a drag never changes an equal line when its own was changed by another program" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            let (s, w) = plan_desk("A.md")
+            put("/v/1970-01-02.md", "- [ ] 09:00 Work\n- [ ] 09:00 Work\n")
+            s.heard(["1970-01-02.md"])
+            s.around.stale = true
+            step_plan(mut s, mut w, .Move { x: 3.0, y: 1.0 })
+            s.data.plan.deep = 7.0 * DAY_HOUR
+            let (x, y) = minute_point(s, 550)
+            x -= 60.0
+            step_plan(mut s, mut w, .Move { x, y })
+            step_plan(mut s, mut w, .Down { x, y })
+            assert s.data.plan.held is .Some(h) && h.item.start == 0
+            step_plan(mut s, mut w, .Move { x, y: y + DAY_HOUR })
+            let other = "- [ ] 09:00 Read\n- [ ] 09:00 Work\n"
+            put("/v/1970-01-02.md", other)
+            step_plan(mut s, mut w, .Up { x, y: y + DAY_HOUR })
+            assert file_text("/v/1970-01-02.md") == other
+        }
+    }
+}
+
+test "the day beside a note follows today over midnight and sleep, and a day that was chosen stays" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            put("/v/Home.md", "Home\n")
+            let (s, w) = plan_desk("Home.md")
+            let today = s.days.today
+            // Asleep over midnight, so no frame sees it pass.
+            std.sys.Clock.sleep(std.time.Duration { ns: 24 * 3_600_000_000_000 })
+            step_plan(mut s, mut w, .Move { x: 3.0, y: 1.0 })
+            assert s.data.plan.day == today + 1 && s.data.plan.path == "1970-01-03.md"
+            s.open("1970-01-02.md", "", false)
+            step_plan(mut s, mut w, .Move { x: 4.0, y: 1.0 })
+            assert s.data.plan.day == today
+            std.sys.Clock.sleep(std.time.Duration { ns: 24 * 3_600_000_000_000 })
+            step_plan(mut s, mut w, .Move { x: 5.0, y: 1.0 })
+            assert s.days.today == today + 2 && s.data.plan.day == today
+        }
+    }
+}
+
+test "the day goes back with the clock, and a drag that began on another day writes nothing" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            put("/v/1970-01-03.md", PLANNED)
+            let (s, w) = plan_desk("A.md")
+            s.data.plan.deep = 7.0 * DAY_HOUR
+            step_plan(mut s, mut w, .Move { x: 3.0, y: 1.0 })
+            let (x, y) = minute_point(s, 570)
+            step_plan(mut s, mut w, .Move { x, y })
+            step_plan(mut s, mut w, .Down { x, y })
+            step_plan(mut s, mut w, .Move { x, y: y + DAY_HOUR })
+            assert s.data.plan.held is .Some(_)
+            std.sys.Clock.sleep(std.time.Duration { ns: 24 * 3_600_000_000_000 })
+            step_plan(mut s, mut w, .Move { x, y: y + DAY_HOUR + 4.0 })
+            step_plan(mut s, mut w, .Up { x, y: y + DAY_HOUR })
+            assert s.data.plan.day == 2 && file_text("/v/1970-01-02.md") == PLANNED && file_text("/v/1970-01-03.md") == PLANNED
+            assert s.notice.contains("nothing was moved")
+            // Another zone, where it is still the day before.
+            s.bases.clock -= 24 * 3_600_000
+            let _ = s.run_day()
+            assert s.data.plan.day == 1 && s.data.plan.path == "1970-01-02.md"
         }
     }
 }

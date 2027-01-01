@@ -369,7 +369,7 @@ priv fn State.lay_around(mut s: State) needs { Ruler } {
 /// Whether Ctrl+Z takes back a link that was made here.
 fn State.may_unlink(s: State) -> bool {
     let .Some((path, rev)) = s.around.linked else { return false }
-    !s.pane.editing && s.draft_at(path) is .Some(i) && s.drafts[i].doc.rev() == rev
+    !s.pane.editing && s.renamed is .None && s.draft_at(path) is .Some(i) && s.drafts[i].doc.rev() == rev
 }
 
 /// How a link in `from` to the note at `to` is written when it stands for `words`.
@@ -410,6 +410,7 @@ fn State.make_link(mut s: State, path: str, to: str, at: u64, words: str) -> boo
     s.drafts[i].touch(s.now)
     s.drafts[i].due_ns = 1
     s.around.linked = .Some((path.clone(), s.drafts[i].doc.rev()))
+    s.renamed = .None
     s.other_is_stale(path)
     s.keep_step()
     s.notice = keys("${file_title(path)} links here now. Ctrl+Z takes it back.")

@@ -347,7 +347,8 @@ fn draw_sketch_keys(s: State, mut v: ui.View<Msg>) {
     let e = s.pane.easel
     if e.edit && s.open_clash() is .None {
         for (key, tool) in SKETCH_TOOL_KEYS { v.key(.Char { ch: key }, plain, .Sketch { act: .Take { tool } }) }
-        v.key(.Char { ch: 'z' }, ui.Mods { cmd: true }, .Sketch { act: .Undo })
+        // A change in another note, such as the time of the timer, was the last one.
+        if s.renamed is .None { v.key(.Char { ch: 'z' }, ui.Mods { cmd: true }, .Sketch { act: .Undo }) }
         for ch in [0x7au32, 0x5a] { v.key(.Char { ch }, ui.Mods { cmd: true, shift: true }, .Sketch { act: .Redo }) }
         v.key(.Escape, plain, .Sketch { act: .LetGo })
         if !e.picks.is_empty() {

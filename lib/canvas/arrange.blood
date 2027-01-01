@@ -68,6 +68,32 @@ pub fn Board.fold(b: Board, node: u64, on: bool) -> Vec<index.Edit> {
     out
 }
 
+/// Everything that moves nodes goes through here: `all` are their new places, and `new` is a node that comes with them. A folded group
+/// that would hide something that is on show is opened, because it would be gone from sight. Nothing when a node would go farther out than
+/// can be read again.
+pub fn Board.moves(b: Board, all: Vec<(u64, Area)>, new: Option<NewNode> = .None) -> Option<Vec<index.Edit>> {
+    let next = Board { nodes: [n.clone() for n in b.nodes] }
+    let to = [(n, at.written(b.nodes[n].at)) for (n, at) in all]
+    for (n, at) in to { next.nodes[n].at = at }
+    let out = b.place(to)
+    if new is .Some(n) {
+        next.nodes.push(Node { id: n.id.clone(), what: n.what.clone(), at: n.at.written(Area {}), item: 0 })
+        for e in b.add_node(n) { out.push(e.clone()) }
+    }
+    for i in 0..next.nodes.len() { if (i >= b.nodes.len() || next.nodes[i].at != b.nodes[i].at) && !next.nodes[i].at.fits() { return .None } }
+    let was = b.stand_ins()
+    loop {
+        let now = next.stand_ins()
+        let hides: Option<u64> = .None
+        for i in 0..now.len() { if now[i] != i && (i >= was.len() || was[i] == i) { hides = .Some(now[i]) } }
+        let g = hides ?? break
+        next.nodes[g].folded = false
+        for e in b.fold(g, false) { out.push(e.clone()) }
+    }
+    out.sort_by { x, y => std.Ord.cmp(x.from, y.from) }
+    .Some(out)
+}
+
 /// For each node the largest folded group that it lies in, or the node itself.
 pub fn Board.stand_ins(b: Board) -> Vec<u64> {
     let out = [i for i in 0..b.nodes.len()]

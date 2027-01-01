@@ -135,3 +135,100 @@ test "a canvas in a note is a picture with the words of its cards, and tags in c
         }
     }
 }
+
+/// A canvas with these nodes, open.
+priv fn yard_of(nodes: str) -> (State, str) needs { std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    let (s, _) = yard()
+    let src = "{\"nodes\":[$nodes],\"edges\":[]}"
+    put("/e/far.canvas", src)
+    s.refresh(vault.list_all("/e"))
+    s.open("far.canvas", "", false)
+    tell(mut s, .Noted)
+    (s, src)
+}
+
+priv fn yard_text(id: str, x: i64, y: i64, w: i64, h: i64) -> str { "{\"id\":\"$id\",\"type\":\"text\",\"text\":\"$id\",\"x\":$x,\"y\":$y,\"width\":$w,\"height\":$h}" }
+priv fn yard_shut(id: str, x: i64, y: i64, w: i64, h: i64) -> str { "{\"id\":\"$id\",\"type\":\"group\",\"label\":\"$id\",\"x\":$x,\"y\":$y,\"width\":$w,\"height\":$h,\"collapsed\":true}" }
+
+priv fn far_now(mut s: State) -> str needs { std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    s.save_soon()
+    tell(mut s, .Noted)
+    on_disk("/e/far.canvas") ?? "(gone)"
+}
+
+test "a card that lines up into a folded group opens it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let (s, src) = yard_of("${yard_shut("G", 0, 0, 400, 300)},${yard_text("A", 50, 400, 100, 50)},${yard_text("B", 600, 100, 100, 50)}")
+            s.pane.canvas.chosen = [1, 2]
+            tell(mut s, order(.Align { how: .Left }))
+            assert s.pane.canvas.board.nodes[2].at.x == 50.0 && !s.pane.canvas.is_hidden(2) && !s.pane.canvas.board.nodes[0].folded
+            tell(mut s, .Edit { op: .Undo })
+            assert far_now(mut s) == src
+        }
+    }
+}
+
+test "no card goes so far out that the canvas loses it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let (s, src) = yard_of("${yard_text("A", 0, 0, 100, 100)},${yard_text("B", 999900, 0, 500, 100)}")
+            s.pane.canvas.chosen = [0, 1]
+            tell(mut s, order(.Align { how: .Right }))
+            assert s.pane.canvas.board.nodes.len() == 2 && far_now(mut s) == src
+        }
+    }
+}
+
+test "every way to move a card opens the folded group that it goes into, as one step" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let shut = yard_shut("G", 0, 0, 400, 300)
+            let ways: Vec<(str, Vec<u64>, CanvasAct)> = [
+                // With the arrow keys, by spreading, and by lining up the group itself with a card that then lies in it.
+                ("$shut,${yard_text("A", 310, 100, 100, 50)}", [1], .Nudge { x: -1.0, y: 0.0 })
+                ("$shut,${yard_text("A", 0, 100, 40, 50)},${yard_text("B", 500, 100, 40, 50)},${yard_text("C", 800, 100, 40, 50)},${yard_text("D", -700, 900, 40, 50)}", [4, 2, 3], .Order { act: .Spread { down: false } })
+                ("$shut,${yard_text("A", 700, 100, 100, 50)}", [0, 1], .Order { act: .Align { how: .Right } })
+                // A folded group that is moved over a card.
+                ("$shut,${yard_text("A", 410, 100, 5, 50)}", [0], .Nudge { x: 1.0, y: 0.0 })
+            ]
+            for (nodes, chosen, act) in ways {
+                let (s, src) = yard_of(nodes)
+                s.pane.canvas.chosen = chosen.clone()
+                let seen = [i for i in 0..s.pane.canvas.board.nodes.len() if !s.pane.canvas.is_hidden(i)]
+                tell(mut s, .Canvas { act: act.clone() })
+                assert far_now(mut s) != src
+                for i in seen { assert !s.pane.canvas.is_hidden(i) }
+                tell(mut s, .Edit { op: .Undo })
+                assert far_now(mut s) == src
+            }
+        }
+    }
+}
+
+test "no way to move or add a card brings it out of reach" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let nodes = "${yard_text("A", 999990, -999990, 400, 400)},${yard_text("B", 0, 0, 100, 100)}"
+            let acts: Vec<CanvasAct> = [.Nudge { x: 1.0, y: 0.0 }, .Nudge { x: 0.0, y: -1.0 }, .Order { act: .Beside { side: .Right } }, .Order { act: .Beside { side: .Top } }, .AddText, .AddGroup]
+            for act in acts {
+                let (s, src) = yard_of(nodes)
+                s.pane.canvas.chosen = if act is .AddGroup { [0, 1] } else { [0] }
+                if act is .AddText { s.pane.canvas.cam = Camera { x: 1_500_000.0, y: 0.0, scale: 1.0 } }
+                tell(mut s, .Canvas { act: act.clone() })
+                let (told, n) = (s.notice.clone(), s.pane.canvas.board.nodes.len())
+                let now = far_now(mut s)
+                assert "$now $told $n" == "$src $FAR_OUT $n" && n == 2
+            }
+            // Pulled by its lower right corner, and dropped.
+            for hold in [Hold.Edge { node: 1, left: true, top: false, right: false, bottom: false, at: canvas.Area { x: -1_000_000.0, y: 0.0, w: 1_000_100.0, h: 100.0 } }, .Cards { x: 0.0, y: 0.0, dx: 0.0, dy: 1_000_000.0 }] {
+                let (s, src) = yard_of(nodes)
+                s.pane.canvas.chosen = [1]
+                s.pane.canvas.hold = hold
+                s.pane.canvas.moved = true
+                tell(mut s, .Canvas { act: .Up })
+                assert s.notice == FAR_OUT && far_now(mut s) == src
+            }
+        }
+    }
+}

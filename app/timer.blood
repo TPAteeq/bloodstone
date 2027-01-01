@@ -10,10 +10,13 @@ pub struct Timer {
     /// The minutes that are on show, and the text that the line was last looked for in.
     shown: i64 = -1
     seen: u64 = 0
+    /// Time whose task was not surely there any more. The user picks another one for it.
+    spare: Vec<state.Spare> = []
 }
 
-/// What waits for the next frame: the time goes into the note, and then another task may begin.
-priv struct TimerAsk { add: Option<(state.Timing, i64)>, next: Option<state.Timing> }
+/// What waits for the next frame: the time goes into the note, and then another task may begin. With `turns` that one only stops the timer
+/// when it is the same. With `spare` the time was left over from another one.
+priv struct TimerAsk { add: Option<(state.Timing, i64)> = .None, next: Option<state.Timing> = .None, turns: bool = false, spare: Option<state.Spare> = .None }
 
 @derive(Copy, Eq, Show)
 pub enum TimerAct {
@@ -24,6 +27,9 @@ pub enum TimerAct {
     /// Stops, and adds nothing.
     Drop
     Go
+    /// Adds time that waits for a task to the one that would be started, or forgets it.
+    Give { at: u64 }
+    Forget { at: u64 }
 }
 
 const ROUNDS: Vec<u64> = [15, 25, 50]
@@ -65,9 +71,9 @@ fn State.act_on_timer(mut s: State, act: TimerAct) {
             one.since = s.seconds()
             if act is .Start { round: true } { one.goal = s.data.timer.round }
             // Only one runs at a time. The time of the one before is not lost.
-            s.data.timer.asks.push(TimerAsk { add: if now is .Some(t) { .Some((t.clone(), s.counted(t))) } else { .None }, next: .Some(one) })
+            s.data.timer.asks.push(TimerAsk { add: if now is .Some(t) { .Some((t.clone(), s.counted(t))) } else { .None }, next: .Some(one), turns: act is .Turn })
         }
-        .Stop => { if now is .Some(t) { s.data.timer.asks.push(TimerAsk { add: .Some((t.clone(), s.counted(t))), next: .None }) } }
+        .Stop => { if now is .Some(t) { s.data.timer.asks.push(TimerAsk { add: .Some((t.clone(), s.counted(t))) }) } }
         .Drop => {
             if now is .None { return }
             s.data.timer.on = .None
@@ -78,50 +84,124 @@ fn State.act_on_timer(mut s: State, act: TimerAct) {
             let t = now ?? return
             if s.tree.find(t.path) is .None { return }
             s.open(t.path, "", false)
-            s.pane.wanted = .Some(Goal { path: t.path, found: .Some((t.start, t.start + t.raw.trim_end().len())) })
+            s.pane.wanted = .Some(Goal { path: t.path, found: if t.gone { .None } else { .Some((t.start, t.start + t.raw.trim_end().len())) } })
+        }
+        .Give { at } => {
+            let one = s.data.timer.spare.get_cloned(at) ?? return
+            let to = s.task_here() ?? {
+                s.notice = "Put the cursor on a task first."
+                return
+            }
+            s.data.timer.asks.push(TimerAsk { next: .Some(to), spare: .Some(one) })
+        }
+        .Forget { at } => {
+            s.data.timer.drop_spare(at)
+            s.touched = true
         }
     }
 }
 
+priv fn Timer.drop_spare(mut t: Timer, at: u64) { t.spare = [t.spare[i].clone() for i in 0..t.spare.len() if i != at] }
+
 fn Timer.renamed(mut t: Timer, from: str, to: str) { if t.on is .Some(one) && one.path == from { t.on = .Some(state.Timing { path: to.clone(), ..one.clone() }) } }
 
-/// Writes what was counted, and follows the line while it is written in. True when there is something new to draw.
+priv fn known_by(t: state.Timing) -> note.LineMark { note.LineMark { raw: t.raw.clone(), start: t.start, nth: t.nth, of: t.of, around: t.around, alone: t.alone, whole: t.whole, gone: t.gone } }
+
+priv fn known_as(t: state.Timing, m: note.LineMark) -> state.Timing { state.Timing { raw: m.raw.clone(), start: m.start, nth: m.nth, of: m.of, around: m.around, alone: m.alone, whole: m.whole, gone: m.gone, ..t.clone() } }
+
+/// Follows a line through changes that are written at once.
+fn through_edits(move k: note.Kept, src: str, edits: Vec<index.Edit>) -> note.Kept {
+    let now = src.clone()
+    for i in 0..edits.len() {
+        let e = edits[edits.len() - 1 - i]
+        now = "${now[0..e.from]}${e.text}${now[e.to..]}"
+        k.follow(now, e.from, e.to - e.from, e.text.len())
+    }
+    k
+}
+
+/// The task that was chosen a moment ago: at its place, or the only one with its words.
+priv fn chosen_task(text: str, one: state.Timing) -> Option<note.Task> {
+    let all = [t.clone() for t in note.tasks_of(text) if t.raw == one.raw]
+    let at = all.find_index({ t => t.start == one.start }) ?? if all.len() == 1 { 0 } else { return .None }
+    .Some(all[at].clone())
+}
+
+/// Does what was asked, and follows the line of the task. True when there is something new to draw.
 fn State.run_timer(mut s: State) -> bool needs { vault.Files } {
     let asks: Vec<TimerAsk> = []
     std.mem.swap(mut asks, mut s.data.timer.asks)
     let new = !asks.is_empty()
-    for a in asks {
-        if a.add is .Some((t, seconds)) { s.add_time(t, seconds) }
-        s.data.timer.on = a.next.clone()
-        s.data.timer.seen = 0
+    for a in move asks {
+        if a.spare is .Some(time) && a.next is .Some(to) { s.give_spare(time.clone(), to.clone()) } else { s.turn_timer(move a) }
         s.touched = true
     }
     let .Some(t) = s.data.timer.on.clone() else {
         s.data.timer.shown = -1
         return new
     }
-    if s.draft_at(t.path) is .Some(i) && s.drafts[i].doc.rev() + 1 != s.data.timer.seen {
-        s.data.timer.seen = s.drafts[i].doc.rev() + 1
-        let text = s.drafts[i].doc.to_str()
-        if follow_task(text, t) is .Some(now) && (now.raw != t.raw || now.start != t.start) {
-            s.data.timer.on = .Some(state.Timing { raw: now.raw, start: now.start, ..t.clone() })
-            s.touched = true
-        }
-    }
+    if s.draft_at(t.path) is .Some(i) { s.follow_timed(i, t) }
     let minutes = s.counted(t) / 60
     if minutes == s.data.timer.shown { return new }
     s.data.timer.shown = minutes
     true
 }
 
-/// The task in a text that changed since: the same line, or what became of it at its place.
-priv fn follow_task(text: str, t: state.Timing) -> Option<note.Task> {
-    let end = t.start + t.raw.len()
-    // Most of the time nothing happened above it.
-    if end <= text.len() && text.is_char_boundary(t.start) && text.is_char_boundary(end) && text[t.start..end] == t.raw && (t.start == 0 || text.byte(t.start - 1) == '\n') && (end == text.len() || text.byte(end) == '\n' || text.byte(end) == '\r') { return note.task_at(text, t.start) }
-    if note.find_task(text, t.raw, t.start) is .Some(one) { return .Some(one) }
-    if t.start > 0 && t.start <= text.len() && text.byte(t.start - 1) != '\n' { return .None }
-    note.task_at(text, t.start)
+/// Keeps what is known of the line up to date while its note is written in.
+priv fn State.follow_timed(mut s: State, i: u64, t: state.Timing) {
+    let rev = s.drafts[i].doc.rev() + 1
+    // A text that was read again starts its count anew.
+    if s.drafts[i].held is .Some(k) { if rev == s.data.timer.seen && k.mark.start == t.start && k.mark.raw == t.raw && k.lost == t.gone { return } } else { s.drafts[i].held = .Some(note.keep_mark(known_by(t), s.drafts[i].doc.to_str())) }
+    s.data.timer.seen = rev
+    if s.drafts[i].held is .Some(k) {
+        let now = known_as(t, k.known())
+        if now == t { return }
+        s.data.timer.on = .Some(now)
+        s.touched = true
+    }
+}
+
+/// Stops the timer, if it runs, and starts it for the next task.
+priv fn State.turn_timer(mut s: State, move a: TimerAsk) needs { vault.Files } {
+    // The next one is looked for first, so that a wrong step changes nothing, and is then followed through what is written.
+    let next: Option<(state.Timing, note.Kept)> = .None
+    if a.next is .Some(one) {
+        let i = s.fresh_draft(one.path) ?? {
+            s.notice = "${file_title(one.path)} cannot be changed now, so no time can be taken for its tasks."
+            return
+        }
+        let text = s.drafts[i].doc.to_str()
+        let task = chosen_task(text, one) ?? {
+            s.notice = "This task changed in the meantime. Choose it again."
+            return
+        }
+        if note.keep_line(text, task.start) is .Some(k) { next = .Some((one.clone(), move k)) }
+    }
+    if a.add is .Some((t, seconds)) {
+        let line = s.line_of(t)
+        let same = a.turns && next is .Some((one, k)) && one.path == t.path && k.start() == line
+        let wrote = s.add_time(t, line, seconds)
+        if same { next = .None }
+        if wrote is .Some(e) && next is .Some((one, k)) && one.path == t.path && s.draft_at(t.path) is .Some(i) {
+            let after = k.clone()
+            after.follow(s.drafts[i].doc.to_str(), e.from, e.to - e.from, e.text.len())
+            next = .Some((one.clone(), move after))
+        }
+    }
+    for d in mut s.drafts { d.held = .None }
+    s.data.timer.on = .None
+    s.data.timer.seen = 0
+    if next is .Some((one, k)) {
+        s.data.timer.on = .Some(known_as(one, k.known()))
+        if s.draft_at(one.path) is .Some(i) { s.drafts[i].held = .Some(move k) }
+    }
+}
+
+/// Where the line of the timer's task starts in its note as it is now. Nothing when that is not sure, or the note cannot be changed.
+priv fn State.line_of(mut s: State, t: state.Timing) -> Option<u64> needs { vault.Files } {
+    let i = s.fresh_draft(t.path) ?? return .None
+    if s.drafts[i].held is .Some(k) { return k.start() }
+    note.keep_mark(known_by(t), s.drafts[i].doc.to_str()).start()
 }
 
 /// The words of a task, short enough for a message.
@@ -131,26 +211,38 @@ priv fn State.task_said(s: State, raw: str, room: f32) -> str {
     s.kind.kit.cut(plain_words(words[0..field].clone()), s.look.text.small.size, .Body, room)
 }
 
-priv fn State.add_time(mut s: State, t: state.Timing, seconds: i64) needs { vault.Files } {
+/// Adds what was counted to the task whose line starts at `line`, or keeps it for another one. Returns what was written.
+priv fn State.add_time(mut s: State, t: state.Timing, line: Option<u64>, seconds: i64) -> Option<index.Edit> needs { vault.Files } {
     let minutes = ((seconds + 30) / 60).to_u64()
     if minutes == 0 {
         s.notice = "Less than half a minute, so nothing was added to the task."
-        return
+        return .None
     }
-    let said = note.length_text(minutes)
-    let i = s.fresh_draft(t.path) ?? {
-        s.notice = "${file_title(t.path)} cannot be changed now. The timer had $said."
-        return
-    }
-    // Only the line itself, also when the file was changed by something else.
-    let text = s.drafts[i].doc.to_str()
-    let task = note.find_task(text, t.raw, t.start) ?? {
-        s.notice = "The task is not in ${file_title(t.path)} any more. The timer had $said."
-        return
-    }
+    if line is .Some(at) && s.write_time(t.path, at, minutes) is .Some(e) { return .Some(e) }
+    s.data.timer.spare.push(state.Spare { raw: t.raw.clone(), path: t.path.clone(), minutes })
+    let why = if s.fresh_draft(t.path) is .None { "${file_title(t.path)} cannot be changed now" } else { "“${s.task_said(t.raw, 200.0)}” is not surely in ${file_title(t.path)} any more" }
+    s.notice = keys("$why, so its ${note.length_text(minutes)} are kept. Go to a task, and give them to it in the palette (Ctrl+P).")
+    .None
+}
+
+/// Adds minutes to the task whose line starts at `at`. Nothing when there is none.
+priv fn State.write_time(mut s: State, path: str, at: u64, minutes: u64) -> Option<index.Edit> needs { vault.Files } {
+    let i = s.fresh_draft(path) ?? return .None
+    let all = note.tasks_of(s.drafts[i].doc.to_str())
+    let task = all[all.find_index({ t => t.start == at }) ?? return .None].clone()
     let p = task.add_spent(minutes)
-    s.change_line(t.path, i, [index.Edit { from: p.from, to: p.to, text: p.text }])
-    s.notice = keys("Added $said to “${s.task_said(t.raw, 300.0)}”. Ctrl+Z takes it back.")
+    let edit = index.Edit { from: p.from, to: p.to, text: p.text }
+    s.change_line(path, i, [edit.clone()])
+    s.notice = keys("Added ${note.length_text(minutes)} to “${s.task_said(task.raw, 300.0)}”. Ctrl+Z takes it back.")
+    .Some(edit)
+}
+
+/// Gives time that was left over to a task that the user picked.
+priv fn State.give_spare(mut s: State, time: state.Spare, to: state.Timing) needs { vault.Files } {
+    let at: Option<u64> = if s.fresh_draft(to.path) is .Some(i) && chosen_task(s.drafts[i].doc.to_str(), to) is .Some(t) { .Some(t.start) } else { .None }
+    if at is .Some(start) && s.write_time(to.path, start, time.minutes) is .Some(_) {
+        if s.data.timer.spare.find_index({ x => x == time }) is .Some(n) { s.data.timer.drop_spare(n) }
+    } else { s.notice = "This task cannot be changed now, so the time is still kept." }
 }
 
 fn State.timer_commands(s: State, mut out: Vec<Command>) {
@@ -159,6 +251,12 @@ fn State.timer_commands(s: State, mut out: Vec<Command>) {
         out.push(command("Stop the timer and add its time to the task", "", timer(.Stop)))
         out.push(command("Stop the timer without adding its time", "", timer(.Drop)))
         out.push(command("Go to the task of the timer", "", timer(.Go)))
+    }
+    for at in 0..s.data.timer.spare.len() {
+        let one = s.data.timer.spare[at]
+        let what = "${note.length_text(one.minutes)} of “${s.task_said(one.raw, 200.0)}”"
+        out.push(command("Add $what to this task", "", timer(.Give { at })))
+        out.push(command("Forget $what", "", timer(.Forget { at })))
     }
     if s.task_here() is .None { return }
     out.push(command("Start a timer for this task", "", timer(.Start { round: false })))
