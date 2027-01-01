@@ -83,7 +83,7 @@ pub fn talk_of(src: str, strict: bool = false) -> Talk {
     }
     if gone.is_empty() { return Talk { note: n, steps } }
     if !inner.is_empty() { if n.part_inner(src, strict, inner, mut gone, mut steps) { doubt = true } }
-    n.keep_feet(mut steps)
+    if n.keep_feet(mut steps) { doubt = true }
     Talk { note: n, gone, doubt, steps }
 }
 
@@ -160,11 +160,14 @@ priv fn Block.calls(b: Block) -> Vec<str> {
 }
 
 /// Footnotes that the slides call are on them, also when they are written among the speaker's words, but for what follows a marker of their own.
-priv fn Note.keep_feet(mut n: Note, mut steps: u64) {
+/// One that the slides have already stays alone. True when words before such a marker were left out with it.
+priv fn Note.keep_feet(mut n: Note, mut steps: u64) -> bool {
     let at: std.Map<str, u64> = std.Map.new()
     for i in 0..n.blocks.len() { if n.blocks[i].is_foot() && !(n.blocks[i].marker is .None) && n.blocks[i].role is .Speech && !at.contains(n.blocks[i].id) { at.insert(n.blocks[i].id.clone(), i) } }
-    steps += n.blocks.len()
-    if at.len() == 0 { return }
+    for b in n.blocks { if b.is_foot() && !(b.marker is .None) && b.role is .Shown && at.contains(b.id) { at.insert(b.id.clone(), n.blocks.len()) } }
+    steps += 2 * n.blocks.len()
+    if at.len() == 0 { return false }
+    let doubt = false
     let wanted: Vec<str> = []
     for b in n.blocks { if b.role is .Shown { wanted.append_move(b.calls()) } }
     steps += n.blocks.len()
@@ -182,7 +185,9 @@ priv fn Note.keep_feet(mut n: Note, mut steps: u64) {
             i += 1
             steps += 1
         }
+        if i < n.blocks.len() && n.blocks[i].is_foot() && (i == from || n.blocks[i].marker is .None) && n.blocks[i].speech_at() is .Some(before) && before > 0 { doubt = true }
     }
+    doubt
 }
 
 /// The note as those get it who watch its slides. Everything that is shown to them is made from this.
@@ -253,6 +258,16 @@ test "each block is shown, or ends a slide, or is for the speaker" {
     assert talk_of("*a\nnote: b*").doubt && !talk_of("a\nnote: b").doubt && talk_of("a\nnote: b").watched().blocks[0].text.plain.trim() == "a"
     assert talk_of("a\n\nnote: b *c*\n\n- d\n\n---\n\n---\n\ne<br>NOTE: f").said() == ["b c\n• d", "", "f"]
     assert !read("").has_slides() && !read("a\n\n---").has_slides() && read("a\n\n---\n\nb").has_slides()
+}
+
+test "a footnote among the speaker's words comes back only if the slides have none of that name, and in doubt it is said" {
+    let twice = talk_of("Public[^a]\n\n[^a]: PUBLIC\n\nnote: only\n\n[^a]: SECRET\n\n---\n\n# Next")
+    assert roles_of(twice.note) == "ss../s" && !twice.doubt
+    for b in twice.watched().blocks { assert !b.text.plain.contains("SECRET") }
+    let parted = talk_of("Public[^a]\n\nnote: only\n\n[^a]: PREFIX\n    note: SECRET\n\n---\n\n# Next")
+    assert parted.doubt
+    for b in parted.watched().blocks { assert !b.text.plain.contains("SECRET") }
+    assert !talk_of("Public[^a]\n\nnote: only\n\n[^a]: note: SECRET\n\n---\n\n# Next").doubt
 }
 
 test "a talk of any length is read in one go" {
