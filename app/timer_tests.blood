@@ -25,8 +25,10 @@ priv fn write_timed(mut s: State, mut w: ui.Scene<Msg>, move op: Op) needs { vau
 
 priv fn pass_minutes(n: u64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.Duration { ns: n.to_i64() * 60_000_000_000 }) }
 
-priv fn timer_desk() -> (State, ui.Scene<Msg>) needs { std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
-    put("/v/Work.md", TIMED)
+priv fn timer_desk() -> (State, ui.Scene<Msg>) needs { std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } { timer_desk_of(TIMED) }
+
+priv fn timer_desk_of(text: str) -> (State, ui.Scene<Msg>) needs { std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    put("/v/Work.md", text)
     let s = base_shelf()
     s.refresh(vault.list_all("/v"))
     s.open("Work.md", "", false)
@@ -105,7 +107,24 @@ test "another task takes over, a restart goes on counting, and a task that is go
             pass_minutes(10)
             step_timer(mut z, mut w, .Move { x: 6.0, y: 1.0 })
             say_timer(mut z, mut w, .Stop)
-            assert file_text("/v/Work.md") == "- [ ] Something else\n" && z.notice.contains("not in Work any more. The timer had 1h 20m")
+            assert file_text("/v/Work.md") == "- [ ] Something else\n" && z.notice.contains("not surely in Work any more, so its 1h 20m are kept")
+            // The time waits, also over a restart, until the user picks a task for it.
+            let kept = z.to_save()
+            provide { state.Shelf.Disk("/s") } { assert state.save("v", kept) && state.load("v").spare == [state.Spare { raw: "- [ ] Read [spent:: 1h]", path: "Work.md", minutes: 80 }] }
+            z.data.timer.spare = []
+            z.restore(kept)
+            assert z.commands().any({ c => c.name == "Add 1h 20m of “Read” to this task" })
+            say_timer(mut z, mut w, .Give { at: 0 })
+            assert z.notice.contains("cursor on a task") && z.data.timer.spare.len() == 1
+            z.open("Work.md", "", false)
+            step_timer(mut z, mut w, .Move { x: 7.0, y: 1.0 })
+            let _ = update(mut z, .Begin, ui.Cmds.new<Msg>())
+            step_timer(mut z, mut w, .Move { x: 8.0, y: 1.0 })
+            click_at(mut z, mut w, "else")
+            say_timer(mut z, mut w, .Give { at: 0 })
+            assert file_text("/v/Work.md") == "- [ ] Something else [spent:: 1h 20m]\n" && z.data.timer.spare.is_empty()
+            step_timer(mut z, mut w, undo_key())
+            assert file_text("/v/Work.md") == "- [ ] Something else\n"
         }
     }
 }
@@ -124,6 +143,220 @@ test "the list of tasks starts and stops the timer with a key" {
             step_timer(mut s, mut w, .Move { x: 5.0, y: 1.0 })
             step_timer(mut s, mut w, turn_key)
             assert s.data.timer.on is .None && file_text("/v/Work.md").contains("Write 🌱 [spent:: 3m] 📅")
+        }
+    }
+}
+
+/// Takes a part of the open note away, as the keys do.
+priv fn erase_part(mut s: State, mut w: ui.Scene<Msg>, from: u64, to: u64) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    if s.open_draft() is .Some(i) { s.drafts[i].sel = ui.doc.Selection { anchor: from, caret: to } }
+    write_timed(mut s, mut w, .Erase { back: true, word: false })
+}
+
+priv fn undo_key() -> ui.Input { .Key { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } } }
+
+test "the time of a task whose line was deleted goes to no other task" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            let (s, w) = timer_desk_of("- [ ] A\n- [ ] B\n")
+            go_to(mut s, "A")
+            say_timer(mut s, mut w, .Turn)
+            erase_part(mut s, mut w, 0, 8)
+            assert file_text("/v/Work.md") == "- [ ] B\n"
+            pass_minutes(1)
+            step_timer(mut s, mut w, .Move { x: 4.0, y: 1.0 })
+            say_timer(mut s, mut w, .Stop)
+            assert file_text("/v/Work.md") == "- [ ] B\n"
+            assert s.data.timer.spare == [state.Spare { raw: "- [ ] A", path: "Work.md", minutes: 1 }] && s.data.timer.on is .None
+            say_timer(mut s, mut w, .Forget { at: 0 })
+            assert s.data.timer.spare.is_empty()
+        }
+    }
+}
+
+test "one Ctrl+Z in the list of tasks takes the time of the timer back" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            let (s, w) = timer_desk_of("- [ ] A\n")
+            let _ = update(mut s, .Tasks { act: .Open }, ui.Cmds.new<Msg>())
+            step_timer(mut s, mut w, .Move { x: 4.0, y: 1.0 })
+            s.tasks.chosen = 1
+            let turn_key = ui.Input.Key { key: .Enter, mods: ui.Mods { cmd: true, shift: true } }
+            step_timer(mut s, mut w, turn_key.clone())
+            pass_minutes(1)
+            step_timer(mut s, mut w, .Move { x: 5.0, y: 1.0 })
+            step_timer(mut s, mut w, turn_key)
+            assert file_text("/v/Work.md") == "- [ ] A [spent:: 1m]\n"
+            step_timer(mut s, mut w, undo_key())
+            step_timer(mut s, mut w, .Move { x: 6.0, y: 1.0 })
+            assert file_text("/v/Work.md") == "- [ ] A\n" && s.tasks.on
+        }
+    }
+}
+
+/// Starts the timer in Work.md, shows something else, and stops it there after two minutes.
+priv fn stop_over(open: str, writes: bool, prepare: (mut State) -> ()) -> str needs { std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    put("/v/B.base", "views:\n  - type: table\n    name: T\n")
+    put("/v/C.canvas", "{\"nodes\":[{\"id\":\"a\",\"type\":\"text\",\"text\":\"Soil\",\"x\":0,\"y\":0,\"width\":200,\"height\":100}],\"edges\":[]}")
+    put("/v/D.excalidraw", sketch.blank())
+    put("/v/Other.md", "Other words\n")
+    let (s, w) = timer_desk_of("- [ ] A\n- [ ] A\n")
+    if s.open_draft() is .Some(i) { s.drafts[i].go(10, false) }
+    say_timer(mut s, mut w, .Turn)
+    if open != "Work.md" { s.open(open, "", false) }
+    step_timer(mut s, mut w, .Move { x: 4.0, y: 1.0 })
+    if open.ends_with(".md") && s.pane.editing { click_at(mut s, mut w, if open == "Work.md" { "A" } else { "words" }) }
+    prepare(mut s)
+    step_timer(mut s, mut w, .Move { x: 5.0, y: 1.0 })
+    if writes {
+        step_timer(mut s, mut w, .Key { key: .Char { ch: 'e' }, mods: ui.Mods { cmd: true } })
+        assert s.pane.editing
+    }
+    pass_minutes(2)
+    step_timer(mut s, mut w, .Move { x: 6.0, y: 1.0 })
+    say_timer(mut s, mut w, .Stop)
+    s.save_soon()
+    step_timer(mut s, mut w, .Move { x: 7.0, y: 1.0 })
+    if file_text("/v/Work.md") != "- [ ] A\n- [ ] A [spent:: 2m]\n" { return "$open was not stopped: ${s.notice} ${file_text("/v/Work.md")}" }
+    step_timer(mut s, mut w, undo_key())
+    step_timer(mut s, mut w, .Move { x: 8.0, y: 1.0 })
+    s.save_soon()
+    step_timer(mut s, mut w, .Move { x: 9.0, y: 1.0 })
+    if file_text("/v/Work.md") == "- [ ] A\n- [ ] A\n" { "" } else { "$open was not taken back: ${s.notice} ${file_text("/v/Work.md")}" }
+}
+
+test "wherever the user is when the timer stops, one Ctrl+Z takes its time back" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            let told: Vec<str> = []
+            for open in ["Work.md", "Other.md", "C.canvas", "B.base"] { told.push(stop_over(open, false) { mut s => s.now += 1 }) }
+            // Reading, writing in another note, writing on a card, and over the graph and the settings.
+            for open in ["Work.md", "Other.md", "C.canvas"] { told.push(stop_over(open, false) { mut s => s.stop_writing() }) }
+            told.push(stop_over("Other.md", true) { mut s => s.stop_writing() })
+            told.push(stop_over("C.canvas", true) { mut s => s.pane.canvas.chosen = [0] })
+            told.push(stop_over("D.excalidraw", false) { mut s => s.start_drawing(true) })
+            for open in ["Work.md", "Other.md"] {
+                told.push(stop_over(open, false) { mut s => s.act_on_graph(.Open) })
+                told.push(stop_over(open, false) { mut s => s.more.settings.on = true })
+            }
+            assert std.text.join([t.clone() for t in told if !t.is_empty()], "; ") == ""
+        }
+    }
+}
+
+test "the next task takes over in the list too, and Ctrl+Z there takes back what the first one got" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            let (s, w) = timer_desk_of("- [ ] A\n- [ ] A\n- [ ] B\n")
+            go_to(mut s, "A")
+            say_timer(mut s, mut w, .Turn)
+            let _ = update(mut s, .Tasks { act: .Open }, ui.Cmds.new<Msg>())
+            pass_minutes(1)
+            step_timer(mut s, mut w, .Move { x: 4.0, y: 1.0 })
+            // Its equal one takes over, and is not mixed up with it.
+            s.tasks.chosen = 2
+            say_timer(mut s, mut w, .Turn)
+            assert file_text("/v/Work.md") == "- [ ] A [spent:: 1m]\n- [ ] A\n- [ ] B\n" && s.data.timer.on is .Some(t) && t.start == 21
+            step_timer(mut s, mut w, undo_key())
+            step_timer(mut s, mut w, .Move { x: 5.0, y: 1.0 })
+            assert file_text("/v/Work.md") == "- [ ] A\n- [ ] A\n- [ ] B\n" && s.data.timer.on is .Some(t) && t.start == 8
+            pass_minutes(3)
+            step_timer(mut s, mut w, .Move { x: 6.0, y: 1.0 })
+            say_timer(mut s, mut w, .Stop)
+            assert file_text("/v/Work.md") == "- [ ] A\n- [ ] A [spent:: 3m]\n- [ ] B\n"
+        }
+    }
+}
+
+test "a saved timer finds one of two equal tasks after a restart, or keeps the time" {
+    for (now, want) in [
+        ("- [ ] A\n- [ ] A\n", "- [ ] A\n- [ ] A [spent:: 1m]\n"), ("# x\n\n- [ ] A\n- [ ] A\n", ""), ("- [ ] A\n", ""), ("- [ ] A\n- [ ] Read\n", ""), ("", "")
+    ] {
+        provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+            provide { save.Notes.Disk("/v", "/b") } {
+                let (s, w) = timer_desk_of("- [ ] A\n- [ ] A\n")
+                if s.open_draft() is .Some(i) { s.drafts[i].go(10, false) }
+                say_timer(mut s, mut w, .Turn)
+                let saved = s.to_save()
+                if now.is_empty() { let _ = save.Notes.trash("Work.md") } else { put("/v/Work.md", now) }
+                let z = base_shelf()
+                z.refresh(vault.list_all("/v"))
+                z.restore(saved)
+                pass_minutes(1)
+                step_timer(mut z, mut w, .Move { x: 5.0, y: 1.0 })
+                say_timer(mut z, mut w, .Stop)
+                if now.is_empty() { assert z.notice.contains("cannot be changed now") } else { assert file_text("/v/Work.md") == if want.is_empty() { now } else { want } }
+                assert z.data.timer.on is .None && z.data.timer.spare.len() == if want.is_empty() { 1u64 } else { 0 }
+            }
+        }
+    }
+}
+
+priv fn one_below(mut x: u64, most: u64) -> u64 {
+    x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    (x / 8589934592) % most
+}
+
+test "at random, the time of a timer is in its own task or kept, and never in another one" (seed: u64) {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            let n = seed
+            // `*` marks the own line for the test only.
+            let lines: Vec<(str, bool)> = [("- [ ] A", false), ("- [ ] A", true), ("- [ ] B", false), ("- [ ] A", false)]
+            let (s, w) = timer_desk_of("- [ ] A\n- [ ] A\n- [ ] B\n- [ ] A\n")
+            if s.open_draft() is .Some(i) { s.drafts[i].go(10, false) }
+            say_timer(mut s, mut w, .Turn)
+            for _ in 0..6 {
+                let at = one_below(mut n, lines.len())
+                let from: u64 = 0
+                for i in 0..at { from += lines[i].0.len() + 1 }
+                let long = lines[at].0.len()
+                let edit = index.Edit { from, to: from, text: "" }
+                match one_below(mut n, 4) {
+                    0 => if lines.len() > 1 {
+                        edit.to = from + long + 1
+                        lines = [lines[i].clone() for i in 0..lines.len() if i != at]
+                    }
+                    1 => {
+                        edit.text = "- [ ] A\n"
+                        let more: Vec<(str, bool)> = []
+                        for i in 0..lines.len() {
+                            if i == at { more.push(("- [ ] A", false)) }
+                            more.push(lines[i].clone())
+                        }
+                        lines = move more
+                    }
+                    2 => {
+                        edit = index.Edit { from: from + long, to: from + long, text: "b" }
+                        lines[at].0 = "${lines[at].0}b"
+                    }
+                    _ => {
+                        edit = index.Edit { from: from + 6, to: from + 7, text: "A" }
+                        lines[at].0 = "- [ ] A${lines[at].0[7..]}"
+                    }
+                }
+                let now = std.text.join(["${l.0}\n" for l in lines], "")
+                if one_below(mut n, 2) == 0 {
+                    if s.draft_at("Work.md") is .Some(i) {
+                        s.drafts[i].change([edit])
+                        s.changed_draft(i)
+                    }
+                    s.save_soon()
+                } else {
+                    put("/v/Work.md", now)
+                    s.heard(["Work.md"])
+                    s.refresh(vault.list_all("/v"))
+                }
+                step_timer(mut s, mut w, .Move { x: 4.0, y: 1.0 })
+                assert file_text("/v/Work.md") == now
+            }
+            pass_minutes(7)
+            step_timer(mut s, mut w, .Move { x: 5.0, y: 1.0 })
+            say_timer(mut s, mut w, .Stop)
+            let own = std.text.join(["${l.0}${if l.1 { " [spent:: 7m]" } else { "" }}\n" for l in lines], "")
+            let none = std.text.join(["${l.0}\n" for l in lines], "")
+            let kept = s.data.timer.spare.len() == 1
+            assert file_text("/v/Work.md") == if kept { none } else { own }
         }
     }
 }

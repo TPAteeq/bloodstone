@@ -1178,6 +1178,8 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
         v.key(.Enter, plain, .Look { act: .Enter })
         return
     }
+    // The timer in the corner can be stopped here too.
+    if (s.more.settings.on || s.graph.on) && s.renamed is .Some(_) { v.key(.Char { ch: 'z' }, ctrl, .Unrename) }
     if s.more.settings.on { return draw_settings_keys(mut v) }
     if s.graph.on {
         v.key(.Char { ch: 'g' }, ctrl, .Graph { act: .Close })
