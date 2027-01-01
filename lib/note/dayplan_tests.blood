@@ -27,10 +27,10 @@ test "only the times of the line change, in the way they are written" {
     }
 }
 
-test "an item is found again after lines above it changed, and never another one" {
-    let src = "- 09:00 a\n- 10:00 b\n- 09:00 a\n"
-    assert find_slot("new\n$src", "- 09:00 a", 20) is .Some(s) && s.start == 24
-    assert find_slot(src, "- 09:00 c", 0) is .None
+test "an item is one line of the note, and none in code" {
+    let src = "- 09:00 a\n```\n- 10:00 b\n```\n"
+    assert slot_in(src, 0) is .Some(s) && s.words == "a"
+    assert slot_in(src, 14) is .None && slot_in(src, 3) is .None
 }
 
 test "what overlaps stands side by side, and what follows has all the room" {

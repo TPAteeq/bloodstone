@@ -9,11 +9,16 @@ pub enum DaySpot { Nothing, Item { at: u64, end: bool }, Loose { at: u64 }, Make
 priv struct HeldItem { spot: DaySpot, item: note.Slot, x: f32, y: f32, grip: i64, moves: bool = false, stuck: bool = false, to: Option<(u64, u64)> = .None }
 
 /// A change that waits for the next frame.
-priv struct DayAsk { path: str, item: note.Slot, from: u64, to: Option<u64> }
+priv struct DayAsk { path: str, line: note.Kept, from: u64, to: Option<u64> }
 
 pub struct DayPlan {
     path: str = ""
     day: i64 = 0
+    /// The day is the one of the open note. Otherwise it is today, whenever that is.
+    chosen: bool = false
+    /// What the items were read from, and the line that is held, as it was when the button went down.
+    text: str = ""
+    line: Option<note.Kept> = .None
     /// The note of that day is not there yet.
     missing: bool = false
     items: Vec<note.Slot> = []
@@ -132,6 +137,7 @@ fn State.act_on_day(mut s: State, act: DayAct) -> Option<ui.Id> {
                 .Make => s.jobs.push(.Diary { week: false, day: .Some(s.data.plan.day) })
                 .Nothing => {}
             }
+            s.data.plan.line = if s.data.plan.held is .Some(h) { note.keep_line(s.data.plan.text, h.item.start) } else { .None }
         }
         .Drag { x, y } => {
             let h = s.data.plan.held.clone() ?? return .None
@@ -163,6 +169,7 @@ fn State.act_on_day(mut s: State, act: DayAct) -> Option<ui.Id> {
         .Release => {
             let h = s.data.plan.held.clone() ?? return .None
             s.data.plan.held = .None
+            let line = std.mem.take(mut s.data.plan.line)
             let path = s.data.plan.path.clone()
             if !h.moves && !h.stuck {
                 s.around.over = false
@@ -173,9 +180,12 @@ fn State.act_on_day(mut s: State, act: DayAct) -> Option<ui.Id> {
             let (from, to) = h.to ?? return .None
             let ends = h.spot is .Loose { .. } || h.item.to is .Some(_) || h.spot is .Item { end: true, .. }
             if h.item.from == .Some(from) && h.item.from is .Some(f) && f + h.item.long() == to { return .None }
-            s.data.plan.asks.push(DayAsk { path, item: h.item, from, to: if ends { .Some(to) } else { .None } })
+            s.data.plan.asks.push(DayAsk { path, line: line ?? return .None, from, to: if ends { .Some(to) } else { .None } })
         }
-        .Drop => { s.data.plan.held = .None }
+        .Drop => {
+            s.data.plan.held = .None
+            s.data.plan.line = .None
+        }
         .Over { spot } => {
             s.data.plan.over = spot
             s.over = !(spot is .Nothing)
@@ -190,28 +200,40 @@ fn State.act_on_day(mut s: State, act: DayAct) -> Option<ui.Id> {
     .None
 }
 
-/// Changes one line of a note that may not be open: one step, which Ctrl+Z takes back wherever the note is.
+/// Changes one line of a note that may not be open: one step, which Ctrl+Z takes back where the user is, wherever the note is.
 fn State.change_line(mut s: State, path: str, i: u64, edits: Vec<index.Edit>) needs { vault.Files } {
     let before = s.drafts[i].doc.to_str()
     s.drafts[i].change(edits)
     s.changed_draft(i)
-    if path == s.path() { return }
-    s.may_go_back(Swept { notes: [Followed { path: path.clone(), after: s.drafts[i].doc.to_str(), back: index.back(before, edits) }] })
+    let after = s.drafts[i].doc.to_str()
+    if s.tasks.on {
+        // The list has an undo of its own.
+        s.tasks.turned.push((path.clone(), before, after, .None))
+        if s.tasks.turned.len() > 50 { s.tasks.turned = s.tasks.turned[1..].to_vec() }
+        return
+    }
+    if path == s.path() && !s.graph.on && !s.more.settings.on { return }
+    s.may_go_back(Swept { notes: [Followed { path: path.clone(), after, back: index.back(before, edits) }] })
     s.notice = keys("Changed in ${file_title(path)}. Ctrl+Z takes it back.")
 }
 
 /// Brings the day up to date before a frame, while it is on show. True when there is something new to draw.
 fn State.run_day(mut s: State) -> bool needs { vault.Files } {
     if s.days.today == 0 { return false }
+    // After sleep the clock is right at once, and the day of the lists only a little later.
+    if s.bases.clock > 0 { s.days.today = s.bases.clock / 86_400_000 }
     let asks: Vec<DayAsk> = []
     std.mem.swap(mut asks, mut s.data.plan.asks)
-    for a in asks {
+    for a in move asks {
         let i = s.fresh_draft(a.path) ?? {
             s.notice = "${file_title(a.path)} cannot be changed now."
             continue
         }
         s.around.stale = true
-        let now = note.find_slot(s.drafts[i].doc.to_str(), a.item.raw, a.item.start) ?? {
+        let text = s.drafts[i].doc.to_str()
+        a.line.look(text)
+        let slot: Option<note.Slot> = if a.line.start() is .Some(start) { note.slot_in(text, start) } else { .None }
+        let now = slot ?? {
             s.notice = "This line changed in the meantime, so its times were left alone."
             continue
         }
@@ -225,13 +247,18 @@ fn State.run_day(mut s: State) -> bool needs { vault.Files } {
     let typed = s.drafts.len() * 1_000_000
     for d in s.drafts { typed += d.doc.rev() }
     let turns = minute != s.data.plan.minute
-    if !s.around.stale && here == s.around.path && s.data.plan.day != 0 && (typed == s.around.typed || s.now < s.around.looked + TYPED_NS) && !(turns && minute == 0) {
+    if !s.around.stale && here == s.around.path && (s.data.plan.chosen || s.data.plan.day == s.days.today) && (typed == s.around.typed || s.now < s.around.looked + TYPED_NS) {
         s.data.plan.minute = minute
         s.roll_day(0.0)
         return turns
     }
     let was = s.data.plan.path.clone()
-    if here != s.around.path || s.data.plan.day == 0 || minute == 0 { s.data.plan.day = s.day_of(here) ?? s.days.today }
+    if here != s.around.path {
+        let own = s.day_of(here)
+        s.data.plan.chosen = own is .Some(_)
+        if own is .Some(day) { s.data.plan.day = day }
+    }
+    if !s.data.plan.chosen { s.data.plan.day = s.days.today }
     s.around.path = here
     s.around.stale = false
     s.around.typed = typed
@@ -241,9 +268,10 @@ fn State.run_day(mut s: State) -> bool needs { vault.Files } {
     let text: Option<str> = if s.draft_at(path) is .Some(i) { .Some(s.drafts[i].doc.to_str()) } else if s.tree.find(path) is .None { .None } else if vault.read_note(s.lib.root, path) is .Ok(t) { .Some(t) } else { .None }
     s.data.plan.path = path.clone()
     s.data.plan.missing = text is .None
+    s.data.plan.text = text ?? ""
     s.data.plan.items = []
     s.data.plan.loose = []
-    for one in note.slots_of(text ?? "") { if one.from is .Some(_) { s.data.plan.items.push(one.clone()) } else { s.data.plan.loose.push(one.clone()) } }
+    for one in note.slots_of(s.data.plan.text) { if one.from is .Some(_) { s.data.plan.items.push(one.clone()) } else { s.data.plan.loose.push(one.clone()) } }
     s.data.plan.items.sort_by() { a, b =>
         let (x, y) = (a.from ?? 0, b.from ?? 0)
         if x != y { if x < y { .Less } else { .Greater } } else if a.long() != b.long() { if a.long() > b.long() { .Less } else { .Greater } } else if a.start < b.start { .Less } else { .Greater }
@@ -253,7 +281,11 @@ fn State.run_day(mut s: State) -> bool needs { vault.Files } {
     if was != path {
         let look: i64 = if s.data.plan.day == s.days.today { minute } else if s.data.plan.items.is_empty() { 540 } else { (s.data.plan.items[0].from ?? 0).to_i64() }
         s.data.plan.deep = 0.0
-        if !was.is_empty() { s.data.plan.held = .None }
+        if !was.is_empty() {
+            if s.data.plan.held is .Some(h) && h.moves { s.notice = "Another day is on show now, so nothing was moved." }
+            s.data.plan.held = .None
+            s.data.plan.line = .None
+        }
         s.roll_day(std.num.max(look - 75, 0).to_f32() * DAY_HOUR / 60.0)
     } else { s.roll_day(0.0) }
     true

@@ -10,9 +10,16 @@ pub struct Reading { path: str, spot: Spot }
 pub struct Folds { path: str, shut: Vec<u32> }
 
 /// The task that time is taken for: its line, where that stood, and when it began, in seconds since 1970. With `goal` it is a round of
-/// that many minutes.
+/// that many minutes. The rest is what `note.LineMark` knows the line by.
 @derive(Eq, Show, std.Json)
-pub struct Timing { path: str = "", raw: str = "", start: u64 = 0, since: i64 = 0, goal: u64 = 0 }
+pub struct Timing {
+    path: str = "", raw: str = "", start: u64 = 0, since: i64 = 0, goal: u64 = 0
+    nth: u64 = 0, of: u64 = 0, around: u32 = 0, alone: bool = false, whole: u32 = 0, gone: bool = false
+}
+
+/// Time whose task was not surely there any more: the words of that, its note, and the minutes.
+@derive(Eq, Show, std.Json)
+pub struct Spare { raw: str, path: str = "", minutes: u64 }
 
 /// A dot of the graph that was moved by hand, and where to.
 @derive(Eq, Show, std.Json)
@@ -67,6 +74,8 @@ pub struct Saved {
     /// The timer that is running, and how many minutes a round has.
     timer: Option<Timing> = .None
     round: u64 = 25
+    /// Time that waits for a task.
+    spare: Vec<Spare> = []
     graph: GraphKept = GraphKept {}
 }
 

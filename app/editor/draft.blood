@@ -59,6 +59,8 @@ pub struct Draft {
     /// The places of clicks that wait behind changes of the text, and the one whose turn it is.
     aims: Vec<u64> = []
     aim: Option<u64> = .None
+    /// The line of the task that the timer counts for.
+    held: Option<note.Kept> = .None
     /// It is the text of a card, which is kept in the canvas and has no file.
     card: Option<CardOf> = .None
     /// The last try broke a table, so bars and signs of code are escaped now.
@@ -149,6 +151,10 @@ priv fn Draft.turn_over(mut d: Draft, t: Trail, puts: bool, delta: ui.doc.EditDe
 /// Takes the note's text again after the document changed.
 fn Draft.follow(mut d: Draft, delta: ui.doc.EditDelta) {
     d.carry_places(delta.at, delta.at + delta.deleted_len, delta.inserted_len)
+    if std.mem.take(mut d.held) is .Some(k) {
+        k.follow(d.doc.to_str(), delta.at, delta.deleted_len, delta.inserted_len)
+        d.held = .Some(move k)
+    }
     let still: Vec<AgentSpot> = []
     for p in d.spots {
         if delta.at >= p.to { still.push(p) }
@@ -700,8 +706,13 @@ pub fn Draft.change(mut d: Draft, edits: Vec<index.Edit>, doing: Doing = .Nothin
     let was = d.sel
     d.begin(doing)
     let steps = d.trail.len()
+    let held = std.mem.take(mut d.held)
     d.put(from, to, index.apply(src[0..to].clone(), edits)[from..].clone())
-    if d.trail.len() == steps { return }
+    if d.trail.len() == steps {
+        d.held = move held
+        return
+    }
+    if held is .Some(k) { d.held = .Some(through_edits(move k, src, edits)) }
     let (a, b) = (was.anchor, was.caret)
     for i in 0..edits.len() {
         let e = edits[edits.len() - 1 - i]
@@ -789,6 +800,10 @@ pub fn Draft.replace_all(mut d: Draft, text: str) {
     fresh.late = d.late
     fresh.aims = d.aims.clone()
     fresh.aim = d.aim
+    if std.mem.take(mut d.held) is .Some(k) {
+        k.look(text)
+        fresh.held = .Some(move k)
+    }
     d = move fresh
 }
 

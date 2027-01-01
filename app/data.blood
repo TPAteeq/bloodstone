@@ -105,12 +105,14 @@ fn State.data_commands(s: State, mut out: Vec<Command>) {
 fn Data.to_save(d: Data, mut saved: state.Saved) {
     saved.timer = d.timer.on.clone()
     saved.round = d.timer.round
+    saved.spare = d.timer.spare.clone()
     saved.graph = d.graph.kept.clone()
 }
 
 fn Data.restore(mut d: Data, saved: state.Saved) {
     d.timer.on = saved.timer.clone()
     d.timer.round = saved.round
+    d.timer.spare = saved.spare.clone()
     d.graph.kept = saved.graph.clone()
 }
 

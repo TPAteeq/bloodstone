@@ -141,19 +141,10 @@ pub fn slots_of(src: str) -> Vec<Slot> {
     out
 }
 
-/// The item that said `raw`, near where it was, in a text that may have changed since.
-pub fn find_slot(src: str, raw: str, start: u64) -> Option<Slot> {
-    let best: Option<Slot> = .None
-    let least: u64 = 0
-    for s in slots_of(src) {
-        if s.raw != raw { continue }
-        let far = if s.start > start { s.start - start } else { start - s.start }
-        if best is .None || far < least {
-            best = .Some(s.clone())
-            least = far
-        }
-    }
-    best
+/// The item whose line starts at `start`, if it is one of those that `slots_of` gives.
+pub fn slot_in(src: str, start: u64) -> Option<Slot> {
+    let all = slots_of(src)
+    .Some(all[all.find_index({ s => s.start == start })?].clone())
 }
 
 /// How long it takes.
