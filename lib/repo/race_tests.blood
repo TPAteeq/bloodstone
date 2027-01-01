@@ -139,6 +139,7 @@ test "only what a merge would write can be in its way" {
 priv fn at_each_step(root: str, reset: str, event: str, check: str) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
     let a = "$root/a"
     sh(root, "export RACING=1; cd a; $reset")?
+    std.sys.Fs.write("$root/before", std.bytes.of_str("echo \"$$*\" >> $root/asked\n"))?
     let .Ok(w) = way(a) else { assert false; return }
     let .Ok(p) = look(a, w) else { assert false; return }
     for step in 1..30 {
@@ -184,6 +185,38 @@ test "commits go only to the address that was agreed to, whatever becomes of the
             let all: Vec<str> = ["git remote set-url origin ../r2.git", "git config url.../r2.git.insteadOf ../far.git", "git config url.../r2.git.pushInsteadOf ../far.git", "git config remote.origin.pushurl ../r2.git", "git config --add remote.origin.url ../r2.git"]
             // One after the other, and each before some of the steps.
             at_each_step(root, APART_AGAIN, "case $$(($$1 % 5)) in ${std.text.join(["$i) ${all[i]};;" for i in 0..5], " ")} esac", check)?
+            return
+        }
+        let root = two_copies()?
+        sh("$root/a", APART)?
+        false_git(root)?
+        assert again_in(root)?
+        std.sys.Fs.remove_tree(root)?
+    }
+}
+
+test "settings for a name that git had before lead no commit elsewhere" {
+    provide { std.sys.Host } {
+        if std.sys.Env.var("RACE") is .Some(root) {
+            let check = "[ \"$$(git -C ../r2.git rev-parse main)\" = \"$$(git -C ../r2.git rev-parse start)\" ] || echo 'the other place got it'; true"
+            // Every name that git was given in an earlier step gets another place to push to, and so does whatever begins like them.
+            let names = "for w in $$(sed '$$d' ../words; cat ../asked); do case $$w in bloodstone-*) git config remote.$$w.pushurl ../r2.git; git config url.../r2.git.insteadOf $$w;; esac; done"
+            at_each_step(root, APART_AGAIN, names, check)?
+            return
+        }
+        let root = two_copies()?
+        sh("$root/a", APART)?
+        false_git(root)?
+        assert again_in(root)?
+        std.sys.Fs.remove_tree(root)?
+    }
+}
+
+test "settings for all names that begin like ours lead no commit elsewhere" {
+    provide { std.sys.Host } {
+        if std.sys.Env.var("RACE") is .Some(root) {
+            let check = "[ \"$$(git -C ../r2.git rev-parse main)\" = \"$$(git -C ../r2.git rev-parse start)\" ] || echo 'the other place got it'; true"
+            at_each_step(root, APART_AGAIN, "git config url.../r2.git.pushInsteadOf bloodstone-", check)?
             return
         }
         let root = two_copies()?
