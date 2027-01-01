@@ -3,18 +3,22 @@ import { EV } from './abi.js'
 import { openWindow } from './window.js'
 import { FACES, fontOf, paint, setPen } from './paint.js'
 import { access } from './access.js'
+import { Shared, SPREAD_MS } from './tabs.js'
 
 const KEPT = 'bloodstone-notes'
 const FIRST_NOTE = 'Home.md'
 const GROUND = '#120b0d' // `ground` in lib/theme
 const CTRL = 1, SHIFT = 2, ALT = 4 // the app hears Ctrl, and Command on a Mac, as the same key
-const NEWS = { keep: 1, link: 2, copied: 4, moved: 8, hand: 16, graph: 32, asks: 64 } // see `news` in in_browser.blood
+const NEWS = { keep: 1, link: 2, copied: 4, moved: 8, hand: 16, graph: 32, asks: 64, zooms: 128 } // see `news` in in_browser.blood
 const KEYS = {
   Tab: 9, Enter: 13, Escape: 27, Backspace: 127, ArrowUp: 0xf700, ArrowDown: 0xf701, ArrowLeft: 0xf702, ArrowRight: 0xf703,
   F2: 0xf705, Delete: 0xf728, Home: 0xf729, End: 0xf72b, PageUp: 0xf72c, PageDown: 0xf72d,
 }
 // With Ctrl these stay the browser's: reload, tabs, windows, the address, zoom.
 const BROWSERS = new Set(['r', 't', 'w', 'l', 'q', '+', '-', '='])
+
+// There Option writes signs, and Ctrl with a click is the right button.
+const MAC = /mac|iphone|ipad/i.test(navigator.userAgentData?.platform ?? navigator.platform)
 
 const $ = id => document.getElementById(id)
 const canvas = $('app'), pen = canvas.getContext('2d'), touchKeys = $('touch-keys')
@@ -23,6 +27,7 @@ const encoder = new TextEncoder(), decoder = new TextDecoder()
 
 let app = null, wasm, examples, widths, rises, frame = null
 let width = 0, height = 0, scale = 1
+let shared = null, joining = 0, tidying = 0
 let raf = 0, timer = 0, keeping = 0, busyUntil = 0
 const tell = access($('controls'), $('reading'), (x, y) => { move(x, y); step(EV.down, 0, x * 16, y * 16); step(EV.up, 0, x * 16, y * 16); canvas.focus() })
 
@@ -92,12 +97,59 @@ function step(kind = 0, mods = 0, a = 0, b = 0) {
   }
 }
 
+const store = {
+  get(key) { try { return localStorage.getItem(key) } catch { return null } },
+  set(key, text) { localStorage.setItem(key, text) },
+  drop(key) { try { localStorage.removeItem(key) } catch {} },
+  keys() { try { return Object.keys(localStorage) } catch { return [] } },
+}
+const inApp = {
+  vault: () => JSON.parse(hear(0)),
+  take(news) {
+    const data = encoder.encode(JSON.stringify(news))
+    if (!give(data, (e, handle, at) => e.take_notes(handle, at, data.length))) throw Error('the notes of another tab could not be read')
+    step()
+  },
+}
+
+/** One tab after another, where the browser can do that. Without it, the steps in tabs.js repair what one tab overwrote. */
+const inTurn = fn => (navigator.locks ? navigator.locks.request(KEPT, fn) : Promise.resolve().then(fn)).catch(fail)
+
 function keep() {
   clearTimeout(keeping)
   keeping = 0
   if (!app) return
-  try { localStorage.setItem(KEPT, hear(0)); if ($('status').dataset.full) { delete $('status').dataset.full; $('status').textContent = '' } }
-  catch { $('status').dataset.full = '1'; $('status').textContent = 'This browser does not keep the changes. They are lost when you leave.' }
+  shared.note(true)
+  inTurn(() => write(true))
+}
+
+function write(wanted) {
+  joining = 0
+  if (!app) return
+  const status = $('status')
+  let wrote = false
+  try { wrote = shared.agree(wanted); if (wrote && status.dataset.full) { delete status.dataset.full; status.textContent = '' } }
+  catch (err) {
+    if (!(err instanceof DOMException)) throw err
+    status.dataset.full = '1'; status.textContent = 'This browser does not keep the changes. They are lost when you leave.'
+  }
+  if (wrote) tidying ||= setTimeout(tidy, SPREAD_MS)
+}
+
+function tidy() {
+  inTurn(() => {
+    tidying = 0
+    if (!app) return
+    let more = true
+    try { more = shared.tidy() } catch (err) { if (!(err instanceof DOMException)) throw err }
+    if (more) tidying ||= setTimeout(tidy, SPREAD_MS)
+  })
+}
+
+/** Another tab wrote something. What the common text lacks is put in soon, if that tab does not do it. */
+function join() {
+  if (!app) return
+  try { if (shared.look()) joining ||= setTimeout(() => inTurn(() => write(false)), 300) } catch (err) { fail(err) }
 }
 
 function resize() {
@@ -110,29 +162,25 @@ function resize() {
 
 // --- Opening.
 
-function held() {
-  try {
-    const kept = JSON.parse(localStorage.getItem(KEPT))
-    if (Array.isArray(kept?.notes) && kept.notes.length) return kept
-  } catch {}
-  return { notes: examples, open: FIRST_NOTE }
-}
-
 async function open() {
   const box = canvas.getBoundingClientRect()
   app = await openWindow(wasm, box.width, box.height, matchMedia('(prefers-reduced-motion: reduce)').matches)
   give(widths, (e, handle, at) => e.set_width(handle, at, widths.length / 4))
   const load = vault => {
-    const data = encoder.encode(JSON.stringify({ ...vault, reads: false }))
+    const data = encoder.encode(JSON.stringify({ notes: vault.notes, folders: vault.folders ?? [], open: vault.open, saved: vault.saved ?? null, reads: false }))
     const wall = BigInt(Math.round(Date.now() - performance.now())) * 1000000n, zone = BigInt(-60 * new Date().getTimezoneOffset())
     return give(data, (e, handle, at) => e.open_vault(handle, wall, zone, at, data.length))
   }
-  if (!load(held()) && !load({ notes: examples, open: FIRST_NOTE })) throw Error('the notes could not be read')
+  shared = new Shared(store, KEPT, Math.random().toString(36).slice(2) + Date.now().toString(36), examples, inApp)
+  const vault = shared.open()
+  if ((!vault || !load({ open: FIRST_NOTE, ...vault })) && !load({ notes: examples, open: FIRST_NOTE })) throw Error('the notes could not be read')
   width = 0
   resize()
   if (!app) return
   for (const b of Object.values(buttons)) b.disabled = false
   $('status').textContent = ''
+  join()
+  if (shared.logs().length) tidying ||= setTimeout(tidy, SPREAD_MS)
 }
 
 async function get(path) {
@@ -152,7 +200,9 @@ async function start() {
 
 // --- What the visitor does.
 
-function move(x, y) { step(EV.move, 0, x * 16, y * 16) }
+function move(x, y, mods = 0) { step(EV.move, mods, x * 16, y * 16) }
+
+const modsOf = e => ((MAC ? e.metaKey : e.ctrlKey || e.metaKey) ? CTRL : 0) | (e.shiftKey ? SHIFT : 0) | (e.altKey ? ALT : 0)
 
 const place = e => { const box = canvas.getBoundingClientRect(); return [e.clientX - box.left, e.clientY - box.top] }
 // A finger scrolls, unless the graph is open. There it moves things, as a mouse does.
@@ -164,8 +214,8 @@ canvas.addEventListener('pointerdown', e => {
   canvas.setPointerCapture(e.pointerId)
   const [x, y] = place(e)
   if (e.pointerType === 'touch' && !(frame?.news & NEWS.graph)) { finger = { x, y, scrolls: false }; return }
-  move(x, y)
-  step(EV.down, e.shiftKey ? SHIFT : 0, x * 16, y * 16)
+  move(x, y, modsOf(e))
+  step(EV.down, modsOf(e), x * 16, y * 16)
 })
 canvas.addEventListener('pointermove', e => {
   if (!e.isPrimary) return
@@ -179,28 +229,33 @@ canvas.addEventListener('pointermove', e => {
   }
   // Many moves can come between two frames. Only the last one counts.
   if (!moved) requestAnimationFrame(() => { const at = moved; moved = null; if (at) move(...at) })
-  moved = [x, y]
+  moved = [x, y, modsOf(e)]
 })
 canvas.addEventListener('pointerup', e => {
   if (e.button !== 0 || !e.isPrimary) return
   const [x, y] = place(e), tapped = finger && !finger.scrolls, scrolled = finger?.scrolls
   finger = moved = null
   if (scrolled) return
-  move(x, y)
+  move(x, y, modsOf(e))
   if (tapped) step(EV.down, 0, x * 16, y * 16)
-  step(EV.up, 0, x * 16, y * 16)
+  step(EV.up, modsOf(e), x * 16, y * 16)
   // A phone shows its keyboard only for a field of the page, and only right after a tap.
   if (tapped && (frame?.news & NEWS.asks || frame?.focus)) touchKeys.focus({ preventScroll: true })
 })
 canvas.addEventListener('pointercancel', () => { finger = moved = null; step(EV.blur) })
 canvas.addEventListener('pointerleave', e => { if (!canvas.hasPointerCapture(e.pointerId)) { moved = null; move(-1, -1) } })
 canvas.addEventListener('wheel', e => {
-  if (e.ctrlKey || e.metaKey) return
+  // A pinch on a trackpad comes as the wheel with Ctrl, in small steps. Where the app has nothing to zoom, the browser zooms the page.
+  const zoom = e.ctrlKey || e.metaKey
+  if (zoom && !(frame?.news & NEWS.zooms)) return
   e.preventDefault()
-  const unit = e.deltaMode === 1 ? 24 : e.deltaMode === 2 ? height : 1
+  const unit = e.deltaMode === 1 ? 24 : e.deltaMode === 2 ? height : e.ctrlKey && !ctrlDown ? 4 : 1
   move(...place(e))
-  step(EV.scroll, 0, -e.deltaX * unit * 16, -e.deltaY * unit * 16)
+  step(EV.scroll, zoom ? CTRL : 0, -e.deltaX * unit * 16, -e.deltaY * unit * 16)
 }, { passive: false })
+let ctrlDown = false
+for (const kind of ['keydown', 'keyup']) addEventListener(kind, e => { ctrlDown = e.ctrlKey }, true)
+addEventListener('blur', () => { ctrlDown = false })
 
 const listens = () => [canvas, touchKeys, document.body].includes(document.activeElement)
 const type = text => { for (const c of text) c === '\n' ? step(EV.key, 0, KEYS.Enter) : step(EV.text, 0, 0, c.codePointAt(0)) }
@@ -225,6 +280,11 @@ addEventListener('keydown', e => {
       // AltGr is Ctrl and Alt on Windows, and writes a sign.
       e.preventDefault()
       if (e.getModifierState('AltGraph')) type(e.key); else step(EV.key, mods, key.codePointAt(0))
+    } else if (e.altKey && !MAC && !e.getModifierState('AltGraph')) {
+      // The app has Alt with 1 and 2. The others belong to the browser and its menus.
+      if (key !== '1' && key !== '2') return
+      e.preventDefault()
+      step(EV.key, mods, key.codePointAt(0))
     } else if (e.target !== touchKeys) {
       e.preventDefault()
       type(e.key)
@@ -260,22 +320,26 @@ buttons.search.onclick = () => press('f', CTRL | SHIFT)
 buttons.graph.onclick = () => press('g', CTRL, { over: NEWS.graph })
 buttons.reset.onclick = async () => {
   if (!confirm('Throw away your changes and bring back the example notes?')) return
-  clearTimeout(keeping); clearTimeout(timer); cancelAnimationFrame(raf)
-  keeping = 0
-  try { localStorage.removeItem(KEPT) } catch {}
+  for (const t of [keeping, joining, tidying]) clearTimeout(t)
+  clearTimeout(timer); cancelAnimationFrame(raf)
+  keeping = joining = tidying = 0
   try { app?.close() } catch {}
   app = null
+  await inTurn(() => shared.reset())
   try { await open(); canvas.focus({ preventScroll: true }) } catch (err) { fail(err) }
 }
 
 // Whoever leaves the page takes along what was typed last.
 addEventListener('pagehide', settle)
-document.addEventListener('visibilitychange', () => { if (document.hidden) settle(); else step() })
+document.addEventListener('visibilitychange', () => { if (document.hidden) settle(); else { join(); step() } })
+// Another tab kept its notes, or threw all of them away.
+addEventListener('storage', e => { if (e.key === null || e.key === KEPT || (e.key.startsWith(`${KEPT}+`) && e.newValue !== null)) join() })
+addEventListener('pageshow', e => { if (e.persisted) join() })
 function settle() {
   if (!app) return
   try {
     app.ask((e, handle) => e.settle(handle))
-    if (app.ask((e, handle) => e.news(handle)) & (NEWS.keep | NEWS.moved)) keep()
+    if (app.ask((e, handle) => e.news(handle)) & (NEWS.keep | NEWS.moved) || keeping) keep()
   } catch (err) { fail(err) }
 }
 
