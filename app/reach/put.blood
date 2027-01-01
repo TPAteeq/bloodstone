@@ -5,11 +5,14 @@ namespace bloodsidian
 /// An answer that waits for a yes, and the note that it goes into.
 pub struct PutText { text: str, path: str, since: u64, nth: u64 }
 
-/// Languages that are only shown. Other words after a fence may make something else of the code, here or in Obsidian.
-const PLAIN_CODE: [str; 48] = [
-    "", "text", "txt", "plain", "plaintext", "md", "markdown", "blood", "c", "cpp", "c++", "h", "cs", "csharp", "css", "diff", "go", "haskell", "html", "ini", "java", "javascript", "js", "json"
-    "jsx", "kotlin", "lua", "make", "makefile", "php", "perl", "py", "python", "r", "rb", "ruby", "rs", "rust", "sh", "bash", "zsh", "sql", "swift", "toml", "ts", "typescript", "xml", "yaml"
+/// Languages whose code is drawn as it is written. Any other word after a fence may make something else of it, here or in Obsidian.
+const PLAIN_CODE: [str; 34] = [
+    "", "text", "txt", "plaintext", "blood", "c", "cpp", "css", "go", "haskell", "html", "java", "javascript", "js", "json", "kotlin", "lua"
+    "php", "perl", "py", "python", "r", "rb", "ruby", "rs", "rust", "sh", "bash", "zsh", "sql", "swift", "ts", "typescript", "yaml"
 ]
+
+/// A longer answer is not looked through: its text is shown.
+const MOST_LOOKED_AT: u64 = 30000
 
 priv fn is_plain_code(name: str) -> bool {
     for p in PLAIN_CODE { if p == name { return true } }
@@ -30,8 +33,10 @@ const UNSEEN: [(u64, u64); 20] = [
     (0x2060, 0x206f), (0x2800, 0x2800), (0x3164, 0x3164), (0xfe00, 0xfe0d), (0xfeff, 0xfeff), (0xffa0, 0xffa0), (0xfff0, 0xfffb), (0x1bca0, 0x1bca3), (0x1d173, 0x1d17a), (0xe0000, 0xe0fff)
 ]
 
-/// Whether a page with this text hides a part of it, or shows it as something else. When in doubt, yes.
+/// Whether a page with this text hides a part of it, or shows it as something else. Only what is known to show all of its words does not:
+/// whatever is not named here, also what is added to notes later, counts as hiding something.
 fn hides_something(text: str) -> bool {
+    if text.len() > MOST_LOOKED_AT { return true }
     let (before, blanks) = (0u64, 0u64)
     for one in text.chars() {
         let ch = one.to_u64()
@@ -43,58 +48,81 @@ fn hides_something(text: str) -> bool {
     }
     if text.starts_with("---") || text.contains("\n\n\n\n\n\n") { return true }
     let n = note.read(text)
-    if n.front > 0 || n.cut is .Some(_) { return true }
-    // The signs of Markdown that stand for something which is not on the page.
+    if n.front > 0 || n.cut is .Some(_) || !n.feet.is_empty() { return true }
+    for g in n.groups { if !(g.kind is .Quote) { return true } }
+    let shown = ""
+    for b in n.blocks {
+        if !is_plain_block(b) { return true }
+        shown.push(b.text.plain)
+    }
+    // Signs of Markdown that stand for something which is not on the page.
     for part in note.stretches(text, 0).all {
         if part.kind is .Html { return true }
         if part.kind is .Code { continue }
         let .Some(words) = without_code(text[part.from..part.to].clone()) else { return true }
         if has_signs(words) { return true }
     }
-    // And whatever else is not there: every letter has to be on the page, in the same order.
-    let shown = ""
-    for b in n.blocks {
-        shown.push(b.text.plain)
-        for c in b.cells { shown.push(c.plain) }
-    }
+    // And every letter and number has to be on the page, in the same order.
     let all = words_beside(text)
     all is .None || letters_only(all ?? "") != letters_only(shown)
 }
 
-/// Takes the code out of a line of words. Nothing when such code is a question that gets an answer in its place.
-priv fn without_code(text: str) -> Option<str> {
-    let out = ""
-    let (i, n) = (0u64, text.len())
+/// Words, headings, lists, quotes and plain code, and in them only what changes how words look, or leads to what they say.
+priv fn is_plain_block(b: note.Block) -> bool {
+    let known = match b.kind { .Para | .Heading { .. } => b.info.is_empty(), .Code => is_plain_code(b.info.lower()), _ => false }
+    if !known || !b.cells.is_empty() || !b.target.is_empty() || !b.state.is_empty() || !b.id.is_empty() || !b.whole.is_empty() || b.linked || !b.veils.is_empty() { return false }
+    for m in b.text.marks {
+        let s = m.style
+        if s.math || s.sup || s.back || s.given { return false }
+        let words = b.text.plain[m.start..m.end].clone()
+        match m.link {
+            .None => ()
+            .Web { url } => { if url != words { return false } }
+            .Note { target } => { if target != words { return false } }
+            .Missing => return false
+        }
+    }
+    true
+}
+
+/// Takes the code out of a line of words, in one pass. Nothing when such code is a question that gets an answer in its place, or when it is
+/// not sure where it begins.
+fn without_code(text: str) -> Option<str> {
+    let n = text.len()
+    // All runs of backticks, and for each the next one of the same length.
+    let runs: Vec<(u64, u64)> = []
+    let i = 0u64
     while i < n {
-        let b = text.byte(i)
-        if b == '\\' && i + 1 < n && text.byte(i + 1) < 128 {
-            out.push(text[i..i + 2])
-            i += 2
-            continue
-        }
-        if b != '`' {
-            let end = i + 1
-            while end < n && text.byte(end) != '`' && text.byte(end) != '\\' { end += 1 }
-            out.push(text[i..end])
-            i = end
-            continue
-        }
+        if text.byte(i) != '`' { i += 1; continue }
         let from = i
         while i < n && text.byte(i) == '`' { i += 1 }
-        let size = i - from
-        let (at, close) = (i, n)
-        while at < n {
-            if text.byte(at) != '`' { at += 1; continue }
-            let start = at
-            while at < n && text.byte(at) == '`' { at += 1 }
-            if at - start == size { close = start; break }
-        }
-        if close == n { continue }
-        let code = text[i..close].trim()
-        if code.starts_with("=") || code.starts_with("$$=") { return .None }
-        out.push(" ")
-        i = close + size
+        runs.push((from, i - from))
     }
+    let next = [0u64 for _ in 0..runs.len()]
+    let last: std.Map<u64, u64> = std.Map.new()
+    for back in 0..runs.len() {
+        let k = runs.len() - 1 - back
+        next[k] = last.get_cloned(runs[k].1) ?? 0
+        last.insert(runs[k].1, k)
+    }
+    let out = ""
+    let (at, k) = (0u64, 0u64)
+    while k < runs.len() {
+        let (from, size) = runs[k]
+        if from > 0 && text.byte(from - 1) == '\\' { return .None }
+        if next[k] == 0 {
+            k += 1
+            continue
+        }
+        let close = runs[next[k]].0
+        let code = text[from + size..close].trim()
+        if code.starts_with("=") || code.starts_with("$$=") { return .None }
+        out.push(text[at..from])
+        out.push(" ")
+        at = close + size
+        k = next[k] + 1
+    }
+    out.push(text[at..])
     .Some(out)
 }
 
@@ -126,15 +154,31 @@ priv fn has_signs(t: str) -> bool {
     false
 }
 
-/// The text without the boxes of tasks and the words after fences. Nothing when such a word is not a plain language.
+/// Where the words of a line begin, after the signs of quotes and lists.
+priv fn past_signs(t: str) -> u64 {
+    let at = 0u64
+    loop {
+        while at < t.len() && (t.byte(at) == ' ' || t.byte(at) == '>') { at += 1 }
+        let end = at
+        if end < t.len() && (t.byte(end) == '-' || t.byte(end) == '*' || t.byte(end) == '+') { end += 1 } else {
+            while end < t.len() && t.byte(end) >= '0' && t.byte(end) <= '9' { end += 1 }
+            if end == at || end >= t.len() || !(t.byte(end) == '.' || t.byte(end) == ')') { return at }
+            end += 1
+        }
+        if end < t.len() && t.byte(end) != ' ' { return at }
+        at = end
+    }
+    at
+}
+
+/// The text without the signs of lists and the words after fences. Nothing when such a word is not a plain language.
 priv fn words_beside(text: str) -> Option<str> {
     let out = ""
     let open = ""
     for l in text.split("\n") {
         let t = l.trim()
-        // Signs of quotes and lists may be before it.
-        let at = 0u64
-        while at < t.len() && (t.byte(at) == '>' || t.byte(at) == ' ' || t.byte(at) == '-' || t.byte(at) == '*' || t.byte(at) == '+' || t.byte(at) == '.' || t.byte(at) == ')' || (t.byte(at) >= '0' && t.byte(at) <= '9')) { at += 1 }
+        // Signs of quotes and lists may be before it, and the numbers of a list are not in its text.
+        let at = past_signs(t)
         let rest = t[at..].clone()
         if rest.starts_with("```") || rest.starts_with("~~~") {
             let sign = rest[0..1].clone()
@@ -147,16 +191,16 @@ priv fn words_beside(text: str) -> Option<str> {
             }
             if rest.starts_with(open) && size == rest.len() { open = ""; continue }
         }
-        if open.is_empty() && at > 0 && rest.len() > 3 && rest.byte(0) == '[' && rest.byte(2) == ']' { out.push(rest[3..]) } else { out.push(l) }
+        if open.is_empty() && at > 0 && rest.len() > 3 && rest.byte(0) == '[' && rest.byte(2) == ']' { out.push(rest[3..]) } else if open.is_empty() { out.push(rest) } else { out.push(l) }
         out.push("\n")
     }
     .Some(out)
 }
 
-/// Only letters, as signs and numbers may stand beside the text and not in it.
+/// Only letters and numbers, as signs may stand beside the text and not in it.
 priv fn letters_only(text: str) -> str {
     let out = ""
-    for ch in text.chars() { if (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || (ch > 0xa0 && !(ch >= 0x2000 && ch < 0x2c00) && ch != 0x3000) { out.push_char(ch) } }
+    for ch in text.chars() { if (ch >= 48 && ch <= 57) || (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || (ch > 0xa0 && ch != 0x3000) { out.push_char(ch) } }
     out
 }
 
