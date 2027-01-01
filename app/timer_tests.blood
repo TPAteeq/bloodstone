@@ -275,13 +275,18 @@ priv layer SwappedDisk: vault.Files needs { std.sys.Fs } {
     fn opened(path: str, most: u64) -> (std.bytes.Bytes, vault.About) fails { std.sys.IoError } {
         let st = std.sys.Fs.stat(path)?
         let out = std.sys.Fs.read_regular_bounded(path, most)?
-        turn_over_file(path)
+        // The vault looks once more at what it had open. The other program comes after that.
+        if path.ends_with("Work.md") { put("/read", "yes") }
         (out, vault.About { size: st.len, changed: st.modified.ns / 1_000_000, file: st.inode, disk: st.dev })
     }
     fn resolve(path: str) -> str fails { std.sys.IoError } { std.sys.Fs.resolve(path)? }
     fn changed(path: str) -> i64 fails { std.sys.IoError } { std.sys.Fs.stat(path)?.modified.ns }
     fn about(path: str) -> vault.About fails { std.sys.IoError } {
         let st = std.sys.Fs.stat(path)?
+        if path.ends_with("Work.md") && !file_text("/read").is_empty() {
+            put("/read", "")
+            turn_over_file(path)
+        }
         vault.About { size: st.len, changed: st.modified.ns / 1_000_000, file: st.inode, disk: st.dev }
     }
 }
@@ -310,6 +315,7 @@ test "a file that changes right after the task was found gives its time to no ot
                         let _ = update(mut s, timer(.Stop), ui.Cmds.new<Msg>())
                     }
                     assert s.data.timer.asks.len() == 1
+                    put("/read", "")
                     put("/next", "- [ ] B\n")
                     let _ = s.run_data()
                     assert file_text("/next").is_empty() && s.data.timer.asks.is_empty()
