@@ -16,6 +16,9 @@ fn Block.speech_at(b: Block) -> Option<u64> {
     }
 }
 
+/// Whether the words for the speaker begin in this block.
+pub fn Block.is_speech(b: Block) -> bool { b.speech_at() is .Some(_) }
+
 /// One slide: its blocks from `from` up to `speech`, and what is said to it up to `to`.
 @derive(Copy, Eq, Show)
 pub struct Slide { from: u64, speech: u64, to: u64 }
@@ -57,11 +60,9 @@ pub fn Note.speeches(n: Note, src: str) -> Vec<Speech> {
             open = .None
             cuts += 1
         } else if open is .None && b.speech_at() is .Some(at) {
+            // Behind a break in a paragraph everything goes from the break on, with the signs that stand before the marker.
             let spots = b.trace(src, 0)
-            let place = if at < spots.len() { spots[at] } else { b.start }
-            let line = line_around(src, place).0
-            // Signs such as `**` in front of the word go with it, but nothing that is on show.
-            open = .Some(if at == 0 || src[line..place].trim_view().len() < 4 { line } else { place })
+            open = .Some(if at > 0 && at <= spots.len() { spots[at - 1] } else { line_around(src, b.start).0 })
         }
     }
     if open is .Some(from) { out.push(Speech { from, to: src.len(), cuts }) }
@@ -72,13 +73,26 @@ pub fn Note.speeches(n: Note, src: str) -> Vec<Speech> {
 /// other places stay the same. Whatever reads this text, a table of contents or a footnote, cannot know what was there.
 /// Footnotes and addresses of links that the slides use are kept, also when they are written among the speaker's words.
 pub fn watched_text(src: str) -> str {
-    if !std.text.lower(src).contains("note:") { return src.clone() }
     let n = read(src, true)
-    let gone: Vec<(u64, u64)> = [(s.from, s.to) for s in n.speeches(src)]
-    if gone.is_empty() { return src.clone() }
+    let v = find_veils(src, n.front, true)
+    let gone: Vec<(u64, u64)> = []
+    let out = src.clone()
+    // Only the reader says what the marker is, however it is written. What is left is read again, in both ways that notes are read, until
+    // no reader finds one.
+    loop {
+        let more = [(s.from, s.to) for s in read(out, true).speeches(out)]
+        for s in read(out).speeches(out) { more.push((s.from, s.to)) }
+        let size = gone.len()
+        for g in more { if g.0 < g.1 && !gone.contains(g) { gone.push(g) } }
+        if gone.len() == size { return out }
+        out = without(n, v, src, gone)
+    }
+}
+
+/// `src` without what stands in `gone`.
+priv fn without(n: Note, v: Veils, src: str, gone: Vec<(u64, u64)>) -> str {
     // A remark that begins on one side and ends on the other goes as a whole. Half of it would be text.
     let odd: Vec<(u64, u64)> = []
-    let v = find_veils(src, n.front, true)
     let all = [(x.from, x.to) for x in v.all]
     if v.cut is .Some(at) { all.push((at, src.len())) }
     for (from, to) in all { if gone.any({ g => from < g.1 && to > g.0 && (from < g.0 || to > g.1 || to == src.len()) }) { odd.push((from, to)) } }
@@ -152,5 +166,37 @@ test "taking the speaker's words out never cuts a letter" (seed: u64) {
         let out = watched_text(src)
         assert out.len() == src.len()
         for i in 0..src.len() { assert out.byte(i) == src.byte(i) || out.byte(i) == '\n' }
+    }
+}
+
+/// Words that the reader shows as `note:`.
+priv fn told_marks() -> Vec<str> { [
+    "note:", "Note:", "NOTE: a", "**no**te:", "**note:**", "*n*ote:", "no***t***e:", "note\\:", "==note==:", "~~note~~:", "`note:`", "<b>note</b>:", "<u>no</u>te:", "<font color=\"red\">note:</font>"
+    "<span style=\"color:red\">no</span>te:", "[note:](https://a.org/SECRET)", "[note: SECRET](https://a.org)", "[[SECRET|note: x]]", "[[SECRET|no]]te:", "no%%SECRET%%te:", "no<!-- SECRET -->te:", "&#110;ote:", "note&#58;", "<!-- SECRET -->note:", "%%a%%no**te:**"
+] }
+
+priv fn roll_on(mut n: u64, most: u64) -> u64 {
+    n = n.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    (n >> 33) % most
+}
+
+test "however the speaker's marker is written, nothing behind it is left" (seed: u64) {
+    let n = seed
+    let marks = [m.clone() for m in told_marks() if read(m, true).blocks.any({ b => b.speech_at() is .Some(_) })]
+    assert marks.len() >= 15
+    let before: Vec<str> = ["", "", "# Seen\n\n", "Seen\n\n", "Seen\n", "Seen<br>", "**Seen**<br>", "Seen *a\nb* c\n", "- Seen\n\n", "> Seen\n\n", "é🔥 Seen\n\n", "[Seen](u)\n"]
+    let behind: Vec<str> = ["\n\nSECRET", "\n\n## SECRET", "\n\n- SECRET\n- **SECRET**", "\n\n> [!info] SECRET\n> a", "\n\n| SECRET |\n|---|\n| a |", "\n\n```\nSECRET\n```", "\n\n[SECRET]: https://a.org", "\n\na [^S]\n\n[^S]: SECRET", "\n\n==SECRET== `SECRET`", "\n\n**no**te: SECRET", "\n\n![SECRET](a.png)", "\n\nSECRET %%a%%"]
+    for _ in 0..600 {
+        let src = ""
+        let seen: u64 = 0
+        for _ in 0..1 + roll_on(mut n, 3) {
+            let top = before[roll_on(mut n, before.len())].clone()
+            if top.contains("Seen") { seen += 1 }
+            src.push("$top${marks[roll_on(mut n, marks.len())]} SECRET")
+            for _ in 0..1 + roll_on(mut n, 3) { src.push(behind[roll_on(mut n, behind.len())]) }
+            src.push("\n\n---\n\n")
+        }
+        let out = watched_text(src)
+        if out.contains("SECRET") || out.count("Seen") != seen { std.test.fail_msg("${std.json.encode(src)} became ${std.json.encode(out)}") }
     }
 }

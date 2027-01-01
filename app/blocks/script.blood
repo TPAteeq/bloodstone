@@ -410,14 +410,15 @@ priv fn unsaved(l: Live) -> bool {
 /// Asks to write the values of the controls into the block.
 fn State.keep_values(mut s: State, row: u64) {
     let (live, _) = s.control_at(row, 0) ?? return
-    let b = s.pane.reader.page.note.blocks[s.pane.reader.rows[row].block].clone()
+    let block = s.pane.reader.rows[row].block
+    let b = s.pane.reader.page.note.blocks[block].clone()
     let l = s.pics.lives[live].parts.clone()
     let values = script.saved_values(s.pics.lives[live].src)
     // Only what the script still asks for, and never how often a button was clicked.
     for v in s.pics.lives[live].values {
         if keeps(l, v.name) { values = script.merge(values, [v.clone()]) }
     }
-    s.add_op(.KeepValues { start: b.start, values })
+    s.ask_block(block, .KeepValues { start: b.start, values })
 }
 
 /// Writes values into the first lines of the script block that starts at `start`. Nothing else changes.

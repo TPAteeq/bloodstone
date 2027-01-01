@@ -39,6 +39,7 @@ pub struct Wish {
 pub struct Aim { nth: u64, at: u64, col: Option<u64> = .None, firm: bool = false }
 
 const CLICK_AGAIN: str = "This note changed at that moment, so nothing was done with this click. Click again."
+const BLOCK_ELSEWHERE: str = "This block changed in the meantime, so it was left alone."
 const TASK_ELSEWHERE: str = "This task changed in the meantime, so it was left alone."
 const PART_GONE: str = "The part of the note that you wrote in is gone, so what was typed last was left out."
 
@@ -85,6 +86,9 @@ fn same_place(was: view str, now: view str, block: (u64, u64), at: u64) -> Optio
 
 /// Whether an op is for the open note, also while a note inside it has the cursor.
 fn Op.is_for_host(op: Op) -> bool { op is .Tick { .. } | .SetProp { .. } | .AddProp { .. } | .DropProp { .. } | .KeepValues { .. } | .Rewrite { .. } | .Replace { .. } | .AddBlock { .. } | .FillBy { .. } }
+
+/// Whether an op changes a block of the page that was clicked: its box, or a button that is drawn on it.
+fn Op.is_on_block(op: Op) -> bool { op is .Tick { .. } | .Rewrite { .. } | .KeepValues { .. } }
 
 /// Whether two embeds have the same text on show, so that a cursor in one is a cursor in the other.
 fn is_same_pen(a: Option<Inner>, b: Option<Inner>) -> bool {
@@ -137,13 +141,11 @@ fn State.wish(s: State, path: str, op: Op, right: bool) -> Wish {
 
 /// The wish that a click, a key or a command on this side means.
 fn State.wish_here(s: State, op: Op) -> Wish {
+    // Boxes are drawn in the text of a card too.
+    if op is .Tick { start } { return s.wish_on(.None, op, start, start) }
     if s.pane.canvas.writing is .Some(_) || !(s.pane.sheet() is .Note) { return s.wish(s.writes_in(), op, s.right) }
     let host = s.path()
-    if op.is_for_host() {
-        let w = s.wish(host, op, s.right)
-        if op is .Tick { start } && s.pane.reader.page.path == host { w.seen = .Some(seen_block(s.pane.text, start)) }
-        return w
-    }
+    if op.is_for_host() { return s.wish(host, op, s.right) }
     let pen = s.pen_ahead()
     let seen: Option<OnShow> = .None
     if op is .Press { x, y, extend, .. } {
@@ -154,12 +156,30 @@ fn State.wish_here(s: State, op: Op) -> Wish {
     Wish { right: s.right, path: if pen is .Some(n) { n.path.clone() } else { host.clone() }, op: op.clone(), host, pen, seen }
 }
 
-/// What is known of a block that begins at `start`.
-priv fn seen_block(text: str, start: u64) -> OnShow {
-    let end = std.num.min(start, text.len())
-    let (from, to) = lines_of_block(text, end, end)
+/// A wish for the block at `start..end` of what source `home` of the page says. Without one it is what the page itself says: the open note,
+/// or the card that is written.
+priv fn State.wish_on(s: State, home: Option<u64>, op: Op, start: u64, end: u64) -> Wish {
+    let host = s.pane.reader.page.path.clone()
+    let (path, text): (str, str) = if home is .Some(k) { (s.pane.reader.page.sources[k].path.clone(), s.pane.reader.page.sources[k].text.clone()) } else { (host.clone(), s.pane.text.clone()) }
+    Wish { right: s.right, path, op: op.clone(), host, seen: .Some(seen_block(text, start, end)) }
+}
+
+/// Asks for a change of block `block` of the page. Everything drawn that changes its own block comes here.
+fn State.ask_block(mut s: State, block: u64, op: Op) {
+    let b = s.pane.reader.page.note.blocks.get_cloned(block) ?? return
+    if !s.may_edit || s.pane.reader.page.path.is_empty() { return }
+    s.ops.push(s.wish_on(s.pane.reader.page.written_in(b), op, b.start, b.end))
+}
+
+/// What is known of a block that stands at `start..end`.
+priv fn seen_block(text: str, start: u64, end: u64) -> OnShow {
+    let first = std.num.min(start, text.len())
+    // The line end behind a block is no part of it.
+    let last = std.num.clamp(end, first, text.len())
+    while last > first && (text.byte(last - 1) == '\n' || text.byte(last - 1) == '\r') { last -= 1 }
+    let (from, to) = lines_of_block(text, first, last)
     let words = text[from..to].clone()
-    OnShow { print: print_of_text(text), start, lead: end - from, only: lone_place(text, words) == .Some(from), words }
+    OnShow { print: print_of_text(text), start, lead: first - from, only: lone_place(text, words) == .Some(from), words }
 }
 
 /// The note that chosen text is from: the one with the cursor, which may be shown inside the open one. Its links are written for that place.
@@ -168,12 +188,8 @@ fn State.chosen_in(s: State) -> str { if s.pane.inner is .Some(n) { n.path.clone
 /// A click on the box of a task in an embed.
 fn State.ask_tick(mut s: State, path: str, start: u64) {
     if !s.may_edit { return }
-    for x in s.pane.reader.page.sources {
-        if x.path != path { continue }
-        let w = Wish { right: s.right, path: path.clone(), op: .Tick { start }, host: s.path(), seen: .Some(seen_block(x.text, start)) }
-        s.ops.push(w)
-        return
-    }
+    let home = s.pane.reader.page.sources.find_index() { x => x.path == path } ?? return
+    s.ops.push(s.wish_on(.Some(home), .Tick { start }, start, start))
 }
 
 /// The embed at a point of the view, and what is seen there.
@@ -207,7 +223,7 @@ priv fn State.look_under(s: State, x: f32, y: f32, held: bool) -> (Option<Inner>
 fn State.renew_clicked(mut s: State, ops: Vec<Wish>, mut known: Vec<str>) -> Vec<str> needs { vault.Files } {
     let out: Vec<str> = []
     for w in ops {
-        if !(w.op is .Press { .. } | .Tick { .. }) || w.seen is .None || w.path == w.host || known.contains(w.path) { continue }
+        if !(w.op is .Press { .. } || w.op.is_on_block()) || w.seen is .None || w.path == w.host || known.contains(w.path) { continue }
         known.push(w.path.clone())
         let rev: Option<u64> = match s.draft_at(w.path) { .Some(i) => .Some(s.drafts[i].doc.rev()), .None => .None }
         let i = s.draft_for(w.path) ?? continue
@@ -232,6 +248,7 @@ fn State.aim_all(mut s: State, ops: Vec<Wish>, from: u64) needs { vault.Files, R
         if s.drafts[i].needs_care() && w.path != w.host { continue }
         let aim: Option<Aim> = match w.op {
             .Tick { .. } => s.aim_tick(i, w.seen)
+            .Rewrite { .. } | .KeepValues { .. } => s.aim_code(i, w.seen)
             .Press { x, y, .. } | .Drag { x, y } => if w.seen is .Some(seen) { s.aim_press(i, w.pen, seen, x, y) } else if changed && s.pen_draft() == .Some(i) && s.pane.shown.rev == .Some(s.drafts[i].doc.rev()) {
                 // A card has no embeds.
                 .Some(Aim { nth: 0, at: if s.on_letters(i, x, y) { s.drafts[i].sel.caret } else { s.byte_under(i, x, std.num.clamp(y, 0.0, s.note_view())) }, col: s.column_under(x, y) })
@@ -255,6 +272,18 @@ priv fn State.aim_tick(s: State, i: u64, seen: Option<OnShow>) -> Option<Aim> {
     let line = note.line_around(d.text(), std.num.min(start, d.doc.len())).0
     for b in d.note.blocks { if note.line_around(d.text(), b.start).0 == line && b.task_mark(d.text()) is .Some(at) { return .Some(Aim { nth: 0, at: at - 1, firm: true }) } }
     .None
+}
+
+/// The start of the block of code that was seen.
+priv fn State.aim_code(s: State, i: u64, seen: Option<OnShow>) -> Option<Aim> {
+    let w = seen?
+    let d: view Draft = s.drafts[i]
+    let start = w.start
+    if print_of_text(d.text()) != w.print {
+        if !w.only { return .None }
+        start = lone_place(d.text(), w.words)? + w.lead
+    }
+    if d.note.blocks.any({ b => b.start == start && b.kind is .Code }) { .Some(Aim { nth: 0, at: start, firm: true }) } else { .None }
 }
 
 /// The place in draft `i` that was seen at a point of the page.
@@ -347,18 +376,19 @@ fn State.hand_pen(mut s: State, pen: Option<Inner>) -> bool needs { vault.Files,
     true
 }
 
-/// Turns the task whose place waits for wish `nth`.
-fn State.run_tick(mut s: State, w: Wish, nth: u64) needs { vault.Files, Ruler, Board } {
+/// Turns the task, or changes the block of code, whose place waits for wish `nth`.
+fn State.run_on_block(mut s: State, w: Wish, nth: u64) needs { vault.Files, Ruler, Board } {
     let i = s.draft_at(w.path) ?? return
     let aim = s.drafts[i].take_aim(nth)
     let found: Option<u64> = .None
-    if aim is .Some(a) { for b in s.drafts[i].note.blocks { if b.task_mark(s.drafts[i].text()) == .Some(a.at + 1) { found = .Some(b.start) } } }
+    let tick = w.op is .Tick { .. }
+    if aim is .Some(a) { for b in s.drafts[i].note.blocks { if (if tick { b.task_mark(s.drafts[i].text()) == .Some(a.at + 1) } else { b.start == a.at && b.kind is .Code }) { found = .Some(b.start) } } }
     let .Some(start) = found else {
-        if !s.drafts[i].needs_care() { s.notice = TASK_ELSEWHERE }
+        if !s.drafts[i].needs_care() { s.notice = if tick { TASK_ELSEWHERE } else { BLOCK_ELSEWHERE } }
         return
     }
     let rev = s.drafts[i].doc.rev()
-    s.run_guarded(i, .Tick { start })
+    s.run_guarded(i, match w.op { .Rewrite { was, text, .. } => .Rewrite { start, was: was.clone(), text: text.clone() }, .KeepValues { values, .. } => .KeepValues { start, values: values.clone() }, _ => .Tick { start } })
     if s.drafts[i].doc.rev() == rev { return }
     if s.pen_draft() == .Some(i) && s.pane.editing { s.drafts[i].keep_in_span() } else { s.changed_draft(i) }
 }

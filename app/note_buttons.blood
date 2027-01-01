@@ -92,7 +92,11 @@ fn State.press_button(mut s: State, block: u64) -> Option<Msg> {
             }
         }
         .Template { name, above } => {
-            if !s.may_edit || s.pane.reader.page.note.is_embedded(b) { return .None }
+            if !s.may_edit { return .None }
+            if s.pane.reader.page.note.is_embedded(b) {
+                s.notice = "This button puts a template into its own note. Open that note first."
+                return .None
+            }
             let want = std.text.lower(name)
             let path = s.templates().find() { t => !t.is_empty() && (std.text.lower(file_title(t)) == want || std.text.lower(t) == want) }
             match path {

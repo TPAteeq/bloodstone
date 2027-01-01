@@ -24,6 +24,8 @@ test "a table of contents does not name what is only for the speaker" {
 /// One secret in each place that is not on show, with words around it that are.
 fn hidden_places() -> Vec<str> { [
     "Seen %%SECRET%% one", "Seen\n\n%%\nSECRET\n\n# SECRET\n%%", "Seen <!-- SECRET --> two", "Seen\n\n<!--\n## SECRET\n-->"
+    // The marker as the reader shows it, and not as it is written.
+    "Seen\n\n**no**te: speaker only\n\n## SECRET", "Seen<br>[note:](https://SECRET.org) SECRET", "Seen<br>[[SECRET|note: SECRET]]", "Seen\n\nno%%x%%te: a\n\n- SECRET"
     "Seen\n\nnote: SECRET", "Seen\n\nNote: SECRET\n\n## SECRET\n\n- SECRET\n\n> [!info] SECRET\n> SECRET\n\n| SECRET |\n|---|\n| SECRET |\n\n```mermaid\ngraph TD\nSECRET\n```\n\n```\nSECRET\n```\n\n![SECRET](other.png)\n\n[[other|SECRET]] ^SECRET"
     "Seen\nnote: SECRET\nSECRET", "Seen<br>note: SECRET", "Seen\n\nnote: a[^1] SECRET\n\n[^1]: SECRET", "Seen[^2]\n\nnote: a[^1] SECRET\n\n[^1]: SECRET\n\n[^2]: Known\n\nSECRET"
     "Seen\n\nnote: say %% SECRET\n\n---\n\nSECRET %% end", "Seen\n\nnote: say <!-- SECRET\n\n---\n\nSECRET --> end", "Seen\n\nnote: say %%SECRET"

@@ -284,8 +284,9 @@ fn State.act_on_diff(mut s: State, row: u64, act: DiffAct) {
     let .Some(d) = s.pane.reader.rows[row].extra.diff.clone() else { return }
     if act is .Remember {
         if d.fresh.is_empty() { return }
-        let b = s.pane.reader.page.note.blocks[s.pane.reader.rows[row].block].clone()
-        s.add_op(.Rewrite { start: b.start, was: b.text.plain, text: d.fresh })
+        let block = s.pane.reader.rows[row].block
+        let b = s.pane.reader.page.note.blocks[block].clone()
+        s.ask_block(block, .Rewrite { start: b.start, was: b.text.plain, text: d.fresh })
         return
     }
     let path = s.pane.reader.page.path.clone()
