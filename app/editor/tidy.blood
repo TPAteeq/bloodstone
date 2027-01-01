@@ -15,6 +15,8 @@ pub struct TidyDesk {
     /// The note and the side it was opened for.
     path: str = ""
     right: bool = false
+    /// The text that `got` was made from. Only that is tidied.
+    src: str = ""
     got: Compared = Compared {}
     did: Vec<note.TidyRule> = []
     left: Vec<note.TidyRule> = []
@@ -35,13 +37,17 @@ fn TidyDesk.shut(mut t: TidyDesk) { t = TidyDesk { rules: t.rules.clone() } }
 fn State.tidy_act(mut s: State, act: TidyAct, mut cmds: ui.Cmds<Msg>) {
     match act {
         .Open => {
-            if !s.may_edit || !(s.pane.sheet() is .Note) || s.open_draft() is .None {
+            let p = s.pen_place() ?? {
                 s.notice = "Open a note first."
+                return
+            }
+            if !s.may_edit || !(s.pane.sheet() is .Note) || !p.part.is_empty() {
+                s.notice = if p.part.is_empty() { "Open a note first." } else { ONLY_A_PART.clone() }
                 return
             }
             s.close_panels()
             s.more.assist.tidy.on = true
-            s.more.assist.tidy.path = s.pane.reader.page.path.clone()
+            s.more.assist.tidy.path = p.path.clone()
             s.more.assist.tidy.right = s.right
             s.rose = s.now
             cmds.focus(ui.Id.none())
@@ -59,12 +65,11 @@ fn State.tidy_act(mut s: State, act: TidyAct, mut cmds: ui.Cmds<Msg>) {
         .Do => {
             if s.more.assist.tidy.did.is_empty() { return }
             // Only what was shown is done. A text that changed is shown first.
-            let i = s.open_draft() ?? return
-            let rev = s.drafts[i].version()
-            if s.more.assist.tidy.seen != .Some((s.drafts[i].path.clone(), s.right, rev)) { return }
-            let rules = s.more.assist.tidy.chosen()
+            let i = s.pen_draft() ?? return
+            if s.more.assist.tidy.seen != .Some((s.drafts[i].path.clone(), s.right, s.drafts[i].version())) { return }
+            let (rules, path, was) = (s.more.assist.tidy.chosen(), s.more.assist.tidy.path.clone(), s.more.assist.tidy.src.clone())
             s.more.assist.tidy.shut()
-            s.add_op(.Write { act: .Tidy { rules, rev } })
+            s.add_op(.Write { act: .Tidy { rules, path, was } })
             if s.pane.editing { cmds.focus(s.note_field()) }
         }
         .Scroll { dy } => {
@@ -96,7 +101,7 @@ fn Draft.tidy(mut d: Draft, rules: Vec<note.TidyRule>) -> bool {
 /// Works out what would change, before a frame. True when something is new.
 fn State.lay_tidy(mut s: State) -> bool needs { Ruler } {
     if !s.more.assist.tidy.on { return false }
-    let i = s.open_draft() ?? {
+    let i = s.pen_draft() ?? {
         s.more.assist.tidy.shut()
         return true
     }
@@ -112,6 +117,7 @@ fn State.lay_tidy(mut s: State) -> bool needs { Ruler } {
         s.more.assist.tidy.got = compared(now.0, src, t.text, false)
         s.more.assist.tidy.did = t.did.clone()
         s.more.assist.tidy.left = t.left.clone()
+        s.more.assist.tidy.src = src
         s.more.assist.tidy.seen = .Some(now)
         s.more.assist.tidy.panel = .None
         s.more.assist.tidy.open = []
@@ -155,7 +161,7 @@ fn draw_tidy(s: State, t: TidyDesk, mut v: ui.View<Msg>) {
             enter_dy: -sp.quick_drop, transition: .Curve(gentle(look)), animate: true
         })
         v.col("box", ui.Box { w: .Fixed(w), style: box }) { mut v =>
-            v.stack("head", ui.Box { h: .Fixed(s.past_head()) }) { mut v => let _ = v.paint_text(s.kind.kit.cut("Tidy ${file_title(s.path())}", look.text.hit.size, .Bold, inner - 24.0), mark_at(12.0, inner - 16.0, look.text.hit, rgb(c.text), .Bold)) }
+            v.stack("head", ui.Box { h: .Fixed(s.past_head()) }) { mut v => let _ = v.paint_text(s.kind.kit.cut("Tidy ${file_title(s.more.assist.tidy.path)}", look.text.hit.size, .Bold, inner - 24.0), mark_at(12.0, inner - 16.0, look.text.hit, rgb(c.text), .Bold)) }
             for i in 0..5u64 {
                 let style = v.style(ui.Style { radius: sp.row_corner, bg: if i == t.row { .Some(rgb(c.chosen)) } else { .None }, hover_bg: .Some(rgb(c.chosen)) })
                 v.stack("r$i", ui.Box { h: .Fixed(line), style }) { mut v =>

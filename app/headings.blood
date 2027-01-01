@@ -1,19 +1,20 @@
 /// Renaming a heading together with all links to it. The box says how many links change, and one step takes it all back.
 namespace bloodsidian
 
-/// A heading of the open note: where its block starts, and its words as they are written.
-pub struct HeadingSpot { start: u64, words: str }
+/// A heading of the note at `path`: where its block starts, and its words as they are written.
+pub struct HeadingSpot { path: str, start: u64, words: str }
 
 /// What a renaming would do.
 struct HeadingPlan { plans: Vec<Planned>, links: u64 = 0, notes: u64 = 0, lost: u64 = 0 }
 
 /// The heading the cursor is in or under, or while reading the one that is being read.
 fn State.heading_here(s: State) -> Option<HeadingSpot> {
-    let path = s.path()
-    if !s.may_edit || path.is_empty() || s.pane.reader.page.path != path || !(sheet_of(path) is .Note) || s.pane.board.on { return .None }
-    let i = s.draft_at(path) ?? return .None
+    let host = s.path()
+    if !s.may_edit || host.is_empty() || s.pane.reader.page.path != host || !(sheet_of(host) is .Note) || s.pane.board.on { return .None }
+    let p = s.pen_place()?
+    let i = p.draft
     let n: view note.Note = s.drafts[i].note
-    let at: u64 = if s.pane.editing { s.drafts[i].sel.caret } else {
+    let at: u64 = if s.pane.editing { p.caret } else {
         let all = s.pane.reader.sections()
         let k = s.pane.reader.section_now(all, s.look) ?? return .None
         s.pane.reader.page.note.blocks[all[k].0].start
@@ -23,7 +24,7 @@ fn State.heading_here(s: State) -> Option<HeadingSpot> {
     let block = found ?? return .None
     let src = s.drafts[i].doc.to_str()
     let (from, to) = n.heading_words(src, block) ?? return .None
-    .Some(HeadingSpot { start: n.blocks[block].start, words: src[from..to].clone() })
+    .Some(HeadingSpot { path: p.path, start: n.blocks[block].start, words: src[from..to].clone() })
 }
 
 /// What a file says now, with what was typed in it.

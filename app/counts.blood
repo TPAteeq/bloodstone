@@ -42,8 +42,10 @@ fn State.count_note(mut s: State) {
     let r = s.pane.reader
     let blocks = r.page.note.blocks.len()
     let now = Count { path: r.page.path.clone(), size: if blocks == 0 { 0 } else { r.page.note.blocks[blocks - 1].end } }
-    let draft = s.open_draft()
+    // The words of the note with the cursor, which may be one that is shown inside.
+    let draft = s.pen_draft()
     if draft is .Some(i) {
+        if s.pane.inner is .Some(_) { now = Count { path: s.drafts[i].path.clone(), size: s.drafts[i].doc.len() } }
         now.rev = .Some(s.drafts[i].doc.rev())
         if s.pane.editing && s.drafts[i].has_selection() {
             now.from = s.drafts[i].low()

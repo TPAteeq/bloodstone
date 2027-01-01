@@ -169,7 +169,7 @@ fn Draft.carry_span(mut d: Draft, at: u64, gone: u64, came: u64) {
 }
 
 /// Takes steps back until only the first `steps` are left.
-priv fn Draft.back_to(mut d: Draft, steps: u64) {
+fn Draft.back_to(mut d: Draft, steps: u64) {
     let least = if d.trail.len() > steps { d.trail[steps].before } else { return }
     while d.trail.len() > steps {
         let delta = d.doc.apply(d.doc.rev(), .Undo) ?? return
@@ -185,6 +185,11 @@ priv fn Draft.back_to(mut d: Draft, steps: u64) {
 /// is taken back.
 fn State.run_inner(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, Board } {
     let n = s.pane.inner.clone() ?? return s.run_wish(i, op)
+    // It is only asked for where the whole note is shown, and may also change the properties above.
+    if op is .Write { act: .Tidy { .. } } && n.part.is_empty() {
+        s.run_wish(i, op)
+        return s.fit_span(i)
+    }
     if n.path != s.drafts[i].path || s.drafts[i].span is .None { return s.run_wish(i, op) }
     s.run_within(i, n.part, op)
 }
@@ -210,7 +215,7 @@ fn State.run_within(mut s: State, i: u64, part: str, op: Op) needs { vault.Files
 }
 
 /// Whether the embed still finds the part that is written in.
-priv fn Draft.part_stands(d: Draft, part: str) -> bool {
+fn Draft.part_stands(d: Draft, part: str) -> bool {
     let (from, _) = d.span ?? return true
     d.note.find_part(part) is .Some((a, _)) && d.note.blocks[a].start == from
 }

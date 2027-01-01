@@ -62,7 +62,7 @@ test "a text that was read again is another one, even with the same places" {
         ask_for(mut t, tidy_msg(.Do))
         assert draft_text(t) == "x\n\ny"
         // Between Enter and the change another one can come.
-        ask_for(mut t, .Edit { op: .Write { act: .Tidy { rules: [.Ends], rev: 0 } } })
+        ask_for(mut t, .Edit { op: .Write { act: .Tidy { rules: [.Ends], path: t.path(), was: "x \n\ny" } } })
         assert draft_text(t) == "x\n\ny" && t.notice.contains("not tidied")
     }
 }

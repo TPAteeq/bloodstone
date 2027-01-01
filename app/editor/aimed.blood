@@ -85,7 +85,7 @@ fn same_place(was: view str, now: view str, block: (u64, u64), at: u64) -> Optio
 }
 
 /// Whether an op is for the open note, also while a note inside it has the cursor.
-fn Op.is_for_host(op: Op) -> bool { op is .Tick { .. } | .SetProp { .. } | .AddProp { .. } | .DropProp { .. } | .KeepValues { .. } | .Rewrite { .. } | .Replace { .. } | .AddBlock { .. } | .FillBy { .. } }
+fn Op.is_for_host(op: Op) -> bool { op is .Tick { .. } | .SetProp { .. } | .AddProp { .. } | .DropProp { .. } | .KeepValues { .. } | .Rewrite { .. } | .Replace { .. } | .FillBy { .. } | .Write { act: .Carry { .. } } }
 
 /// Whether an op changes a block of the page that was clicked: its box, or a button that is drawn on it.
 fn Op.is_on_block(op: Op) -> bool { op is .Tick { .. } | .Rewrite { .. } | .KeepValues { .. } }
@@ -438,4 +438,4 @@ fn State.leave_ops(mut s: State, gone: bool) {
 }
 
 /// Whether an op is done at the cursor, so that it means nothing when the click before it found no place.
-fn Op.is_at_cursor(op: Op) -> bool { !(op.is_for_host() || op is .Save | .Release | .Leave | .EndCompose | .Late { .. } | .Put { .. } | .Fill { .. }) }
+fn Op.is_at_cursor(op: Op) -> bool { !(op.is_for_host() || op is .Save | .Release | .Leave | .EndCompose | .Late { .. } | .Put { .. } | .Fill { .. } | .AddBlock { .. }) }

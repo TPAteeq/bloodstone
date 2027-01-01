@@ -160,12 +160,12 @@ fn State.act_on_sound(mut s: State, act: SoundAct) -> Option<str> {
     .None
 }
 
-/// A link to this moment, by the shortest name that is clear.
+/// A link to this moment, by the shortest name that is clear in the note it goes into.
 priv fn State.moment_link(s: State) -> str {
     let path = s.pics.sound.path
     let file = std.path.file_name(path) ?? path.clone()
     // The name is written as it is, so it may have no sign that ends it.
-    let name = if s.lib.outside_for(file, s.path()) is .Some(p) && p == path { file } else { path.clone() }
+    let name = if s.lib.outside_for(file, s.chosen_in()) is .Some(p) && p == path { file } else { path.clone() }
     let at = s.pics.sound.now(s.now)
     "[[$name#t=${at.to_u64()}|${time_words(at)}]] "
 }

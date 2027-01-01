@@ -128,10 +128,12 @@ fn State.plug_run(s: State, id: str, what: plugin.What) -> Option<PlugRun> {
     let (open, shown): (Option<plugin.Open>, str) = (.None, "")
     let sees = r.may.contains(.ReadNote) || r.may.contains(.ChangeNote)
     if sees && s.pane.sheet() is .Note {
-        if s.draft_at(s.path()) is .Some(i) {
+        // An event is about the open note, all else about the one with the cursor.
+        let path = if what is .Event { .. } { s.path() } else { s.chosen_in() }
+        if s.draft_at(path) is .Some(i) {
             let d = s.drafts.get_view(i) ?? return .None
             open = .Some(plugin.Open { path: d.path.clone(), text: d.doc.to_str(), from: std.num.min(d.sel.anchor, d.sel.caret), to: std.num.max(d.sel.anchor, d.sel.caret) })
-        } else { shown = s.path() }
+        } else { shown = path }
     }
     let all = r.may.contains(.ReadNotes) || r.may.contains(.ChangeNotes)
     let typed: Vec<(str, str)> = []
@@ -530,14 +532,14 @@ priv fn State.do_wishes(mut s: State, name: str, run: PlugRun, a: plugin.Answer,
     .None
 }
 
-/// Changes the open note in one step, if it still says what the plugin saw.
+/// Changes the note that the plugin was given in one step, if it still says what the plugin saw.
 priv fn State.write_wishes(mut s: State, run: PlugRun, move edits: Vec<index.Edit>, props: Vec<(str, str, bool)>) -> Option<str> needs { vault.Files, Ruler, Board } {
     if !s.may_edit { return .Some("Notes cannot be changed now.") }
     let seen = run.open.clone() ?? return .Some("No note is open.")
     // Letters typed since go in first, so that they count.
     s.run_ops()
     let i = s.draft_at(seen.path) ?? return .Some("The note is no longer open.")
-    if s.path() != seen.path || !(s.open_clash() is .None) || s.drafts[i].doc.to_str() != seen.text { return .Some("The note changed while it ran, so nothing was done. Run it again.") }
+    if (seen.path != s.path() && seen.path != s.chosen_in()) || s.drafts[i].needs_care() || s.drafts[i].doc.to_str() != seen.text { return .Some("The note changed while it ran, so nothing was done. Run it again.") }
     if !s.is_own_file(seen.path) { return .Some("This note is a link to another file, so plugins cannot change it.") }
     if !props.is_empty() {
         let text = seen.text.clone()
@@ -549,14 +551,10 @@ priv fn State.write_wishes(mut s: State, run: PlugRun, move edits: Vec<index.Edi
     for k in 1u64..std.num.max(edits.len(), 1) { if edits[k].from < edits[k - 1].to { return .Some("It wants to change the same words twice, so nothing was done.") } }
     let now = index.apply(seen.text, edits)
     if now == seen.text { return .None }
-    s.renamed = .None
-    s.drafts[i].change(edits)
-    s.drafts[i].touch(s.now)
+    let why = s.edit_shown(i, edits)
+    if why is .Some(_) { return why }
     s.more.plug.wrote_in = seen.path.clone()
     s.more.plug.wrote = now
-    s.touched = true
-    s.names.on = false
-    s.lay_draft(i)
     .None
 }
 

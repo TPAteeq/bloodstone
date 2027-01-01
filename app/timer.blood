@@ -46,13 +46,13 @@ fn State.task_here(s: State) -> Option<state.Timing> {
         let one = s.tasks.all.get_view(s.edited_task()?)?
         return .Some(state.Timing { path: one.path.clone(), raw: one.task.raw.clone(), start: one.task.start })
     }
-    if !s.pane.editing || !(s.pane.sheet() is .Note) { return .None }
-    let i = s.open_draft()?
-    let text = s.drafts[i].doc.to_str()
-    let (from, _) = note.line_around(text, s.drafts[i].sel.caret)
+    if !(s.pane.sheet() is .Note) { return .None }
+    let p = s.pen_at_work()?
+    let text = s.drafts[p.draft].doc.to_str()
+    let (from, _) = note.line_around(text, p.caret)
     let t = note.task_at(text, from)?
     if t.signs.text.is_empty() { return .None }
-    .Some(state.Timing { path: s.path(), raw: t.raw, start: from })
+    .Some(state.Timing { path: p.path, raw: t.raw, start: from })
 }
 
 /// How many seconds the timer counts.

@@ -214,7 +214,8 @@ fn State.change_line(mut s: State, path: str, i: u64, edits: Vec<index.Edit>) ne
         if s.tasks.turned.len() > 50 { s.tasks.turned = s.tasks.turned[1..].to_vec() }
         return
     }
-    if path == s.path() && !s.graph.on && !s.more.settings.on { return }
+    // The keys of the note with the cursor take it back there.
+    if path == s.chosen_in() && !s.graph.on && !s.more.settings.on { return }
     s.may_go_back(Swept { notes: [Followed { path: path.clone(), after, back: index.back(before, edits) }] })
     s.notice = keys("Changed in ${file_title(path)}. Ctrl+Z takes it back.")
 }
