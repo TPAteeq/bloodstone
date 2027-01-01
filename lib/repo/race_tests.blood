@@ -14,7 +14,8 @@ priv fn again_in(root: str) -> bool needs { std.sys.Process, std.sys.Env, std.sy
 
 /// A `git` that counts its calls in `$root/n`, does `$root/before` with that number before each, and `$root/after` with its words after it.
 priv fn false_git(root: str) needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
-    let real = sh(root, "command -v git")?
+    // The one in PATH of a Mac only looks for the real one, which takes long.
+    let real = "${sh(root, "git --exec-path")?}/git"
     std.sys.Fs.make_dir_all("$root/bin")?
     let lines: Vec<str> = ["#!/bin/sh", "[ -n \"$$RACING\" ] && exec $real \"$$@\"", "export RACING=1", "read n < $root/n; n=$$((n + 1)); echo $$n > $root/n", "set -- $$n \"$$@\"; . $root/before; shift", "$real \"$$@\"", "code=$$?", "set -- \"$$*\"; . $root/after", "exit $$code", ""]
     std.sys.Fs.write("$root/bin/git", std.bytes.of_str(std.text.join(lines, "\n")))?
@@ -43,8 +44,8 @@ priv fn race(root: str, joined: bool) needs { std.sys.Process, std.sys.Fs, std.s
         assert w.new == new && p.came == (if joined { 1u64 } else { 0 }) && p.ahead == 1
         // The branch goes back before what is there, or on to a commit that nobody was asked about.
         for to in [old.clone(), more.clone()] {
-            // Joining takes long, so there each has only one turn.
-            if joined && new != (to == old) { continue }
+            // It takes long, so each has only one turn.
+            if new != (to == old) { continue }
             for step in 1..20 {
                 sh(root, "export RACING=1; echo : > before; cd a; [ -f .git/MERGE_HEAD ] && git merge --abort; $lines; echo 0 > ../n; echo '[ $$1 = $step ] && git -C $a update-ref refs/heads/main $to' > ../before")?
                 let done = finish(a, w, p)
@@ -129,6 +130,125 @@ test "only what a merge would write can be in its way" {
         sh(a, "echo far > Private.md && git add . && git commit -qm again")?
         assert go(a) is .Ok(_)
         assert go(b) is .Err(why) && why.contains("git does not know") && sh(b, "cat Private.md")? == "own"
+        std.sys.Fs.remove_tree(root)?
+    }
+}
+
+/// Runs `finish` with something else before each of its steps in turn, and `check` in a shell after each. `reset` puts all back first.
+/// In both the folder is `$root/a`, and `check` prints nothing when all is well.
+priv fn at_each_step(root: str, reset: str, event: str, check: str) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let a = "$root/a"
+    sh(root, "export RACING=1; cd a; $reset")?
+    let .Ok(w) = way(a) else { assert false; return }
+    let .Ok(p) = look(a, w) else { assert false; return }
+    for step in 1..30 {
+        sh(root, "export RACING=1; echo : > before; cd a; $reset")?
+        std.sys.Fs.write("$root/before", std.bytes.of_str("echo \"$$*\" >> $root/words\nif [ $$1 = $step ]; then ( cd $root/a; $event ) >/dev/null 2>&1; fi\n"))?
+        sh(root, "export RACING=1; echo 0 > n; echo : > words")?
+        let done = finish(a, w, p)
+        let came = steps_done(root)? >= step
+        let wrong = sh(a, "export RACING=1 CAME=$came; $check")?
+        if !wrong.is_empty() { std.sys.Stdio.eprintln("step $step, ${match done { .Ok(_) => "done", .Err(why) => why }}: $wrong") }
+        assert wrong == ""
+        if !came {
+            assert done is .Ok(_)
+            return
+        }
+    }
+    assert false
+}
+
+/// `a` and the remote each have a commit of their own, `mine` and `far`, and in `x` the same line of the note is another.
+priv const APART: str = "git push -q origin main && git tag base && echo own > own.md && git add . && git commit -qm own && git tag mine && git checkout -q -b far base && echo far > far.md && git add . && git commit -qm far && git checkout -q -b x base && echo theirs > n.md && git commit -qam x && git checkout -q mine -B main && echo local > n.md && git commit -qam local && git tag -f mine && git push -q origin far:refs/heads/main && git -C ../far.git branch start main && git clone -q --bare ../far.git ../r2.git"
+priv const APART_AGAIN: str = "rm -f .git/MERGE_HEAD .git/MERGE_MSG .git/MERGE_MODE; git reset -q --hard mine; git config --remove-section branch.main; git remote remove origin; git config --remove-section url.../r2.git; git remote add origin ../far.git; git -C ../far.git update-ref refs/heads/main start"
+
+test "a merge that somebody else began meanwhile stays, with all that was settled in it" {
+    provide { std.sys.Host } {
+        if std.sys.Env.var("RACE") is .Some(root) {
+            at_each_step(root, APART_AGAIN, "git merge -q x; echo RESOLUTION ONLY > n.md; git add n.md", "[ $$CAME = false ] || { [ \"$$(cat n.md)\" = 'RESOLUTION ONLY' ] && [ \"$$(git show :n.md)\" = 'RESOLUTION ONLY' ] && [ -f .git/MERGE_HEAD ]; } || echo 'the settled text is gone'")?
+            return
+        }
+        let root = two_copies()?
+        sh("$root/a", APART)?
+        false_git(root)?
+        assert again_in(root)?
+        std.sys.Fs.remove_tree(root)?
+    }
+}
+
+test "commits go only to the address that was agreed to, whatever becomes of the remote's name" {
+    provide { std.sys.Host } {
+        if std.sys.Env.var("RACE") is .Some(root) {
+            // The address is in no words that git was started with, as it could hold a password.
+            let check = "[ \"$$(git -C ../r2.git rev-parse main)\" = \"$$(git -C ../r2.git rev-parse start)\" ] || echo 'the other place got it'; grep -q far.git ../words && echo 'the address was shown'; true"
+            let all: Vec<str> = ["git remote set-url origin ../r2.git", "git config url.../r2.git.insteadOf ../far.git", "git config url.../r2.git.pushInsteadOf ../far.git", "git config remote.origin.pushurl ../r2.git", "git config --add remote.origin.url ../r2.git"]
+            // One after the other, and each before some of the steps.
+            at_each_step(root, APART_AGAIN, "case $$(($$1 % 5)) in ${std.text.join(["$i) ${all[i]};;" for i in 0..5], " ")} esac", check)?
+            return
+        }
+        let root = two_copies()?
+        sh("$root/a", APART)?
+        false_git(root)?
+        assert again_in(root)?
+        std.sys.Fs.remove_tree(root)?
+    }
+}
+
+test "where the remote is is only noted while its name still means that address" {
+    provide { std.sys.Host } {
+        let root = two_copies()?
+        let a = "$root/a"
+        sh(a, APART)?
+        sh(a, APART_AGAIN)?
+        let .Ok(w) = way(a) else { assert false; return }
+        let .Ok(p) = look(a, w) else { assert false; return }
+        sh(a, "git remote set-url origin ../r2.git")?
+        assert finish(a, w, p) is .Ok(_)
+        assert sh(a, "git for-each-ref refs/remotes; git config --get branch.main.merge; true")? == ""
+        // And else it is, also after the push.
+        sh(a, APART_AGAIN)?
+        assert go(a) is .Ok(_) && sh(a, "git rev-parse refs/remotes/origin/main")? == sh("$root/far.git", "git rev-parse main")?
+        std.sys.Fs.remove_tree(root)?
+    }
+}
+
+test "many things at once, in any order, lose nothing and send nothing elsewhere" {
+    provide { std.sys.Host } {
+        if std.sys.Env.var("RACE") is .Some(root) {
+            let a = "$root/a"
+            let events: Vec<str> = [
+                "git merge -q x; echo RESOLUTION ONLY > n.md; git add n.md", "git remote set-url origin ../r2.git", "git config url.../r2.git.insteadOf ../far.git"
+                "echo typed > n.md", "echo typed > far.md", "git update-ref refs/heads/main base", "git add -A; git commit -qm more", "git fetch -q origin", "git -C ../far.git update-ref refs/heads/main x2", "git checkout -q -b side"
+            ]
+            let seed: u64 = 20270101
+            for _ in 0..8 {
+                sh(root, "export RACING=1; echo : > before; cd a; git checkout -qf -B main mine; git branch -qD side; rm -f far.md; $APART_AGAIN")?
+                let .Ok(w) = way(a) else { assert false; return }
+                let .Ok(p) = look(a, w) else { assert false; return }
+                let lines = "echo \"$$*\" >> $root/words\n"
+                let told = ""
+                for _ in 0..3 {
+                    seed = (seed.wrapping_mul(6364136223846793005) + 1442695040888963407 % 1000003) % 9223372036854775807
+                    let (step, e) = (seed / 1000 % 12 + 1, seed / 100000 % events.len())
+                    told.push("$step: ${events[e]}; ")
+                    lines.push("if [ $$1 = $step ]; then ( cd $root/a; ${events[e]}; cat n.md > ../typed-n; cat far.md > ../typed-far ) >/dev/null 2>&1; fi\n")
+                }
+                std.sys.Fs.write("$root/before", std.bytes.of_str(lines))?
+                sh(root, "export RACING=1; echo 0 > n; echo : > words; rm -f typed-n typed-far")?
+                let done = finish(a, w, p)
+                // Words that are nowhere in git yet are still in their file. The other place has what it had. Ours only went forward, by commits that were looked at.
+                let wrong = sh(a, "export RACING=1; for f in n far; do if [ -f ../typed-$$f ] && grep -q 'typed\\|ONLY' ../typed-$$f; then cmp -s ../typed-$$f $$f.md || echo lost $$f; fi; done; [ \"$$(git -C ../r2.git rev-parse main)\" = \"$$(git -C ../r2.git rev-parse start)\" ] || echo elsewhere; git -C ../far.git merge-base --is-ancestor start main || echo rewound; for c in $$(git -C ../far.git rev-list start..main); do [ $$c = $$(git rev-parse mine) ] || [ $$c = $$(git rev-parse mine~1) ] || [ $$c = $$(git rev-parse x2) ] || [ \"$$(git log -1 --format=%P $$c)\" = \"$$(git rev-parse mine) $$(git rev-parse far)\" ] || echo sent $$c; done")?
+                if !wrong.is_empty() { std.sys.Stdio.eprintln("$told ${match done { .Ok(_) => "done", .Err(why) => why }}: $wrong") }
+                assert wrong == ""
+            }
+            return
+        }
+        let root = two_copies()?
+        sh("$root/a", APART)?
+        // Something newer at the remote.
+        sh("$root/a", "git checkout -q -b y far && echo y > y.md && git add . && git commit -qm y && git tag x2 && git push -q origin x2:refs/heads/newer && git -C ../far.git tag x2 newer && git checkout -q main")?
+        false_git(root)?
+        assert again_in(root)?
         std.sys.Fs.remove_tree(root)?
     }
 }

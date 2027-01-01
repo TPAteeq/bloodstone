@@ -80,7 +80,7 @@ priv fn State.start_sync(mut s: State, way: repo.Way) {
 
 /// Pulls and pushes, on the thread for git. What a pull replaces gets a version among those that Bloodstone keeps first, so that it is found
 /// again without git.
-fn sync_all(root: str, way: repo.Way) -> Result<repo.Synced, str> needs { std.sys.Process, std.sys.Fs, save.Notes, vault.Files } {
+fn sync_all(root: str, way: repo.Way) -> Result<repo.Synced, str> needs { std.sys.Process, std.sys.Env, std.sys.Fs, save.Notes, vault.Files } {
     let pull = match repo.look(root, way) { .Ok(p) => p, .Err(why) => return .Err(why) }
     for path in pull.replaces {
         if !save.is_plain(path) && !save.is_plain_base(path) { continue }

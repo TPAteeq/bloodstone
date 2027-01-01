@@ -161,10 +161,30 @@ pub fn commit(root: str, items: Vec<Item>, message: str) -> Result<str, str> nee
     match git(root, ["rev-parse", "--short", "HEAD"]) { .Ok(id) => .Ok(id.trim()), .Err(why) => .Err(why) }
 }
 
-/// Runs git so that it can reach the remote, and never stops for a question.
-fn far(root: str, args: Vec<str>) -> Result<str, str> needs { std.sys.Process } {
-    let c = std.sys.command("env")
-    for a in ["GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=", "SSH_ASKPASS=", "SSH_ASKPASS_REQUIRE=never", "GCM_INTERACTIVE=never", "GIT_SSH_COMMAND=ssh -oBatchMode=yes -oConnectTimeout=15", "GIT_ALLOW_PROTOCOL=https:ssh:file", "LC_ALL=C", "git", "-c", "core.fsmonitor=false", "-c", "core.askPass=", "-c", "submodule.recurse=false", "-c", "push.followTags=false", "-c", "push.gpgSign=false", "-c", "color.ui=false"] { std.sys.arg(mut c, a) }
+/// A name for the remote that is in no file: whatever is written there meanwhile, git goes to the address that this run was given.
+@derive(Eq)
+struct Place { name: str, address: str }
+
+/// Runs git so that it can reach the remote, and never stops for a question. `args` call the place by its name. Its address may hold a
+/// password, so git hears it only through its surroundings, and not among its words, which every program can see.
+fn far(root: str, to: Place, args: Vec<str>) -> Result<str, str> needs { std.sys.Process, std.sys.Env } {
+    let c = std.sys.command("git")
+    let around: Vec<str> = []
+    // The user's own settings of this kind stay.
+    let n: u64 = 0
+    for (key, value) in std.sys.Env.vars() {
+        if key == "GIT_CONFIG_COUNT" { n = number_in(value) } else { around.push("$key=$value") }
+    }
+    // The name is all that git could replace by another address, and only the second of these does.
+    for (key, value) in [("remote.${to.name}.url", to.name.clone()), ("url.${to.address}.insteadOf", to.name.clone())] {
+        around.push("GIT_CONFIG_KEY_$n=$key")
+        around.push("GIT_CONFIG_VALUE_$n=$value")
+        n += 1
+    }
+    around.push("GIT_CONFIG_COUNT=$n")
+    for a in ["GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=", "SSH_ASKPASS=", "SSH_ASKPASS_REQUIRE=never", "GCM_INTERACTIVE=never", "GIT_SSH_COMMAND=ssh -oBatchMode=yes -oConnectTimeout=15", "GIT_ALLOW_PROTOCOL=https:ssh:file", "LC_ALL=C"] { around.push(a.clone()) }
+    c.env = .Some(around)
+    for a in ["-c", "core.fsmonitor=false", "-c", "core.askPass=", "-c", "submodule.recurse=false", "-c", "push.followTags=false", "-c", "push.gpgSign=false", "-c", "color.ui=false"] { std.sys.arg(mut c, a) }
     for a in args { std.sys.arg(mut c, a) }
     std.sys.in_dir(mut c, root)
     std.sys.timeout(mut c, NET_NS)
