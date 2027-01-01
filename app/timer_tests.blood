@@ -297,6 +297,8 @@ priv fn one_below(mut x: u64, most: u64) -> u64 {
     (x / 8589934592) % most
 }
 
+priv fn timed_lines(all: Vec<(str, bool)>, timed: bool) -> str { std.text.join(["${l.0}${if timed && l.1 { " [spent:: 7m]" } else { "" }}\n" for l in all], "") }
+
 test "at random, the time of a timer is in its own task or kept, and never in another one" (seed: u64) {
     provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
         provide { save.Notes.Disk("/v", "/b") } {
@@ -306,6 +308,10 @@ test "at random, the time of a timer is in its own task or kept, and never in an
             let (s, w) = timer_desk_of("- [ ] A\n- [ ] A\n- [ ] B\n- [ ] A\n")
             if s.open_draft() is .Some(i) { s.drafts[i].go(10, false) }
             say_timer(mut s, mut w, .Turn)
+            // A text that was there before is the same for everyone who sees it. When the line was elsewhere in it, nobody can tell, and the round ends.
+            // It also ends when the line is gone and a single other one has its words, as after cutting it and putting it elsewhere.
+            let words = "- [ ] A"
+            let past: Vec<(str, str)> = [(timed_lines(lines, false), timed_lines(lines, true))]
             for _ in 0..6 {
                 let at = one_below(mut n, lines.len())
                 let from: u64 = 0
@@ -335,7 +341,12 @@ test "at random, the time of a timer is in its own task or kept, and never in an
                         lines[at].0 = "- [ ] A${lines[at].0[7..]}"
                     }
                 }
-                let now = std.text.join(["${l.0}\n" for l in lines], "")
+                let now = timed_lines(lines, false)
+                let own = timed_lines(lines, true)
+                if past.any({ p => p.0 == now && p.1 != own }) { return }
+                let mine = [l.0.clone() for l in lines if l.1]
+                if !mine.is_empty() { words = mine[0].clone() } else if [l.0.len() for l in lines if l.0 == words].len() == 1 { return }
+                past.push((now.clone(), own))
                 if one_below(mut n, 2) == 0 {
                     if s.draft_at("Work.md") is .Some(i) {
                         s.drafts[i].change([edit])
@@ -353,10 +364,8 @@ test "at random, the time of a timer is in its own task or kept, and never in an
             pass_minutes(7)
             step_timer(mut s, mut w, .Move { x: 5.0, y: 1.0 })
             say_timer(mut s, mut w, .Stop)
-            let own = std.text.join(["${l.0}${if l.1 { " [spent:: 7m]" } else { "" }}\n" for l in lines], "")
-            let none = std.text.join(["${l.0}\n" for l in lines], "")
-            let kept = s.data.timer.spare.len() == 1
-            assert file_text("/v/Work.md") == if kept { none } else { own }
+            let (none, written) = (timed_lines(lines, false), file_text("/v/Work.md"))
+            if s.data.timer.spare.len() == 1 { assert written == none } else { assert written == timed_lines(lines, true) && written != none }
         }
     }
 }
