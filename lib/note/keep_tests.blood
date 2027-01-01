@@ -70,6 +70,25 @@ test "a held line is followed through what is written, and lost with its line" {
     }
 }
 
+test "a held line goes with a change of any size around it, and nothing breaks" (seed: u64) {
+    let all = desk_of("- [ ] A\n- [ ] B\n", 8)
+    all.write(0, 16, "")
+    assert all.text.is_empty() && all.held.start() is .None
+    let n = seed
+    let words: Vec<str> = ["", "", "", "x", "é", "\n", "- [ ] B\n", "\n\n"]
+    for text in ["- [ ] A\n- [ ] B\n", "- [ ] B", "é\n- [ ] B\né", "a\r\n- [ ] B\r\n"] {
+        for from in 0..=text.len() {
+            for to in from..=text.len() {
+                if !text.is_char_boundary(from) || !text.is_char_boundary(to) { continue }
+                n = n.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+                let d = desk_of(text, text.find("- [ ] B") ?? 0)
+                d.write(from, to, words[(n >> 33) % words.len()])
+                if d.held.start() is .Some(at) { assert at <= d.text.len() && d.text.is_char_boundary(at) }
+            }
+        }
+    }
+}
+
 test "a line that is gone comes back with what was cut, and never by its words" {
     for (clip, put, want) in [("- [ ] A\n", "- [ ] A\n", Option<u64>.Some(8)), ("- [ ] A\n", "- [ ] A", .None), ("- [ ] A\n- [ ] C\n", "- [ ] A\n- [ ] C\n", .Some(8)), ("- [ ] A\n- [ ] A\n", "- [ ] A\n- [ ] A\n", .None)] {
         let d = desk_of("- [ ] A\n- [ ] B\n", 0)
