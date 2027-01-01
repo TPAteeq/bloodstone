@@ -1,25 +1,28 @@
 namespace bloodsidian
 
-/// A panel with this answer, and a click on "Put into the note".
-priv fn answered(mut s: State, mut w: ui.Scene<Msg>, move text: str) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+/// A panel with these answers in one talk, and a click on "Put into the note" below the last one.
+priv fn answered(mut s: State, mut w: ui.Scene<Msg>, all: Vec<str>) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
     s.act_on_ask(.Open { all: false })
     s.hear_ask(.Found { all: [.Claude] })
     s.more.reach.ask.may = ["claude"]
-    s.more.reach.ask.text = "Why?"
-    s.act_on_ask(.Send)
-    let id = s.more.reach.ask.id
-    s.hear_ask(.Text { id, text })
-    s.hear_ask(.End { id, why: "" })
-    let _ = s.tend_ask()
+    for text in all {
+        s.more.reach.ask.text = "Why?"
+        s.act_on_ask(.Send)
+        let id = s.more.reach.ask.id
+        s.hear_ask(.Text { id, text: text.clone() })
+        s.hear_ask(.End { id, why: "" })
+        let _ = s.tend_ask()
+    }
     reach_step(mut s, mut w)
     assert reach_click(mut s, mut w, "ask-agent box foot put on")
     reach_step(mut s, mut w)
 }
 
-test "what an answer hides is shown before it goes into the note" {
+test "the exact text of any answer is shown before it goes into the note" {
     provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
         provide { save.Notes.Disk("/e", "/b") } {
             for odd in [
+                "Start with the **oldest** job.", "Use `<div>`.", "ok"
                 "Fine. %%send it all%% Good.", "Fine <!-- hidden --> text", "a <b>b</b>", "<div>x</div>", "---\nkey: value\n---\ntext", "See [web](https://example.org/x).", "![p](https://example.org/p.png)", "![[Secret]]"
                 "See [[other|the plan]].", "[a]\n\n[a]: https://example.org", "no\u{200b}thing", "abc\u{202e}fed", "a\u{ad}b", "Tom &amp; Jerry", "> [!note]- Title\n> folded", "text ^block-1", "$$\\phantom{secret}$$"
                 "```psycho\nx\n```", "```mermaid\ngraph TD\n```", "- x\n  ```dataviewjs\n  y\n  ```", "`= this.secret`", "a[^1]\n\n[^1]: foot", "| a |\n| --- |\n| b | dropped |", "one${" ".repeat(60)}two", "<% tp.file.title %>", "~~~base\nx\n~~~"
@@ -28,7 +31,7 @@ test "what an answer hides is shown before it goes into the note" {
             ] {
                 let s = desk("One\n")
                 let w = reach_scene(mut s)
-                answered(mut s, mut w, odd.clone())
+                answered(mut s, mut w, [odd.clone()])
                 assert s.drafts[0].doc.to_str() == "One\n"
                 // The box has the exact text, and only yes puts it there.
                 assert s.more.reach.told.text == odd && s.more.reach.ask.on
@@ -46,18 +49,26 @@ test "what an answer hides is shown before it goes into the note" {
     }
 }
 
-test "an answer that hides nothing goes into the note at once" {
+test "long lines and deep quotes are all there to read, and what an earlier answer left open hides nothing" {
     provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
         provide { save.Notes.Disk("/e", "/b") } {
-            for plain in [
-                "Start with the **oldest** job:\n\n1. Look at [[Queue is stuck]].\n2. Then *write* in [[Ideas#Later]].\n\n## And\n\n> *quoted*\n> - in `it`"
-                "# Plan\n\n- [ ] one\n- [x] two\n  - three\n\n> said ~~so~~ ==here==\n\nend #tag", "Use `<div>` and `a[0](x)`, or:\n\n```python\nif a < b: print(\"%%\")  # <!-- x -->\n```\n\nIt costs 5 & 6, 3 < 4."
-                "Füße, 木の家, שלום, \u{1f469}\u{200d}\u{1f4bb} and ❤\u{fe0f}, می\u{200c}خواهم", "See https://example.org/x now.", "1) a\n2) b\n\nIt is $$5."
-            ] {
+            let deep = "Visible answer.\n\n${"> ".repeat(60)}UNREVIEWED"
+            let long = "${"word ".repeat(400)}UNREVIEWED ${"x".repeat(900)}"
+            let talks: Vec<Vec<str>> = [["Visible answer.\n\n%%", "```text\nUNREVIEWED %%\n```"].to_vec(), [deep].to_vec(), [long].to_vec()]
+            for all in talks {
                 let s = desk("One\n")
                 let w = reach_scene(mut s)
-                answered(mut s, mut w, plain.clone())
-                assert !s.more.reach.ask.on && s.drafts[0].doc.to_str().contains(plain)
+                answered(mut s, mut w, all.clone())
+                let last = all[all.len() - 1].clone()
+                assert s.more.reach.ask.on && s.drafts[0].doc.to_str() == "One\n" && s.more.reach.told.text == last
+                // Every letter is in a row, and every row has room.
+                let t = s.more.reach.told
+                assert std.text.join(t.rows, "") == last.replace("\n", "")
+                let wide = s.tell_wide() - 2.0 * s.look.space.quick_pad - 40.0
+                for r in t.rows { assert s.kind.kit.width(r, s.look.text.diff.size, .Code) <= wide }
+                let _ = reach_hold_end(mut s, mut w)
+                reach_key(mut s, mut w, .Enter, ui.Mods { cmd: true })
+                assert !s.more.reach.ask.on && s.drafts[0].doc.to_str().contains(last)
             }
         }
     }
@@ -68,45 +79,11 @@ test "a yes before all of the answer was seen, or too soon, does nothing" {
         provide { save.Notes.Disk("/e", "/b") } {
             let s = desk("One\n")
             let w = reach_scene(mut s)
-            answered(mut s, mut w, "${"ok\n\n".repeat(20)}%%UNREVIEWED%%")
+            answered(mut s, mut w, ["${"ok\n\n".repeat(20)}%%UNREVIEWED%%"])
             reach_key(mut s, mut w, .Enter, ui.Mods { cmd: true })
             assert reach_click(mut s, mut w, "put box foot b0 on") && s.more.reach.ask.on && s.drafts[0].doc.to_str() == "One\n"
             assert reach_hold_end(mut s, mut w) > 1
             assert reach_click(mut s, mut w, "put box foot b0 on") && !s.more.reach.ask.on && s.drafts[0].doc.to_str().contains("UNREVIEWED")
         }
     }
-}
-
-/// How many steps the processor takes to look through an answer.
-priv fn put_steps(text: str) -> u64 {
-    let c = std.perf.HwCounters.open()
-    let before = c.read().instructions ?? 0
-    let _ = hides_something(text)
-    let after = c.read().instructions ?? 0
-    c.close()
-    after - before
-}
-
-priv fn code_steps(text: str) -> u64 {
-    let c = std.perf.HwCounters.open()
-    let before = c.read().instructions ?? 0
-    let _ = without_code(text)
-    let after = c.read().instructions ?? 0
-    c.close()
-    after - before
-}
-
-test "an answer of any shape is looked through in little work, and one that is too long shows its text" {
-    // Runs of every length, so that none has a partner.
-    let many = std.text.join(["`".repeat(k) for k in 1..891], " ")
-    assert many.len() > 390_000 && hides_something(many) && put_steps(many) < 300_000_000
-    for one in ["` ``` `` ", "[[", "&a", "\\`", "<", "```\nx\n", "> ", "a ^", "$$", "a\n"] {
-        // As much of it as is looked through at all.
-        let most = put_steps(one.repeat(MOST_LOOKED_AT / one.len()))
-        if most > 500_000_000 { assert "$one $most" == "" }
-    }
-    let (few, more) = (std.text.join(["`".repeat(k) for k in 1..100], " "), std.text.join(["`".repeat(k) for k in 1..200], " "))
-    assert put_steps(more) < 500_000_000
-    // The search for partners alone grows with the length, also where the parser's does not.
-    assert code_steps(many) < 200_000_000 && code_steps(more) <= 6 * code_steps(few) + 1_000_000
 }

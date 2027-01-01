@@ -15,7 +15,7 @@ pub enum AskAct {
     Agree
     Forbid
     Put
-    /// What `hides_something` stopped goes in after all, or not.
+    /// The exact text was shown: it goes in, or not.
     PutYes
     PutNo
     Forget
