@@ -127,3 +127,57 @@ priv fn mind_spot(s: State, n: u64, share: f32) -> (f32, f32) {
     let a = s.more.mind.areas[n]
     (s.more.mind.x + (a.x + a.w * share) * s.more.mind.zoom, s.more.mind.y + (a.y + a.h / 2.0) * s.more.mind.zoom)
 }
+
+test "every slide keeps its own rows, places and groups, and all are parted in one go" {
+    provide { std.sys.MemFs, vault.Files.Disk } {
+        let src = ""
+        let many: u64 = 5000
+        for i in 0..many { src.push("| [ ] item $i |\n|---|\n\n${if i % 2 == 0 { "~~~ad-tip\n- [ ] task $i\n~~~" } else { "> quote $i" }}\n\n---\n\n") }
+        let p = read_page(src, "n.md", Library {})
+        let parts = [(x.from, x.speech) for x in p.note.slides()]
+        assert parts.len() == many
+        let steps: u64 = 0
+        let all = p.split(parts, mut steps)
+        // Every block, group, source, place and row is looked at a few times at most.
+        let size = p.note.blocks.len() + p.note.groups.len() + p.boxed.len() + p.boxes[0].rows.len()
+        if steps > 2 * size { std.test.fail_msg("$steps steps for $size things") }
+        let (rows, groups, boxed) = (0u64, 0u64, 0u64)
+        for q in all {
+            groups += q.note.groups.len()
+            boxed += q.boxed.len()
+            for x in q.boxes { rows += x.rows.len() }
+        }
+        assert rows == p.boxes[0].rows.len() && rows == many + many / 2 && groups == p.note.groups.len() && boxed == many / 2
+        for i in [0u64, 1, 2, 2499, 4998, 4999] {
+            let b = all[i].note.blocks[0].clone()
+            assert b.cells[0].plain == "[ ] item $i" && all[i].seen_row("n.md", b.start, 0) == p.seen_row("n.md", b.start, 0) && all[i].seen_row("n.md", b.start, 0).words.contains("item $i")
+            let last = all[i].note.blocks[all[i].note.blocks.len() - 1].clone()
+            assert last.group is .Some(g) && g < all[i].note.groups.len()
+            if i % 2 == 0 { assert !(all[i].boxed_at(all[i].note.blocks.len() - 1) is .None) && all[i].boxed_at(all[i].note.blocks.len() - 1) == p.boxed_at(parts[i].1 - 1) }
+        }
+    }
+}
+
+test "a slide with parts of other notes knows whose they are" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            put("/e/N.md", "| [ ] in N |\n|---|\n\n> ```ad-tip\n> - [ ] task\n> ```\n")
+            let s = desk("One\n\n---\n\n![[N]]\n\n| [ ] own |\n|---|\n\n---\n\n> q\n\n![[N]]\n")
+            s.refresh(vault.list_all("/e"))
+            turn(mut s)
+            let p = s.pane.reader.page
+            let parts = [(x.from, x.speech) for x in p.note.slides()]
+            let steps: u64 = 0
+            let all = p.split(parts, mut steps)
+            assert all.len() == 3 && all[0].boxes.is_empty() && all[0].note.groups.is_empty() && all[1].boxes.len() == 2 && all[2].boxes.len() == 1 && all[2].boxes[0].path == "N.md"
+            for k in 0..3 {
+                for i in 0..all[k].note.blocks.len() {
+                    let at = parts[k].0 + i
+                    let start = p.note.blocks[at].start
+                    assert all[k].path_of(i) == p.path_of(at) && all[k].boxed_at(i) == p.boxed_at(at)
+                    for line in 0u64..3 { assert all[k].seen_row(p.path_of(at), start, line) == p.seen_row(p.path_of(at), start, line) }
+                }
+            }
+        }
+    }
+}

@@ -40,7 +40,7 @@ priv fn once_in(text: view str, words: str) -> Option<u64> {
 }
 
 /// A row of a table with a box in it, or a line with a task in an `ad-` box. `start` is where the table or the code begins, `line` which
-/// row or line of it this is, and `words` what stands in it.
+/// row or line of it this is, and `words` how it is written, with a number for how that is shown.
 @derive(Eq)
 pub struct SeenRow { start: u64 = 0, line: u64 = 0, cols: u64 = 0, words: str = ""
     /// What the whole note said, and whether no other row or line of it says the same.
@@ -48,33 +48,21 @@ pub struct SeenRow { start: u64 = 0, line: u64 = 0, cols: u64 = 0, words: str = 
     only: bool = false
 }
 
-/// All such rows of the note at `path`, as a page shows it.
+/// Such rows of the note at `path`: all, or those of the blocks on this page.
 pub struct SeenBoxes { path: str, rows: Vec<SeenRow> }
 
-/// The rows and lines with boxes in them. A note without any costs one look at its blocks.
+/// The rows and lines with boxes that the reader draws. A note without any costs one look at its blocks.
 fn rows_with_boxes(n: note.Note) -> Vec<SeenRow> {
     let out: Vec<SeenRow> = []
     for k in 0..n.blocks.len() {
         let b = n.blocks.get_view(k) ?? break
-        if b.kind is .Table { cols } && b.cells.any({ c => c.marks.any({ m => m.style.box }) }) {
-            for row in 0..b.cells.len() / std.num.max(cols, 1) {
-                let cells = b.cells[row * cols..(row + 1) * cols]
-                let boxed = false
-                let words = "row"
-                for c in cells {
-                    if c.marks.any({ m => m.style.box }) { boxed = true }
-                    words.push("\u{1}")
-                    words.push(c.plain)
-                }
-                if boxed { out.push(SeenRow { start: b.start, line: row, cols, words }) }
+        if b.kind is .Table { cols } {
+            for (row, src) in b.boxed {
+                let h: u64 = 1
+                for c in b.cells[row * cols..(row + 1) * cols] { h = stirred_text(h, c) }
+                out.push(SeenRow { start: b.start, line: row, cols, words: "row $h $src" })
             }
-        } else if is_admonition(b) {
-            let line: u64 = 1
-            for l in b.text.plain.split("\n") {
-                if note.box_on_line(l, 0) is .Some(_) { out.push(SeenRow { start: b.start, line, words: l.trim() }) }
-                line += 1
-            }
-        }
+        } else if is_admonition(b) { tasks_in_box(b, b.start, 0, 0, mut out) }
     }
     if out.is_empty() { return out }
     let print = print_of_blocks(n)
@@ -92,14 +80,32 @@ priv fn print_of_blocks(n: note.Note) -> u64 {
     let h: u64 = 0xcbf29ce484222325
     for k in 0..n.blocks.len() {
         let b = n.blocks.get_view(k) ?? break
-        h = stirred(stirred(h, b.start), b.end)
-        h = stirred(h, state.print_of(b.text.plain).to_u64())
-        for c in b.cells { h = stirred(h, state.print_of(c.plain).to_u64()) }
+        h = stirred_text(stirred(stirred(h, b.start), b.end), b.text)
+        for c in b.cells { h = stirred_text(h, c) }
     }
     h
 }
 
 priv fn stirred(h: u64, x: u64) -> u64 { (h ^ x).wrapping_mul(0x9e3779b97f4a7c15u64) ^ (h >> 29) }
+
+/// The letters with all their marks. Colours of code follow from the letters.
+fn stirred_text(from: u64, t: note.Text) -> u64 {
+    let h = stirred(from, state.print_of(t.plain).to_u64())
+    for m in t.marks {
+        if m.tone != .Plain { continue }
+        let s = m.style
+        let bits: u64 = 0
+        for on in [s.bold, s.italic, s.strike, s.code, s.mark, s.math, s.sup, s.back, s.given, s.hard, s.box] { bits = bits * 2 + if on { 1 } else { 0 } }
+        h = stirred(stirred(stirred(h, m.start), m.end), bits)
+        match m.link {
+            .None => ()
+            .Missing => { h = stirred(h, 1) }
+            .Web { url } => { h = stirred(h, state.print_of(url).to_u64() + 2) }
+            .Note { target } => { h = stirred(h, state.print_of(target).to_u64() + 3) }
+        }
+    }
+    h
+}
 
 /// Keeps what the note at `path` says beside its boxes. `n` is all of it, also where the page shows only a part.
 fn Page.see(mut p: Page, path: str, n: note.Note) {
@@ -118,19 +124,26 @@ fn Page.seen_row(p: Page, path: str, start: u64, line: u64) -> SeenRow {
 fn SeenRow.again(x: SeenRow, n: note.Note) -> Option<SeenRow> {
     let all = rows_with_boxes(n)
     if all.is_empty() || x.print == 0 { return .None }
-    if all[0].print == x.print { return all.find({ r => r.start == x.start && r.line == x.line }) }
+    if all[0].print == x.print { return all.find({ r => r.start == x.start && r.line == x.line && r.words == x.words }) }
     let r = all.find({ r => r.words == x.words })?
     if x.only && r.only { .Some(r) } else { .None }
 }
 
-/// Everything that `from` says about places in its blocks, with block `i` of it as block `to[i]` of this page, or gone. All that keeps,
-/// moves or joins blocks comes here, so a new list of places belongs in here and nowhere else.
+/// Everything that `from` says about places in its blocks, with block `i` of it as block `to[i].1` of page `to[i].0`, or gone. All that
+/// keeps, moves, joins or parts blocks comes here, so a new list of places belongs in here and nowhere else.
+priv fn hand_out(from: Page, mut pages: Vec<Page>, to: Vec<Option<(u64, u64)>>) {
+    for t in from.ticks { if to[t.block] is .Some((k, at)) { pages[k].ticks.push(TickSpot { block: at, tick: t.tick.clone() }) } }
+    for t in from.boxed { if to[t.block] is .Some((k, at)) { pages[k].boxed.push(BoxedTask { block: at, click: t.click.clone() }) } }
+    if from.live is .Some((i, places)) && to[i] is .Some((k, at)) { pages[k].live = .Some((at, places.clone())) }
+    if from.cell is .Some((i, nth, places)) && to[i] is .Some((k, at)) { pages[k].cell = .Some((at, nth, places.clone())) }
+    if from.inner is .Some(x) && to[x.first] is .Some((k, at)) { pages[k].inner = .Some(InnerAt { first: at, ..x }) }
+}
+
+/// The same for blocks that all come to this page.
 fn Page.carry(mut p: Page, from: Page, to: Vec<Option<u64>>) {
-    for t in from.ticks { if to[t.block] is .Some(at) { p.ticks.push(TickSpot { block: at, tick: t.tick.clone() }) } }
-    for t in from.boxed { if to[t.block] is .Some(at) { p.boxed.push(BoxedTask { block: at, click: t.click.clone() }) } }
-    if from.live is .Some((i, places)) && to[i] is .Some(at) { p.live = .Some((at, places.clone())) }
-    if from.cell is .Some((i, nth, places)) && to[i] is .Some(at) { p.cell = .Some((at, nth, places.clone())) }
-    if from.inner is .Some(x) && to[x.first] is .Some(at) { p.inner = .Some(InnerAt { first: at, ..x }) }
+    let pages: Vec<Page> = [std.mem.replace(mut p, Page {})]
+    hand_out(from, mut pages, [match x { .Some(at) => .Some((0u64, at)), .None => .None } for x in to])
+    p = pages.pop() ?? Page {}
     for x in from.boxes { if !p.boxes.any({ y => y.path == x.path }) { p.boxes.push(SeenBoxes { path: x.path.clone(), rows: [r.clone() for r in x.rows] }) } }
 }
 
@@ -138,4 +151,76 @@ fn Page.carry(mut p: Page, from: Page, to: Vec<Option<u64>>) {
 fn Page.moved_to(mut p: Page, to: Vec<Option<u64>>) {
     let old = Page { ticks: std.mem.take(mut p.ticks), boxed: std.mem.take(mut p.boxed), live: std.mem.replace(mut p.live, .None), cell: std.mem.replace(mut p.cell, .None), inner: std.mem.replace(mut p.inner, .None) }
     p.carry(old, to)
+}
+
+/// Pages of their own for the blocks in each of `parts`, which do not overlap. Each gets the places, groups and rows of its own blocks
+/// alone. `steps` counts what was looked at: for all parts together that is no more than the page has.
+fn Page.split(p: Page, parts: Vec<(u64, u64)>, mut steps: u64) -> Vec<Page> {
+    let out: Vec<Page> = []
+    let to: Vec<Option<(u64, u64)>> = [.None for _ in p.note.blocks]
+    // Where each group's note and each block's rows are in the lists.
+    let sources: std.Map<u64, u64> = std.Map.new()
+    for i in 0..p.sources.len() { sources.insert(p.sources[i].group, i) }
+    let rows: std.Map<(str, u64), (u64, u64, u64)> = std.Map.new()
+    for i in 0..p.boxes.len() {
+        let from: u64 = 0
+        for k in 0..p.boxes[i].rows.len() {
+            if p.boxes[i].rows[k].start != p.boxes[i].rows[from].start { from = k }
+            rows.insert((p.boxes[i].path.clone(), p.boxes[i].rows[k].start), (i, from, k + 1))
+        }
+        steps += p.boxes[i].rows.len()
+    }
+    steps += to.len() + p.sources.len() + p.ticks.len() + p.boxed.len()
+    for (from, end) in parts {
+        let page = Page { path: p.path.clone() }
+        // The groups around its blocks, in the order they have.
+        let used: std.Map<u64, u64> = std.Map.new()
+        let groups: Vec<u64> = []
+        for i in from..end {
+            to[i] = .Some((out.len(), i - from))
+            let at = p.note.blocks[i].group
+            while at is .Some(g) && !used.contains(g) {
+                used.insert(g, 0)
+                groups.push(g)
+                at = p.note.groups[g].parent
+            }
+        }
+        groups.sort()
+        for k in 0..groups.len() { used.insert(groups[k], k) }
+        // A group stands behind the one around it, so that one's note is known.
+        let paths: Vec<str> = []
+        for g in groups {
+            let own = p.note.groups[g].clone()
+            own.parent = match own.parent { .Some(up) => used.get_cloned(up), .None => .None }
+            paths.push(match (sources.get_cloned(g), own.parent) { (.Some(s), _) => p.sources[s].path.clone(), (_, .Some(up)) if up < paths.len() => paths[up].clone(), _ => p.path.clone() })
+            if sources.get_cloned(g) is .Some(s) { page.sources.push(Source { group: page.note.groups.len(), ..p.sources[s].clone() }) }
+            page.note.groups.push(move own)
+        }
+        for i in from..end {
+            let b = p.note.blocks[i].clone()
+            b.group = match b.group { .Some(g) => used.get_cloned(g), .None => .None }
+            page.note.blocks.push(move b)
+        }
+        steps += end - from + groups.len()
+        // Many blocks can come from one piece of code, whose rows are taken once.
+        let taken: std.Map<(u64, u64), bool> = std.Map.new()
+        let lists: std.Map<u64, u64> = std.Map.new()
+        for i in 0..page.note.blocks.len() {
+            if p.boxes.is_empty() { break }
+            let path = match page.note.blocks[i].group { .Some(g) => paths[g].clone(), .None => p.path.clone() }
+            let .Some((x, first, last)) = rows.get_cloned((path, page.note.blocks[i].start)) else { continue }
+            if taken.contains((x, first)) { continue }
+            taken.insert((x, first), true)
+            steps += last - first
+            let k = lists.get_cloned(x) ?? page.boxes.len()
+            if k == page.boxes.len() {
+                lists.insert(x, k)
+                page.boxes.push(SeenBoxes { path: p.boxes[x].path.clone(), rows: [] })
+            }
+            for r in p.boxes[x].rows[first..last] { page.boxes[k].rows.push(r.clone()) }
+        }
+        out.push(move page)
+    }
+    hand_out(p, mut out, to)
+    out
 }

@@ -56,8 +56,34 @@ priv fn stand_in(host: note.Block, move b: note.Block, group: u64, first: bool) 
     b
 }
 
+priv fn box_parts(host: note.Block) -> (std.Map<str, str>, str) { settings_in(host.text.plain, ["title", "collapse", "icon", "color"]) }
+
+/// How many lines of the note come before the first one of `body`, counted from the outermost code.
+priv fn lines_above(host: note.Block, body: str, line: u64) -> u64 { line + 1 + host.text.plain.count("\n") - body.count("\n") }
+
+priv fn line_of_task(body: str, x: note.Block, above: u64) -> (u64, str) {
+    let (from, to) = note.line_around(body, x.start)
+    (above + body[0..from].count("\n"), body[from..to].clone())
+}
+
+/// The lines of the tasks that `put_box` draws for `host`, which is in the code at `start`.
+fn tasks_in_box(host: note.Block, start: u64, deep: u64, line: u64, mut out: Vec<SeenRow>) {
+    let (_, body) = box_parts(host)
+    if !body.contains("[") { return }
+    let above = lines_above(host, body, line)
+    for x in note.read(body, true).blocks {
+        if is_admonition(x) && deep < BOXES_DEEP {
+            tasks_in_box(x, start, deep + 1, above + body[0..std.num.min(x.start, body.len())].count("\n"), mut out)
+            continue
+        }
+        if !(x.marker is .Task { .. }) { continue }
+        let (at, raw) = line_of_task(body, x, above)
+        out.push(SeenRow { start, line: at, words: "line ${stirred_text(1, x.text)} $raw" })
+    }
+}
+
 priv fn put_box(mut page: Page, host: note.Block, path: str, lib: Library, deep: u64, line: u64) {
-    let (set, body) = settings_in(host.text.plain, ["title", "collapse", "icon", "color"])
+    let (set, body) = box_parts(host)
     let style = std.text.lower(host.info[3..].trim())
     let folds = (set.get_cloned("collapse") ?? "none") != "none"
     let title = match set.get_cloned("title") { .Some(t) => t, .None => note.with_capital(style.replace("-", " ")) }
@@ -72,8 +98,7 @@ priv fn put_box(mut page: Page, host: note.Block, path: str, lib: Library, deep:
     page.note.blocks.push(stand_in(host, note.Block { kind: .Title, start: 0, end: 0, quote: 1, text: move words }, group, true))
     // Read as for others, so that a remark without an end does not show what follows it.
     let n = note.read(body, true)
-    // How many lines of the note come before the first one in it, counted from the outermost code.
-    let above = line + 1 + host.text.plain.count("\n") - body.count("\n")
+    let above = lines_above(host, body, line)
     let first = page.note.groups.len()
     for g in n.groups { page.note.groups.push(note.Group { kind: g.kind.clone(), parent: .Some(match g.parent { .Some(p) => p + first, .None => group }), depth: g.depth + host.depth }) }
     for x in n.blocks {
@@ -98,8 +123,8 @@ priv fn put_box(mut page: Page, host: note.Block, path: str, lib: Library, deep:
             }
         }
         if b.marker is .Task { .. } {
-            let (from, to) = note.line_around(body, x.start)
-            page.boxed.push(BoxedTask { block: page.note.blocks.len(), click: .Line { path: path.clone(), start: host.start, line: above + body[0..from].count("\n"), raw: body[from..to].trim(), row: SeenRow {} } })
+            let (at, raw) = line_of_task(body, x, above)
+            page.boxed.push(BoxedTask { block: page.note.blocks.len(), click: .Line { path: path.clone(), start: host.start, line: at, raw: raw.trim(), row: SeenRow {} } })
         }
         page.note.blocks.push(move b)
     }

@@ -39,6 +39,8 @@ priv fn may_have_box(s: str) -> bool { s.contains("[ ]") || s.contains("[x]") ||
 
 fn is_box_at(s: view str, i: u64) -> bool { i + 2 < s.len() && s.byte(i) == '[' && s.byte(i + 2) == ']' && (s.byte(i + 1) == ' ' || s.byte(i + 1) == 'x' || s.byte(i + 1) == 'X') }
 
+fn has_box(cells: view [Text]) -> bool { cells.any({ c => c.marks.any({ m => m.style.box }) }) }
+
 /// Whether the box at `mark` is ticked.
 pub fn Text.is_ticked(t: Text, mark: u64) -> bool { mark < t.marks.len() && t.plain.byte(t.marks[mark].start + 1) != ' ' }
 

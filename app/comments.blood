@@ -35,6 +35,10 @@ pub struct Comments {
     chosen: u64 = 0
     first: u64 = 0
     jobs: Vec<CommentJob> = []
+    /// The note as the list was read from it. What stands around a comment is only looked up when it is to change.
+    src: str = ""
+    /// How many bytes were looked at for what stands around the comments.
+    looked: u64 = 0
 }
 
 /// A comment as it was seen, and the lines it stood on.
@@ -42,7 +46,14 @@ pub struct Comments {
 pub struct SeenComment { it: note.Comment, lines: SeenLines }
 
 /// A comment, and the words before it.
-pub struct Said { it: note.Comment, near: str, lines: SeenLines }
+pub struct Said { it: note.Comment, near: str }
+
+/// The comment at `at` in the list, and the lines it stands on.
+priv fn Comments.seen(mut c: Comments, at: u64) -> Option<SeenComment> {
+    let it = c.all.get_view(at)?.it.clone()
+    c.looked += c.src.len()
+    .Some(SeenComment { lines: seen_lines(c.src, print_all(c.src), it.from, it.to), it })
+}
 
 /// Most lines of one comment in the list.
 const SAID_LINES: u64 = 8
@@ -91,15 +102,14 @@ fn State.act_on_comments(mut s: State, act: CommentAct) {
             s.more.comments.on = false
         }
         .Change { at } => {
-            let c = s.more.comments.all.get_view(at) ?? return
-            let was = SeenComment { it: c.it.clone(), lines: c.lines.clone() }
+            let was = s.more.comments.seen(at) ?? return
             let path = s.more.comments.path.clone()
             s.more.comments.on = false
             s.ask(.Comment { path, print: (0, 0), at: 0, was: .Some(was) })
         }
         .Remove { at } => {
-            let c = s.more.comments.all.get_view(at) ?? return
-            s.more.comments.jobs.push(.Remove { path: s.more.comments.path.clone(), was: SeenComment { it: c.it.clone(), lines: c.lines.clone() } })
+            let was = s.more.comments.seen(at) ?? return
+            s.more.comments.jobs.push(.Remove { path: s.more.comments.path.clone(), was })
         }
         .RemoveHere => match s.comment_here() {
             .Some(was) => s.more.comments.jobs.push(.Remove { path, was })
@@ -156,24 +166,34 @@ fn State.tend_comments(mut s: State) needs { vault.Files } {
     s.more.comments.asks = false
     let path = s.more.comments.path.clone()
     let src = if s.draft_at(path) is .Some(i) { s.drafts[i].doc.to_str() } else { match vault.read_note(s.lib.root, path) { .Ok(t) => t, .Err(_) => "" } }
-    let print = print_all(src)
+    let looked: u64 = 0
     let all: Vec<Said> = []
     for c in note.comments_of(src) {
         if s.more.comments.near is .Some((from, to)) && (c.from < from || c.from >= to) { continue }
-        all.push(Said { near: near_words(src, c.from), lines: seen_lines(src, print, c.from, c.to), it: c.clone() })
+        all.push(Said { near: near_words(src, c.from, mut looked), it: c.clone() })
     }
     // A card with nothing left in it goes away.
     if all.is_empty() && s.more.comments.near is .Some(_) { s.more.comments.on = false }
     s.more.comments.chosen = std.num.min(s.more.comments.chosen, all.len() - std.num.min(all.len(), 1))
     s.more.comments.all = move all
+    s.more.comments.src = src
+    s.more.comments.looked = looked
     s.keep_comment_seen()
 }
 
 priv fn plain_line(t: str) -> str { match note.read(t).blocks.get_view(0) { .Some(b) => if b.cells.is_empty() { b.text.plain.trim() } else { t.trim() }, .None => "" } }
 
+/// How much of a long line is read for the words beside a comment.
+const NEAR_MOST: u64 = 1000
+
 /// The words of the note before a comment, or behind it when it stands first.
-priv fn near_words(src: str, at: u64) -> str {
-    let (from, to) = note.line_around(src, at)
+priv fn near_words(src: str, at: u64, mut looked: u64) -> str {
+    let (from, to) = (at, at)
+    while from > 0 && at - from < NEAR_MOST && src.byte(from - 1) != '\n' { from -= 1 }
+    while to < src.len() && to - at < NEAR_MOST && src.byte(to) != '\n' && src.byte(to) != '\r' { to += 1 }
+    while !src.is_char_boundary(from) { from += 1 }
+    while !src.is_char_boundary(to) { to -= 1 }
+    looked += to - from
     let before = plain_line(src[from..at].clone())
     if before.is_empty() { return plain_line(src[from..to].clone()) }
     let n: u64 = 60

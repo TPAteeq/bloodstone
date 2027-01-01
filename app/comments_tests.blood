@@ -85,3 +85,26 @@ test "no comment is in an exported page" {
         assert !out.contains("secret") && out.contains("One two.")
     }
 }
+
+test "ten thousand comments are listed without going through the note for each" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            for one_line in [false, true] {
+                let src = ""
+                for i in 0u64..10000 {
+                    let n = "${100000 + i}"[1..].clone()
+                    src.push("Line $n %%c$n%%${if one_line { " " } else { "\n" }}")
+                }
+                let s = desk(src)
+                tell(mut s, all_comments())
+                assert s.more.comments.all.len() == 10000 && s.more.comments.all[7000].near.ends_with("Line 07000")
+                let looked = s.more.comments.looked
+                let most = if one_line { 10000 * 2000 } else { 2 * src.len() }
+                if looked > most { std.test.fail_msg("$looked bytes looked at for ${src.len()}") }
+                // What stands around a comment is looked up for the one that is to go.
+                tell(mut s, comments(.Remove { at: 7000 }))
+                assert typed_in(s, "n.md") == src.replace("%%c07000%%", "") && s.more.comments.all.len() == 9999
+            }
+        }
+    }
+}

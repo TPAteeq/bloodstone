@@ -51,6 +51,7 @@
   `make_page`, never in `note.read`, which reads only what changed. What such a pass shows must not move letters: `Inline.shown` is drawn, the text stays.
 - **Boxes that are no tasks:** `app/blocks/box_clicks.blood` ticks boxes in cells (`Style.box`) and in `ad-` code (`Page.boxed`); it looks at the file again and changes one byte.
   `app/seen.blood` keeps what was on show at a click: when the note says something else by then, the row, line or comment must stand once in both texts, or nothing is done.
+  A row counts with its source (`Block.boxed`) and its marks, and only boxes that the reader draws are asked for, never raw lines. `Page.split` parts a page into slides in one pass.
   `Page.carry` there takes every list of places along when blocks are kept, moved or joined: a new list belongs in it, and nothing else may change `block` numbers.
 - **Comments:** `lib/note/comments.blood` says which `%%remarks%%` are for people (`Block.said`) and tries a new one on a copy; `app/comments.blood` draws and changes them. `--show comments|comment|viewer|linkcards`.
 - **Script blocks:** `lib/script` alone runs scripts, with Psychoscript, under limits, on a thread of its own. The prelude is

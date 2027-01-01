@@ -41,10 +41,9 @@ const SLIDE_FOOT: f32 = 34.0
 
 /// The blocks from `from` up to `to`, as a page of their own.
 fn Page.part_of(p: Page, from: u64, to: u64) -> Page {
-    let n = note.Note { blocks: [p.note.blocks[i].clone() for i in from..to], groups: p.note.groups.clone(), feet: p.note.feet.clone() }
-    let out = Page { path: p.path.clone(), note: n, sources: p.sources.clone() }
-    out.carry(p, places_kept(p.note.blocks.len(), from, to))
-    out
+    let steps: u64 = 0
+    let all = p.split([(from, to)], mut steps)
+    all.pop() ?? Page {}
 }
 
 fn Page.has_slides(p: Page) -> bool { p.note.slides().len() > 1 }
@@ -107,18 +106,21 @@ priv fn State.make_slides(mut s: State) needs { vault.Files } {
     // The blocks where each slide begins, to find the one that is being read.
     let starts: Vec<u64> = []
     let (from, cuts) = (0u64, 0u64)
+    let parts: Vec<(u64, u64)> = []
     for i in 0..=page.note.blocks.len() {
         if i < page.note.blocks.len() && !page.note.blocks[i].cuts_slides() { continue }
         let said = ""
         for t in told { if t.cuts == cuts { said = said_in(src[t.from..t.to].clone()) } }
         if i > from || !said.is_empty() {
-            s.more.slides.pages.push(page.part_of(from, i))
+            parts.push((from, i))
             s.more.slides.said.push(said)
             starts.push(if from < page.note.blocks.len() { page.note.blocks[from].start } else { src.len() })
         }
         from = i + 1
         cuts += 1
     }
+    let steps: u64 = 0
+    s.more.slides.pages = page.split(parts, mut steps)
     // It begins where the note is being read.
     let top = s.pane.reader.on_show().first
     s.more.slides.at = std.num.min(s.more.slides.at, std.num.max(s.more.slides.pages.len(), 1) - 1)

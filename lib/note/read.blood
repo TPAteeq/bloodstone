@@ -479,10 +479,12 @@ priv fn Reader.cell(mut r: Reader, mut inl: md.Inlines, bytes: [u8], src: md.Spa
     t
 }
 
-priv fn Reader.table(mut r: Reader, mut inl: md.Inlines, b: md.Batch, table: [u8], layout: md.TableLayout, src: md.Span) -> Vec<Text> {
+priv fn Reader.table(mut r: Reader, mut inl: md.Inlines, b: md.Batch, table: [u8], layout: md.TableLayout, src: md.Span) -> (Vec<Text>, Vec<(u64, str)>) {
     let cols = layout.end - layout.start
     let cells: Vec<Text> = []
+    let boxed: Vec<(u64, str)> = []
     for c in b.columns[layout.start..layout.end] { cells.push(r.cell(mut inl, c.cell.slice(table), src)) }
+    if has_box(cells[0..cells.len()]) { boxed.push((0, std.text.from_utf8_lossy(table[0..std.bytes.find_byte(table, 0, table.len, '\n')]))) }
     let spans: Vec<md.Span> = []
     let at = layout.body
     while at < table.len {
@@ -492,9 +494,10 @@ priv fn Reader.table(mut r: Reader, mut inl: md.Inlines, b: md.Batch, table: [u8
         for c in 0..cols {
             if c < spans.len() { cells.push(r.cell(mut inl, spans[c].slice(row), src)) } else { cells.push(Text {}) }
         }
+        if has_box(cells[cells.len() - cols..cells.len()]) { boxed.push((cells.len() / std.num.max(cols, 1) - 1, std.text.from_utf8_lossy(row))) }
         at = end + 1
     }
-    cells
+    (cells, boxed)
 }
 
 priv fn Reader.take(mut r: Reader, b: md.Batch, mut inl: md.Inlines, all: view str) {
@@ -557,9 +560,9 @@ priv fn Reader.take(mut r: Reader, b: md.Batch, mut inl: md.Inlines, all: view s
                 }
             }
             .Table { text, layout } => {
-                let cells = r.table(mut inl, b, text.slice(b.text), layout, src)
+                let (cells, boxed) = r.table(mut inl, b, text.slice(b.text), layout, src)
                 let aligns = [match c.align { .Right => Align.Right, .Center => Align.Center, _ => Align.Left } for c in b.columns[layout.start..layout.end]]
-                r.put(Block { kind: .Table { cols: layout.end - layout.start }, start: 0, end: 0, cells: move cells, aligns }, src)
+                r.put(Block { kind: .Table { cols: layout.end - layout.start }, start: 0, end: 0, cells: move cells, boxed: move boxed, aligns }, src)
             }
         }
         // Items of one list belong together, so only the list's own end closes the piece.
