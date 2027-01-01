@@ -918,7 +918,10 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             let was = s.pane.board.field is .Some(_)
             if s.act_on_board(act) { cmds.focus(s.card_field()) } else if s.ask.on is .Some(q) { cmds.focus(if q.is_still() { ui.Id.none() } else { ask_field() }) } else if was && s.pane.board.field is .None { cmds.focus(ui.Id.none()) }
         }
-        .Around { act } => { if s.act_around(act) { cmds.focus(find_field()) } }
+        .Around { act } => {
+            let was = s.around.over
+            if s.act_around(act) { cmds.focus(find_field()) } else if was && !s.around.over && s.pane.editing { cmds.focus(s.note_field()) }
+        }
         .FoldTag { row } => s.fold_tag(row)
         .Peek { act } => s.act_on_peek(act)
         .Press { act } => s.act_on_press(act)

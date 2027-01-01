@@ -256,3 +256,70 @@ test "the day goes back with the clock, and a drag that began on another day wri
         }
     }
 }
+
+test "without a note in front the plan is shown over a split window and a narrow one" {
+    for split in [true, false] {
+        provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+            provide { save.Notes.Disk("/v", "/b") } {
+                put("/v/1970-01-02.md", PLANNED)
+                std.sys.Clock.sleep(std.time.Duration { ns: 36 * 3_600_000_000_000 })
+                let s = base_shelf()
+                s.refresh(vault.list_all("/v"))
+                if !split { s.width = 900.0 }
+                let w = ui.Scene.new<Msg>(s.width, 800.0)
+                w.prefer(.Instant)
+                step_plan(mut s, mut w, .Move { x: 1.0, y: 1.0 })
+                // A file that is no note in front, in a split window with a note on the other side.
+                put("/v/A.md", "a\n")
+                put("/v/x.pdf", "x")
+                s.refresh(vault.list_all("/v"))
+                s.open("A.md", "", false)
+                step_plan(mut s, mut w, .Move { x: 1.0, y: 2.0 })
+                if split { s.split() }
+                s.open("x.pdf", "", false)
+                step_plan(mut s, mut w, .Move { x: 1.0, y: 3.0 })
+                assert "${s.path()} ${s.other is .Some(_)} ${s.may_show_sections()}" == "x.pdf $split false"
+                let _ = update(mut s, plan(.Show), ui.Cmds.new<Msg>())
+                step_plan(mut s, mut w, .Move { x: 2.0, y: 1.0 })
+                assert s.shows_around() && s.around.tab is .Day && s.data.plan.day == 1
+            }
+        }
+    }
+}
+
+test "undo takes a drag back when the plan lies over a split window" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            put("/v/A.md", "a\n")
+            put("/v/1970-01-02.md", "- [ ] \n- [ ] call\n")
+            std.sys.Clock.sleep(std.time.Duration { ns: 36 * 3_600_000_000_000 })
+            let s = base_shelf()
+            s.refresh(vault.list_all("/v"))
+            s.open("A.md", "", false)
+            let w = ui.Scene.new<Msg>(1200.0, 800.0)
+            w.prefer(.Instant)
+            step_plan(mut s, mut w, .Move { x: 1.0, y: 1.0 })
+            s.split()
+            step_plan(mut s, mut w, .Move { x: 2.0, y: 1.0 })
+            s.open("1970-01-02.md", "", false)
+            step_plan(mut s, mut w, .Move { x: 3.0, y: 1.0 })
+            let _ = update(mut s, .Begin, ui.Cmds.new<Msg>())
+            step_plan(mut s, mut w, .Move { x: 4.0, y: 1.0 })
+            click_at(mut s, mut w, "call")
+            step_plan(mut s, mut w, .Move { x: 5.0, y: 1.0 })
+            let _ = update(mut s, plan(.Show), ui.Cmds.new<Msg>())
+            step_plan(mut s, mut w, .Move { x: 6.0, y: 1.0 })
+            assert s.around.over
+            s.data.plan.held = .Some(HeldItem { spot: .Loose { at: 0 }, item: s.data.plan.loose[0].clone(), x: 0.0, y: 0.0, grip: 0, moves: true, to: .Some((1020, 1050)) })
+            s.data.plan.was = s.data.plan.text.clone()
+            let _ = update(mut s, plan(.Release), ui.Cmds.new<Msg>())
+            step_plan(mut s, mut w, .Move { x: 7.0, y: 1.0 })
+            assert file_text("/v/1970-01-02.md") == "- [ ] \n- [ ] 17:00 - 17:30 call\n"
+            step_plan(mut s, mut w, .Key { key: .Escape, mods: ui.Mods {} })
+            step_plan(mut s, mut w, .Move { x: 8.0, y: 1.0 })
+            assert !s.around.over
+            plan_undo(mut s, mut w)
+            assert file_text("/v/1970-01-02.md") == "- [ ] \n- [ ] call\n"
+        }
+    }
+}

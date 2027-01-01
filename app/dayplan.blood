@@ -122,8 +122,13 @@ fn State.act_on_day(mut s: State, act: DayAct) -> Option<ui.Id> {
             if s.path().is_empty() || !(s.pane.sheet() is .Note) {
                 s.jobs.push(.Diary { week: false, day: .Some(s.days.today) })
                 s.around.tab = .Day
-                s.sections = true
                 s.around.stale = true
+                // A split or narrow window has no room beside the note, so it lies over it.
+                if s.may_show_sections() { s.sections = true } else {
+                    s.close_panels()
+                    s.around.over = true
+                    s.rose = s.now
+                }
             } else { s.show_side(.Day) }
         }
         .Press { x, y } => {
