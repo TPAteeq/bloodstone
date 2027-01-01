@@ -263,6 +263,8 @@ priv fn Kept.through(k: Kept, was: str, now: str, edits: Vec<Patch>) -> Option<u
             continue
         }
         if e.from > last { break }
+        // The place where it began went too.
+        if e.from < first { start = at }
         // Behind it.
         if e.from == last && (at == now.len() || now.byte(at) == '\n' || now[at..].starts_with("\r\n")) { continue }
         let end = at + e.text.len()
