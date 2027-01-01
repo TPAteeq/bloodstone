@@ -143,7 +143,7 @@ priv fn State.agent_changes(mut s: State, params: str, adds: bool) -> Result<str
     if !s.is_own_file(path) { return refused("The open note is a link to another file, or is not in the list of notes, so agents cannot change it.") }
     if trouble_with(s.drafts[i], params) is .Some(t) { return .Err(t) }
     let (from, to, text) = match planned(s.drafts[i], params, adds, s.pane.editing && path == here) { .Ok(p) => p, .Err(t) => return .Err(t) }
-    // What an embed does not show is no change before the user's eyes.
+    // What an embed does not show is not changed at once, as the user would not see it.
     let hides = path == here && s.pane.inner is .Some(n) && !n.part.is_empty() && s.drafts[i].span is .Some((a, z)) && (from < a || to > z)
     if !s.inbox.hold.is_empty() || hides { return s.agent_waits(path, s.drafts[i].doc.to_str(), from, to, text, params) }
     s.agent_writes(i, from, to, text, arg(params, "who") ?? "An agent")
