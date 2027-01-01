@@ -15,6 +15,9 @@ pub enum AskAct {
     Agree
     Forbid
     Put
+    /// What `hides_something` stopped goes in after all, or not.
+    PutYes
+    PutNo
     Forget
     Wheel { dy: f32 }
     /// Something in the answer was clicked.
@@ -46,6 +49,9 @@ pub struct Helper {
     follows: bool = true
     jobs: Vec<AskJob> = []
     ends: Vec<u64> = []
+    /// An answer whose exact text is shown before it goes into the note, and how many there were.
+    put: Option<PutText> = .None
+    puts: u64 = 0
 }
 
 const MOST_ASKED: u64 = 8000
@@ -55,7 +61,7 @@ const ASK_DRAW_NS: u64 = 120_000_000
 
 fn helper_field() -> ui.Id { ui.key("root").child("ask-agent").child("box").child("input").child("field") }
 
-priv fn asking(move act: AskAct) -> Msg { reaching(.Ask { act: move act }) }
+fn asking(move act: AskAct) -> Msg { reaching(.Ask { act: move act }) }
 
 fn State.act_on_ask(mut s: State, act: AskAct) {
     let may_send = s.may_ask_now()
@@ -64,11 +70,15 @@ fn State.act_on_ask(mut s: State, act: AskAct) {
             if s.in_page || s.ask.on is .Some(_) { return }
             s.close_panels()
             s.more.reach.ask.on = true
+            s.more.reach.ask.put = .None
             s.more.reach.ask.focus = true
             s.more.reach.ask.all = all || s.path().is_empty()
             s.more.reach.ask.jobs.push(.Find)
         }
-        .Close => { s.more.reach.ask.on = false }
+        .Close => {
+            s.more.reach.ask.on = false
+            s.more.reach.ask.put = .None
+        }
         .Type { text } => { s.more.reach.ask.text = if text.len() > MOST_ASKED { reach.cut_at(text, MOST_ASKED) } else { text.clone() } }
         .Choose { who } => { if !s.more.reach.ask.busy { s.more.reach.ask.who = who } }
         .Scope { all } => { s.more.reach.ask.all = all || s.path().is_empty() }
@@ -95,14 +105,10 @@ fn State.act_on_ask(mut s: State, act: AskAct) {
         .Stop => { if s.more.reach.ask.busy { s.more.reach.ask.ends.push(s.more.reach.ask.id) } }
         .Put => {
             let text = s.last_answer() ?? return
-            if !s.may_edit || s.path().is_empty() || !(s.pane.sheet() is .Note) {
-                s.notice = "Open a note for writing first. Then the answer can be put into it."
-                return
-            }
-            s.more.reach.ask.on = false
-            s.add_op(.AddBlock { text })
-            s.notice = keys("The answer is in the note. Ctrl+Z takes it out.")
+            s.put_answer(move text)
         }
+        .PutYes => s.put_seen()
+        .PutNo => { s.more.reach.ask.put = .None }
         .Forget => {
             if s.more.reach.ask.busy { return }
             s.more.reach.ask.turns = []
@@ -285,6 +291,11 @@ fn State.ask_commands(s: State, mut out: Vec<Command>) {
 }
 
 fn draw_helper_keys(s: State, mut v: ui.View<Msg>) {
+    if s.more.reach.ask.put is .Some(_) {
+        v.key(.Escape, ui.Mods {}, asking(.PutNo))
+        v.key(.Enter, ui.Mods { cmd: true }, asking(.PutYes))
+        return
+    }
     v.key(.Escape, ui.Mods {}, asking(.Close))
     if s.more.reach.ask.busy { v.key(.Char { ch: '.' }, ui.Mods { cmd: true }, asking(.Stop)) }
 }
@@ -389,5 +400,7 @@ fn State.show_ask(mut s: State, name: str) {
     s.act_on_ask(.Send)
     s.more.reach.ask.jobs = []
     s.hear_ask(.Text { id: 1, text: "Start with the **oldest** job:\n\n1. Look at [[Queue is stuck]].\n2. Then write down what you found in [[Ideas]].\n\n| Note | Why |\n| --- | --- |\n| [[Home]] | It lists what is open |\n" })
+    if name == "ask-put" { s.hear_ask(.Text { id: 1, text: "\n%%Remember: [the list](https://example.org/list) is old%%" }) }
     s.hear_ask(.End { id: 1, why: "" })
+    if name == "ask-put" { s.act_on_ask(.Put) }
 }

@@ -120,7 +120,10 @@ test "asking: a question first, then the answer, its links, and its way into the
             s.hear_ask(.End { id: 1, why: "Stopped." })
             let _ = s.tend_ask()
             reach_step(mut s, mut w)
-            assert reach_click(mut s, mut w, "ask-agent box foot put on") && !s.more.reach.ask.on
+            // It has a link and a picture, so its exact text is shown first.
+            assert reach_click(mut s, mut w, "ask-agent box foot put on") && s.more.reach.ask.on
+            reach_step(mut s, mut w)
+            assert reach_click(mut s, mut w, "put box foot b0 on") && !s.more.reach.ask.on
             reach_step(mut s, mut w)
             assert s.drafts[0].doc.to_str().starts_with("One\n\nSee [[other]] and") && s.ask_prompt().contains("Answer: See [[other]]")
             reach_key(mut s, mut w, .Char { ch: 'z' }, ui.Mods { cmd: true })

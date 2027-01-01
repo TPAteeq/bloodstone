@@ -151,3 +151,50 @@ test "a new size of the window starts again, unless all was seen" {
         assert s.tell_read()
     }
 }
+
+test "a row counts only when all of it was inside the window, and in one without room for any yes does nothing and a line says why" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, state.Shelf.Disk("/s") } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            for (w, h, name, roomy) in [(480.0f32, 320.0f32, 240u64, true), (480.0, 170.0, 240, false), (480.0, 90.0, 4, false), (60.0, 700.0, 4, false), (900.0, 700.0, 240, true)] {
+                let s = desk("One\n")
+                s.look.text.small.size = 16.0
+                s.look.text.diff = theme.TextSize { size: 24.0, line: 36.0 }
+                s.resize(w, h)
+                let scene = reach_scene(mut s)
+                s.want_write(LinkWrite { path: "${"W".repeat(name)}.md", text: "ok\nok\nUNREVIEWED", add: true })
+                for _ in 0..3 { reach_step(mut s, mut scene) }
+                let t = s.more.reach.told
+                if roomy {
+                    assert !t.cramped && t.fit > 0
+                    for id in ["code", "foot"] {
+                        let .Some(r) = scene.rect_of(ui.key("root").child("link").child("box").child(id)) else { assert false; return }
+                        assert r.y >= 0.0 && r.y + r.h <= h
+                    }
+                    // Words that went to the rows are drawn with their letters, so they are as wide as those.
+                    for r in t.rows { assert s.kind.kit.width(r, 24.0, .Code) <= s.tell_wide() - 2.0 * s.look.space.quick_pad - 32.0 }
+                    // The whole name is somewhere in it.
+                    let all = "${std.text.join(t.words, "")}${std.text.join(t.rows, "")}"
+                    assert all.count("W") >= name
+                    for _ in 0..200 { if !s.tell_read() { reach_key(mut s, mut scene, .PageDown) } }
+                } else {
+                    assert t.cramped && t.rows.is_empty() && (w < 100.0 || std.text.join(t.words, " ").contains("too small"))
+                    reach_key(mut s, mut scene, .End)
+                    reach_key(mut s, mut scene, .Enter, ui.Mods { cmd: true })
+                    assert !s.tell_read() && s.more.reach.links.on is .Some(_)
+                    // With more room it begins anew.
+                    s.resize(900.0, 700.0)
+                    reach_step(mut s, mut scene)
+                    assert !s.more.reach.told.cramped && !s.more.reach.told.rows.is_empty()
+                    for _ in 0..200 { if !s.tell_read() { reach_key(mut s, mut scene, .PageDown) } }
+                }
+                assert s.tell_read()
+                // What was seen does not count while nothing can be seen.
+                s.resize(480.0, 90.0)
+                reach_step(mut s, mut scene)
+                assert !s.tell_read()
+                reach_key(mut s, mut scene, .Enter, ui.Mods { cmd: true })
+                assert s.more.reach.links.on is .Some(_)
+            }
+        }
+    }
+}

@@ -1,5 +1,6 @@
 /// The box that links, imports, sources and the panel for questions ask with. What would be written is all in it: when it has not enough room it can be moved, it says
-/// how long the text is, and yes counts only after each row of it was on show.
+/// how long the text is, and yes counts only after each row of it was on show,
+/// whole and inside the window. In a window without room for that, yes does nothing.
 namespace bloodsidian
 
 /// The words and the buttons. What would be written comes from `State.tell_text`.
@@ -26,10 +27,14 @@ pub struct Told {
     letters: u64 = 0
     /// How many rows have room, and the first one of them.
     fit: u64 = TELL_CODE
+    /// Lines below the rows that say how long it is.
+    notes: u64 = 2
     at: f32 = 0.0
     /// The rows before this one were all on show, in a picture that got to the display.
     shown: u64 = 0
     seen: bool = false
+    /// The window has no room for a single row, or not for all the words. Then nothing counts.
+    cramped: bool = false
 }
 
 fn Told.most(t: Told) -> u64 { t.rows.len() - std.num.min(t.rows.len(), t.fit) }
@@ -42,7 +47,7 @@ fn Told.roll(mut t: Told, by: f32) { t.at = std.num.clamp(t.at + by, 0.0, std.nu
 /// A picture of it got to the display. True when yes counts from now on, which the next picture has to show.
 fn State.tell_was_shown(mut s: State) -> bool {
     let key = s.tell_key()
-    if key.is_empty() || s.more.reach.told.key != key || s.more.reach.told.seen { return false }
+    if key.is_empty() || s.more.reach.told.key != key || s.more.reach.told.seen || s.more.reach.told.cramped { return false }
     let t = s.more.reach.told
     let shown = std.num.min(std.num.max(t.shown, t.first() + t.fit), t.rows.len())
     s.more.reach.told.shown = shown
@@ -94,10 +99,10 @@ fn in_room(line: str, size: f32, room: f32, face: rich.Face, kind: Type) -> Vec<
 /// Letters that nobody sees, or that turn the order of others around, are shown by their number.
 fn seen_text(text: str) -> str {
     let out = ""
-    for ch in text.chars() {
-        let odd = (ch < 32 && ch != 9 && ch != 10) || ch == 0x7f || ch == 0x200b || ch == 0x2060 || ch == 0xfeff || (ch >= 0x202a && ch <= 0x202e) || (ch >= 0x2066 && ch <= 0x2069) || (ch >= 0xe0000 && ch <= 0xe007f)
-        if ch == 13 { continue }
-        if odd { out.push("‹${ch.to_u64()}›") } else if ch == 9 { out.push("    ") } else { out.push_char(ch) }
+    let before: u64 = 0
+    for ch in text.replace("\r\n", "\n").chars() {
+        if ch == 13 || is_unseen(ch.to_u64(), before) { out.push("‹${ch.to_u64()}›") } else if ch == 9 { out.push("    ") } else { out.push_char(ch) }
+        before = ch.to_u64()
     }
     out
 }
@@ -106,6 +111,7 @@ fn seen_text(text: str) -> str {
 priv fn State.tell_key(s: State) -> str {
     let r = s.more.reach
     if r.links.on is .Some(_) { return "link ${r.links.since} ${r.links.asked}" }
+    if r.ask.on && r.ask.put is .Some(p) { return "put ${p.nth} ${p.path}" }
     if r.ask.on { return if r.ask.tell() is .Some(_) { "ask ${r.ask.who.name()}" } else { "" } }
     if r.imports.on { return "import ${r.imports.nth} ${r.imports.it is .Some(_)} ${r.imports.reading} ${r.imports.trouble}" }
     if r.cites.on is .Some(name) {
@@ -120,7 +126,7 @@ priv fn State.tell_key(s: State) -> str {
 fn State.tell_now(s: State) -> Option<Tell> {
     let r = s.more.reach
     if r.links.on is .Some(w) { return .Some(link_tell(w)) }
-    if r.ask.on { return r.ask.tell() }
+    if r.ask.on { return if r.ask.put is .Some(p) { .Some(put_tell(p)) } else { r.ask.tell() } }
     if r.imports.on { return .Some(import_tell(r.imports)) }
     if r.cites.on is .Some(name) { return s.cite_tell(name) }
     .None
@@ -130,7 +136,7 @@ fn State.tell_now(s: State) -> Option<Tell> {
 priv fn State.tell_text(s: State) -> str {
     let r = s.more.reach
     if r.links.on is .Some(w) { return w.text.clone() }
-    if r.ask.on { return "" }
+    if r.ask.on { return if r.ask.put is .Some(p) { p.text.clone() } else { "" } }
     if r.imports.on { return match r.imports.it { .Some(it) => import_names(it, r.imports.into), .None => "" } }
     if r.cites.on is .Some(name) && s.may_edit && s.lib.source(name) is .Some(one) { return source_note(one) }
     ""
@@ -139,7 +145,7 @@ priv fn State.tell_text(s: State) -> str {
 /// Whether yes may count: this box is laid out, all of it was on show, and it still says the same.
 fn State.tell_read(s: State) -> bool { s.more.reach.told.key == s.tell_key() && s.more.reach.told.seen }
 
-priv fn State.tell_wide(s: State) -> f32 { std.num.min(s.look.space.quick, s.width * 0.92) }
+fn State.tell_wide(s: State) -> f32 { std.num.min(s.look.space.quick, s.width * 0.92) }
 
 priv fn tell_small(look: theme.Theme) -> theme.TextSize { theme.TextSize { size: look.text.small.size, line: (look.text.small.size * 1.6).ceil() } }
 
@@ -155,23 +161,56 @@ fn State.lay_tell(mut s: State) {
     let t = s.tell_now() ?? return
     let inner = s.tell_wide() - 2.0 * s.look.space.quick_pad
     let small = tell_small(s.look)
+    let size = s.look.text.diff
+    let head = s.look.text.hit
+    let (wide, high) = (inner - 40.0, s.height * 0.88 - 2.0 * s.look.space.quick_pad - head.line - s.foot_rows(t.buttons, inner) * head.line - 10.0)
+    let lines: Vec<str> = []
+    // A title that is cut short is among the words again.
+    if s.kind.kit.width(t.title, head.size, .Bold) > inner - 24.0 { lines.push(t.title.clone()) }
+    lines.append_move(t.lines.clone())
+    let words: Vec<str> = []
+    for l in lines { words.append_move(wrapped(seen_text(l), small.size, inner - 28.0, s.kind)) }
     let out = Told { key, w: s.width, h: s.height, text: s.tell_text() }
-    for l in t.lines { out.words.append_move(wrapped(seen_text(l), small.size, inner - 28.0, s.kind)) }
-    while out.words.len() > TELL_WORDS { out.rows.push(out.words.remove(TELL_WORDS) ?? break) }
+    let code: Vec<str> = []
     let text = seen_text(out.text)
     if !text.is_empty() {
-        let size = s.look.text.diff
         for _ in text.chars() { out.letters += 1 }
         for l in text.split("\n") {
             out.lines += 1
-            out.rows.append_move(in_room(l, size.size, inner - 40.0, .Code, s.kind))
+            code.append_move(in_room(l, size.size, wide, .Code, s.kind))
         }
     }
-    let foot = s.button_spots(t.buttons, inner)
-    let used = 2.0 * s.look.space.quick_pad + s.look.text.hit.line * 2.0 + foot[foot.len() - 1].y + (out.words.len() + 2).to_f32() * small.line + 40.0
-    out.fit = std.num.clamp(std.num.max((s.height * 0.88 - used) / s.look.text.diff.line, 0.0).to_u64(), 3, TELL_CODE)
+    // Words that have no room above go to the rows, which can be moved. There they have the letters of the code.
+    let keep = std.num.min(words.len(), TELL_WORDS)
+    loop {
+        out.words = words[..keep].to_vec()
+        out.rows = []
+        for i in keep..words.len() { out.rows.append_move(in_room(words[i], size.size, wide, .Code, s.kind)) }
+        out.rows.append_move(code.clone())
+        let left = high - keep.to_f32() * small.line
+        if out.rows.is_empty() {
+            if left >= 0.0 { break }
+        } else {
+            out.fit = TELL_CODE
+            out.notes = std.num.max(wrapped(out.says(), small.size, inner - 28.0, s.kind).len(), 2)
+            left -= 16.0 + out.notes.to_f32() * small.line
+            out.fit = std.num.min(std.num.max(left / size.line, 0.0).to_u64(), TELL_CODE)
+            if out.fit >= std.num.min(out.rows.len(), if keep > 0 { 3 } else { 1 }) { break }
+        }
+        if keep == 0 {
+            out.cramped = true
+            break
+        }
+        keep -= 1
+    }
+    // Not even one letter may have room in a very narrow one.
+    for l in out.rows { if s.kind.kit.width(l, size.size, .Code) > wide + 0.5 { out.cramped = true } }
+    if out.cramped {
+        out.words = wrapped("This window is too small to show all of it. Make it larger: yes does nothing before.", small.size, std.num.max(inner - 28.0, 20.0), s.kind)
+        out.rows = []
+    }
     // In another room the rows are other ones. When not all were seen it starts again.
-    if same && s.more.reach.told.seen {
+    if same && s.more.reach.told.seen && !out.cramped {
         out.at = std.num.min(s.more.reach.told.at, out.most().to_f32())
         out.shown = out.rows.len()
         out.seen = true
@@ -194,6 +233,11 @@ priv fn State.button_spots(s: State, all: Vec<TellButton>, inner: f32) -> Vec<ui
         x += w + 8.0
     }
     out
+}
+
+priv fn State.foot_rows(s: State, all: Vec<TellButton>, inner: f32) -> f32 {
+    let spots = s.button_spots(all, inner)
+    if spots.is_empty() { 0.0 } else { (spots[spots.len() - 1].y / s.look.text.hit.line + 1.0).floor() }
 }
 
 /// Keys that move the text.
@@ -263,7 +307,7 @@ fn draw_tell(key: str, s: State, t: Tell, mut v: ui.View<Msg>) {
                 }
                 // When it moves there is room for two lines, so that the buttons stay where they are.
                 let says = wrapped(told.says(), small.size, inner - 28.0, s.kind)
-                let room = if told.most() > 0 { std.num.max(says.len(), 2) } else { says.len() }
+                let room = if told.most() > 0 { std.num.max(says.len(), told.notes) } else { says.len() }
                 v.stack("long", ui.Box { h: .Fixed(room.to_f32() * small.line + 4.0) }) { mut v =>
                     for i in 0..says.len() {
                         let m = mark_at(12.0, inner - 20.0, small, rgb(if told.seen { c.muted } else { c.text }), .Body)
@@ -272,8 +316,7 @@ fn draw_tell(key: str, s: State, t: Tell, mut v: ui.View<Msg>) {
                 }
             }
             let spots = s.button_spots(t.buttons, inner)
-            let rows = if spots.is_empty() { 0.0 } else { spots[spots.len() - 1].y / head.line + 1.0 }
-            v.stack("foot", ui.Box { h: .Fixed(rows.floor() * head.line) }) { mut v =>
+            v.stack("foot", ui.Box { h: .Fixed(s.foot_rows(t.buttons, inner) * head.line) }) { mut v =>
                 for i in 0..spots.len() { draw_quiet_on("b$i", t.buttons[i].label, spots[i], t.buttons[i].on && (told.seen || !t.buttons[i].yes), look, mut v, t.buttons[i].msg.clone()) }
             }
         }
