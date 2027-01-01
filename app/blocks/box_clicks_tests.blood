@@ -84,3 +84,11 @@ test "tasks in ad boxes are ticked where they are written, also in a box in a bo
         }
     }
 }
+
+test "the lines of many places are counted in one pass, also when one comes back" {
+    let body = "- [ ] t\n".repeat(20000)
+    let c = LineCount {}
+    for i in 0u64..20000 { assert c.above(body, i * 8) == i }
+    assert c.steps <= body.len()
+    assert c.above(body, 16) == 2 && c.above(body, body.len() + 9) == 20000
+}

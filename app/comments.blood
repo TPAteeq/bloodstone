@@ -194,6 +194,12 @@ priv fn near_words(src: str, at: u64, mut looked: u64) -> str {
     while !src.is_char_boundary(from) { from += 1 }
     while !src.is_char_boundary(to) { to -= 1 }
     looked += to - from
+    // A long line is cut, maybe in the middle of a hidden remark: what is left of that stays hidden.
+    if from > 0 && src.byte(from - 1) != '\n' {
+        let cut = src[from..at].clone()
+        let end = cut.find("-->") ?? cut.len()
+        if end < (cut.find("<!--") ?? cut.len()) { from += end + 3 }
+    }
     let before = plain_line(src[from..at].clone())
     if before.is_empty() { return plain_line(src[from..to].clone()) }
     let n: u64 = 60

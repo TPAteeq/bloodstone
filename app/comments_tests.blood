@@ -86,6 +86,15 @@ test "no comment is in an exported page" {
     }
 }
 
+test "the words beside a comment show no hidden remark that a long line cuts" {
+    let gap = " ".repeat(1000)
+    for (src, want) in [("A <!--$gap SECRET --> B %%r%%", "B"), ("A <!-- SECRET --> B %%r%%", "A  B"), ("$gap A --> B <!-- SECRET --> C %%r%%", "B  C")] {
+        let looked: u64 = 0
+        let near = near_words(src, src.find("%%") ?? 0, mut looked)
+        if near != want { std.test.fail_msg("$near for ${src.trim()}") }
+    }
+}
+
 test "ten thousand comments are listed without going through the note for each" {
     provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
         provide { save.Notes.Disk("/e", "/b") } {
