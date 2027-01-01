@@ -46,7 +46,7 @@ priv fn race(root: str, joined: bool) needs { std.sys.Process, std.sys.Fs, std.s
         for to in [old.clone(), more.clone()] {
             // It takes long, so each has only one turn.
             if new != (to == old) { continue }
-            for step in 1..20 {
+            for step in 1..50 {
                 sh(root, "export RACING=1; echo : > before; cd a; [ -f .git/MERGE_HEAD ] && git merge --abort; $lines; echo 0 > ../n; echo '[ $$1 = $step ] && git -C $a update-ref refs/heads/main $to' > ../before")?
                 let done = finish(a, w, p)
                 let said = sh(far, "export RACING=1; git rev-list --parents main")?
@@ -142,7 +142,7 @@ priv fn at_each_step(root: str, reset: str, event: str, check: str) needs { std.
     std.sys.Fs.write("$root/before", std.bytes.of_str("echo \"$$*\" >> $root/asked\n"))?
     let .Ok(w) = way(a) else { assert false; return }
     let .Ok(p) = look(a, w) else { assert false; return }
-    for step in 1..30 {
+    for step in 1..50 {
         sh(root, "export RACING=1; echo : > before; cd a; $reset")?
         std.sys.Fs.write("$root/before", std.bytes.of_str("echo \"$$*\" >> $root/words\nif [ $$1 = $step ]; then ( cd $root/a; $event ) >/dev/null 2>&1; fi\n"))?
         sh(root, "export RACING=1; echo 0 > n; echo : > words")?
@@ -161,12 +161,13 @@ priv fn at_each_step(root: str, reset: str, event: str, check: str) needs { std.
 
 /// `a` and the remote each have a commit of their own, `mine` and `far`, and in `x` the same line of the note is another.
 priv const APART: str = "git push -q origin main && git tag base && echo own > own.md && git add . && git commit -qm own && git tag mine && git checkout -q -b far base && echo far > far.md && git add . && git commit -qm far && git checkout -q -b x base && echo theirs > n.md && git commit -qam x && git checkout -q mine -B main && echo local > n.md && git commit -qam local && git tag -f mine && git push -q origin far:refs/heads/main && git -C ../far.git branch start main && git clone -q --bare ../far.git ../r2.git"
-priv const APART_AGAIN: str = "rm -f .git/MERGE_HEAD .git/MERGE_MSG .git/MERGE_MODE; git reset -q --hard mine; git config --remove-section branch.main; git remote remove origin; git config --remove-section url.../r2.git; git remote add origin ../far.git; git -C ../far.git update-ref refs/heads/main start"
+priv const APART_AGAIN: str = "rm -f .git/began .git/MERGE_HEAD .git/MERGE_MSG .git/MERGE_MODE; git reset -q --hard mine; git config --remove-section branch.main; git remote remove origin; git config --remove-section url.../r2.git; git remote add origin ../far.git; git -C ../far.git update-ref refs/heads/main start"
 
 test "a merge that somebody else began meanwhile stays, with all that was settled in it" {
     provide { std.sys.Host } {
         if std.sys.Env.var("RACE") is .Some(root) {
-            at_each_step(root, APART_AGAIN, "git merge -q x; echo RESOLUTION ONLY > n.md; git add n.md", "[ $$CAME = false ] || { [ \"$$(cat n.md)\" = 'RESOLUTION ONLY' ] && [ \"$$(git show :n.md)\" = 'RESOLUTION ONLY' ] && [ -f .git/MERGE_HEAD ]; } || echo 'the settled text is gone'")?
+            // While the files are new and the branch is not yet, git itself refuses to begin a merge. The text stays then, too.
+            at_each_step(root, APART_AGAIN, "git merge -q x; [ -f .git/MERGE_HEAD ] && touch .git/began; echo RESOLUTION ONLY > n.md; git add n.md", "[ $$CAME = false ] || { [ \"$$(cat n.md)\" = 'RESOLUTION ONLY' ] && [ \"$$(git show :n.md)\" = 'RESOLUTION ONLY' ] && { [ -f .git/MERGE_HEAD ] || ! [ -f .git/began ]; }; } || echo 'the settled text is gone'")?
             return
         }
         let root = two_copies()?

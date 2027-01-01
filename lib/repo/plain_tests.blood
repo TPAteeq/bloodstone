@@ -1,0 +1,157 @@
+/// What the settings and refs of a repository, a locked folder or another program must not make of a pull and push.
+namespace repo
+
+/// `a` has sent its first commit, and `b` is a copy.
+priv fn both_same() -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let root = two_copies()?
+    assert go("$root/a") is .Ok(_)
+    sh(root, "git clone -q far.git b && cd b && $MADE")?
+    root
+}
+
+test "a commit that a replacement only claims to hold is not pushed away" {
+    provide { std.sys.Host } {
+        let root = both_same()?
+        let (a, b) = ("$root/a", "$root/b")
+        sh(b, "echo WORDS > words.md && git add . && git commit -qm R && git push -q origin main")?
+        sh(a, "git fetch -q origin && git update-ref -d refs/remotes/origin/main && echo l > l.md && git add . && git commit -qm L && git replace --graft main $$(git -C ../b rev-parse main)")?
+        let done = go(a)
+        assert sh("$root/far.git", "git show main:words.md")? == "WORDS"
+        assert done == .Ok(Synced { came: 1, went: 2, joined: true })
+        std.sys.Fs.remove_tree(root)?
+    }
+}
+
+test "without all of the history nothing is pulled or pushed" {
+    provide { std.sys.Host } {
+        let root = both_same()?
+        let (a, b) = ("$root/a", "$root/b")
+        sh(a, "echo 6 >> n.md && git commit -qam six")?
+        assert go(a) is .Ok(_)
+        sh(root, "git clone -q --depth 1 file://$root/far.git short && cd short && $MADE && git remote set-url origin ../far.git")?
+        assert go("$root/short") is .Err(short) && short.contains("part of its history")
+        for (set, unset) in [("git rev-parse HEAD > .git/info/grafts", "mv .git/info/grafts ../grafts"), ("git config remote.origin.promisor true", "git config --unset remote.origin.promisor")] {
+            sh(b, set)?
+            assert go(b) is .Err(why) && why.contains("part of its history")
+            sh(b, unset)?
+        }
+        assert go(b) == .Ok(Synced { came: 1, went: 0 })
+        std.sys.Fs.remove_tree(root)?
+    }
+}
+
+test "settings for merges do not change what a pull brings" {
+    provide { std.sys.Host } {
+        let root = both_same()?
+        let (a, b) = ("$root/a", "$root/b")
+        sh(a, "echo 'REMOTE WORDS' > n.md && git commit -qam words")?
+        assert go(a) is .Ok(_)
+        sh(b, "git config branch.main.mergeOptions '-s ours --no-edit' && git config merge.ff false && git config merge.default union && git config pull.rebase true")?
+        let done = go(b)
+        assert sh(b, "cat n.md; git rev-parse HEAD")? == sh(a, "cat n.md; git rev-parse HEAD")? && sh(b, "git status --porcelain")? == ""
+        assert done == .Ok(Synced { came: 1, went: 0 })
+        // The same line in both is still a conflict.
+        sh(a, "echo one > n.md && git commit -qam one")?
+        assert go(a) is .Ok(_)
+        sh(b, "echo two > n.md && git commit -qam two")?
+        assert go(b) is .Err(why) && why.contains("same lines")
+        std.sys.Fs.remove_tree(root)?
+    }
+}
+
+test "programs that the settings of a repository name are not started, and where they are needed nothing is done" {
+    provide { std.sys.Host } {
+        let root = both_same()?
+        let (a, b) = ("$root/a", "$root/b")
+        let run = "echo ran >> $root/ran"
+        sh(a, "echo 6 >> n.md && git commit -qam six")?
+        assert go(a) is .Ok(_)
+        for (set, unset) in [
+            ("git config credential.helper '!$run'", "git config --unset credential.helper"), ("git config core.alternateRefsCommand '$run'", "git config --unset core.alternateRefsCommand")
+            ("git config http.proxy http://localhost:1", "git config --unset http.proxy"), ("git config merge.x.driver '$run'", "git config --unset merge.x.driver"), ("git config core.sparseCheckout true", "git config --unset core.sparseCheckout")
+            ("echo '*.md filter=x' > .git/info/attributes; git config filter.x.smudge cat; git config filter.x.clean cat", "mv .git/info/attributes ../attributes")
+            ("git config core.hooksPath .git/hooks; mkdir -p .git/hooks; printf '#!/bin/sh\\n$run\\n' > .git/hooks/pre-push; chmod 755 .git/hooks/pre-push", "mv .git/hooks/pre-push ../pre-push")
+        ] {
+            sh(b, set)?
+            assert "$set ${go(b) is .Err(_)}" == "$set true"
+            sh(b, unset)?
+        }
+        // Hooks that are no check of a push are left out.
+        for hook in ["post-merge", "post-checkout", "post-index-change", "reference-transaction", "pre-merge-commit", "commit-msg"] { sh(b, "printf '#!/bin/sh\\n$run\\n' > .git/hooks/$hook; chmod 755 .git/hooks/$hook")? }
+        sh(b, "echo own > own.md; git -c core.hooksPath=/dev/null add .; git -c core.hooksPath=/dev/null commit -qm own")?
+        assert go(b) == .Ok(Synced { came: 1, went: 2, joined: true })
+        assert sh(root, "cat ran 2>/dev/null; true")? == ""
+        std.sys.Fs.remove_tree(root)?
+    }
+}
+
+test "a remote that brings a filter is refused" {
+    provide { std.sys.Host } {
+        let root = both_same()?
+        let (a, b) = ("$root/a", "$root/b")
+        sh(a, "echo '*.md filter=x' > .gitattributes && git add . && git commit -qm f && git push -q origin main")?
+        let was = sh(b, "git rev-parse HEAD")?
+        assert go(b) is .Err(why) && why.contains("filter") && sh(b, "git rev-parse HEAD; git status --porcelain")? == was
+        std.sys.Fs.remove_tree(root)?
+    }
+}
+
+test "when only some files could be written they are put back, the branch stays, and all of it is said" {
+    provide { std.sys.Host } {
+        let root = two_copies()?
+        let (a, b) = ("$root/a", "$root/b")
+        sh(a, "mkdir locked && echo old > a.md && echo old > gone.md && echo old > locked/b.md && git add . && git commit -qm more")?
+        assert go(a) is .Ok(_)
+        sh(root, "git clone -q far.git b && cd b && $MADE")?
+        sh(a, "echo new > a.md && mv gone.md ../gone && echo new > fresh.md && echo new > locked/b.md && git add -A && git commit -qm new")?
+        assert go(a) is .Ok(_)
+        let was = sh(b, "git rev-parse HEAD")?
+        sh(b, "chmod 555 locked")?
+        let why = match go(b) { .Ok(_) => "", .Err(w) => w }
+        sh(b, "chmod 755 locked")?
+        assert sh(b, "git rev-parse HEAD; git status --porcelain; cat a.md gone.md locked/b.md; ls")? == "$was\nold\nold\nold\na.md\ngone.md\nlocked\nn.md"
+        assert why.contains("locked/b.md") && why.contains("a.md") && why.contains("did not move") && why.contains("as before")
+        assert commit_all(b, "x") == .Ok(.None) && go(b) == .Ok(Synced { came: 1, went: 0 }) && sh(b, "cat a.md locked/b.md; git for-each-ref refs/bloodstone")? == "new\nnew"
+        std.sys.Fs.remove_tree(root)?
+    }
+}
+
+test "files of a pull that broke off are not committed by themselves until all is clean again" {
+    provide { std.sys.Host } {
+        if std.sys.Env.var("RACE") is .Some(root) {
+            // The pull ends in its middle: a file is there, and git does not work any more.
+            assert go("$root/b") is .Err(_)
+            return
+        }
+        let root = both_same()?
+        let (a, b) = ("$root/a", "$root/b")
+        sh(a, "echo new > n.md && git commit -qam new")?
+        assert go(a) is .Ok(_)
+        false_git(root)?
+        std.sys.Fs.write("$root/before", std.bytes.of_str("case \" $$* \" in *' read-tree '*|*' merge '*) echo new > $root/b/n.md; touch $root/broken;; esac; [ -f $root/broken ] && exit 9\n"))?
+        assert again_in(root)?
+        let was = sh(b, "git rev-parse HEAD; cat n.md")?
+        assert commit_all(b, "x") is .Err(why) && why.contains("pull") && go(b) is .Err(_) && sh(b, "git rev-parse HEAD; cat n.md")? == was
+        sh(b, "git checkout -q n.md")?
+        assert commit_all(b, "x") == .Ok(.None) && sh(b, "git for-each-ref refs/bloodstone")? == ""
+        sh(b, "echo mine > mine.md")?
+        assert commit_all(b, "x") is .Ok(.Some(_)) && go(b) == .Ok(Synced { came: 1, went: 2, joined: true })
+        std.sys.Fs.remove_tree(root)?
+    }
+}
+
+test "a branch that is switched to meanwhile gets nothing" {
+    provide { std.sys.Host } {
+        if std.sys.Env.var("RACE") is .Some(root) {
+            let reset = "git checkout -qf main; $APART_AGAIN; git reset -q --hard base; git branch -f other base"
+            // The other branch is where it was, and its files are its own. Nothing of ours is half there.
+            at_each_step(root, reset, "git checkout -q other", "[ \"$$(git rev-parse other)\" = \"$$(git rev-parse base)\" ] || echo 'other moved'; [ $$CAME = false ] || git status --porcelain; case $$(git rev-parse main) in $$(git rev-parse base)|$$(git rev-parse far)) ;; *) echo 'main is elsewhere';; esac; true")?
+            return
+        }
+        let root = two_copies()?
+        sh("$root/a", APART)?
+        false_git(root)?
+        assert again_in(root)?
+        std.sys.Fs.remove_tree(root)?
+    }
+}
