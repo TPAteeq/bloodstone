@@ -220,3 +220,22 @@ test "a base can be made, changed and thrown away" {
         }
     }
 }
+
+test "what a broken pull wrote is taken out of its place and given back only where nothing is" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        provide { Notes.Disk("/v", "/b") } {
+            std.sys.Fs.make_dir_all("/v/d/e")?
+            std.sys.write_text("/v/a.md", "came")?
+            std.sys.write_text("/v/d/e/x.md", "x")?
+            let .Ok(one) = Notes.take_aside("/v/a.md") else { assert false; return }
+            assert !std.sys.Fs.exists("/v/a.md")? && std.sys.Fs.read_text(one)? == "came"
+            std.sys.write_text("/v/a.md", "mine")?
+            assert !Notes.give_back(one, "/v/a.md") && std.sys.Fs.read_text("/v/a.md")? == "mine" && std.sys.Fs.read_text(one)? == "came"
+            assert Notes.store_aside(one) && !std.sys.Fs.exists(one)? && std.sys.Fs.list("/b/.from-pulls")?.len() == 1
+            let .Ok(two) = Notes.take_aside("/v/d") else { assert false; return }
+            assert !std.sys.Fs.exists("/v/d")? && Notes.give_back(two, "/v/d") && std.sys.Fs.read_text("/v/d/e/x.md")? == "x"
+            assert Notes.take_aside("/v/none.md") is .Err(_)
+        }
+        provide { Notes.ReadOnly } { assert Notes.take_aside("/v/a.md") is .Err(_) && std.sys.Fs.exists("/v/a.md")? }
+    }
+}
