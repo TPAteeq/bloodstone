@@ -2,7 +2,8 @@
 /// line is then found surely or not at all, because what was held for one task must never go to another that only looks like it.
 ///
 /// A change in the app is known to the byte, so the line is followed through it. After any other change it is known by its words, by the
-/// lines around it, and by its number among the lines that say the same.
+/// lines around it, and by its number among the lines that say the same. Once it was seen to go, no words bring it back: only undo does, or
+/// the app when it puts back whole what it cut.
 namespace note
 
 /// What is known of a line, also after a restart.
@@ -18,7 +19,7 @@ pub struct LineMark {
     alone: bool = false
     /// All of the text, as one number.
     whole: u32 = 0
-    /// It was looked for and not found. Another line may say the same by now, so only the same text brings it back.
+    /// It was seen to go. Another line may say the same by now.
     gone: bool = false
 }
 
@@ -26,14 +27,16 @@ pub struct LineMark {
 pub struct Kept {
     mark: LineMark
     lost: bool = false
-    /// It was taken out in the app, and may be put in again elsewhere.
-    cut: bool = false
     text: Option<str> = .None
-    /// Texts that were there before, as numbers, and where the line was in each. Undo comes back to them.
-    seen: Vec<(u32, u64)> = []
+    /// What was cut with the line in it, and not put in again yet.
+    clip: Option<str> = .None
+    /// Where the line was after so many steps of the note. Undo and redo come back to them.
+    places: Vec<(u64, Option<u64>)> = []
+    /// How many bytes were gone through to follow it so far, for tests.
+    work: u64 = 0
 }
 
-priv const SEEN_MOST: u64 = 400
+priv const PLACES_MOST: u64 = 400
 priv const FIRST: u32 = 0x811c9dc5
 
 priv fn mixed(h: u32, text: view str) -> u32 {
@@ -94,12 +97,11 @@ pub fn mark_at(src: view str, start: u64) -> Option<LineMark> {
 
 /// Where the line is in a text of which nothing else is known. Nothing when that is not sure.
 pub fn LineMark.find(m: LineMark, src: view str) -> Option<u64> {
+    if m.gone { return .None }
     let all = equals(src, m.raw)
-    if m.gone { return if m.nth < all.len() && all[m.nth] == m.start && mixed(FIRST, src) == m.whole { .Some(m.start) } else { .None } }
     // From an older version, that kept the words only.
     if m.of == 0 { return if all.len() == 1 { .Some(all[0]) } else { .None } }
     if all.len() != m.of { return .None }
-    if m.of == 1 { return .Some(all[0]) }
     if all[m.nth] == m.start && mixed(FIRST, src) == m.whole { return .Some(m.start) }
     if m.alone && mix_all([beside_line(src, a) for a in all]) == m.around { .Some(all[m.nth]) } else { .None }
 }
@@ -107,8 +109,7 @@ pub fn LineMark.find(m: LineMark, src: view str) -> Option<u64> {
 /// Holds the line that starts at `start`.
 pub fn keep_line(src: str, start: u64) -> Option<Kept> {
     let mark = mark_at(src, start) ?? return .None
-    let seen: Vec<(u32, u64)> = [(mark.whole, start)]
-    .Some(Kept { mark: move mark, text: .Some(src.clone()), seen: move seen })
+    .Some(Kept { mark: move mark, text: .Some(src.clone()) })
 }
 
 /// Holds a line that was marked before, in the text as it is now.
@@ -122,50 +123,76 @@ pub fn Kept.start(k: Kept) -> Option<u64> { if k.lost { .None } else { .Some(k.m
 
 /// What to know it by later.
 pub fn Kept.known(k: Kept) -> LineMark {
-    if k.text is .Some(src) && mark_at(src, k.mark.start) is .Some(m) { return LineMark { gone: k.lost, ..m } }
+    if k.lost { return LineMark { gone: true, ..k.mark.clone() } }
+    if k.text is .Some(src) && mark_at(src, k.mark.start) is .Some(m) { return m }
     k.mark.clone()
 }
 
-priv fn Kept.found(mut k: Kept, now: str, start: u64) {
-    let (_, end) = line_around(now, start)
-    // The rest of the mark is only made when it is asked for.
-    k.mark = LineMark { raw: now[start..end].clone(), start }
-    k.lost = false
-    k.cut = false
-    k.text = .Some(now.clone())
-    let print = mixed(FIRST, now)
-    if k.seen.is_empty() || k.seen[k.seen.len() - 1] != (print, start) { k.seen.push((print, start)) }
-    if k.seen.len() > SEEN_MOST { k.seen = k.seen[SEEN_MOST / 2..].to_vec() }
+/// The line is at `at` in the text as it is now, or gone.
+priv fn Kept.settle(mut k: Kept, now: str, at: Option<u64>) {
+    if at is .Some(start) {
+        let (_, end) = line_around(now, start)
+        // The rest of the mark is only made when it is asked for.
+        k.mark = LineMark { raw: now[start..end].clone(), start }
+        k.text = .Some(now.clone())
+        k.lost = false
+        k.clip = .None
+    } else { k.lose() }
+}
+
+pub fn Kept.lose(mut k: Kept) {
+    k.lost = true
+    k.text = .None
 }
 
 /// Another text is there now, and nobody knows what was done to it.
 pub fn Kept.look(mut k: Kept, now: str) {
+    k.places = []
+    if k.lost { return }
     let start: Option<u64> = if k.text is .Some(was) {
-        if was == now { .Some(k.mark.start) } else if !k.lost && untouched(was, now, k.mark) is .Some(at) { .Some(at) } else {
-            let m = k.known()
-            if k.cut { m.gone = false }
-            m.find(now)
-        }
+        if was == now { .Some(k.mark.start) } else if untouched(was, now, k.mark) is .Some(at) { .Some(at) } else { k.known().find(now) }
     } else { k.mark.find(now) }
-    k.settle(now, start, false)
+    k.settle(now, start)
 }
 
-priv fn Kept.settle(mut k: Kept, now: str, start: Option<u64>, cut: bool) {
-    let at = if start is .None { k.back_to(now) } else { start }
-    if at is .Some(there) { k.found(now, there) } else if !k.lost {
-        k.lost = true
-        k.cut = cut
-    }
+/// The note has had `steps` changes now. Later ones that were undone are forgotten.
+pub fn Kept.stood(mut k: Kept, steps: u64) {
+    k.places.retain() { p => p.0 < steps }
+    if k.places.len() >= PLACES_MOST { k.places = k.places[PLACES_MOST / 2..].to_vec() }
+    k.places.push((steps, k.start()))
 }
 
-/// A text that was there before has the line where it was then.
-priv fn Kept.back_to(k: Kept, now: str) -> Option<u64> {
-    let print = mixed(FIRST, now)
-    for i in 0..k.seen.len() {
-        let (p, at) = k.seen[k.seen.len() - 1 - i]
-        if p == print && at <= now.len() && starts_line(now, at) { return .Some(at) }
-    }
-    .None
+/// Undo or redo came to where the note had `steps` changes, so the line is where it was then.
+pub fn Kept.back_at(mut k: Kept, steps: u64, now: str) {
+    let i = k.places.find_index({ p => p.0 == steps }) ?? return
+    let (_, at) = k.places[i]
+    if at != k.start() { k.settle(now, at) }
+}
+
+pub fn Kept.forget_steps(mut k: Kept) { k.places = [] }
+
+/// The app put `clip` in at `from..to`. When that is what was cut, the line is in it.
+pub fn Kept.pasted(mut k: Kept, now: str, from: u64, to: u64, clip: str) {
+    if !k.lost || k.clip != .Some(clip.clone()) { return }
+    let at = [s for (s, l) in whole_lines(now, from, to) if l == k.mark.raw]
+    // Once only: what is put in again is a copy.
+    k.clip = .None
+    if at.len() == 1 { k.settle(now, .Some(at[0])) }
+}
+
+/// Whether the line that starts at `start` is still there in another text, with the same lines beside it.
+pub fn same_spot(was: str, start: u64, now: str) -> bool {
+    if was == now { return true }
+    if start > now.len() || !now.is_char_boundary(start) || !starts_line(now, start) { return false }
+    let (a, b) = spot_of(was, start)
+    let (c, d) = spot_of(now, start)
+    was[a..b] == now[c..d] && (a == 0) == (c == 0) && (b == was.len()) == (d == now.len())
+}
+
+/// From the start of the line above to the end of the one below.
+priv fn spot_of(src: str, start: u64) -> (u64, u64) {
+    let from = if start == 0 { 0 } else { line_around(src, start - 1).0 }
+    (from, line_end(src, std.num.min(line_end(src, start) + 1, src.len())))
 }
 
 priv fn starts_line(s: view str, at: u64) -> bool { at == 0 || s.byte(at - 1) == '\n' }
@@ -196,55 +223,119 @@ priv fn is_margin(s: view str) -> bool {
     true
 }
 
-/// The app wrote `n` bytes in place of the `gone` bytes at `at`, and the text says `now`.
-pub fn Kept.follow(mut k: Kept, now: str, at: u64, gone: u64, n: u64) {
-    let known = if k.text is .Some(was) && !k.lost && was.len() - gone + n == now.len() { k.after(was, now, at, at + gone, at + n) } else {
-        k.look(now)
-        return
+/// The app wrote these changes at once, in order, and the text says `now`. All are gone through once.
+pub fn Kept.follow(mut k: Kept, now: str, edits: Vec<Patch>) {
+    // Only undo or the clipboard brings it back.
+    if k.lost { return }
+    let .Some(was) = std.mem.take(mut k.text) else { return k.look(now) }
+    let (more, less) = (0u64, 0u64)
+    for e in edits {
+        more += e.text.len()
+        less += e.to - e.from
     }
-    k.settle(now, known, n == 0)
+    if less > was.len() || was.len() - less + more != now.len() {
+        k.text = .Some(move was)
+        return k.look(now)
+    }
+    k.work += was.len() + now.len() + more
+    let at = k.through(was, now, edits)
+    k.settle(now, at)
 }
 
-/// The start of the line after `at..to` became `at..end`.
-priv fn Kept.after(k: Kept, was: str, now: str, at: u64, to: u64, end: u64) -> Option<u64> {
+/// The start of the line after the changes.
+priv fn Kept.through(k: Kept, was: str, now: str, edits: Vec<Patch>) -> Option<u64> {
     let (first, last) = (k.mark.start, k.mark.start + k.mark.raw.len())
-    let new = now[at..end]
-    let breaks = new.contains("\n")
-    // Behind it.
-    let rest = now[at..]
-    if at > last || (at == last && (rest.is_empty() || rest.starts_with("\n") || rest.starts_with("\r\n"))) { return .Some(first) }
-    // Before it. What is left in front of it on its line may only move it in.
-    if to < first || (to == first && at < first) || (at == first && to == first && breaks) {
-        let start = first - to + end
-        let from = start
-        while from > 0 && now.byte(from - 1) != '\n' { from -= 1 }
-        return if is_margin(now[from..start]) { .Some(from) } else { .None }
+    // What was put in and taken out so far, and the same for what is before the line.
+    let (more, less) = (0u64, 0u64)
+    let start = first
+    // What is left in front of it on its line may only move it in, unless that was typed there.
+    let bare = false
+    // The stretch of changes in the line, before and after.
+    let stretch: Option<(u64, u64, u64, u64)> = .None
+    let (loud, gone) = (false, 0u64)
+    for e in edits {
+        let at = e.from - less + more
+        more += e.text.len()
+        less += e.to - e.from
+        if e.to <= first {
+            start = first - less + more
+            if e.to == first && (e.from < first || e.text.contains("\n")) { bare = true }
+            continue
+        }
+        if e.from > last { break }
+        // Behind it.
+        if e.from == last && (at == now.len() || now.byte(at) == '\n' || now[at..].starts_with("\r\n")) { continue }
+        let end = at + e.text.len()
+        stretch = if stretch is .Some((a, _, c, _)) { .Some((a, e.to, c, end)) } else { .Some((e.from, e.to, at, end)) }
+        if e.from < first || e.to > last || e.text.contains("\n") { loud = true }
+        gone += e.to - e.from
     }
-    // In it. When all of it was written anew it may be another one.
-    let anew = at == first && to == last && to > at
-    if at >= first && to <= last && !breaks && !anew { return .Some(first) }
-    k.among(was, now, at, to, end)
+    let from = start
+    while from > 0 && now.byte(from - 1) != '\n' { from -= 1 }
+    if bare && !is_margin(now[from..start]) { return .None }
+    let .Some((a, b, c, d)) = stretch else { return .Some(from) }
+    // When all of it was written anew it may be another one.
+    if !loud && gone < k.mark.raw.len() { return .Some(from) }
+    // A line beside it that another of the changes wrote in may say the same by now.
+    let (top, low) = (line_around(was, a).0, line_end(was, b))
+    let mixed_in = edits.any({ e => (e.to <= first && (e.to > top || (e.to == top && !e.text.ends_with("\n"))) && e.from < a) || (e.from > last && e.from <= low && e.from >= b) })
+    let there = if mixed_in { Option<u64>.None } else { k.among(was, now, (a, b), (c, d), from) }
+    if there is .None && edits.len() > 1 { k.moved(was, now, edits) } else { there }
 }
 
 /// The line among those that a larger change wrote: the only one that says the same, or that has the same words.
-priv fn Kept.among(k: Kept, was: str, now: str, at: u64, to: u64, end: u64) -> Option<u64> {
-    let from = at
-    while from > 0 && was.byte(from - 1) != '\n' { from -= 1 }
-    let old = lines_between(was, from, line_end(was, to))
-    let new = lines_between(now, from, line_end(now, end))
+priv fn Kept.among(k: Kept, was: str, now: str, old_part: (u64, u64), new_part: (u64, u64), start: u64) -> Option<u64> {
+    let (at, to) = old_part
+    let (new_at, end) = new_part
+    let old = lines_between(was, line_around(was, at).0, line_end(was, to))
+    let new = lines_between(now, line_around(now, new_at).0, line_end(now, end))
     let (raw, words) = (k.mark.raw.clone(), item_words(k.mark.raw))
     let same = [s for (s, l) in new if l == raw]
     if same.len() == 1 && [l.len() for (_, l) in old if l == raw].len() == 1 { return .Some(same[0]) }
     let alike = [s for (s, l) in new if item_words(l) == words]
     if !words.is_empty() && alike.len() == 1 && [l.len() for (_, l) in old if item_words(l) == words].len() == 1 { return .Some(alike[0]) }
     // Its first words stayed, and the rest went to the next line or came from there.
-    let start = k.mark.start
-    if at <= start || !same.is_empty() || !alike.is_empty() { return .None }
+    if at <= k.mark.start || !same.is_empty() || !alike.is_empty() { return .None }
     let (_, stop) = line_around(now, start)
     let line = now[start..stop].clone()
     let head = item_at(line) ?? return .None
-    if start + head.0 >= at || now[start + head.0..at].trim_view().is_empty() || old.any({ o => o.0 != start && item_words(o.1) == item_words(line) }) { return .None }
+    if start + head.0 >= new_at || now[start + head.0..new_at].trim_view().is_empty() || old.any({ o => o.0 != k.mark.start && item_words(o.1) == item_words(line) }) { return .None }
     .Some(start)
+}
+
+/// The line when the same step took it out in one place and put it in at another, as a card of a board goes to another column.
+priv fn Kept.moved(k: Kept, was: str, now: str, edits: Vec<Patch>) -> Option<u64> {
+    let words = item_words(k.mark.raw)
+    if words.is_empty() { return .None }
+    let (more, less, out) = (0u64, 0u64, 0u64)
+    let there: Vec<u64> = []
+    for e in edits {
+        let at = e.from - less + more
+        more += e.text.len()
+        less += e.to - e.from
+        for (_, l) in whole_lines(was, e.from, e.to) { if item_words(l) == words { out += 1 } }
+        for (s, l) in whole_lines(now, at, at + e.text.len()) { if item_words(l) == words { there.push(s) } }
+    }
+    if out == 1 && there.len() == 1 { .Some(there[0]) } else { .None }
+}
+
+/// The lines that lie wholly in `from..to`. Nothing outside is read.
+priv fn whole_lines(src: str, from: u64, to: u64) -> Vec<(u64, str)> {
+    let out: Vec<(u64, str)> = []
+    let at = from
+    if !starts_line(src, at) {
+        while at < to && src.byte(at) != '\n' { at += 1 }
+        at += 1
+    }
+    while at < to {
+        let end = at
+        while end < to && src.byte(end) != '\n' { end += 1 }
+        let past = end < src.len() && src.byte(end) == '\r' && end + 1 < src.len() && src.byte(end + 1) == '\n'
+        let stop = if end > at && end < src.len() && src.byte(end) == '\n' && src.byte(end - 1) == '\r' { end - 1 } else { end }
+        if end == src.len() || src.byte(end) == '\n' || past { out.push((at, src[at..stop].clone())) }
+        at = end + 1
+    }
+    out
 }
 
 priv fn lines_between(src: str, from: u64, to: u64) -> Vec<(u64, str)> {

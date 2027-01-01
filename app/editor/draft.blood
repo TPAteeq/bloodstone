@@ -70,6 +70,8 @@ pub struct Draft {
     wrote: Vec<index.Edit> = []
     defined: bool
     trail: Vec<Trail> = []
+    /// How many steps were put aside for a try.
+    past: u64 = 0
     undone: Vec<Trail> = []
     group: u64 = 0
     doing: Doing = .Nothing
@@ -152,7 +154,9 @@ priv fn Draft.turn_over(mut d: Draft, t: Trail, puts: bool, delta: ui.doc.EditDe
 fn Draft.follow(mut d: Draft, delta: ui.doc.EditDelta) {
     d.carry_places(delta.at, delta.at + delta.deleted_len, delta.inserted_len)
     if std.mem.take(mut d.held) is .Some(k) {
-        k.follow(d.doc.to_str(), delta.at, delta.deleted_len, delta.inserted_len)
+        let now = d.doc.to_str()
+        let text = now[delta.at..delta.at + delta.inserted_len].clone()
+        k.follow(now, [note.Patch { from: delta.at, to: delta.at + delta.deleted_len, text }])
         d.held = .Some(move k)
     }
     let still: Vec<AgentSpot> = []
@@ -180,13 +184,31 @@ fn Draft.put(mut d: Draft, from: u64, to: u64, text: str) {
     let before = d.sel
     let at = from + text.len()
     let delta = d.splice(from, to, text) ?? return
+    d.note_place(0)
     if d.trying { d.wrote.push(index.Edit { from, to, text: text.clone() }) }
     let spots = [p for p in d.spots if p.from <= to && p.to >= from]
     // Places in the note go along with what really changed.
     d.follow(ui.doc.EditDelta { at: from, deleted_len: to - from, inserted_len: text.len(), rev: delta.rev })
     d.sel = ui.doc.Selection { anchor: at, caret: at }
     d.trail.push(Trail { group: d.group, before, after: d.sel, spots: move spots })
+    d.note_place(0)
     d.undone = []
+}
+
+/// Keeps where the held line is after the steps so far, less `back`.
+fn Draft.note_place(mut d: Draft, back: u64) {
+    if std.mem.take(mut d.held) is .Some(k) {
+        k.stood(d.past + d.trail.len() - back)
+        d.held = .Some(move k)
+    }
+}
+
+/// Undo or redo came to a text that was there before.
+priv fn Draft.held_back(mut d: Draft) {
+    if std.mem.take(mut d.held) is .Some(k) {
+        k.back_at(d.past + d.trail.len(), d.doc.to_str())
+        d.held = .Some(move k)
+    }
 }
 
 /// Writes in the document alone. Nothing when that changes nothing.
@@ -220,6 +242,10 @@ pub fn Draft.undo(mut d: Draft) {
     // The document forgets its oldest edits. Half a step would be a text that nobody wrote.
     if d.doc.undo_len() < steps {
         d.trail = []
+        if std.mem.take(mut d.held) is .Some(k) {
+            k.forget_steps()
+            d.held = .Some(move k)
+        }
         return
     }
     while !d.trail.is_empty() && d.trail[d.trail.len() - 1].group == group {
@@ -227,6 +253,7 @@ pub fn Draft.undo(mut d: Draft) {
         let delta = d.doc.apply(d.doc.rev(), .Undo) ?? return
         d.trail.truncate(d.trail.len() - 1)
         d.follow(delta)
+        d.held_back()
         for p in last.spots {
             d.spots.retain() { q => q.id != p.id }
             d.spots.push(p)
@@ -249,6 +276,7 @@ pub fn Draft.redo(mut d: Draft) {
         d.turn_over(next, next.puts, delta)
         d.sel = next.after
         d.trail.push(next)
+        d.held_back()
     }
 }
 
@@ -712,7 +740,13 @@ pub fn Draft.change(mut d: Draft, edits: Vec<index.Edit>, doing: Doing = .Nothin
         d.held = move held
         return
     }
-    if held is .Some(k) { d.held = .Some(through_edits(move k, src, edits)) }
+    if held is .Some(k) {
+        // All at once, and not as the one large change that was written.
+        d.held = .Some(move k)
+        d.note_place(1)
+        d.held_through(edits)
+        d.note_place(0)
+    }
     let (a, b) = (was.anchor, was.caret)
     for i in 0..edits.len() {
         let e = edits[edits.len() - 1 - i]
@@ -722,6 +756,13 @@ pub fn Draft.change(mut d: Draft, edits: Vec<index.Edit>, doing: Doing = .Nothin
     d.sel = ui.doc.Selection { anchor: a, caret: b }
     d.end_step(steps)
     d.doing = doing
+}
+
+priv fn Draft.held_through(mut d: Draft, edits: Vec<index.Edit>) {
+    if std.mem.take(mut d.held) is .Some(k) {
+        k.follow(d.doc.to_str(), [note.Patch { from: e.from, to: e.to, text: e.text.clone() } for e in edits])
+        d.held = .Some(move k)
+    }
 }
 
 pub fn Draft.may_undo(d: Draft) -> bool { !d.trail.is_empty() }

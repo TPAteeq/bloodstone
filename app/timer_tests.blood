@@ -194,6 +194,135 @@ test "one Ctrl+Z in the list of tasks takes the time of the timer back" {
     }
 }
 
+test "the time of a deleted task is kept when another task gets its words" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            let (s, w) = timer_desk_of("- [ ] A\n- [ ] B\n")
+            go_to(mut s, "A")
+            say_timer(mut s, mut w, .Turn)
+            erase_part(mut s, mut w, 0, 8)
+            if s.open_draft() is .Some(i) { s.drafts[i].sel = ui.doc.Selection { anchor: 6, caret: 7 } }
+            write_timed(mut s, mut w, .Type { text: "A" })
+            pass_minutes(1)
+            step_timer(mut s, mut w, .Move { x: 4.0, y: 1.0 })
+            say_timer(mut s, mut w, .Stop)
+            assert file_text("/v/Work.md") == "- [ ] A\n" && s.data.timer.spare.len() == 1
+            assert s.commands().any({ c => c.name == "Add 1m of “A” to this task" }) && s.commands().any({ c => c.name == "Forget 1m of “A”" })
+        }
+    }
+}
+
+/// A clipboard that is a file.
+priv layer FileBoard: Board needs { std.sys.Fs } {
+    fn read() -> str { file_text("/clip") }
+    fn write(text: str) { put("/clip", text) }
+}
+
+test "a deleted or cut task gets its time only after undo, redo, or when it is pasted whole" {
+    for (way, want) in [("undo", "- [ ] A [spent:: 1m]\n- [ ] B\n"), ("redo", "- [ ] B\n- [ ] A [spent:: 1m]\n"), ("paste", "- [ ] B\n- [ ] A [spent:: 1m]\n"), ("copy", "- [ ] B\n- [ ] A\n"), ("type", "- [ ] B\n- [ ] A\n"), ("over", "- [ ] A\n")] {
+        provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide } {
+            provide { save.Notes.Disk("/v", "/b"), FileBoard } {
+                let (s, w) = timer_desk_of("- [ ] A\n- [ ] B\n")
+                go_to(mut s, "A")
+                say_timer(mut s, mut w, .Turn)
+                if s.open_draft() is .Some(i) { s.drafts[i].sel = ui.doc.Selection { anchor: 0, caret: if way == "over" { 16 } else { 8 } } }
+                if way == "over" {
+                    put("/clip", "- [ ] A\n")
+                    write_timed(mut s, mut w, .Paste)
+                } else { write_timed(mut s, mut w, if way == "type" { .Erase { back: true, word: false } } else { .Cut }) }
+                if way == "undo" { write_timed(mut s, mut w, .Undo) } else if way != "over" {
+                    if s.open_draft() is .Some(i) { s.drafts[i].go(8, false) }
+                    // The same words were copied elsewhere in the meantime.
+                    if way == "copy" {
+                        s.forget_clips()
+                        put("/clip", "- [ ] A\n")
+                    }
+                    write_timed(mut s, mut w, if way == "type" { .Type { text: "- [ ] A\n" } } else { .Paste })
+                }
+                if way == "redo" {
+                    for _ in 0..2 { write_timed(mut s, mut w, .Undo) }
+                    for _ in 0..2 { write_timed(mut s, mut w, .Redo) }
+                }
+                pass_minutes(1)
+                step_timer(mut s, mut w, .Move { x: 4.0, y: 1.0 })
+                say_timer(mut s, mut w, .Stop)
+                let is = file_text("/v/Work.md")
+                assert "$way: $is" == "$way: $want"
+                assert s.data.timer.spare.is_empty() == want.contains("spent")
+            }
+        }
+    }
+}
+
+/// The disk, where another program writes `/next` to Work.md as soon as that was read once.
+priv layer SwappedDisk: vault.Files needs { std.sys.Fs } {
+    fn list(dir: str) -> Vec<std.sys.DirEntry> fails { std.sys.IoError } { std.sys.Fs.list(dir)? }
+    fn read(path: str) -> Vec<u8> fails { std.sys.IoError } {
+        let out = std.sys.Fs.read(path)?
+        turn_over_file(path)
+        out
+    }
+    fn read_small(path: str, most: u64) -> std.bytes.Bytes fails { std.sys.IoError } {
+        let out = std.sys.Fs.read_regular_bounded(path, most)?
+        turn_over_file(path)
+        out
+    }
+    fn resolve(path: str) -> str fails { std.sys.IoError } { std.sys.Fs.resolve(path)? }
+    fn changed(path: str) -> i64 fails { std.sys.IoError } { std.sys.Fs.stat(path)?.modified.ns }
+    fn about(path: str) -> vault.About fails { std.sys.IoError } {
+        let st = std.sys.Fs.stat(path)?
+        vault.About { size: st.len, changed: st.modified.ns / 1_000_000, file: st.inode, disk: st.dev }
+    }
+}
+
+priv fn turn_over_file(path: str) needs { std.sys.Fs } {
+    let next = file_text("/next")
+    if !path.ends_with("Work.md") || next.is_empty() { return }
+    put(path, next)
+    put("/next", "")
+}
+
+test "a file that changes right after the task was found gives its time to no other task" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, HalfWide, NoBoard } {
+        provide { SwappedDisk } {
+            provide { save.Notes.Disk("/v", "/b") } {
+                for spare in [false, true] {
+                    let (s, w) = timer_desk_of("- [ ] A\n- [ ] B\n")
+                    go_to(mut s, "A")
+                    if spare {
+                        s.data.timer.spare = [state.Spare { raw: "- [ ] C", path: "Work.md", minutes: 1 }]
+                        let _ = update(mut s, timer(.Give { at: 0 }), ui.Cmds.new<Msg>())
+                    } else {
+                        say_timer(mut s, mut w, .Turn)
+                        pass_minutes(1)
+                        step_timer(mut s, mut w, .Move { x: 4.0, y: 1.0 })
+                        let _ = update(mut s, timer(.Stop), ui.Cmds.new<Msg>())
+                    }
+                    assert s.data.timer.asks.len() == 1
+                    put("/next", "- [ ] B\n")
+                    let _ = s.run_data()
+                    assert file_text("/next").is_empty() && s.data.timer.asks.is_empty()
+                    let text = if s.draft_at("Work.md") is .Some(i) { s.drafts[i].doc.to_str() } else { "" }
+                    assert text == "- [ ] A [spent:: 1m]\n- [ ] B\n"
+                    s.save_soon()
+                    step_timer(mut s, mut w, .Move { x: 5.0, y: 1.0 })
+                    assert !file_text("/v/Work.md").contains("B [spent")
+                }
+            }
+        }
+    }
+}
+
+test "replacing ten thousand words at once follows the line in one go" {
+    let src = "- [ ] A\n\n"
+    let line = "word ${std.text.repeat("x", 995)}\n\n"
+    for _ in 0..10_000 { src.push(line) }
+    let d = Draft.new("Work.md", src)
+    d.held = note.keep_line(src, 0)
+    d.change([index.Edit { from: 9 + n * line.len(), to: 13 + n * line.len(), text: "term" } for n in 0..10_000u64])
+    assert d.held is .Some(k) && k.start() == .Some(0) && k.work <= 3 * src.len()
+}
+
 /// Starts the timer in Work.md, shows something else, and stops it there after two minutes.
 priv fn stop_over(open: str, writes: bool, prepare: (mut State) -> ()) -> str needs { std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
     put("/v/B.base", "views:\n  - type: table\n    name: T\n")
@@ -308,10 +437,6 @@ test "at random, the time of a timer is in its own task or kept, and never in an
             let (s, w) = timer_desk_of("- [ ] A\n- [ ] A\n- [ ] B\n- [ ] A\n")
             if s.open_draft() is .Some(i) { s.drafts[i].go(10, false) }
             say_timer(mut s, mut w, .Turn)
-            // A text that was there before is the same for everyone who sees it. When the line was elsewhere in it, nobody can tell, and the round ends.
-            // It also ends when the line is gone and a single other one has its words, as after cutting it and putting it elsewhere.
-            let words = "- [ ] A"
-            let past: Vec<(str, str)> = [(timed_lines(lines, false), timed_lines(lines, true))]
             for _ in 0..6 {
                 let at = one_below(mut n, lines.len())
                 let from: u64 = 0
@@ -342,11 +467,6 @@ test "at random, the time of a timer is in its own task or kept, and never in an
                     }
                 }
                 let now = timed_lines(lines, false)
-                let own = timed_lines(lines, true)
-                if past.any({ p => p.0 == now && p.1 != own }) { return }
-                let mine = [l.0.clone() for l in lines if l.1]
-                if !mine.is_empty() { words = mine[0].clone() } else if [l.0.len() for l in lines if l.0 == words].len() == 1 { return }
-                past.push((now.clone(), own))
                 if one_below(mut n, 2) == 0 {
                     if s.draft_at("Work.md") is .Some(i) {
                         s.drafts[i].change([edit])

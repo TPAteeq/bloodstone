@@ -141,6 +141,7 @@ priv fn Draft.set_aside(mut d: Draft) -> BeforeTry {
     let doc = d.doc.clone()
     std.mem.swap(mut doc, mut d.doc)
     d.trying = true
+    d.past = d.trail.len()
     BeforeTry {
         doc: move doc, trail: std.mem.take(mut d.trail), undone: std.mem.take(mut d.undone), sel: d.sel, group: d.group, doing: d.doing, lack: d.lack, wish_x: d.wish_x, marked: d.marked.clone()
         spots: d.spots.clone(), held: d.held.clone(), aims: d.aims.clone(), aim: d.aim, late: d.late, composing: d.composing.clone(), due_ns: d.due_ns, since_ns: d.since_ns
@@ -154,6 +155,7 @@ priv fn Draft.put_back(mut d: Draft, move was: BeforeTry) {
         d.defined = note.may_define(was.doc.text())
     }
     d.trying = false
+    d.past = 0
     d.wrote = []
     d.doc = was.doc
     d.trail = was.trail
@@ -180,6 +182,7 @@ priv fn Draft.keep_try(mut d: Draft, move was: BeforeTry) {
     let tried = d.doc.rev()
     let edits = std.mem.take(mut d.wrote)
     d.trying = false
+    d.past = 0
     let steps = std.mem.take(mut d.trail)
     d.doc = was.doc
     d.trail = was.trail

@@ -14,14 +14,16 @@ priv fn seen_in(was: str, start: u64, now: str) -> Option<u64> {
 
 test "a held line is found surely or not at all after a change from outside" {
     for (was, start, now, want) in [
-        ("- [ ] A\n- [ ] B\n", 0u64, "- [ ] B\n", Option<u64>.None), ("- [ ] A\n- [ ] B\n", 0, "x\n- [ ] B\n- [ ] A", .Some(10))
+        ("- [ ] A\n- [ ] B\n", 0u64, "- [ ] B\n", Option<u64>.None)
+        // One line with the words is not enough when other lines are beside it now.
+        ("- [ ] A\n- [ ] B\n", 0, "x\n- [ ] B\n- [ ] A", .None), ("- [ ] A\n- [ ] B\n", 0, "- [ ] R\n- [ ] A\n", .None), ("x\ny\n- [ ] A\nz\nw\n", 4, "y\n- [ ] A\nz\n", .Some(2))
         // One of two is gone, renamed, or there is a third.
         (TWICE, 0, "- [ ] A\n", .None), (TWICE, 8, "- [ ] A\n", .None), (TWICE, 0, "- [ ] R\n- [ ] A\n", .None), (TWICE, 0, "$TWICE- [ ] A\n", .None)
         (TWICE, 0, TWICE, .Some(0)), (TWICE, 8, TWICE, .Some(8)), (TWICE, 8, "x\n$TWICE", .Some(10)), (TWICE, 0, "${TWICE}x\n", .Some(0))
         ("# M\n- [ ] A\n# T\n- [ ] A\n\nx", 16, "new\n# M\n- [ ] A\n# T\n- [ ] A\n\ny", .Some(20))
         ("# M\n- [ ] A\n# T\n- [ ] A\n", 16, "new\n# M\n- [ ] A\n- [ ] C\n# T\n- [ ] A\n", .None), ("# M\n- [ ] A\n# T\n- [ ] A\n", 4, "# T\n- [ ] A\n# M\n- [ ] A\n", .None)
         // Moved among equal ones.
-        ("- [ ] A\n- [ ] A\nB\n", 0, "- [ ] A\nB\n- [ ] A\n", .None), ("- [ ] A\r\nx\r\n", 0, "y\r\n- [ ] A\r\n", .Some(3)), ("- [ ] A", 0, "- [ ] AB", .None), ("- [ ] A", 0, "", .None)
+        ("- [ ] A\n- [ ] A\nB\n", 0, "- [ ] A\nB\n- [ ] A\n", .None), ("- [ ] A\r\nx\r\n", 0, "y\r\n- [ ] A\r\n", .None), ("- [ ] A\r\nx\r\n", 0, "y\r\n- [ ] A\r\nx\r\n", .Some(3)), ("- [ ] A", 0, "- [ ] AB", .None), ("- [ ] A", 0, "", .None)
     ] {
         let is = seen_in(was, start, now)
         assert "$was|$now|$is" == "$was|$now|$want"
@@ -35,7 +37,7 @@ priv struct Desk { text: str, held: Kept }
 
 priv fn Desk.write(mut d: Desk, from: u64, to: u64, words: str) {
     d.text = "${d.text[0..from]}$words${d.text[to..]}"
-    d.held.follow(d.text, from, to - from, words.len())
+    d.held.follow(d.text, [Patch { from, to, text: words.clone() }])
 }
 
 priv fn desk_of(text: str, start: u64) -> Desk { Desk { text: text.clone(), held: keep_line(text, start) ?? Kept { mark: LineMark { raw: "", start: 0 } } } }
@@ -53,25 +55,88 @@ test "a held line is followed through what is written, and lost with its line" {
         ("- [ ] A\n- [ ] B\n", 8, 0, 15, "\t- [ ] A\n\t- [x] B", .Some((9, "\t- [x] B"))), ("- [ ] A\n- [ ] A\n", 0, 0, 15, "\t- [ ] A\n\t- [ ] A", .None)
     ] {
         let d = desk_of(text, start)
+        d.held.stood(3)
         d.write(from, to, words)
+        d.held.stood(4)
         let is: Option<(u64, str)> = if d.held.start() is .Some(at) { .Some((at, d.held.known().raw)) } else { .None }
         assert "$text|$words|$is" == "$text|$words|$want"
-        // Undo writes the old text again, and all is as before.
+        // Undo writes the old text again, and all is as before. Redo makes the same of it.
         d.write(from, from + words.len(), text[from..to].clone())
+        d.held.back_at(3, d.text)
         assert d.text == text && d.held.start() == .Some(start)
+        d.write(from, to, words)
+        d.held.back_at(4, d.text)
+        assert d.held.start() == (if want is .Some((at, _)) { .Some(at) } else { Option<u64>.None })
     }
 }
 
-test "a line that was cut and put elsewhere is the same when no other looks like it" {
-    let d = desk_of("- [ ] A\n- [ ] B\n", 0)
-    d.write(0, 8, "")
-    assert d.held.start() is .None
-    d.write(8, 8, "- [ ] A\n")
-    assert d.held.start() == .Some(8)
-    let e = desk_of("- [ ] A\n- [ ] A\n- [ ] B\n", 0)
-    e.write(0, 8, "")
-    e.write(16, 16, "- [ ] A\n")
-    assert e.held.start() is .None
+test "a line that is gone comes back with what was cut, and never by its words" {
+    for (clip, put, want) in [("- [ ] A\n", "- [ ] A\n", Option<u64>.Some(8)), ("- [ ] A\n", "- [ ] A", .None), ("- [ ] A\n- [ ] C\n", "- [ ] A\n- [ ] C\n", .Some(8)), ("- [ ] A\n- [ ] A\n", "- [ ] A\n- [ ] A\n", .None)] {
+        let d = desk_of("- [ ] A\n- [ ] B\n", 0)
+        d.write(0, 8, "")
+        // Typed again, or another one renamed: it is not the same.
+        d.write(8, 8, "- [ ] A\n")
+        assert d.held.start() is .None
+        d.held.look("- [ ] A\n")
+        d.held.look("- [ ] A\n- [ ] B\n")
+        assert d.held.start() is .None && keep_mark(d.held.known(), "- [ ] A\n- [ ] B\n").start() is .None
+        let e = desk_of("- [ ] A\n- [ ] B\n", 0)
+        e.write(0, 8, "")
+        e.held.clip = .Some(clip.clone())
+        e.write(8, 8, put)
+        assert e.held.start() is .None
+        e.held.pasted(e.text, 8, 8 + put.len(), put)
+        assert e.held.start() == want
+    }
+}
+
+test "changes that are written at once are followed in one go" {
+    for (text, start, edits, want) in [
+        // A line above and a change in it, as a task that repeats does.
+        ("- [ ] A\n", 0u64, [(0u64, 0u64, "- [x] A\n"), (6, 7, "New")], Option<u64>.Some(8)), ("- [ ] A b\n", 0, [(6, 7, "x"), (8, 9, "y")], .Some(0))
+        // Taken out here and put in there.
+        ("# M\n- [ ] A\n# T\n- [ ] B\n", 4, [(4, 12, ""), (16, 16, "- [x] A\n")], .Some(8)), ("# M\n- [ ] A\n# T\n- [ ] A\n", 4, [(4, 12, ""), (16, 24, "- [ ] A\n")], .None)
+        ("- [ ] A\n- [ ] B\n", 0, [(0, 8, ""), (14, 15, "A")], .None), ("- [ ] B\n- [ ] A\n", 8, [(6, 7, "A"), (7, 15, "")], .None), ("- [ ] A\r\nx\r\ny\r\n", 0, [(0, 9, ""), (12, 12, "- [ ] A\r\n")], .Some(3))
+        // Written anew in parts.
+        ("- [ ] A\n", 0, [(0, 6, "- [ ] "), (6, 7, "B")], .None), ("x\n- [ ] A\ny\n", 2, [(0, 2, ""), (9, 11, "")], .Some(0))
+    ] {
+        let all = [Patch { from: f, to: t, text: w.clone() } for (f, t, w) in edits]
+        let now = ""
+        let at: u64 = 0
+        for e in all {
+            now.push("${text[at..e.from]}${e.text}")
+            at = e.to
+        }
+        now.push(text[at..].clone())
+        let k = keep_line(text, start) ?? return
+        k.follow(now, all)
+        let is = k.start()
+        assert "$text|$now|$is" == "$text|$now|$want"
+    }
+}
+
+test "ten thousand changes at once cost no more than a few looks at the text" {
+    // Beside the line, in it, and with new lines in it.
+    for (line, gap, word) in [("- [ ] A\n\n", "\n\n", "term"), ("- [ ] A ", " ", "term"), ("- [ ] A ", " ", "te\nrm")] {
+        let src = line.clone()
+        let now = line.clone()
+        let all: Vec<Patch> = []
+        for _ in 0..10_000 {
+            all.push(Patch { from: src.len(), to: src.len() + 4, text: word.clone() })
+            src.push("word xxxxxxxxxxxxxxx$gap")
+            now.push("$word xxxxxxxxxxxxxxx$gap")
+        }
+        let k = keep_line(src, 0) ?? return
+        k.follow(now, all)
+        assert k.start() == .Some(0) && k.work <= 3 * (src.len() + now.len())
+    }
+}
+
+test "a line stays at its spot only between the same two lines" {
+    for (was, start, now, want) in [
+        ("- [ ] 09:00 Work\n- [ ] 09:00 Read\n", 0u64, "- [ ] 09:00 Rest\n- [ ] 09:00 Work\n", false), ("a\nb\nc\nd\n", 2, "a\nb\nc\nx\n", true), ("a\nb\nc\n", 2, "a\nb\nx\n", false)
+        ("a\nb\nc\n", 2, "x\nb\nc\n", false), ("a\nb\nc\n", 2, "n\na\nb\nc\n", false), ("a\na\na\n", 2, "a\na\n", false), ("a", 0, "a", true), ("a\nb", 2, "a\nb\n", false), ("a\nb", 2, "é", false), ("ab\nb", 3, "", false)
+    ] { let is = same_spot(was, start, now); assert "$was|$now|$is" == "$was|$now|$want" }
 }
 
 /// Lines with a name of their own that nothing in the text tells: only the test knows which is which.
@@ -89,8 +154,7 @@ test "at random, a held line is never taken for another one" (seed: u64) {
     if all[mine].line == "\n" { return }
     let id = all[mine].id
     let held = keep_line(named_text(all), named_at(all, mine)) ?? return
-    // Where the line was in every text so far. A text that comes again is the same for everyone who sees it.
-    let past: Vec<(str, Option<u64>)> = [(named_text(all), .Some(held.mark.start))]
+    let steps: u64 = 0
     for _ in 0..25 {
         if all.is_empty() { all.push(Named { id: next, line: "- [ ] B\n" }) }
         let was = named_text(all)
@@ -129,20 +193,21 @@ test "at random, a held line is never taken for another one" (seed: u64) {
         }
         let now = named_text(all)
         // A new start of the app knows only what was saved.
-        if d.below(6) == 0 { held = keep_mark(held.known(), now) } else if inside { held.follow(now, edit.0, edit.1 - edit.0, edit.2.len()) } else { held.look(now) }
+        if d.below(6) == 0 { held = keep_mark(held.known(), now) } else if inside { 
+            steps += 1
+            held.follow(now, [Patch { from: edit.0, to: edit.1, text: edit.2.clone() }])
+            held.stood(steps)
+        } else { held.look(now) }
         let at = all.find_index({ l => l.id == id })
         let truth: Option<u64> = if at is .Some(i) { .Some(named_at(all, i)) } else { .None }
         if held.start() is .Some(found) {
             let raw = held.known().raw
             assert now[found..].starts_with(raw)
-            // Right, or the text is one that was there before, or it is the only line with these words since the own one went away.
-            let again = past.any({ p => p.0 == now && p.1 == .Some(found) })
-            let only = truth is .None && equals(now, raw).len() == 1
+            // Right, or nobody can tell: from outside came the same text as before, in which equal lines changed places.
             let right = truth == .Some(found)
-            let told = if right || again || only { "" } else { "in the app $inside, edit $edit, was\n$was\nnow\n$now\nfound $found, but it is $truth" }
+            let told = if right || (was == now && truth is .Some(_)) { "" } else { "in the app $inside, edit $edit, was\n$was\nnow\n$now\nfound $found, but it is $truth" }
             assert told == ""
             if !right { return }
         }
-        past.push((now, truth))
     }
 }
