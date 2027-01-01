@@ -981,7 +981,9 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             s.touched = true
         }
         .Sections => {
+            let was = s.around.over
             s.show_side(.Sections)
+            if was && !s.around.over && s.pane.editing { cmds.focus(s.note_field()) }
         }
         .Section { block } => {
             s.open_fold(block)

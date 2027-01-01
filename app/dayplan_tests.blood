@@ -320,6 +320,18 @@ test "undo takes a drag back when the plan lies over a split window" {
             assert !s.around.over
             plan_undo(mut s, mut w)
             assert file_text("/v/1970-01-02.md") == "- [ ] \n- [ ] call\n"
+            // The list of sections opens and closes with keys of its own.
+            let _ = update(mut s, .Sections, ui.Cmds.new<Msg>())
+            step_plan(mut s, mut w, .Move { x: 9.0, y: 1.0 })
+            assert s.around.over
+            let (x, y) = (s.width - 60.0, 600.0f32)
+            step_plan(mut s, mut w, .Move { x, y })
+            step_plan(mut s, mut w, .Down { x, y })
+            step_plan(mut s, mut w, .Up { x, y })
+            assert s.around.over && w.focused() != s.note_field()
+            step_plan(mut s, mut w, .Key { key: .Char { ch: 'o' }, mods: ui.Mods { cmd: true, shift: true } })
+            step_plan(mut s, mut w, .Move { x: 10.0, y: 1.0 })
+            assert !s.around.over && w.focused() == s.note_field()
         }
     }
 }
