@@ -39,7 +39,10 @@ priv fn is_plain_name(name: str) -> bool { !name.is_empty() && !name.starts_with
 
 /// Where a pull and push would go. Nothing is asked over the network.
 pub fn way(root: str) -> Result<Way, str> needs { std.sys.Process } {
-    let branch = match git(root, ["symbolic-ref", "--quiet", "--short", "HEAD"]) { .Ok(b) => line_of(b), .Err(_) => return .Err("no branch is checked out, so there is nothing to pull or push") }
+    let branch = match git(root, ["symbolic-ref", "--quiet", "HEAD"]) { .Ok(b) => line_of(b), .Err(_) => "" }
+    // It may also lead to something that is no branch.
+    if !branch.starts_with("refs/heads/") { return .Err("no branch is checked out, so there is nothing to pull or push") }
+    branch = branch[11..].clone()
     if !is_plain_name(branch) { return .Err("this branch has a name that cannot be used here") }
     let remotes = match git(root, ["remote"]) { .Ok(r) => [l.clone() for l in r.lines() if !l.is_empty()], .Err(why) => return .Err(why) }
     if remotes.is_empty() { return .Err("this repository has no remote. Add one with git remote add origin ADDRESS") }
@@ -120,9 +123,11 @@ pub fn look(root: str, to: Way) -> Result<Pull, str> needs { std.sys.Process, st
     let address = match address_of(root, to.remote) { .Ok(a) => a, .Err(why) => return .Err(why) }
     if now != to || shown_url(address) != to.url { return .Err("the branch or its remote changed. Look again and press once more") }
     if unfit(root) is .Some(why) { return .Err(why) }
-    if is_unfinished(root) { return .Err(BROKE_OFF) }
+    if is_unfinished(root) is .Some(why) { return .Err(why) }
     if is_halfway(root) { return .Err("git is in the middle of a merge or something like it. End that in the Terminal first") }
     let own = to.own()
+    if !is_own_ref(root, "refs/heads/${to.branch}") { return .Err("the branch ${to.branch} leads to another place on the disk. Nothing was changed. Look at it in the Terminal") }
+    if !is_own_ref(root, own) { return .Err("$own leads to something else in this repository. Nothing was changed. Look at it in the Terminal") }
     let head = match git(root, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]) { .Ok(h) => line_of(h), .Err(_) => return .Err("there are no commits yet") }
     let was = match git(root, ["rev-parse", "--verify", "--quiet", own.clone()]) { .Ok(h) => line_of(h), .Err(_) => "" }
     let said = match far(root, address, ["ls-remote", "--heads", THERE.clone(), "refs/heads/${to.there}"]) { .Ok(t) => t, .Err(why) => return .Err(why) }
@@ -172,13 +177,13 @@ pub fn look(root: str, to: Way) -> Result<Pull, str> needs { std.sys.Process, st
 /// With `follow` the branch belongs to it from now on, as `--set-upstream` does, which git knows only for the names of branches.
 priv fn note_tip(root: str, to: Way, p: Pull, tip: str, follow: bool) needs { std.sys.Process } {
     if tip.is_empty() || (tip == p.was && !follow) || address_of(root, to.remote) != .Ok(p.address.clone()) { return }
-    let _ = git(root, ["update-ref", "-m", "sync by Bloodstone", to.own(), tip.clone(), p.was.clone()])
+    let _ = git(root, ["update-ref", "--no-deref", "-m", "sync by Bloodstone", to.own(), tip.clone(), p.was.clone()])
     if follow { for (key, value) in [("remote", to.remote.clone()), ("merge", "refs/heads/${to.there}")] { let _ = git(root, ["config", "branch.${to.branch}.$key", value.clone()]) } }
 }
 
 /// Brings in what `look` found, joins it, and sends what is new here. The commit that joins two lines is made apart from all files, and
 /// taken in like any other (`take_in`).
-pub fn finish(root: str, to: Way, p: Pull) -> Result<Synced, str> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+pub fn finish(root: str, to: Way, p: Pull) -> Result<Synced, str> needs { std.sys.Process, std.sys.Env, std.sys.Fs, save.Notes } {
     if !is_still(root, to.branch, p.head) { return .Err("$MOVED. Nothing was changed. Try again") }
     if stands_in_way(root, p.brings) is .Some(why) { return .Err(why) }
     let joined = p.came > 0 && p.ahead > 0
@@ -296,7 +301,7 @@ priv fn count_words(n: u64) -> str { if n == 1 { "1 commit" } else { "$n commits
 /// Commits everything that changed under `root`. Nothing when there is nothing, or something else is going on.
 pub fn commit_all(root: str, message: str) -> Result<Option<str>, str> needs { std.sys.Process, std.sys.Fs } {
     if is_halfway(root) { return .Ok(.None) }
-    if is_unfinished(root) { return .Err(BROKE_OFF) }
+    if is_unfinished(root) is .Some(why) { return .Err(why) }
     let items = match status(root) { .Ok(i) => i, .Err(why) => return .Err(why) }
     if items.is_empty() { return .Ok(.None) }
     match commit(root, items, message) { .Ok(id) => .Ok(.Some(id)), .Err(why) => .Err(why) }

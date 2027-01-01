@@ -2,7 +2,7 @@
 namespace repo
 
 /// `a` has sent its first commit, and `b` is a copy.
-priv fn both_same() -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+priv fn both_same() -> str needs { save.Notes, std.sys.Process, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
     let root = two_copies()?
     assert go("$root/a") is .Ok(_)
     sh(root, "git clone -q far.git b && cd b && $MADE")?
@@ -10,7 +10,7 @@ priv fn both_same() -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } fa
 }
 
 test "a commit that a replacement only claims to hold is not pushed away" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, save.Notes.Disk("/", "/tmp/bloodstone-kept") } {
         let root = both_same()?
         let (a, b) = ("$root/a", "$root/b")
         sh(b, "echo WORDS > words.md && git add . && git commit -qm R && git push -q origin main")?
@@ -23,7 +23,7 @@ test "a commit that a replacement only claims to hold is not pushed away" {
 }
 
 test "without all of the history nothing is pulled or pushed" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, save.Notes.Disk("/", "/tmp/bloodstone-kept") } {
         let root = both_same()?
         let (a, b) = ("$root/a", "$root/b")
         sh(a, "echo 6 >> n.md && git commit -qam six")?
@@ -41,7 +41,7 @@ test "without all of the history nothing is pulled or pushed" {
 }
 
 test "settings for merges do not change what a pull brings" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, save.Notes.Disk("/", "/tmp/bloodstone-kept") } {
         let root = both_same()?
         let (a, b) = ("$root/a", "$root/b")
         sh(a, "echo 'REMOTE WORDS' > n.md && git commit -qam words")?
@@ -60,7 +60,7 @@ test "settings for merges do not change what a pull brings" {
 }
 
 test "programs that the settings of a repository name are not started, and where they are needed nothing is done" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, save.Notes.Disk("/", "/tmp/bloodstone-kept") } {
         let root = both_same()?
         let (a, b) = ("$root/a", "$root/b")
         let run = "echo ran >> $root/ran"
@@ -86,7 +86,7 @@ test "programs that the settings of a repository name are not started, and where
 }
 
 test "a remote that brings a filter is refused" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, save.Notes.Disk("/", "/tmp/bloodstone-kept") } {
         let root = both_same()?
         let (a, b) = ("$root/a", "$root/b")
         sh(a, "echo '*.md filter=x' > .gitattributes && git add . && git commit -qm f && git push -q origin main")?
@@ -97,7 +97,7 @@ test "a remote that brings a filter is refused" {
 }
 
 test "when only some files could be written they are put back, the branch stays, and all of it is said" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, save.Notes.Disk("/", "/tmp/bloodstone-kept") } {
         let root = two_copies()?
         let (a, b) = ("$root/a", "$root/b")
         sh(a, "mkdir locked && echo old > a.md && echo old > gone.md && echo old > locked/b.md && git add . && git commit -qm more")?
@@ -117,7 +117,7 @@ test "when only some files could be written they are put back, the branch stays,
 }
 
 test "files of a pull that broke off are not committed by themselves until all is clean again" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, save.Notes.Disk("/", "/tmp/bloodstone-kept") } {
         if std.sys.Env.var("RACE") is .Some(root) {
             // The pull ends in its middle: a file is there, and git does not work any more.
             assert go("$root/b") is .Err(_)
@@ -141,7 +141,7 @@ test "files of a pull that broke off are not committed by themselves until all i
 }
 
 test "a branch that is switched to meanwhile gets nothing" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, save.Notes.Disk("/", "/tmp/bloodstone-kept") } {
         if std.sys.Env.var("RACE") is .Some(root) {
             let reset = "git checkout -qf main; $APART_AGAIN; git reset -q --hard base; git branch -f other base"
             // The other branch is where it was, and its files are its own. Nothing of ours is half there.
@@ -152,6 +152,125 @@ test "a branch that is switched to meanwhile gets nothing" {
         sh("$root/a", APART)?
         false_git(root)?
         assert again_in(root)?
+        std.sys.Fs.remove_tree(root)?
+    }
+}
+
+test "a sign of ours that leads to something else is refused, and nothing is changed through it" {
+    provide { std.sys.Host, save.Notes.Disk("/", "/tmp/bloodstone-kept") } {
+        let root = both_same()?
+        let b = "$root/b"
+        let was = sh(b, "git for-each-ref; cat .git/HEAD")?
+        let blob = sh(b, "git rev-parse HEAD:n.md")?
+        for set in ["git symbolic-ref refs/bloodstone/unfinished refs/heads/main", "git symbolic-ref refs/bloodstone/unfinished refs/heads/none", "git update-ref refs/bloodstone/unfinished $blob", "git symbolic-ref refs/bloodstone/other refs/heads/main", "mkdir -p .git/refs/bloodstone; echo nonsense > .git/refs/bloodstone/unfinished", "git branch unfinished; ln -s heads .git/refs/bloodstone", "mkdir .git/refs/bloodstone; ln -s ../heads/main .git/refs/bloodstone/unfinished"] {
+            sh(b, set)?
+            let here = "git for-each-ref refs/heads refs/remotes; ls -l .git/refs/bloodstone .git/refs/bloodstone/ | grep -v total; cat .git/refs/bloodstone/* 2>/dev/null; true"
+            let before = sh(b, here)?
+            let (pulled, made) = (go(b), commit_all(b, "x"))
+            assert "$set ${pulled is .Err(why) && why.contains("refs/bloodstone")} ${made is .Err(_)}" == "$set true true"
+            assert sh(b, here)? == before
+            sh(b, "mv .git/refs/bloodstone ../signs-$$(ls .. | wc -l | tr -d ' '); git branch -D unfinished 2>/dev/null; true")?
+        }
+        assert sh(b, "git for-each-ref; cat .git/HEAD")? == was && go(b) == .Ok(Synced { came: 0, went: 0 })
+        std.sys.Fs.remove_tree(root)?
+    }
+}
+
+test "a name for the remote's branch that leads to one of ours, or a HEAD outside the branches, is refused" {
+    provide { std.sys.Host, save.Notes.Disk("/", "/tmp/bloodstone-kept") } {
+        let root = both_same()?
+        let (a, b) = ("$root/a", "$root/b")
+        sh(a, "echo 6 >> n.md && git commit -qam six")?
+        assert go(a) is .Ok(_)
+        sh(b, "git branch keep && git symbolic-ref refs/remotes/origin/main refs/heads/keep")?
+        let was = sh(b, "git rev-parse keep main")?
+        assert go(b) is .Err(_) && sh(b, "git rev-parse keep main")? == was
+        sh(b, "git symbolic-ref -d refs/remotes/origin/main; git update-ref refs/notes/x HEAD; git symbolic-ref HEAD refs/notes/x")?
+        assert way(b) is .Err(why) && why.contains("no branch") && sh(b, "git rev-parse keep main refs/notes/x | uniq | wc -l | tr -d ' '")? == "1"
+        std.sys.Fs.remove_tree(root)?
+    }
+}
+
+/// `b` is at a commit with these files, and `a` has sent another one that changes them and `locked/b.md`, which cannot be written in `b`.
+priv fn half_locked(old: str, new: str) -> str needs { save.Notes, std.sys.Process, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let root = two_copies()?
+    let a = "$root/a"
+    sh(a, "mkdir locked && echo old > locked/b.md && $old && git add -A && git commit -qm old")?
+    assert go(a) is .Ok(_)
+    sh(root, "git clone -q far.git b && cd b && $MADE && git tag base")?
+    sh(a, "echo new > locked/b.md && $new && git add -A && git commit -qm new")?
+    assert go(a) is .Ok(_)
+    sh(root, "chmod 555 b/locked")?
+    root
+}
+
+/// Another program saves a note before every third step of git, from the step `first` on, and the note has those words at the end.
+priv fn words_stay(first: u64) needs { save.Notes, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if std.sys.Env.var("RACE") is .Some(root) {
+        let b = "$root/b"
+        for i in 0..30 {
+            let step = first + 3 * i
+            sh(b, "export RACING=1; echo : > ../before; chmod 755 locked; git reset -q --hard base; git update-ref -d refs/bloodstone/unfinished; chmod 555 locked; echo 0 > ../n")?
+            let .Ok(w) = way(b) else { assert false; return }
+            let .Ok(p) = look(b, w) else { assert false; return }
+            sh(b, "export RACING=1; echo 0 > ../n; echo '[ $$1 = $step ] && echo LOCAL ONLY > $b/a.md' > ../before")?
+            assert finish(b, w, p) is .Err(_)
+            let came = steps_done(root)? >= step
+            let now = sh(b, "export RACING=1; cat a.md")?
+            assert "$step $now" == "$step ${if came { "LOCAL ONLY" } else { "old" }}"
+            if !came { return }
+        }
+        assert false
+    }
+    let root = half_locked("echo old > a.md", "echo new > a.md")?
+    false_git(root)?
+    assert again_in(root)?
+    sh(root, "chmod 755 b/locked")?
+    std.sys.Fs.remove_tree(root)?
+}
+
+test "words that are saved while files are put back stay, whenever that is: first part" { provide { std.sys.Host, save.Notes.Disk("/", "/tmp/bloodstone-kept") } { words_stay(1)? } }
+
+test "words that are saved while files are put back stay, whenever that is: second part" { provide { std.sys.Host, save.Notes.Disk("/", "/tmp/bloodstone-kept") } { words_stay(2)? } }
+
+test "words that are saved while files are put back stay, whenever that is: third part" { provide { std.sys.Host, save.Notes.Disk("/", "/tmp/bloodstone-kept") } { words_stay(3)? } }
+
+test "a note that became a folder is put back, unless something else is in there" {
+    provide { std.sys.Host, save.Notes.Disk("/", "/tmp/bloodstone-kept") } {
+        if std.sys.Env.var("RACE") is .Some(root) {
+            assert go("$root/b") is .Err(why) && why.contains("a.md") && why.contains("its text is in the last commit")
+            return
+        }
+        let root = half_locked("echo ORIGINAL > a.md && mkdir d && echo x > d/x.md", "mv a.md ../gone && mkdir -p a.md/deep && echo new > a.md/part.md && echo new > a.md/deep/y.md && mv d ../gone-d && echo file > d")?
+        let b = "$root/b"
+        assert go(b) is .Err(why) && why.contains("as before")
+        assert sh(b, "git status --porcelain; cat a.md d/x.md; git for-each-ref refs/bloodstone")? == "ORIGINAL\nx"
+        // What somebody put into the folder meanwhile stays where it is.
+        false_git(root)?
+        std.sys.Fs.write("$root/after", std.bytes.of_str("case \"$$1\" in *' read-tree '*) echo own > $b/a.md/own.md;; esac\n"))?
+        assert again_in(root)?
+        assert sh(b, "cat a.md/own.md a.md/part.md a.md/deep/y.md; git show HEAD:a.md")? == "own\nnew\nnew\nORIGINAL" && commit_all(b, "x") is .Err(_)
+        sh(root, "chmod 755 b/locked")?
+        std.sys.Fs.remove_tree(root)?
+    }
+}
+
+test "a file that git ignores and that appears just before the files change is not written over" {
+    provide { std.sys.Host, save.Notes.Disk("/", "/tmp/bloodstone-kept") } {
+        if std.sys.Env.var("RACE") is .Some(root) {
+            assert go("$root/b") is .Err(why) && why.contains("scratch.md")
+            return
+        }
+        let root = both_same()?
+        let (a, b) = ("$root/a", "$root/b")
+        sh(a, "echo scratch.md > .gitignore && git add . && git commit -qm i")?
+        assert go(a) is .Ok(_) && go(b) is .Ok(_)
+        sh(a, "echo REMOTE > scratch.md && git add -f scratch.md && git commit -qm s")?
+        assert go(a) is .Ok(_)
+        false_git(root)?
+        std.sys.Fs.write("$root/before", std.bytes.of_str("case \" $$* \" in *' update-index '*) echo LOCAL ONLY > $b/scratch.md;; esac\n"))?
+        assert again_in(root)?
+        assert sh(b, "cat scratch.md; git for-each-ref refs/bloodstone")? == "LOCAL ONLY"
         std.sys.Fs.remove_tree(root)?
     }
 }
