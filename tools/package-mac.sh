@@ -3,7 +3,7 @@
 #   tools/package-mac.sh [VERSION]
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
-version=${1:-0.5.0}
+version=${1:-0.6.0}
 app=dist/Bloodstone.app
 mkdir -p bin dist
 blood build bloodsidian.main --release -o bin/bloodstone
