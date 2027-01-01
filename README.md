@@ -50,14 +50,14 @@ You need a Mac with Apple silicon and macOS 15 or later.
 
 ## Measured
 
-On one Apple silicon laptop, with the 39 demo notes:
+On one Apple silicon laptop, with the 43 demo notes:
 
 | | |
 |---|---|
-| App on disk | 19 MB (10 MB to download) |
+| App on disk | 24 MB (13 MB to download) |
 | First frame | about 0.09 s after start, measured without a window |
-| Memory when idle | 43 MB (peak while starting: 206 MB) |
-| Stress test | 60 s of the app and a script changing the same notes, with 25 renames and 12 changes across many notes: 421 and 158 words written, none lost |
+| Memory when idle | 29 MB, measured without a window (peak while starting: 205 MB) |
+| Stress test | 60 s of the app and a script changing the same notes, with 23 renames and 21 changes across many notes: 519 and 177 words written, none lost |
 | Random use | 2000 sessions of random clicks, drags and keys on the sample notes: no crash |
 
 ## Known limits
@@ -171,6 +171,8 @@ On one Apple silicon laptop, with the 39 demo notes:
 
 ![Tasks from every note](docs/images/tasks.png)
 
+![The day beside the note, with tasks at their hours](docs/images/day.png)
+
 - Daily and weekly notes (`Cmd+D`, `Cmd+Shift+D`), templates, and the vault's `.obsidian` settings for folders and
   note names. Settings are only read, never written.
 - Renaming or moving a note updates every link that would break, across the vault, and `Cmd+Z` takes the rename and
@@ -192,6 +194,9 @@ On one Apple silicon laptop, with the 39 demo notes:
 - **Flashcards** ("Review flashcards" in the palette) are written as for the plugin Spaced Repetition: `question::answer`, `:::` for both directions, `?` or `??` on a line of its own between longer ones, and `==words==` that are
   left out, in notes with a tag `#flashcards` or `#flashcards/deck`. `Space` shows the answer, `1` to `4` say how well you knew it, `Cmd+Z` takes that back. The next day is kept in the note, in the plugin's own comment, so both can be used in turn.
   Cards that the plugin plans with FSRS are left alone, and other tags or signs set in the plugin are not read.
+
+![A flashcard with its answer](docs/images/flashcards.png)
+
 - **Related notes** at the end of the links panel share rare words, tags or links with the open note, and say which. This happens on your Mac, without any service. Languages written without spaces are compared poorly.
 - Properties that lie within another one are shown as a tree.
 - Times of files are those the clock showed then, also across summer time, and dates with a time zone are shown in yours. An exported page shows a base as its table.
@@ -213,6 +218,9 @@ On one Apple silicon laptop, with the 39 demo notes:
   also in a list, a quote, a callout or a table, but not in a heading or code. In a table all of it is.
   `F5` shows them; **Export the slides as one web page** writes a page without a script and without the speaker's words,
   also not in its contents, footnotes or titles, nor on the cards of a canvas or in a box that a slide shows.
+
+![A slide made from a note](docs/images/slides.png)
+
 - Boxes of the Admonition plugin (` ```ad-note `, with `title:` and `collapse:`) are drawn like callouts.
 - A ` ```toc ` block lists the headings (`style: number`, `min_depth:`, `max_depth:`, `title:`).
 - Links to headings also work in GitHub's form, such as `#whats-new` for "What's new?", and follow when the heading is renamed.
@@ -429,6 +437,9 @@ These are in the command palette (`Cmd+P`).
   a change it proposes waits in the review list until you accept it, also in the open note. Before the first question in a vault it tells you that notes go to that program's company, and asks.
   Each question gets a way into Bloodstone that only it can use; when that cannot be made, nothing is asked.
   **Put into the note** shows the exact text of the answer first, as for a link, and adds just that to the open note when you have seen all of it and say yes.
+
+![Asking Claude about the open note](docs/images/ask.png)
+
 - **Import** (palette): an unpacked Notion export, an Evernote `.enex`, a Kindle's `My Clippings.txt` or a Readwise CSV. You see what would be made and where,
   everything goes into a new folder, and `Cmd+Z` takes it back. Books get one note each in `Books`, and importing again adds only what is new, wherever you moved the note: it is known by its property `book-id`.
   A file that is too large, or has a table that is too long, is refused as a whole, with the line.
