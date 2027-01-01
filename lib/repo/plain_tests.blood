@@ -274,3 +274,34 @@ test "a file that git ignores and that appears just before the files change is n
         std.sys.Fs.remove_tree(root)?
     }
 }
+
+test "what lies behind a link is not taken aside when a pull breaks off" {
+    provide { std.sys.Host, save.Notes.Disk("/", "/tmp/bloodstone-kept") } {
+        let out = std.text.trim(sh("/tmp", "mktemp -d")?)
+        std.sys.Fs.write("$out/n.md", std.bytes.of_str("WORDS\n"))?
+        let root = half_locked("ln -s $out locked/link", "rm locked/link && mkdir locked/link && echo WORDS > locked/link/n.md")?
+        assert go("$root/b") is .Err(why) && why.contains("locked/link")
+        assert std.sys.Fs.read_text("$out/n.md")? == "WORDS\n"
+        sh(root, "chmod 755 b/locked")?
+        std.sys.Fs.remove_tree(root)?
+        std.sys.Fs.remove_tree(out)?
+    }
+}
+
+test "what came and cannot go to the backups is named, and not committed by itself" {
+    provide { std.sys.Host } {
+        provide { save.Notes.Disk("/", "/tmp/bloodstone-kept") } {
+            let root = half_locked("echo old > a.md", "echo new > a.md")?
+            let b = "$root/b"
+            sh(root, "mkdir -p kept/.from-pulls && chmod 555 kept/.from-pulls")?
+            provide { save.Notes.Disk("/", "$root/kept") } {
+                assert go(b) is .Err(why) && why.contains(".bloodsidian-")
+                assert sh(b, "cat a.md")? == "old" && commit_all(b, "x") is .Err(_)
+                // Once it is gone, all goes on.
+                sh(root, "rm b/.bloodsidian-*; chmod 755 b/locked kept/.from-pulls")?
+                assert go(b) == .Ok(Synced { came: 1, went: 0 }) && sh(b, "cat a.md; git for-each-ref refs/bloodstone")? == "new"
+            }
+            std.sys.Fs.remove_tree(root)?
+        }
+    }
+}

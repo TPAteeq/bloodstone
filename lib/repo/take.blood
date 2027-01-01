@@ -174,6 +174,8 @@ priv fn put_back(root: str, branch: str, head: str, goal: str, moves: Vec<Move>,
     let broke = "not all files could be written, so the branch $branch did not move ($why). $BROKE_OFF"
     let top = match git(root, ["rev-parse", "--show-toplevel"]) { .Ok(t) => line_of(t), .Err(_) => return broke }
     let (written, missed, folders, stay): (Vec<str>, Vec<str>, Vec<str>, Vec<str>) = ([], [], [], [])
+    // What was taken aside and could not go to the backups.
+    let kept: Vec<str> = []
     // A note that became a folder first, with all in it, then what is new, and then the others: their places may be free only now.
     for turn in 0..3 {
         for m in moves {
@@ -184,6 +186,11 @@ priv fn put_back(root: str, branch: str, head: str, goal: str, moves: Vec<Move>,
             if turn != (if was_note || folders.contains(m.path) { 0u64 } else if m.kind == "A" { 1 } else { 2 }) || folders.contains(m.path) { continue }
             // In a folder with something else in it nothing is moved.
             if stay.any({ f => m.path.starts_with("$f/") }) { continue }
+            // Behind a link there is another place, and git wrote nothing there.
+            if is_behind_link(top, m.path) {
+                if !missed.contains(m.path) { missed.push(m.path.clone()) }
+                continue
+            }
             if inside {
                 written.push(m.path.clone())
                 continue
@@ -211,12 +218,12 @@ priv fn put_back(root: str, branch: str, head: str, goal: str, moves: Vec<Move>,
             if is_what_came(top, aside, m, moves) && (m.kind == "A" || write_old(top, m.path)) {
                 if was_note { folders.push(m.path.clone()) }
                 written.push(m.path.clone())
-                let _ = save.Notes.store_aside(aside)
+                if !save.Notes.store_aside(aside) { kept.push(aside) }
             } else {
                 if was_note { stay.push(m.path.clone()) }
                 missed.push(m.path.clone())
                 // When something newer is there, this goes to the backups.
-                if !save.Notes.give_back(aside, at) { let _ = save.Notes.store_aside(aside) }
+                if !save.Notes.give_back(aside, at) && !save.Notes.store_aside(aside) { kept.push(aside) }
             }
         }
     }
@@ -226,10 +233,22 @@ priv fn put_back(root: str, branch: str, head: str, goal: str, moves: Vec<Move>,
         let kind = kind_at("$top/${m.path}")
         if m.kind == "D" && kind is .Some(.Dir) { left.push("${m.path} (a folder is there now, and its text is in the last commit)") } else if own.contains(m.path) || (m.kind == "A" && !(kind is .None | .Some(.Dir))) { left.push(m.path.clone()) }
     }
+    for k in kept { left.push("${k.strip_prefix("$top/") ?? k} (set aside here, as it could not go to the backups)") }
     // Another window may have taken the sign away before the files changed.
     let _ = if left.is_empty() { all_done(root) } else { note_unfinished(root, goal) is .Ok(_) }
     if written.is_empty() && left.is_empty() { return "nothing was pulled, and the branch $branch did not move: $why" }
     "not all files could be written, so the branch $branch did not move. Not written: ${some_of(missed)}. ${if left.is_empty() { "${some_of(written)}: written, and now as before again" } else { "Look at these, they are not as before: ${some_of(left)}" }}"
+}
+
+/// Whether one of the folders on the way to a file is a link.
+priv fn is_behind_link(top: str, path: str) -> bool needs { std.sys.Fs } {
+    let parts = path.split("/")
+    let at = top.clone()
+    for i in 0..parts.len() - 1 {
+        at = "$at/${parts[i]}"
+        if kind_at(at) is .Some(.Symlink) { return true }
+    }
+    false
 }
 
 /// Writes the text that git's own list has for this file. Without `-f` it only makes what is not there.

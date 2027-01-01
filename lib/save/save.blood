@@ -167,7 +167,8 @@ pub layer Notes.On(root: str, backup: str): Notes needs { Disk, std.sys.Fs, std.
         try {
             let folder = "$backup/.from-pulls"
             std.sys.Fs.make_dir_all(folder)?
-            move_all(from, spare_name(folder))?
+            // Not to another disk: a program that has it open could still write into it while it is copied.
+            std.sys.Fs.rename(from, spare_name(folder))?
             true
         } catch { std.sys.IoError { .. } => false }
     }
@@ -193,21 +194,6 @@ pub layer Notes.Disk(root: str, backup: str): Notes needs { std.sys.Fs, std.sys.
     fn take_aside(at: str) -> Result<str, str> { provide { Disk.Unknown } { provide { Notes.On(root, backup) } { Notes.take_aside(at) } } }
     fn give_back(from: str, at: str) -> bool { provide { Disk.Unknown } { provide { Notes.On(root, backup) } { Notes.give_back(from, at) } } }
     fn store_aside(from: str) -> bool { provide { Disk.Unknown } { provide { Notes.On(root, backup) } { Notes.store_aside(from) } } }
-}
-
-/// Moves a file or folder, also to another disk. There each file is copied first, and an empty folder with a hidden name stays.
-priv fn move_all(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    try {
-        std.sys.Fs.rename(from, to)?
-        return
-    } catch { std.sys.IoError { .. } => () }
-    if std.sys.Fs.lstat(from)?.kind is .Dir {
-        std.sys.Fs.make_dir_all(to)?
-        for e in std.sys.Fs.list(from)? { move_all("$from/${e.name}", "$to/${e.name}")? }
-        return
-    }
-    let _ = std.sys.Fs.copy_file_with(from, to, std.sys.CopyOptions {})?
-    let _ = drop_file(from)
 }
 
 /// Changes nothing.
