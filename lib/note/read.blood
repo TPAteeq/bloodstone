@@ -573,6 +573,13 @@ priv fn Reader.take(mut r: Reader, b: md.Batch, mut inl: md.Inlines, all: view s
 /// Reads a note. Anything that is not Markdown comes out as plain text; nothing makes this fail. A `strict` reading is for a page
 /// that others will see: a private remark without a clear end hides all that follows it, and `Note.cut` says where.
 pub fn read(src: str, strict: bool = false) -> Note {
+    let n = read_plain(src, strict)
+    if may_define(src) { n.number_feet() }
+    n
+}
+
+/// The same, with the calls of footnotes as they are written.
+fn read_plain(src: str, strict: bool) -> Note {
     let front = front_end(src)
     let veils = find_veils(src, front, strict)
     let (n, leak) = read_body(src[front..src.len()], front, veils.all, strict)
@@ -592,7 +599,6 @@ pub fn read(src: str, strict: bool = false) -> Note {
     n.cut = veils.cut
     n.front = front
     n.take_all_lines(src)
-    if may_define(src) { n.number_feet() }
     n
 }
 

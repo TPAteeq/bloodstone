@@ -258,12 +258,11 @@ priv fn slug_of(target: str) -> str {
 }
 
 /// The page. `n` is the note as it is shown, with other notes in their places. With `slides` it is cut where slides end; what is only for
-/// the speaker must be gone before the note was read, see `note.watched_text`. Should such a block still be here, it is left out with all behind it.
+/// the speaker should be gone by now, see `note.Talk.watched`, and is left out here as well: each block says itself what it is.
 pub fn page(n: note.Note, title: str, art: Art, look: theme.Theme, slides: bool = false) -> str {
     let m = Maker {}
     m.put("<!doctype html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta name=\"generator\" content=\"Bloodstone\">\n<title>${escaped(title)}</title>\n<style>\n${style(look, art.cards)}${if slides { SLIDES } else { "" }}</style>\n</head>\n<body>\n<main>\n")
     if slides { m.put("<section><div>\n") }
-    let speech = false
     let used: std.Map<str, bool> = std.Map.new()
     m.ids = heading_ids(n, mut used)
     m.headings = n.headings()
@@ -272,17 +271,14 @@ pub fn page(n: note.Note, title: str, art: Art, look: theme.Theme, slides: bool 
         let b = n.blocks[i].clone()
         if b.is_veiled() || n.is_blank_title(b) { continue }
         if slides {
-            if b.cuts_slides() {
+            if b.role is .Cut && b.group is .None {
                 if m.defs is .Some(_) { m.put("</dl>\n") }
                 m.defs = .None
                 while !m.open.is_empty() { m.close(n) }
                 m.put("</div></section>\n<section><div>\n")
-                speech = false
                 continue
             }
-            // A second guard: such a block should be gone by now, and never comes on a slide.
-            if b.is_speech() { speech = true }
-            if speech { continue }
+            if b.role is .Speech { continue }
         }
         m.inside = n.embed_of(b)
         let id = if b.is_foot() && !(b.marker is .None) { slug_of("#^${b.id}") } else { "" }

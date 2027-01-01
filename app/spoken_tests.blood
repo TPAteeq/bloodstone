@@ -83,3 +83,102 @@ test "slides and the map in the app leave out what is said, and keep it for the 
         }
     }
 }
+
+test "a marker after a break in a note that is shown inside hides all behind it" {
+    for inner in ["Seen<br>\n**no**te: SECRET\n", "Seen<br>\nnote: SECRET\n\n- SECRET", "Seen\\\n*n*ote: SECRET", "> Seen\n> note: SECRET", "- Seen<br>note: SECRET\n- SECRET"] {
+        provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+            provide { save.Notes.Disk("/e", "/b"), export.Outbox.Disk("/out") } {
+                let page = slides_page("# Public\n\n![[other]]\n\n---\n\n# Next\n", inner)
+                if page.contains("SECRET") || !page.contains("Seen") || page.count("<section>") != 2 { std.test.fail_msg("$inner gives ${page[(page.find("<section>") ?? 0)..]}") }
+            }
+        }
+    }
+}
+
+test "what a query says makes no speaker's words and no slide" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b"), export.Outbox.Disk("/out") } {
+            let page = slides_page("---\nlabel: \"note: public information\"\nline: \"--\"\n---\n# Public\n\n`= this.label`\n\n`= this.line`\n\nThis paragraph must remain public.\n\n---\n\n# Next\n")
+            assert page.contains("note: public information") && page.contains("must remain public") && page.count("<section>") == 2
+        }
+    }
+}
+
+test "the message says so when words went with the speaker's to be sure" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b"), export.Outbox.Disk("/out") } {
+            std.sys.Fs.make_dir_all("/out")?
+            for (inner, said) in [("| Seen | note: SECRET |\n|---|---|\n| a | b |", true), ("Seen\n\nnote: SECRET", false)] {
+                let s = desk("# Public\n\n![[other]]\n\n---\n\n# Next\n")
+                put("/e/other.md", inner)
+                tell(mut s, .Noted)
+                tell(mut s, .More { act: .Slides { act: .Export } })
+                let _ = s.run_export()
+                if s.notice.contains("Something was left out") != said { std.test.fail_msg("$inner: ${s.notice}") }
+                assert !(std.sys.Fs.read_text("/out/n slides.html") catch { _ => "SECRET" }).contains("SECRET")
+            }
+        }
+    }
+}
+
+/// Some slides. Each word that begins with PUB stands before any marker in its slide, in a block of its own.
+priv fn some_talk(mut n: u64, mut words: Vec<str>, other: str) -> str {
+    let marks: Vec<str> = ["note:", "NOTE:", "**no**te:", "*n*ote:", "==note==:", "~~note~~:", "[note:](https://SECRET.org)", "[[SECRET|note: a]]", "no%%SECRET%%te:", "&#110;ote:"]
+    let fore: Vec<str> = ["", "", "- ", "> ", "> [!info] ", "1. ", "Same<br>", "Same<br>\n", "Same\n", "Same\\\n", "> Same\n> ", "- Same<br>", "> [!tip] Same\n> ", "| a |\n|---|\n| ", "| a | ", "*Same\nb* c\n", "- [ ] ", "[Same](u)<br>\n"]
+    let shown: Vec<str> = ["@", "# @", "- @\n- @", "> @", "> [!info] @\n> @", "| @ | @ |\n|---|---|\n| @ | @ |", "**@** `x`", "@<br>@", "@\n@", "`= this.label`\n\n@", "```\nnote: @\n```", "## Note: @"]
+    let hidden: Vec<str> = ["SECRET", "## SECRET", "- SECRET\n  - SECRET", "> SECRET", "> [!info] SECRET\n> SECRET", "| SECRET |\n|---|\n| SECRET |", "```\nSECRET\n```", "a[^s]\n\n[^s]: SECRET", "[SECRET]: https://SECRET.org", "note: SECRET", "SECRET ^SECRET", "a ^[SECRET]", "![SECRET](a.png)", "SECRET %%a%%"]
+    let out: Vec<str> = []
+    for _ in 0..1 + roll_next(mut n, 3) {
+        let slide: Vec<str> = []
+        for _ in 0..1 + roll_next(mut n, 3) {
+            let (part, first) = ("", true)
+            for piece in shown[roll_next(mut n, shown.len())].split("@") {
+                if !first {
+                    words.push("PUB${words.len()}X")
+                    part.push(words[words.len() - 1])
+                }
+                part.push(piece)
+                first = false
+            }
+            slide.push(part)
+        }
+        if !other.is_empty() && roll_next(mut n, 2) == 0 { slide.push("![[$other]]") }
+        if roll_next(mut n, 3) > 0 {
+            let at = fore[roll_next(mut n, fore.len())].clone()
+            let mark = marks[roll_next(mut n, marks.len())].clone()
+            // A bar in a cell would end it.
+            if at.starts_with("| ") { mark = mark.replace("SECRET|", "") }
+            slide.push(if at == "| a | " { "$at$mark SECRET |\n|---|---|\n| SECRET | b |" } else if at.starts_with("| ") { "$at$mark SECRET |" } else { "$at$mark SECRET" })
+            for _ in 0..roll_next(mut n, 4) { slide.push(hidden[roll_next(mut n, hidden.len())].clone()) }
+        }
+        out.push(std.text.join(slide, "\n\n"))
+    }
+    std.text.join(out, "\n\n---\n\n")
+}
+
+priv fn roll_next(mut n: u64, most: u64) -> u64 {
+    n = n.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    (n >> 33) % most
+}
+
+test "in any talk, with notes inside, the secret is nowhere and the public words are all there" (seed: u64) {
+    let n = seed
+    for _ in 0..12 {
+        provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+            provide { save.Notes.Disk("/e", "/b"), export.Outbox.Disk("/out") } {
+                let words: Vec<str> = []
+                let deep = some_talk(mut n, mut words, "")
+                put("/e/deep.md", deep)
+                // Only the first level of notes inside is shown, so what is below it need not be there.
+                words = []
+                let inner = some_talk(mut n, mut words, "deep")
+                let own = words.len()
+                let host = some_talk(mut n, mut words, "")
+                let src = "---\nlabel: \"note: public\"\n---\n# Top\n\n![[other]]\n\n---\n\n$host\n\n---\n\n# Next"
+                let page = slides_page(src, inner)
+                let lost = [w.clone() for w in words if !page.contains(w)]
+                if page.contains("SECRET") || !lost.is_empty() || own == 0 { std.test.fail_msg("lost $lost in ${std.json.encode(src)} with ${std.json.encode(inner)}") }
+            }
+        }
+    }
+}

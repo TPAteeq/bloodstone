@@ -41,7 +41,8 @@
   `app/editor/aimed.blood` decides once which note a click or key is for, when it comes (`State.wish_here`, `State.wish`): never push a bare `Wish`,
   and never look for the note again later. A place that cannot be found for sure is refused with a line. What is drawn on a block and changes it (a box, a button) asks `State.ask_block`. A tool that takes chosen text asks `State.chosen_in` which note it is from. `--show embed` puts the cursor in the first one.
 - **Slides and the map:** `lib/note/slides.blood` says where slides end, `app/slides.blood` and `app/mind.blood` draw over the whole window.
-  What others may see is made from `note.watched_text`, before anything reads the note. Only `Block.speech_at` of the read note says what is speech, never the raw letters.
+  `note.talk_of` decides once, on each note's own blocks as they were read, and writes it in `Block.role`. Nothing that is put in later (an embed, an answer) makes or unmakes speech or a slide.
+  What others may see is made from `Talk.watched`; while `Library.watching` is set, notes inside come like that too. In doubt a whole block is speech, and the message after the export says so.
   `--show slides|slides-next|speech|mind|mind-folded|export-slides|save-mind`; the last two write a file, so set `BLOODSTONE_EXPORTS`.
 - **Stand-ins:** `app/blocks/given_blocks.blood` puts blocks in the place of `ad-` and `toc` code, in a group `Found` like a query's answer,
   so that they take no cursor; `Page.boxed` says where their tasks are written. `app/blocks/captions.blood` reads what stands behind the `|` of a picture.

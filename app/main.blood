@@ -28,7 +28,7 @@ fn start(args: Args, saved: state.Saved, mut sh: ui.Window) -> State needs { ui.
 }
 
 /// Loads and lays out whatever the next frame needs. True when a note was loaded.
-fn ready(mut s: State, sh: ui.Window) -> bool needs { ui.WindowHost, vault.Files } {
+fn ready(mut s: State, sh: ui.Window) -> bool needs { ui.WindowHost, vault.Files, std.sys.Clock } {
     provide { Ruler.Window(sh.host_handle()), Board.Window(sh.host_handle()) } {
         // Typing belongs to the note that was open when it was typed, so it goes first.
         s.run_ops()

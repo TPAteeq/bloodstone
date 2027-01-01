@@ -128,13 +128,25 @@ priv fn mind_spot(s: State, n: u64, share: f32) -> (f32, f32) {
     (s.more.mind.x + (a.x + a.w * share) * s.more.mind.zoom, s.more.mind.y + (a.y + a.h / 2.0) * s.more.mind.zoom)
 }
 
+/// The blocks between the rules of a note.
+priv fn parts_at_rules(n: note.Note) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let from: u64 = 0
+    for i in 0..=n.blocks.len() {
+        if i < n.blocks.len() && !(n.blocks[i].kind is .Rule && n.blocks[i].group is .None) { continue }
+        if i > from { out.push((from, i)) }
+        from = i + 1
+    }
+    out
+}
+
 test "every slide keeps its own rows, places and groups, and all are parted in one go" {
     provide { std.sys.MemFs, vault.Files.Disk } {
         let src = ""
         let many: u64 = 5000
         for i in 0..many { src.push("| [ ] item $i |\n|---|\n\n${if i % 2 == 0 { "~~~ad-tip\n- [ ] task $i\n~~~" } else { "> quote $i" }}\n\n---\n\n") }
         let p = read_page(src, "n.md", Library {})
-        let parts = [(x.from, x.speech) for x in p.note.slides()]
+        let parts = parts_at_rules(p.note)
         assert parts.len() == many
         let steps: u64 = 0
         let all = p.split(parts, mut steps)
@@ -166,7 +178,7 @@ test "a slide with parts of other notes knows whose they are" {
             s.refresh(vault.list_all("/e"))
             turn(mut s)
             let p = s.pane.reader.page
-            let parts = [(x.from, x.speech) for x in p.note.slides()]
+            let parts = parts_at_rules(p.note)
             let steps: u64 = 0
             let all = p.split(parts, mut steps)
             assert all.len() == 3 && all[0].boxes.is_empty() && all[0].note.groups.is_empty() && all[1].boxes.len() == 2 && all[2].boxes.len() == 1 && all[2].boxes[0].path == "N.md"

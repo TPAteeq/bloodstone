@@ -41,7 +41,7 @@ priv fn Bench.tell(mut b: Bench, name: str) needs { std.sys.Stdio, std.sys.Fs } 
 }
 
 /// Draws a frame. The time that the graphics chip takes does not count.
-priv fn frame(mut b: Bench, mut s: State, mut sh: ui.Window, mut w: ui.Scene<Msg>) needs { ui.WindowHost, vault.Files } {
+priv fn frame(mut b: Bench, mut s: State, mut sh: ui.Window, mut w: ui.Scene<Msg>) needs { ui.WindowHost, vault.Files, std.sys.Clock } {
     let _ = ready(mut s, sh)
     w.invalidate()
     let kind = w.step_host_with(s, mut sh, draw)
@@ -51,7 +51,7 @@ priv fn frame(mut b: Bench, mut s: State, mut sh: ui.Window, mut w: ui.Scene<Msg
 }
 
 /// Sends one event and draws what comes of it.
-priv fn poke(mut b: Bench, mut s: State, mut sh: ui.Window, mut w: ui.Scene<Msg>, e: ui.Input) needs { ui.WindowHost, vault.Files } {
+priv fn poke(mut b: Bench, mut s: State, mut sh: ui.Window, mut w: ui.Scene<Msg>, e: ui.Input) needs { std.sys.Clock, ui.WindowHost, vault.Files } {
     w.input_with(mut s, e, draw, update)
     frame(mut b, mut s, mut sh, mut w)
 }

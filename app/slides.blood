@@ -46,7 +46,7 @@ fn Page.part_of(p: Page, from: u64, to: u64) -> Page {
     all.pop() ?? Page {}
 }
 
-fn Page.has_slides(p: Page) -> bool { p.note.slides().len() > 1 }
+fn Page.has_slides(p: Page) -> bool { p.note.has_slides() }
 
 fn State.act_on_slides(mut s: State, act: SlidesAct) {
     let last = std.num.max(s.more.slides.pages.len(), 1) - 1
@@ -87,34 +87,37 @@ fn State.act_on_slides(mut s: State, act: SlidesAct) {
     }
 }
 
-/// A note that is shown inside one with slides, without its own words for the speaker.
-fn watched_note(src: str, strict: bool) -> Inlaid {
-    let text = note.watched_text(src)
-    Inlaid { note: note.read(text, strict), text }
-}
-
-/// Makes the slides from what the note says now. What is on them is made of a text without the words for the speaker.
-priv fn State.make_slides(mut s: State) needs { vault.Files } {
+/// Makes the slides from what the note says now.
+priv fn State.make_slides(mut s: State) needs { vault.Files, std.sys.Clock } {
     let path = s.path()
     let src = s.source_of(path) ?? (match vault.read_note(s.lib.root, path) { .Ok(t) => t, .Err(_) => "" })
-    let told = note.read(src, true).speeches(src)
-    let shown = note.read(note.watched_text(src))
+    let talk = note.talk_of(src)
+    let shown = talk.watched()
     let inside: std.Map<str, Inlaid> = std.Map.new()
-    let _ = make_page(shown, path, s.lib, .None, mut inside)
-    for p in inside.keys() { if vault.read_note(s.lib.root, p) is .Ok(text) { inside.insert(p.clone(), watched_note(text, false)) } }
+    s.lib.watching = true
     let page = make_page(shown, path, s.lib, .None, mut inside)
-    // The blocks where each slide begins, to find the one that is being read.
-    let starts: Vec<u64> = []
-    let (from, cuts) = (0u64, 0u64)
+    if !page.asks.is_empty() {
+        // The answers in the app also know what is said.
+        s.more.slides.watched = [path.clone()]
+        for p in inside.keys() { s.more.slides.watched.push(p.clone()) }
+        let answers = s.answers_for_others(page.asks, SLIDES_NS).own
+        std.mem.swap(mut s.lib.answers, mut answers)
+        page = make_page(shown, path, s.lib, .None, mut inside)
+        std.mem.swap(mut s.lib.answers, mut answers)
+        s.more.slides.watched = []
+    }
+    s.lib.watching = false
+    let said = talk.said()
+    // The blocks of each slide. One without a word for anybody is none.
     let parts: Vec<(u64, u64)> = []
+    let nth: Vec<u64> = []
+    let (from, cuts) = (0u64, 0u64)
     for i in 0..=page.note.blocks.len() {
-        if i < page.note.blocks.len() && !page.note.blocks[i].cuts_slides() { continue }
-        let said = ""
-        for t in told { if t.cuts == cuts { said = said_in(src[t.from..t.to].clone()) } }
-        if i > from || !said.is_empty() {
+        if i < page.note.blocks.len() && !(page.note.blocks[i].role is .Cut && page.note.blocks[i].group is .None) { continue }
+        if i > from || !said[cuts].is_empty() {
+            nth.push(cuts)
             parts.push((from, i))
-            s.more.slides.said.push(said)
-            starts.push(if from < page.note.blocks.len() { page.note.blocks[from].start } else { src.len() })
+            s.more.slides.said.push(said[cuts].clone())
         }
         from = i + 1
         cuts += 1
@@ -126,23 +129,19 @@ priv fn State.make_slides(mut s: State) needs { vault.Files } {
     s.more.slides.at = std.num.min(s.more.slides.at, std.num.max(s.more.slides.pages.len(), 1) - 1)
     if top > 0 && top < s.pane.reader.rows.len() {
         let b = s.pane.reader.page.note.blocks[s.pane.reader.rows[top].block].clone()
-        if !s.pane.reader.page.note.is_embedded(b) { for i in 0..starts.len() { if starts[i] <= b.start { s.more.slides.at = i } } }
+        if !s.pane.reader.page.note.is_embedded(b) {
+            let before: u64 = 0
+            for x in talk.note.blocks { if x.role is .Cut && x.start < b.start { before += 1 } }
+            for i in 0..nth.len() { if nth[i] <= before { s.more.slides.at = i } }
+        }
     }
 }
 
-/// The words for the speaker as plain lines.
-priv fn said_in(text: str) -> str {
-    let out: Vec<str> = []
-    for b in note.read(text).blocks {
-        let words = b.text.plain.clone()
-        if out.is_empty() && words.contains(":") { words = words[(words.find(":") ?? 0) + 1..].trim() }
-        if !words.is_empty() { out.push(if b.marker is .None { words } else { "• $words" }) }
-    }
-    std.text.join(out, "\n")
-}
+/// How long the answers on the slides may take, because the app waits for them.
+const SLIDES_NS: u64 = 2_000_000_000
 
 /// Lays the slide on show out as large as it fits. True when there is something new to draw.
-pub fn State.run_slides(mut s: State) -> bool needs { vault.Files, Ruler } {
+pub fn State.run_slides(mut s: State) -> bool needs { vault.Files, Ruler, std.sys.Clock } {
     if !s.more.slides.on { return false }
     if s.more.slides.fresh {
         s.more.slides.fresh = false
