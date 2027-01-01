@@ -402,5 +402,8 @@ fn State.show_ask(mut s: State, name: str) {
     s.hear_ask(.Text { id: 1, text: "Start with the **oldest** job:\n\n1. Look at [[Queue is stuck]].\n2. Then write down what you found in [[Ideas]].\n\n| Note | Why |\n| --- | --- |\n| [[Home]] | It lists what is open |\n" })
     if name == "ask-put" { s.hear_ask(.Text { id: 1, text: "\n%%Remember: [the list](https://example.org/list) is old%%" }) }
     s.hear_ask(.End { id: 1, why: "" })
-    if name == "ask-put" { s.act_on_ask(.Put) }
+    if name == "ask-put" {
+        s.may_edit = true
+        s.act_on_ask(.Put)
+    }
 }
