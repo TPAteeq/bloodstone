@@ -224,6 +224,12 @@ pub fn Json.number(j: Json, name: str) -> Option<f32> {
 
 const FARTHEST: f64 = 1_000_000.0
 
+/// Whether a node with this place is read again once it is written.
+pub fn Area.fits(a: Area) -> bool {
+    for n in [a.x, a.y, a.w, a.h] { if !(n.to_f64() > -FARTHEST && n.to_f64() < FARTHEST) { return false } }
+    a.w >= 1.0 && a.h >= 1.0
+}
+
 /// A text as JSON, written as JavaScript would.
 pub fn quoted(text: str) -> str {
     let out = std.bytes.Bytes.new()

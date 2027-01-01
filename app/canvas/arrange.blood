@@ -18,6 +18,8 @@ fn order(act: OrderAct) -> Msg { .Canvas { act: .Order { act } } }
 /// How far a new card stands from the one that it is made beside.
 const BESIDE: f32 = 80.0
 
+const FAR_OUT: str = "That is too far out for a canvas, so nothing was changed."
+
 /// Whether node `n` lies in a folded group.
 fn Desk.is_hidden(d: Desk, n: u64) -> bool { n < d.stands.len() && d.stands[n] != n }
 
@@ -35,16 +37,15 @@ fn Desk.edge_curve(d: Desk, i: u64) -> canvas.Curve {
     canvas.curve_between(f.side(a), a, t.side(b), b)
 }
 
-/// Opens every folded group that something new comes to lie in, in the same step. Else it would be gone from sight.
-fn Desk.with_unfolded(d: Desk, move edits: Vec<index.Edit>, all: Vec<(u64, canvas.Area)>) -> Vec<index.Edit> {
-    for g in 0..d.board.nodes.len() {
-        if !d.board.nodes[g].folded || all.any({ a => a.0 == g }) { continue }
-        let into = false
-        for (n, at) in all { if d.board.nodes[g].at.holds(at) && !(n < d.stands.len() && d.is_hidden(n)) { into = true } }
-        if into { for e in d.board.fold(g, false) { edits.push(e.clone()) } }
+/// Moves cards, or puts a new one there, as one step for undo. Every way to move a card comes here. False when nothing was done.
+fn State.move_cards(mut s: State, all: Vec<(u64, canvas.Area)>, new: Option<canvas.NewNode> = .None, doing: Doing = .Nothing) -> bool {
+    let edits = s.pane.canvas.board.moves(all, new) ?? {
+        s.notice = FAR_OUT
+        return false
     }
-    edits.sort_by { a, b => std.Ord.cmp(a.from, b.from) }
-    edits
+    if edits.is_empty() { return false }
+    s.change_canvas(edits, doing)
+    true
 }
 
 fn State.order_cards(mut s: State, act: OrderAct, writes: bool) {
@@ -92,7 +93,7 @@ priv fn State.put_in_line(mut s: State, all: Vec<(u64, canvas.Area)>, few: bool,
         s.notice = why.clone()
         return
     }
-    s.change_canvas(s.pane.canvas.board.place(all))
+    let _ = s.move_cards(all)
     s.end_step()
 }
 

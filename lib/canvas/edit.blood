@@ -5,7 +5,13 @@ namespace canvas
 @derive(Eq, Show)
 pub struct NewNode { id: str, what: What, at: Area }
 
-priv fn whole(n: f32) -> str { "${(n + if n < 0.0 { -0.5 } else { 0.5 }).to_i64()}" }
+priv fn round(n: f32) -> f32 { (n + if n < 0.0 { -0.5 } else { 0.5 }).trunc() }
+priv fn whole(n: f32) -> str { "${round(n).to_i64()}" }
+
+/// The place as `place` writes it: only what is new is rounded.
+fn Area.written(a: Area, was: Area) -> Area {
+    Area { x: if a.x == was.x { a.x } else { round(a.x) }, y: if a.y == was.y { a.y } else { round(a.y) }, w: if a.w == was.w { a.w } else { round(a.w) }, h: if a.h == was.h { a.h } else { round(a.h) } }
+}
 
 priv fn node_text(n: NewNode) -> str {
     let kind = match n.what {
