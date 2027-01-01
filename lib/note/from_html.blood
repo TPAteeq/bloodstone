@@ -317,7 +317,7 @@ priv fn HtmlWriter.piece(mut w: HtmlWriter, k: Elem, on: Marks) -> (str, str) {
             w.rich = true
             let (lead, tail) = (if words.starts_with(" ") { " " } else { "" }, if words.ends_with(" ") { " " } else { "" })
             // An address that shows itself needs no words, if no letter of it means anything. `web_address` writes most such signs in another way.
-            let bare = to == words.trim() && !["*", "_", "|", "%%", "==", "[[", "`", "$$", "#^", "<", ">", "~"].any({ x => to.contains(x) }) && words_from_outside(to, on.cell) == to
+            let bare = to == words.trim() && !to.ends_with("!") && !["*", "_", "|", "%%", "==", "[[", "`", "$$", "#^", "<", ">", "~"].any({ x => to.contains(x) }) && words_from_outside(to, on.cell) == to
             return ("$lead${if bare { own(to) } else { "${own("[")}${words.trim()}${own("](${if on.cell { to.replace("|", "%7C") } else { to }})")}" }}$tail", "")
         }
         "sup" | "sub" => {

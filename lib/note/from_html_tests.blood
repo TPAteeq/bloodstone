@@ -44,6 +44,14 @@ test "signs of a page that come in pieces mean nothing either" {
     ] { assert pasted(html) == want }
 }
 
+test "an address that ends with a sign for pictures makes no picture of the link behind it" {
+    for next in ["<a href=\"https://b.test/\">secret</a>", "<a href=\"https://b.test/~alice\">https://b.test/~alice</a>"] {
+        let text = from_html("<a href=\"https://a.test/!\">https://a.test/!</a>$next <b>x</b>") ?? ""
+        for b in read(text).blocks { assert b.target.is_empty() && !(b.kind is .Embed) }
+        assert !text.contains("/![")
+    }
+}
+
 /// All that a reading of the note shows, without spaces.
 priv fn shown_of(src: str) -> str { std.text.join([b.text.plain.clone() for b in read(src).blocks], "").replace(" ", "").replace("\n", "") }
 
