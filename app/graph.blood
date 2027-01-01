@@ -472,8 +472,10 @@ priv fn draw_graph_head(s: State, g: Graph, mut v: ui.View<Msg>) {
             if !g.shown.is_empty() { "${g.count_shown()} of $n shown" } else { "$n ${if g.all || s.data.graph.kept.tags { if n == 1 { "dot" } else { "dots" } } else if n == 1 { "note" } else { "notes" }}, $m ${if m == 1 { "link" } else { "links" }}" }
         }
         v.stack("said", ui.Box { w: .Fixed(std.num.max(s.width - 24.0 - tools - 10.0, 80.0)), h: .Fixed(line) }) { mut v =>
-            let w = std.num.max(s.width - 24.0 - tools - 20.0, 70.0)
-            let _ = v.paint_text(s.kind.kit.cut(said, look.text.hit.size, .Body, w), mark_at(8.0, w, look.text.hit, rgb(look.color.text), .Body))
+            // The Mac's window buttons lie over the start of this row.
+            let left = if s.buttons { BUTTONS_WIDE - 12.0 } else { 8.0 }
+            let w = std.num.max(s.width - 24.0 - tools - 12.0 - left, 70.0)
+            let _ = v.paint_text(s.kind.kit.cut(said, look.text.hit.size, .Body, w), mark_at(left, w, look.text.hit, rgb(look.color.text), .Body))
         }
         draw_tool("near", if g.near { "All notes" } else if slim { "Nearby" } else { "Around this note" }, near, g.near, look, mut v, .Graph { act: .Near })
         draw_tool("fit", "Show all", fit, false, look, mut v, .Graph { act: .Fit })
