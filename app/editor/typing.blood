@@ -657,11 +657,18 @@ fn State.run_op(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, Board 
             s.drafts[i].go(end, true)
             s.stay_in_zoom(i)
         }
-        .Copy => { if s.drafts[i].has_selection() { Board.write(s.drafts[i].selected()) } }
-        .Cut => {
+        .Copy => {
             if s.drafts[i].has_selection() {
                 Board.write(s.drafts[i].selected())
-                if !s.drafts[i].erase_in_cell(true, .Letter) { s.drafts[i].cut() }
+                s.forget_clips()
+            }
+        }
+        .Cut => {
+            if s.drafts[i].has_selection() {
+                let clip = s.drafts[i].selected()
+                Board.write(clip)
+                s.forget_clips()
+                if !s.drafts[i].erase_in_cell(true, .Letter) { s.drafts[i].cut_held(clip) }
             }
         }
         .Paste => {
@@ -669,9 +676,17 @@ fn State.run_op(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, Board 
             if s.paste_page(i, text) { return s.after_op(i, rev, false) }
             if !text.is_empty() { s.drafts[i].make_cell() }
             // Without text there may be a picture, which takes a moment to fetch.
-            if text.is_empty() { s.errands.picture = .Some(ClipAsk { path: s.drafts[i].path.clone(), right: s.right }) } else if !(s.drafts[i].in_one_cell() && s.drafts[i].paste_link(text)) && !s.drafts[i].type_in_cell(text, true) { s.drafts[i].paste(text) }
+            let over = s.drafts[i].held_over()
+            if text.is_empty() { s.errands.picture = .Some(ClipAsk { path: s.drafts[i].path.clone(), right: s.right }) } else if !(s.drafts[i].in_one_cell() && s.drafts[i].paste_link(text)) && !s.drafts[i].type_in_cell(text, true) {
+                s.drafts[i].paste_held(text, over)
+                // Another note may have got it, and here it would be a copy by now.
+                s.forget_clips()
+            }
         }
-        .Put { text } => { if !s.drafts[i].type_in_cell(text, true) { s.drafts[i].paste(text) } }
+        .Put { text } => {
+            let over = s.drafts[i].held_over()
+            if !s.drafts[i].type_in_cell(text, true) { s.drafts[i].paste_held(text, over) }
+        }
         .Replace { edits, rev: of } => { if of == rev { s.drafts[i].change(edits) } }
         .Select { from, to } => {
             s.pane.editing = true
