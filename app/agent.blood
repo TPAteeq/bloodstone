@@ -45,7 +45,7 @@ pub fn State.answer_agent(mut s: State, method: str, params: str) -> Result<str,
     match method {
         "get_context" => .Ok(s.context())
         "read_note" => {
-            let path = arg(params, "path") ?? s.path()
+            let path = arg(params, "path") ?? s.chosen_in()
             if path.is_empty() { return refused("No note is open.") }
             match s.text_at(path) {
                 .Some(text) => .Ok("{\"path\":${std.json.encode(path)},\"version\":\"${version_of(text)}\",\"text\":${std.json.encode(text)}}")
@@ -74,10 +74,11 @@ priv fn State.text_at(s: State, path: str) -> Option<str> needs { vault.Files } 
     match vault.read_note(s.lib.root, path) { .Ok(text) => .Some(text), .Err(_) => .None }
 }
 
+/// Tells of the note with the cursor, as `read_note` and the changes without a path mean that one too.
 priv fn State.context(s: State) -> str needs { vault.Files } {
-    let path = s.path()
+    let (host, path) = (s.path(), s.chosen_in())
     let out = "{\"vault\":${std.json.encode(std.path.file_name(s.lib.root) ?? s.lib.root)},\"may_edit\":${s.may_edit}"
-    if path.is_empty() || s.pane.reader.page.path != path {
+    if host.is_empty() || s.pane.reader.page.path != host {
         out.push(",\"note\":null}")
         return out
     }
@@ -86,14 +87,16 @@ priv fn State.context(s: State) -> str needs { vault.Files } {
     // The heading above what is on screen, or above the cursor.
     let first = s.pane.reader.on_show().first
     let block = if first < s.pane.reader.rows.len() { s.pane.reader.rows[first].block } else { 0 }
-    if s.open_draft() is .Some(i) && s.pane.editing {
-        let d = s.drafts[i].sel.caret
-        for b in 0..s.pane.reader.page.note.blocks.len() { if s.pane.reader.page.note.blocks[b].start <= d && !s.pane.reader.page.note.is_embedded(s.pane.reader.page.note.blocks[b]) { block = b } }
+    let section: str = ""
+    if path != host { out.push(",\"shown_in\":${std.json.encode(host)}") }
+    if s.pen_at_work() is .Some(p) {
+        let (i, d) = (p.draft, p.caret)
+        if p.inner { for b in s.drafts[i].note.blocks { if b.kind is .Heading { .. } && b.start <= d { section = b.text.plain.clone() } } }
+        else { for b in 0..s.pane.reader.page.note.blocks.len() { if s.pane.reader.page.note.blocks[b].start <= d && !s.pane.reader.page.note.is_embedded(s.pane.reader.page.note.blocks[b]) { block = b } } }
         out.push(",\"cursor_line\":${line_of(text, d)}")
         if s.drafts[i].has_selection() { out.push(",\"selection\":${std.json.encode(s.drafts[i].selected())}") }
     }
-    let section: str = ""
-    for (b, _, name) in s.pane.reader.sections() { if b <= block { section = name.clone() } }
+    if path == host { for (b, _, name) in s.pane.reader.sections() { if b <= block { section = name.clone() } } }
     out.push(",\"section\":${std.json.encode(section)}")
     if s.other_path() != "" { out.push(",\"note_beside\":${std.json.encode(s.other_path())}") }
     out.push("}")
@@ -123,20 +126,26 @@ priv fn State.agent_changes(mut s: State, params: str, adds: bool) -> Result<str
     if !s.may_edit { return refused("Bloodstone was opened for reading only, so notes cannot be changed.") }
     let path = arg(params, "path") ?? ""
     if !path.is_empty() && !s.is_own_file(path) { return refused("There is no note $path in this vault. Use the path exactly as read_note and get_context give it. Links to other files are not changed.") }
-    if !path.is_empty() && path != s.path() {
+    let here = s.chosen_in()
+    if !path.is_empty() && path != s.path() && path != here {
         if path != s.other_path() { return s.agent_proposes(path, params, adds) }
         s.flip()
         let said = s.agent_changes(params, adds)
         s.flip()
         return said
     }
-    let i = s.open_draft() ?? return refused("No note is open.")
-    if s.drafts[i].path != s.path() { return refused("Another note is being opened. Ask again.") }
+    // Without a name it is the note with the cursor.
+    if path.is_empty() { path = here.clone() }
+    let host = s.open_draft() ?? return refused("No note is open.")
+    let i = if path == here { s.pen_draft() ?? host } else { host }
+    if s.drafts[host].path != s.path() { return refused("Another note is being opened. Ask again.") }
     // The user may write in a note that is a link, but an agent could reach any file through one.
-    if !s.is_own_file(s.path()) { return refused("The open note is a link to another file, or is not in the list of notes, so agents cannot change it.") }
+    if !s.is_own_file(path) { return refused("The open note is a link to another file, or is not in the list of notes, so agents cannot change it.") }
     if trouble_with(s.drafts[i], params) is .Some(t) { return .Err(t) }
-    let (from, to, text) = match planned(s.drafts[i], params, adds, s.pane.editing) { .Ok(p) => p, .Err(t) => return .Err(t) }
-    if !s.inbox.hold.is_empty() { return s.agent_waits(s.path(), s.drafts[i].doc.to_str(), from, to, text, params) }
+    let (from, to, text) = match planned(s.drafts[i], params, adds, s.pane.editing && path == here) { .Ok(p) => p, .Err(t) => return .Err(t) }
+    // What an embed does not show is no change before the user's eyes.
+    let hides = path == here && s.pane.inner is .Some(n) && !n.part.is_empty() && s.drafts[i].span is .Some((a, z)) && (from < a || to > z)
+    if !s.inbox.hold.is_empty() || hides { return s.agent_waits(path, s.drafts[i].doc.to_str(), from, to, text, params) }
     s.agent_writes(i, from, to, text, arg(params, "who") ?? "An agent")
 }
 
@@ -189,7 +198,7 @@ priv fn State.agent_proposes(mut s: State, path: str, params: str, adds: bool) -
 priv fn State.agent_waits(mut s: State, path: str, was: str, from: u64, to: u64, text: str, params: str) -> Result<str, bridge.Trouble> {
     let held = !s.inbox.hold.is_empty()
     let who = if held { s.inbox.hold.clone() } else { arg(params, "who") ?? "An agent" }
-    let why = if held { "every change you make" } else { "this note is not on the user's screen, so the change" }
+    let why = if held { "every change you make" } else { "this place is not on the user's screen, so the change" }
     match s.inbox.add(AgentChange { id: 0, path: path.clone(), who, how: "waits", was: was.clone(), from, to, text: text.clone() }) {
         .Ok(id) => .Ok("{\"change\":$id,\"state\":\"waits\",\"told\":\"Nothing is written yet: $why waits until the user accepts or rejects it. list_changes tells what became of it.\"}")
         .Err(why) => refused(why)
@@ -199,13 +208,20 @@ priv fn State.agent_waits(mut s: State, path: str, was: str, from: u64, to: u64,
 /// Makes one change, as a step of its own for undo, and shows it.
 priv fn State.agent_writes(mut s: State, i: u64, from: u64, to: u64, text: str, who: str) -> Result<str, bridge.Trouble> needs { vault.Files, Ruler } {
     let was = s.drafts[i].doc.to_str()
-    let steps = s.drafts[i].trail.len()
+    let (steps, span) = (s.drafts[i].trail.len(), s.drafts[i].span)
     s.drafts[i].agent_swap(from, to, text)
-    s.renamed = .None
-    s.drafts[i].touch(s.now)
-    s.touched = true
+    if s.pane.inner is .Some(n) && n.path == s.drafts[i].path && !n.part.is_empty() && !s.drafts[i].part_stands(n.part) {
+        s.drafts[i].back_to(steps)
+        s.drafts[i].span = span
+        return refused(FOUND_BY)
+    }
     s.names.on = false
-    s.lay_draft(i)
+    if s.pane.inner is .None {
+        s.renamed = .None
+        s.drafts[i].touch(s.now)
+        s.touched = true
+        s.lay_draft(i)
+    } else { s.show_edited(i) }
     s.show_change(from)
     let id = match s.inbox.add(AgentChange { id: 0, path: s.drafts[i].path.clone(), who: who.clone(), how: "applied", was, from, to, text: text.clone() }) { .Ok(n) => n, .Err(_) => 0 }
     s.drafts[i].tag(steps, id, true, from, text.len())
