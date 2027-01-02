@@ -461,14 +461,14 @@ fn sign_of(line: view str) -> Sign {
     if spaced && j == i && (c == '-' || c == '*' || c == '+') {
         i = j + 2
         next.push(line[j..j + 2].clone())
-        if i + 4 <= line.len() && line.byte(i) == '[' && line.byte(i + 2) == ']' && line.byte(i + 3) == ' ' {
-            i += 4
-            next.push("[ ] ")
-        }
     } else if spaced && j > i && j - i < 9 && (c == '.' || c == ')') {
         let n = try { std.num.parse_u64(line[i..j].clone())? } catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
         next.push("${n + 1}${line[j..j + 2]}")
         i = j + 2
+    }
+    if i > quote && i + 4 <= line.len() && line.byte(i) == '[' && line.byte(i + 2) == ']' && line.byte(i + 3) == ' ' {
+        i += 4
+        next.push("[ ] ")
     }
     Sign { quote, end: i, next }
 }
