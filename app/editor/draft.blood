@@ -672,6 +672,7 @@ pub fn Draft.wrap(mut d: Draft, sign: str) {
         } else if to + n <= src.len() && src[to..].starts_with(sign) { d.go(to + n, false) } else {
             d.put(from, to, "$sign$sign")
             d.sel = ui.doc.Selection { anchor: from + n, caret: from + n }
+            d.trail[d.trail.len() - 1].after = d.sel
         }
         return
     }
@@ -686,6 +687,8 @@ pub fn Draft.wrap(mut d: Draft, sign: str) {
         d.put(from, to, "$sign$words$sign")
         d.sel = ui.doc.Selection { anchor: from + n, caret: to + n }
     }
+    // Doing it again puts the cursor there too.
+    d.trail[d.trail.len() - 1].after = d.sel
 }
 
 /// Whether `sign` ends at `at`, and is not a part of a longer one.

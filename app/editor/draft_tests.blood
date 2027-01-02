@@ -104,6 +104,17 @@ test "bold and italic go on and off" {
     assert after_wrap("a **b|** c", "**") == "a **b**| c"
 }
 
+test "bold and italic that are done again leave the cursor where it was" {
+    for text in ["a|", "a |b| c", "a **|b|** c", "a |**b**| c", "a **|** c"] {
+        let d = at_bar(text)
+        d.wrap("**")
+        let done = bars(d)
+        d.undo()
+        d.redo()
+        assert bars(d) == done
+    }
+}
+
 priv fn after_tab(text: str, back: bool) -> str {
     let d = at_bar(text)
     d.indent(back)
