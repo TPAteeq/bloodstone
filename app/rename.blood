@@ -37,7 +37,7 @@ pub fn State.run_ask(mut s: State) -> bool needs { vault.Files } {
     let path = match s.ask.on.clone() { .Some(.Rename { path }) => path, .Some(.Folder { ask: .Rename { path } }) => path, _ => return false }
     s.find.used = s.now
     if s.read_books() { return true }
-    let to = match if folder { folder_from(s.ask.text) } else { path_from(s.ask.text, ending_of(path)) } { .Ok(t) => t, .Err(_) => path.clone() }
+    let to = match if folder { folder_from(s.ask.text) } else { s.asked_path(.Rename { path: path.clone() }) } { .Ok(t) => t, .Err(_) => path.clone() }
     if s.ask.counted == to { return false }
     s.ask.counted = to.clone()
     s.sync_books()
@@ -56,6 +56,7 @@ fn count_of(n: u64, what: str) -> str { if n == 1 { "1 $what" } else { "$n ${wha
 
 /// What the box says about the links.
 fn State.rename_hint(s: State, what: str = "note") -> str {
+    if s.ask.on is .Some(q) && q is .Rename { .. } && s.asked_path(q) is .Err(why) { return why.clone() }
     let .Some((links, notes)) = s.ask.links else { return "Looking for links to this $what…" }
     if links == 0 { "No link has to change. A folder in front moves the $what there." } else { "Changes ${count_of(links, "link")} in ${count_of(notes, "note")}. A folder in front moves the $what there." }
 }

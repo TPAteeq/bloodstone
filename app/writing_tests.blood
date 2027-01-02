@@ -316,3 +316,25 @@ test "a template goes in at the cursor, and its properties to the top" {
         }
     }
 }
+
+test "renaming leaves existing folder names alone and checks every new name" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            put("/e/C#/In.md", "Inside")
+            let s = desk("Home")
+            s.open("C#/In.md", "", false)
+            round(mut s, .Noted)
+            round(mut s, .Ask { question: .Rename { path: "C#/In.md" } })
+            for bad in ["C#/Out#", "C#/New#/Out", "New#/Out"] {
+                round(mut s, .AskType { text: bad.clone() })
+                assert s.rename_hint() == "A name cannot contain #"
+                round(mut s, .AskEnter)
+                assert s.ask.trouble == "A name cannot contain #"
+            }
+            round(mut s, .AskType { text: "C#/In2" })
+            assert s.rename_hint().contains("No link")
+            round(mut s, .AskEnter)
+            assert said("/e/C#/In2.md") == "Inside" && said("/e/C#/In.md") == "(gone)"
+        }
+    }
+}

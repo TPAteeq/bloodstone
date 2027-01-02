@@ -170,13 +170,33 @@ fn State.step_ask(mut s: State, down: bool) {
 }
 
 /// What was typed as a path in the vault, or why it cannot be one.
-pub fn path_from(text: str, end: str = ".md") -> Result<str, str> {
-    let name = text.trim()
+pub fn path_from(text: str, end: str = ".md") -> Result<str, str> { path_after(text.trim(), end, 0) }
+
+/// Only the part after the existing folders needs a new name. The whole path must still stay inside the vault.
+priv fn path_after(name: str, end: str, known: u64) -> Result<str, str> {
     if name.is_empty() || name.ends_with("/") { return .Err("Type a name.") }
     // Letters that links cannot hold, or that other systems refuse in names.
-    for c in ["\\", ":", "*", "?", "\"", "<", ">", "|", "#", "^", "[", "]"] { if name.contains(c) { return .Err("A name cannot contain $c") } }
-    let path = if std.text.lower(name).ends_with(end) { name } else { "$name$end" }
+    for c in ["\\", ":", "*", "?", "\"", "<", ">", "|", "#", "^", "[", "]"] { if name[known..].contains(c) { return .Err("A name cannot contain $c") } }
+    let path = if std.text.lower(name).ends_with(end) { name.clone() } else { "$name$end" }
     if save.is_plain(path) { .Ok(path) } else { .Err("This name cannot be used.") }
+}
+
+fn State.asked_path(s: State, q: Question) -> Result<str, str> {
+    let name = s.ask.text.trim()
+    let known: u64 = 0
+    if q is .Rename { .. } {
+        for i in 0..name.len() {
+            if name.byte(i) != '/' { continue }
+            if !s.is_folder(name[0..i].clone()) { break }
+            known = i + 1
+        }
+    }
+    let end = match q { .NewCanvas => ".canvas", .NewDrawing => DRAWN_NOTE, .Rename { path } => ending_of(path), _ => ".md" }
+    let to = path_after(name, end, known)?
+    if s.tree.find(to) is .Some(_) && !(q is .Rename { path } && path == to) {
+        return .Err("There is already a ${match sheet_of(to) { .Canvas => "canvas", .Sketch => "drawing", _ => "note" }} with this name.")
+    }
+    .Ok(to)
 }
 
 /// Where the property of the open box is now. Nothing when another program changed it since the box opened: then the box says what
@@ -307,16 +327,12 @@ fn State.answer(mut s: State) -> bool {
         s.set_label(path, id, line, s.ask.text.clone())
         return true
     }
-    match path_from(s.ask.text, match q { .NewCanvas => ".canvas", .NewDrawing => DRAWN_NOTE, .Rename { path } => ending_of(path), _ => ".md" }) {
+    match s.asked_path(q) {
         .Err(why) => {
             s.ask.trouble = why
             false
         }
         .Ok(to) => {
-            if s.tree.find(to) is .Some(_) && !(q is .Rename { path } && path == to) {
-                s.ask.trouble = "There is already a ${match sheet_of(to) { .Canvas => "canvas", .Sketch => "drawing", _ => "note" }} with this name."
-                return false
-            }
             match q {
                 .Rename { path } => { if path != to { s.jobs.push(.Rename { from: path.clone(), to, undo: [] }) } }
                 .Extract { embed } => s.jobs.push(.Extract { path: s.path(), to, embed })
