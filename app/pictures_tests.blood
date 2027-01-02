@@ -20,6 +20,11 @@ test "a damaged or huge picture says so" {
     assert why_not("a.svg", std.bytes.of_str("<svg")).contains(" of ")
 }
 
+test "a photo of 48 megapixels is made smaller" {
+    let small = shrunk(image.Image { w: 8064, h: 6048, pixels: std.Vec.zeroed_u8(8064 * 6048 * 4) }, 2400, 1800)?
+    assert small.w == 2400 && small.h == 1800
+}
+
 test "a drawing keeps its shape when it is made smaller" {
     assert why_not("a.svg", std.bytes.of_str("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\" fill=\"red\"/></svg>")) == "40x20 of 40x20"
 }
