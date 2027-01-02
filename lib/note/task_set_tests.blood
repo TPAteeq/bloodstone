@@ -64,3 +64,13 @@ test "days are typed in a few forms" {
     assert typed_day("tod", t) == .Some(t) && typed_day(" Tomorrow", t) == .Some(t + 1) && typed_day("+10", t) == .Some(t + 10) && typed_day("fri", t) == .Some(t + 2) && typed_day("wednesday", t) == .Some(t + 7)
     assert typed_day("2027-01-01", t) == .Some(t + 16) && typed_day("2027-13-01", t) is .None && typed_day("", t) is .None && typed_day("+", t) is .None && typed_day("+99999", t) is .None && typed_day("ä€", t) is .None && typed_day("to", t) is .None
 }
+
+test "clearing a due day keeps the words beside it in the field" {
+    for (line, want) in [
+        ("- [ ] Visit [due:: 2026-01-03 call first] ^trip", "- [ ] Visit [due:: call first] ^trip"), ("- [ ] Visit (due::2026-01-03, call first)", "- [ ] Visit (due::call first)")
+        ("- [ ] [due:: 2026-01-03 é] a 📅 2026-01-04", "- [ ] [due:: é] a"), ("- [ ] a [due:: 2026-01-03T10:00] b", "- [ ] a b"), ("- [ ] a [due:: 2026-01-03 ] b", "- [ ] a b")
+    ] {
+        assert due(line, .None) == want
+        assert (task_at(want, 0) ?? return).signs.due is .None
+    }
+}

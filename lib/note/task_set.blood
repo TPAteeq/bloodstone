@@ -51,13 +51,27 @@ priv fn Task.marks(t: Task, days: bool) -> (Vec<Mark>, bool) {
     (out, fields)
 }
 
-/// Takes signs away with the space before them, or the one behind when they are the first words.
-priv fn Task.without(t: Task, marks: Vec<Mark>) -> Vec<Patch> {
-    let words = past_spaces(t.raw, t.mark - t.start + t.letter.len() + 1)
+/// Where the words behind the day of a field start, or nothing when it says only a day, maybe with an hour.
+priv fn Mark.words(m: Mark, s: view str) -> Option<u64> {
+    if !m.field { return .None }
+    let i = m.end
+    while i < m.to - 1 && s.byte(i) != ' ' && s.byte(i) != '\t' { i += 1 }
+    while i < m.to - 1 && (s.byte(i) == ' ' || s.byte(i) == '\t') { i += 1 }
+    if i < m.to - 1 { .Some(i) } else { .None }
+}
+
+/// Takes signs away with the space before them, or the one behind when they are the first words. With `words`, a field with
+/// more in it than the day keeps them.
+priv fn Task.without(t: Task, marks: Vec<Mark>, words: bool) -> Vec<Patch> {
     let out: Vec<Patch> = []
-    let kept = words
+    let kept = past_spaces(t.raw, t.mark - t.start + t.letter.len() + 1)
     for m in marks {
         let (from, to) = (m.from, m.to)
+        if words && m.words(t.raw) is .Some(at) {
+            kept = to
+            out.push(Patch { from: t.start + m.value, to: t.start + at, text: "" })
+            continue
+        }
         if from == kept { to = past_spaces(t.raw, to) } else { while from > kept && t.raw.byte(from - 1) == ' ' { from -= 1 } }
         kept = to
         out.push(Patch { from: t.start + from, to: t.start + to, text: "" })
@@ -67,7 +81,15 @@ priv fn Task.without(t: Task, marks: Vec<Mark>) -> Vec<Patch> {
 
 priv fn Task.put(t: Task, days: bool, value: str, sign: str, name: str) -> Vec<Patch> {
     let (marks, fields) = t.marks(days)
-    if value.is_empty() { return t.without(marks) }
+    if value.is_empty() {
+        let bare = t.without(marks, false)
+        if !days { return bare }
+        // Words that would be signs themselves without the field around them go with it.
+        let kept = t.without(marks, true)
+        let now = task_at(with_all(t.raw, [Patch { from: p.from - t.start, to: p.to - t.start, text: "" } for p in kept]), 0) ?? return bare
+        let (g, was) = (now.signs.clone(), t.signs.clone())
+        return if g.due is .None && g.rank == was.rank && g.finished == was.finished && g.planned == was.planned && g.begins == was.begins && g.repeats == was.repeats { kept } else { bare }
+    }
     // The last one is what counts.
     if !marks.is_empty() {
         let m = marks[marks.len() - 1]
