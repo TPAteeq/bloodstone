@@ -398,6 +398,9 @@ fn Draft.kind_of(d: Draft, piece: u64, last: bool) -> Option<note.Kind> {
 
 /// Whether the text of piece `next` may go on the last line of the piece before it.
 priv fn Draft.may_join(d: Draft, next: u64) -> bool {
+    // A definition after the last visible block belongs to its piece too.
+    let stop = d.note.pieces[next].block
+    if stop == 0 || d.note.blocks[stop - 1].end < note.line_around(d.doc.text(), d.note.pieces[next - 1].end).0 { return false }
     let above = d.kind_of(next - 1, true)
     let below = d.kind_of(next, false)
     let first = d.note.blocks[std.num.min(d.note.pieces[next].block, d.note.blocks.len() - 1)].clone()

@@ -341,3 +341,10 @@ test "whatever the text, erasing and moving stay whole and never trap" (seed: u6
         assert d.doc.to_str() == text
     }
 }
+
+test "Backspace keeps a paragraph separate from a hidden address" {
+    let src = "[Open][ref]\n\n[ref]: https://example.com/\n\n"
+    let d = at_bar("${src}|Visible")
+    d.erase(true, .Letter)
+    assert d.text().contains("https://example.com/\n") && d.text().ends_with("\nVisible")
+}
