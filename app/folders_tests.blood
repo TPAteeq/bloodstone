@@ -301,3 +301,29 @@ test "an unused note that went to the trash is gone, also when the disk did not 
         } }
     }
 }
+
+test "the rows of the tree stay with the wheel" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        for i in 0..200 { put("/e/Note $i.md", "x") }
+        let s = desk("n")
+        s.prepare()
+        let w = ui.Scene.new<Msg>(1200.0, 800.0)
+        w.prefer(.Full)
+        let shell = ui.FakeShell {}
+        let now: u64 = 1_000_000_000
+        // Whatever appears at the start comes to rest.
+        for _ in 0..200 {
+            now += 16_000_000
+            w.input_with(mut s, .Tick { now_ns: now }, draw, update)
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+        }
+        assert !w.wants_frame()
+        for _ in 0..5 {
+            now += 16_000_000
+            w.input_with(mut s, .Tick { now_ns: now }, draw, update)
+            w.input_with(mut s, .Wheel { x: 60.0, y: 300.0, dy: 90.0 }, draw, update)
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+            assert s.tree.list.offset() > 0 && !w.wants_frame()
+        }
+    }
+}

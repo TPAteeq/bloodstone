@@ -128,7 +128,7 @@ pub fn Tree.follow(mut t: Tree, row: f32, view: f32) {
 /// `width` is the space for a row.
 pub fn draw_tree(s: State, t: Tree, open: Option<u64>, width: f32, line: f32, look: theme.Theme, mut v: ui.View<Msg>) {
     let at = t.list.shown()
-    v.list("tree", ui.Box { h: .Fill }, at) { mut v =>
+    v.list("tree", ui.Box { h: .Fill, snap: true }, at) { mut v =>
         for r in at.first..at.end {
             let i = t.rows[r]
             let here = open is .Some(o) && o == i
