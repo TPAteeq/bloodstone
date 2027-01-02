@@ -16,6 +16,7 @@ pub enum Msg {
     Bottom
     /// The sidebar's edge was dragged to `x`.
     Edge { x: f32 }
+    PressLink { tab: bool }
     /// A link was clicked. `cell` is 0 for a block's own text, or one more than the table cell.
     Follow { row: u64, cell: u64, mark: u64, tab: bool }
     /// The pointer is over a link, or left it.
@@ -167,6 +168,7 @@ pub struct State {
     pane: Pane
     other: Option<Pane> = .None
     tidying: Folders = Folders {}
+    link_tab: bool = false
     right: bool = false
     /// Where the Mac was told that the cursor is.
     told_caret: Option<ui.Rect> = .None
@@ -783,6 +785,7 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .Base { block, act } => { if s.act_on_base(block, act) is .Some(field) { cmds.focus(field) } }
         .Row { row, tab } => {
             if row >= s.tree.rows.len() { return cmds }
+            let open_tab = tab || (on_mac() && s.tidying.held is .Some(h) && h.tab)
             s.tree.cursor = row
             s.tidying.held = .None
             s.choose_folder()
@@ -790,7 +793,7 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             s.stop_writing()
             if s.tree.step(.Enter) is .Some(entry) {
                 let path = s.tree.entries[entry].path.clone()
-                s.open(path, "", tab)
+                s.open(path, "", open_tab)
                 s.drawer = false
             }
             s.touched = true
@@ -832,7 +835,12 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             s.side = .Some(s.side_within(if s.look.layout.sidebar_right { s.width - x } else { x }))
             s.touched = true
         }
-        .Follow { row, cell, mark, tab } => s.follow_link(row, cell, mark, tab)
+        .PressLink { tab } => { s.link_tab = on_mac() && tab }
+        .Follow { row, cell, mark, tab } => {
+            let open_tab = tab || s.link_tab
+            s.link_tab = false
+            s.follow_link(row, cell, mark, open_tab)
+        }
         .Over { on } => { s.over = on }
         .Fold { group } => {
             if s.pane.reader.page.inner is .Some(at) && at.group == group {

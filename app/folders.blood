@@ -23,7 +23,7 @@ pub enum FolderAct {
     Pick { at: u64 }
     /// The pointer is over a row of the tree, or over none.
     Over { path: str }
-    Hold { path: str, x: f32, y: f32 }
+    Hold { path: str, x: f32, y: f32, tab: bool }
     /// `top` is where the tree begins, and `from` to `to` how wide it is.
     Drag { x: f32, y: f32, top: f32, from: f32, to: f32 }
     Drop
@@ -37,7 +37,7 @@ enum MenuPick { NewNote, NewFolder, NewCanvas, Tab, Rename, Delete, MoveAll, Del
 pub struct TreeMenu { path: str, folder: bool, x: f32, y: f32, chosen: Option<u64> = .None, many: u64 = 0, items: Vec<(str, MenuPick)> = [], faces: bool = false }
 
 /// What the pointer holds. `into` is the folder it would go to, and empty for the vault itself.
-pub struct Carried { path: str, x: f32, y: f32, moves: bool = false, into: Option<str> = .None }
+pub struct Carried { path: str, tab: bool = false, x: f32, y: f32, moves: bool = false, into: Option<str> = .None }
 
 pub struct Folders {
     menu: Option<TreeMenu> = .None
@@ -211,7 +211,7 @@ fn State.act_on_folder(mut s: State, act: FolderAct) -> Option<Msg> {
             }
         }
         .Over { path } => { s.tidying.over = path.clone() }
-        .Hold { path, x, y } => { s.tidying.held = .Some(Carried { path: path.clone(), x, y }) }
+        .Hold { path, x, y, tab } => { s.tidying.held = .Some(Carried { path: path.clone(), x, y, tab }) }
         .Drag { x, y, top, from, to } => {
             let .Some(h) = std.mem.take(mut s.tidying.held) else { return .None }
             let moves = h.moves || std.f32.abs(x - h.x) > 6.0 || std.f32.abs(y - h.y) > 6.0
@@ -277,7 +277,7 @@ fn tree_input(s: State, row: u64, path: str, e: ui.InputEvent) -> ui.Reply<Msg> 
     let (x, y) = (e.rect.x + e.x, e.rect.y + e.y)
     let moving = s.tidying.held is .Some(h) && h.moves
     match e.kind {
-        .Down { button: .Left, .. } => .Send(.Folder { act: .Hold { path: path.clone(), x, y } })
+        .Down { button: .Left, .. } => .Send(.Folder { act: .Hold { path: path.clone(), x, y, tab: e.mods.cmd } })
         .Down { button: .Right, .. } => .Send(.Folder { act: .Open { path: path.clone(), x, y } })
         .Move => if s.tidying.held is .Some(_) {
             let top = e.rect.y - row.to_f32() * e.rect.h + ui.engine.points(s.tree.list.offset())

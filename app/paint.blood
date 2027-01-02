@@ -204,8 +204,9 @@ priv fn put_links(p: rich.Placed, text: note.Text, at: Pen, row: u64, cell: u64,
 priv fn heed_link(row: u64, cell: u64, mark: u64, over: bool, mut v: ui.View<Msg>) {
     v.on_input() { move e =>
         match e.kind {
-            .Down { button: .Left, .. } => .Take
-            .Up { button: .Left } => if is_inside(e.x, e.y, e.rect) { .Send(.Follow { row, cell, mark, tab: e.mods.cmd }) } else { .Take }
+            .Down { button: .Left, .. } => .Send(.PressLink { tab: e.mods.cmd })
+            .Cancel => .Send(.PressLink { tab: false })
+            .Up { button: .Left } => if is_inside(e.x, e.y, e.rect) { .Send(.Follow { row, cell, mark, tab: e.mods.cmd }) } else { .Send(.PressLink { tab: false }) }
             .Move => if over { .Pass } else { .Send(.Peek { act: .Rest { row, cell, mark, at: Spot { x: e.rect.x, y: e.rect.y, w: e.rect.w, h: e.rect.h }, held: e.mods.cmd } }) }
             .Leave => .Send(.Peek { act: .Off })
             .Wheel { dy, .. } => if wheel_aside(e) != 0.0 { .Pass } else { .Send(.ScrollNote { dy }) }
