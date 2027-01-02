@@ -44,8 +44,9 @@ You need a Mac with Apple silicon and macOS 15 or later.
 
 1. With [Homebrew](https://brew.sh): `brew install --cask tpateeq/tap/bloodstone`. Or download the zip from
    [Releases](https://github.com/TPAteeq/bloodstone/releases), unpack it, and move `Bloodstone.app` to Applications.
-2. The app has no Apple developer signature, so macOS stops it the first time. Open **System Settings > Privacy & Security**
-   and choose **Open Anyway**. If you would rather not, build it yourself as shown below.
+2. The app has no Apple developer signature, so macOS stops it the first time. In that warning press **Done**, not
+   **Move to Trash**, which removes the app. Then open **System Settings > Privacy & Security** and choose **Open Anyway**.
+   If you would rather not, build it yourself as shown below.
 3. Choose your vault. Click the vault's name later to open another one.
 
 ## Measured
