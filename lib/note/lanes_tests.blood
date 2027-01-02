@@ -120,3 +120,15 @@ test "no odd board loses a word" {
         assert read_board(with_all(src, add_lane(src, "New"))).lanes.len() == b.lanes.len() + 1
     }
 }
+
+test "a card with a day gets the day it was done with what is done, and loses it on the way back" {
+    let src = "---\r\nkanban-plugin: board\r\n---\r\n## Work\r\n- [ ] Call 📅 2026-01-05 ^call\r\n\tmore\r\n- [ ] plain\r\n## Done\r\n**Complete**\r\n"
+    let day = read_day("2026-01-07") ?? 0
+    let done = with_all(src, read_board(src).shift(src, 0, 0, 1, 0, day))
+    assert done.contains("- [x] Call 📅 2026-01-05 ✅ 2026-01-07 ^call\r\n\tmore")
+    let back = with_all(done, read_board(done).shift(done, 1, 0, 0, 0, day))
+    assert back.contains("- [ ] Call 📅 2026-01-05 ^call\r\n\tmore") && !back.contains("✅")
+    // A card without signs gets no day.
+    let plain = with_all(src, read_board(src).shift(src, 0, 1, 1, 0, day))
+    assert plain.contains("- [x] plain") && !plain.contains("✅")
+}
