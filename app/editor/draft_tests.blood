@@ -104,6 +104,17 @@ test "bold and italic go on and off" {
     assert after_wrap("a **b|** c", "**") == "a **b**| c"
 }
 
+test "two spans are not one pair of signs" {
+    for sign in ["**", "*"] {
+        let d = at_bar("|${sign}one${sign} and ${sign}two${sign}|")
+        d.wrap(sign)
+        let t = d.note.blocks[0].text.clone()
+        assert t.plain == "one and two"
+        assert t.marks.len() == 1 && t.marks[0].start == 0 && t.marks[0].end == t.plain.len()
+        assert if sign == "**" { t.marks[0].style.bold } else { t.marks[0].style.italic }
+    }
+}
+
 priv fn after_tab(text: str, back: bool) -> str {
     let d = at_bar(text)
     d.indent(back)

@@ -676,16 +676,30 @@ pub fn Draft.wrap(mut d: Draft, sign: str) {
         return
     }
     let words = src[from..to].clone()
-    if from >= n && src[to..].starts_with(sign) && ends_in(src, from, sign) {
+    if from >= n && src[to..].starts_with(sign) && ends_in(src, from, sign) && one_span(src[from - n..to + n].clone(), sign) {
         d.put(from - n, to + n, words)
         d.sel = ui.doc.Selection { anchor: from - n, caret: to - n }
-    } else if words.len() > 2 * n && words.starts_with(sign) && words.ends_with(sign) {
+    } else if words.len() > 2 * n && words.starts_with(sign) && words.ends_with(sign) && one_span(words, sign) {
         d.put(from, to, words[n..words.len() - n].clone())
         d.sel = ui.doc.Selection { anchor: from, caret: to - 2 * n }
     } else {
         d.put(from, to, "$sign$words$sign")
         d.sel = ui.doc.Selection { anchor: from + n, caret: to + n }
     }
+}
+
+/// Inner signs may end one span and begin another. Ask the inline reader which words they cover.
+priv fn one_span(text: str, sign: str) -> bool {
+    if sign != "*" && sign != "**" { return true }
+    let n = note.read(text)
+    if n.blocks.len() != 1 { return false }
+    let t = n.blocks[0].text.clone()
+    let at: u64 = 0
+    for m in t.marks {
+        if at != m.start || !(if sign == "**" { m.style.bold } else { m.style.italic }) { return false }
+        at = m.end
+    }
+    at > 0 && at == t.plain.len()
 }
 
 /// Whether `sign` ends at `at`, and is not a part of a longer one.
