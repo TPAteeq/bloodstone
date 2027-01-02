@@ -26,6 +26,14 @@ test "all words must be there, in any case, in the name or the text" {
     assert hits_of(l, "").is_empty()
 }
 
+test "the ending of a note is not part of its name, and that of other files is" {
+    let l = Books {}
+    for (path, text) in [("Home.md", "words"), ("cmd.md", ""), ("README.MD", ""), ("Plan.canvas", ""), ("In.md", "an md file")] { l.put(path, text, []) }
+    assert [h.path.clone() for h in l.search(read_query("md"))] == ["cmd.md", "In.md"]
+    assert l.search(read_query(".md")).is_empty() && l.search(read_query("home md")).is_empty()
+    assert l.search(read_query("canvas"))[0].path == "Plan.canvas"
+}
+
 test "matching lines say where they are" {
     let h = shelf().search(read_query("water beans"))[0].clone()
     assert h.total == 4 && h.lines.len() == 2

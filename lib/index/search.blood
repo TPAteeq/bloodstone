@@ -206,6 +206,8 @@ fn Doc.count(d: Doc, q: Query, names: bool) -> Option<(u64, bool)> {
     for p in q.paths { if !d.low_path.contains(p) { return .None } }
     for t in q.tags { if !has_tag(d, t) { return .None } }
     let name = std.path.file_name(d.low_path) ?? d.low_path.clone()
+    // Notes are shown without their ending, so it is not found either.
+    if name.ends_with(".md") { name = name[0..name.len() - 3].clone() }
     let named = !q.words.is_empty()
     for w in q.words {
         let in_name = names && name.contains(w)
