@@ -106,6 +106,12 @@ test "the menu and dragging work with the real pointer" {
             // Rows: Boat, Den, then the notes.
             let right = ui.InputEvent { kind: .Down { button: .Right, clicks: 1 }, x: 5.0, y: 5.0, rect: ui.Rect { x: 10.0, y: 90.0, w: 200.0, h: 30.0 }, mods: ui.Mods {}, time_ns: 0 }
             assert tree_input(s, 0, "Boat", right) is .Send(.Folder { act: .Open { path: "Boat", .. } })
+            // On a Mac, a click with Ctrl held asks for the same. Letting go neither closes the menu nor opens the folder.
+            let held = ui.InputEvent { kind: .Down { button: .Left, clicks: 1 }, mods: ui.Mods { ctrl: true }, ..right }
+            if on_mac() { assert tree_input(s, 0, "Boat", held) is .Send(.Folder { act: .Open { path: "Boat", .. } }) }
+            let _ = s.act_on_folder(.Open { path: "Boat", x: 5.0, y: 5.0 })
+            assert tree_input(s, 0, "Boat", ui.InputEvent { kind: .Up { button: .Left }, ..held }) is .Take
+            let _ = s.act_on_folder(.Close)
             // The button at the end of the row comes with the pointer.
             let end = s.look.space.sidebar - s.look.space.sidebar_pad - 12.0
             w.input_with(mut s, .Move { x: end, y: top + 0.5 * line }, draw, update)

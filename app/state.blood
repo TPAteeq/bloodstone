@@ -1424,7 +1424,7 @@ priv fn draw_sidebar(s: State, side: f32, mut v: ui.View<Msg>) {
         } else { draw_side_view(s, inside, mut v) }
         draw_calendar(s, inside, mut v)
     }
-    v.on_input() { move e => match e.kind { .Wheel { dy, .. } => .Send(.ScrollTree { dy }), .Down { button: .Right, .. } => .Send(.Folder { act: .Open { path: "", x: e.rect.x + e.x, y: e.rect.y + e.y } }), _ => .Pass } }
+    v.on_input() { move e => match e.kind { .Wheel { dy, .. } => .Send(.ScrollTree { dy }), _ if asks_menu(e) => .Send(.Folder { act: .Open { path: "", x: e.rect.x + e.x, y: e.rect.y + e.y } }), _ => .Pass } }
 }
 
 /// The sidebar over the note, for windows without room beside it. A tap beside it closes it.

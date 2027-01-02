@@ -272,18 +272,25 @@ priv fn State.folder_under(s: State, held: str, y: f32) -> Option<str> {
     if s.would_stay(held, into) { .None } else { .Some(into) }
 }
 
+/// Whether a press asks for the menu: with the right button, or on a Mac with Ctrl held.
+fn asks_menu(e: ui.InputEvent) -> bool {
+    match e.kind { .Down { button, .. } => button is .Right || (button is .Left && e.mods.ctrl && on_mac()), _ => false }
+}
+
 /// What the pointer does on a row of the tree.
 fn tree_input(s: State, row: u64, path: str, e: ui.InputEvent) -> ui.Reply<Msg> {
     let (x, y) = (e.rect.x + e.x, e.rect.y + e.y)
     let moving = s.tidying.held is .Some(h) && h.moves
     match e.kind {
+        _ if asks_menu(e) => .Send(.Folder { act: .Open { path: path.clone(), x, y } })
         .Down { button: .Left, .. } => .Send(.Folder { act: .Hold { path: path.clone(), x, y } })
-        .Down { button: .Right, .. } => .Send(.Folder { act: .Open { path: path.clone(), x, y } })
         .Move => if s.tidying.held is .Some(_) {
             let top = e.rect.y - row.to_f32() * e.rect.h + ui.engine.points(s.tree.list.offset())
             .Send(.Folder { act: .Drag { x, y, top, from: e.rect.x, to: e.rect.x + e.rect.w } })
         } else if s.tidying.over != path { .Send(.Folder { act: .Over { path: path.clone() } }) } else { .Pass }
         .Leave => if s.tidying.over == path { .Send(.Folder { act: .Over { path: "" } }) } else { .Pass }
+        // The press opened the menu, so letting go does nothing more.
+        .Up { button: .Left } if s.tidying.menu is .Some(_) => .Take
         .Up { button: .Left } => if moving { .Send(.Folder { act: .Drop }) }
             else if !is_inside(e.x, e.y, e.rect) { .Send(.Folder { act: .LetGo }) }
             else if s.shows_dots(path) && e.x >= e.rect.w - DOTS { .Send(.Folder { act: .Open { path: path.clone(), x, y } }) }
