@@ -260,8 +260,8 @@ fn Find.summary(f: Find) -> str {
     let total: u64 = 0
     let most = false
     for h in f.hits {
-        total += h.total
-        if h.total >= index.COUNT_MAX { most = true }
+        total += if h.named && h.total == 0 { 1 } else { h.total }
+        if h.more { most = true }
     }
     let notes = say_found_files(f.hits)
     if total == 0 { return "$notes.$more" }
@@ -296,5 +296,22 @@ priv fn draw_found(s: State, f: Find, i: u64, w: f32, mut v: ui.View<Msg>) {
             let _ = v.paint_text(folder, mark_to(w * 0.62, w * 0.38 - 12.0, small, rgb(c.muted), .Body, .Right))
         }
         v.on_click(.FindPick { row: i })
+    }
+}
+
+test "the search summary counts a title when the text has no matches" {
+    let l = index.Books {}
+    l.put("Sun.md", "nothing", [])
+    l.put("Sky.md", "sun", [])
+    let f = Find { text: "sun", hits: l.search(index.read_query("sun")) }
+    assert f.summary() == "2 matches in 2 notes."
+}
+
+test "the search summary says more only past the limit" {
+    let l = index.Books {}
+    for n in [100u64, 101u64] {
+        l.put("Sky.md", "sun ".repeat(n), [])
+        let f = Find { text: "sun", hits: l.search(index.read_query("sun")) }
+        assert f.summary() == if n == 100 { "100 matches in 1 note." } else { "More than 100 matches in 1 note." }
     }
 }

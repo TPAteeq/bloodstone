@@ -19,7 +19,7 @@ pub struct HitLine { at: u64, line: u64, text: str, marks: Vec<(u64, u64)> }
 
 /// A note that matches. `total` counts its matches, up to `COUNT_MAX`.
 @derive(Eq, Show)
-pub struct Hit { path: str, lines: Vec<HitLine>, total: u64, named: bool }
+pub struct Hit { path: str, lines: Vec<HitLine>, total: u64, named: bool, more: bool = false }
 
 pub const COUNT_MAX: u64 = 100
 /// How many lines of one note are shown, and how many notes.
@@ -212,10 +212,11 @@ fn Doc.count(d: Doc, q: Query, names: bool) -> Option<(u64, bool)> {
         if !in_name { named = false }
         if !in_name && !d.low.contains(w) { return .None }
     }
+    // Look one match past the limit so an exact count of 100 stays exact.
     let total: u64 = 0
     for w in q.words {
         let i: u64 = 0
-        while total < COUNT_MAX && next_match(d.low, w, i) is .Some(m) {
+        while total <= COUNT_MAX && next_match(d.low, w, i) is .Some(m) {
             total += 1
             i = m + w.len()
         }
@@ -225,7 +226,7 @@ fn Doc.count(d: Doc, q: Query, names: bool) -> Option<(u64, bool)> {
 
 /// The lines that show the match of `q` in this note.
 priv fn Doc.show(d: Doc, q: Query, total: u64, named: bool) -> Hit {
-    let hit = Hit { path: d.path.clone(), lines: [], total, named }
+    let hit = Hit { path: d.path.clone(), lines: [], total: std.num.min(total, COUNT_MAX), named, more: total > COUNT_MAX }
     // Lines in the order of the note. A line with several words is shown once.
     let ats: Vec<u64> = []
     for w in q.words {
