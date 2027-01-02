@@ -30,6 +30,18 @@ test "Enter goes on with lists, tasks, numbers and quotes, and ends them on an e
     assert after_enter("  - [x] a|b") == "  - [x] a\n  - [ ] |b"
     assert after_enter("9. a|") == "9. a\n10. |"
     assert after_enter("> q|") == "> q\n> |"
+    assert after_enter("1. a|\n2. b\n   - x\n\n3. c\n5. d") == "1. a\n2. |\n3. b\n   - x\n\n4. c\n5. d"
+    assert after_enter("1. a|\n1. b\n1. c") == "1. a\n2. |\n1. b\n1. c"
+    assert after_enter("8. a|\n9. b\n   - x\n10. c") == "8. a\n9. |\n10. b\n    - x\n11. c"
+    assert after_enter("> 1) a|b\r\n> 2) c\r\n> 3. d") == "> 1) a\r\n> 2) |b\r\n> 3) c\r\n> 3. d"
+    assert after_enter("- x\n  1. a|\n  2. b\n- y\n  2. c") == "- x\n  1. a\n  2. |\n  3. b\n- y\n  2. c"
+    assert after_enter("1. a|\n\nword\n2. b") == "1. a\n2. |\n\nword\n2. b"
+    let d = at_bar("1. a|\n2. b")
+    d.enter()
+    d.undo()
+    assert bars(d) == "1. a|\n2. b"
+    d.redo()
+    assert bars(d) == "1. a\n2. |\n3. b"
     assert after_enter("> - q\n> - |") == "> - q\n> |"
     assert after_enter("> q\n> |") == "> q\n\n|"
     assert after_enter("word|") == "word\n|"

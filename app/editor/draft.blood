@@ -509,7 +509,65 @@ pub fn Draft.enter(mut d: Draft) {
         d.put(from, to, if under && (quoted || sign.end > sign.quote) { end } else { "" })
         return
     }
+    // The items below count on, in the same step for undo.
+    let was = d.sel
+    d.count_on(from, sign.quote)
+    d.sel = was
     d.put(at, at, "$end${sign.next}")
+}
+
+/// The number that a line starts with after `lead`, and where it ends.
+priv fn number_in(line: view str, lead: str) -> Option<(u64, u64)> {
+    if !line.starts_with(lead) { return .None }
+    let j = lead.len()
+    while j < line.len() && std.text.is_ascii_digit(line.byte(j)) { j += 1 }
+    if j == lead.len() || j - lead.len() > 9 || j + 1 >= line.len() || (line.byte(j) != '.' && line.byte(j) != ')') || line.byte(j + 1) != ' ' { return .None }
+    let n = try { std.num.parse_u64(line[lead.len()..j].clone())? } catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+    .Some((n, j))
+}
+
+/// Makes room for a new item under the one in the line at `from`: the items after it in the same list get the next number, as
+/// long as they count up without a gap. A list that says `1.` everywhere stays so.
+priv fn Draft.count_on(mut d: Draft, from: u64, quote: u64) {
+    let src = d.doc.to_str()
+    let line = note.line_of(src, from)
+    let lead = line[0..quote].clone()
+    let (n, close) = number_in(line, lead) ?? return
+    let sign = line.byte(close)
+    let next = n + 1
+    let wider = false
+    let fresh = ""
+    // What is written again: from the first number that changes to the last one, with what stands between them.
+    let (first, done): (Option<u64>, u64) = (.None, 0)
+    let at = from
+    loop {
+        let to = note.next_line(src, at)
+        if to == at || to >= src.len() { break }
+        at = to
+        let line = note.line_of(src, at)
+        if number_in(line, lead) is .Some((m, end)) {
+            if m != next || line.byte(end) != sign { break }
+            next += 1
+            let start = at + lead.len()
+            if first is .None { first = .Some(start) } else { fresh.push(src[done..start].clone()) }
+            fresh.push("$next")
+            done = at + end
+            wider = "$next".len() > end - lead.len()
+        } else if line.starts_with(lead) && line.len() > lead.len() && (line.byte(lead.len()) == ' ' || line.byte(lead.len()) == '\t') {
+            // What belongs to an item moves along when its number gets longer.
+            if wider && first is .Some(_) {
+                fresh.push(src[done..at + lead.len()].clone())
+                fresh.push(" ")
+                done = at + lead.len()
+            }
+        } else {
+            // Only an empty line may stand between two items.
+            let i: u64 = 0
+            while i < line.len() && (line.byte(i) == ' ' || line.byte(i) == '>' || line.byte(i) == '\r') { i += 1 }
+            if i < line.len() { break }
+        }
+    }
+    if first is .Some(start) { d.put(start, done, fresh) }
 }
 
 /// Whether the cursor's line is drawn as a task.
