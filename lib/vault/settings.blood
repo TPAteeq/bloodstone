@@ -50,10 +50,15 @@ priv fn inside(folder: str) -> Option<str> {
 const SETTINGS_BYTES: u64 = 1024 * 1024
 
 /// The words in a settings file at `keys`, which may lie in the object `under`. A missing or damaged file has none.
-priv fn words(root: str, file: str, under: str, keys: Vec<str>) -> Vec<str> needs { Files } {
+priv fn words(root: str, file: str, under: str, keys: Vec<str>, fallback: str = "") -> Vec<str> needs { Files } {
     let none: Vec<str> = ["" for _ in keys]
     try {
-        let bytes = Files.read_small("$root/.obsidian/$file", SETTINGS_BYTES)?
+        let bytes = Files.read_small("$root/.obsidian/$file", SETTINGS_BYTES) catch {
+            std.sys.IoError { kind, .. } => {
+                if fallback.is_empty() || !(kind is .NotFound) { return none }
+                Files.read_small("$root/.obsidian/$fallback", SETTINGS_BYTES)?
+            }
+        }
         let c = std.json.Cursor.new(bytes.view_of())
         if !under.is_empty() { c = c.opt_field(under)? ?? return none }
         let out: Vec<str> = []
@@ -88,7 +93,7 @@ pub fn read_settings(root: str) -> Settings needs { Files } {
     s.time = or(t[2], s.time)
     let d = words(root, "daily-notes.json", "", ["folder", "format", "template"])
     s.day = diary(d, s.day.format)
-    let w = words(root, "periodic-notes.json", "weekly", ["folder", "format", "template"])
+    let w = words(root, "plugins/periodic-notes/data.json", "weekly", ["folder", "format", "template"], "periodic-notes.json")
     s.week = diary(w, s.week.format)
     s.unique = diary(words(root, "zk-prefixer.json", "", ["folder", "format", "template"]), s.unique.format)
     s.marks = read_bookmarks(root)

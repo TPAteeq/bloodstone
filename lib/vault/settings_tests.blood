@@ -57,3 +57,12 @@ test "the tree follows the open note only when Obsidian's does" {
         assert !read_settings("/v").reveals
     }
 }
+
+test "weekly settings in the plugin take precedence over the old file" {
+    provide { std.sys.MemFs, Files.Disk } {
+        set("periodic-notes.json", "{\"weekly\":{\"folder\":\"Old\"}}")?
+        std.sys.Fs.make_dir_all("/v/.obsidian/plugins/periodic-notes")?
+        set("plugins/periodic-notes/data.json", "{\"weekly\":{\"folder\":\"Weeks\",\"format\":\"gggg-[Week]ww\",\"template\":\"T/w\"}}")?
+        assert read_settings("/v").week == Diary { folder: "Weeks", format: "gggg-[Week]ww", template: "T/w" }
+    }
+}
