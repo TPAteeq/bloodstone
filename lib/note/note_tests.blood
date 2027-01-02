@@ -147,3 +147,9 @@ test "strings that never end do not run away or crash" {
     assert colours("php", "\"\\").len() == 1
     assert colours("go", "/*").len() == 1
 }
+
+test "the last part after a picture caption gives its size" {
+    let b = one("![[p.png|caption|80]]")
+    assert b.info == "80" && b.text.plain == "caption"
+    assert one("![[p.png|a|b|200x20]]").info == "200x20"
+}

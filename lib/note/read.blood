@@ -297,7 +297,13 @@ priv fn next_shown(s: view str, from: u64, to: u64, mut seen: Seen) -> Option<Sh
             let target = inside[0..bar].trim()
             if !target.is_empty() {
                 let label = if bar < inside.len() { inside[bar + 1..inside.len()].trim() } else { "" }
-                return .Some(Shown { start: i, end: e + 2, target, label: label.clone(), info: label })
+                let info = label.clone()
+                let at = label.rfind("|") ?? label.len()
+                if at < label.len() {
+                    info = label[at + 1..].trim()
+                    label = label[0..at].trim()
+                }
+                return .Some(Shown { start: i, end: e + 2, target, label, info })
             }
         }
         let mid = seen.mid.after(s, i + 2)
