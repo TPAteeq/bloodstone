@@ -81,10 +81,19 @@ pub fn Find.step(mut f: Find, down: bool, shown: u64) {
     if i >= f.top + shown { f.top = i + 1 - shown }
 }
 
-pub fn Find.scroll(mut f: Find, dy: f32, shown: u64) {
-    let last = f.rows.len() - std.num.min(shown, f.rows.len())
-    let by = std.num.max((std.f32.abs(dy) / 30.0).to_u64(), 1)
-    f.top = if dy > 0.0 { std.num.min(f.top + by, last) } else { f.top - std.num.min(by, f.top) }
+/// How far the wheel goes for one row, in points.
+const ROW_ROLL: f32 = 30.0
+
+/// The first row on show of a list that shows whole rows, after the wheel moved by `dy`. What is less than a row waits for
+/// the next move, so a slow finger moves the list as far as a quick one.
+fn State.roll(mut s: State, top: u64, last: u64, dy: f32) -> u64 {
+    let far = s.rolled + dy
+    let by = (std.f32.abs(far) / ROW_ROLL).to_u64()
+    s.rolled = if far < 0.0 { far + by.to_f32() * ROW_ROLL } else { far - by.to_f32() * ROW_ROLL }
+    let to = if far > 0.0 { std.num.min(top + by, last) } else { top - std.num.min(by, top) }
+    // Nothing waits at an end, so the way back begins at once.
+    if (to == 0 && s.rolled < 0.0) || (to == last && s.rolled > 0.0) { s.rolled = 0.0 }
+    to
 }
 
 /// Reads notes that are not known yet, a part of them for each frame. True when there are more.

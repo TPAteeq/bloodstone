@@ -125,8 +125,7 @@ fn State.act_on_tasks(mut s: State, act: TasksAct) -> bool {
         }
         .Scroll { dy } => {
             let last = s.tasks.rows.len() - std.num.min(s.task_rows(), s.tasks.rows.len())
-            let by = std.num.max((std.f32.abs(dy) / 30.0).to_u64(), 1)
-            s.tasks.top = if dy > 0.0 { std.num.min(s.tasks.top + by, last) } else { s.tasks.top - std.num.min(by, s.tasks.top) }
+            s.tasks.top = s.roll(s.tasks.top, last, dy)
         }
         .Enter => {
             let row = s.tasks.chosen

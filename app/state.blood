@@ -177,6 +177,8 @@ pub struct State {
     share: f32 = 0.5
     /// Where reading stopped in each note, and the notes in the order they were last open.
     readings: std.Map<str, state.Spot> = std.Map.new()
+    /// How far the wheel moved in a list of whole rows, less than a row.
+    rolled: f32 = 0.0
     /// Which part of each canvas was on show.
     cameras: std.Map<str, Camera> = std.Map.new()
     recent: Vec<str> = []
@@ -1034,8 +1036,8 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             s.find.step(down, n)
         }
         .FindScroll { dy } => {
-            let n = s.find_rows()
-            s.find.scroll(dy, n)
+            let last = s.find.rows.len() - std.num.min(s.find_rows(), s.find.rows.len())
+            s.find.top = s.roll(s.find.top, last, dy)
         }
         .Sweep { act } => { if s.act_on_sweep(act) is .Some(id) { cmds.focus(id) } }
         .Vault { act } => { if s.act_on_vault(act) is .Some(id) { cmds.focus(id) } }

@@ -178,6 +178,28 @@ test "the chosen result stays on show" {
     }
 }
 
+test "a slow finger moves a list as far as a quick one" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = table()
+        for i in 0..40 { put("/p/many/n$i.md", "same words\n- [ ] same again") }
+        s.refresh(vault.list_all("/p"))
+        ask_for(mut s, .FindOpen)
+        ask_for(mut s, .FindType { text: "same" })
+        // Sideways, and too little for a row.
+        ask_for(mut s, .FindScroll { dy: 0.0 })
+        ask_for(mut s, .FindScroll { dy: 0.5 })
+        assert s.find.top == 0
+        for _ in 0..60 { ask_for(mut s, .FindScroll { dy: 1.0 }) }
+        assert s.find.top == 2
+        for _ in 0..61 { ask_for(mut s, .FindScroll { dy: -1.0 }) }
+        assert s.find.top == 0
+        ask_for(mut s, .FindScroll { dy: 9999.0 })
+        let end = s.find.top
+        ask_for(mut s, .FindScroll { dy: -30.0 })
+        assert s.find.top == end - 1
+    }
+}
+
 test "properties change only their own bytes, also with undo" {
     provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
         let s = table()

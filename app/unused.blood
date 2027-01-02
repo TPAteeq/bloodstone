@@ -269,8 +269,7 @@ fn State.act_on_unused(mut s: State, act: UnusedAct) -> Option<ui.Id> {
             if s.tools.unused.chosen >= s.tools.unused.top + shown { s.tools.unused.top = s.tools.unused.chosen + 1 - shown }
         }
         .Scroll { dy } => {
-            let by = std.num.max((std.f32.abs(dy) / 30.0).to_u64(), 1)
-            s.tools.unused.top = if dy > 0.0 { std.num.min(s.tools.unused.top + by, n - std.num.min(shown, n)) } else { s.tools.unused.top - std.num.min(by, s.tools.unused.top) }
+            s.tools.unused.top = s.roll(s.tools.unused.top, n - std.num.min(shown, n), dy)
         }
         .Show { row } => {
             s.tools.unused.chosen = row

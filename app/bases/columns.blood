@@ -78,8 +78,8 @@ fn State.act_on_columns(mut s: State, act: ColumnsAct) -> Option<ui.Id> {
         }
         .Scroll { dy } => {
             let last = k.rows.len() - std.num.min(s.column_rows(), k.rows.len())
-            let by = std.num.max((std.f32.abs(dy) / 30.0).to_u64(), 1)
-            s.bases.columns.top = if dy > 0.0 { std.num.min(k.top + by, last) } else { k.top - std.num.min(by, k.top) }
+            let top = k.top
+            s.bases.columns.top = s.roll(top, last, dy)
         }
         .Turn { row } => {
             let at = s.column_in(row) ?? return .None
