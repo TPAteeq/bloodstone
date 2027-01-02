@@ -1,0 +1,13 @@
+namespace bloodsidian
+
+test "Linux exports use the desktop downloads folder" {
+    provide { std.sys.MemFs } {
+        assert linux_downloads("/me", "") == "/me/Downloads"
+        put("/me/.config/user-dirs.dirs", "# comment\nXDG_DOWNLOAD_DIR=\"$$HOME/Descărcări\"\n")
+        assert linux_downloads("/me", "") == "/me/Descărcări"
+        put("/cfg/user-dirs.dirs", "XDG_DOWNLOAD_DIR=\"/shared/My Downloads\"\n")
+        assert linux_downloads("/me", "/cfg") == "/shared/My Downloads"
+        put("/cfg/user-dirs.dirs", "XDG_DOWNLOAD_DIR=\"relative\"\n")
+        assert linux_downloads("/me", "/cfg") == "/me/Downloads"
+    }
+}
