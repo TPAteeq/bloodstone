@@ -63,3 +63,8 @@ test "only the note is on show until a key brings the rest back" {
         assert s.side_width() > 0.0 && s.shows_sections() && s.sidebar
     }
 }
+
+test "small pictures are no words, and part the words around them" {
+    assert count_words("🍏 🍎") == 0 && count_words("❤\u{fe0f} 👩\u{200d}🌾 🇷🇴") == 0
+    assert count_words("one🍏two") == 2 && count_words("Buy milk 🥛") == 2 && count_words("a\u{301}b") == 1
+}

@@ -7,7 +7,10 @@ pub struct Count { path: str = "", rev: Option<u64> = .None, size: u64 = 0, from
 /// How many words most people read in a minute.
 const WORDS_A_MINUTE: u64 = 230
 
-/// Words of letters or digits. Scripts without spaces count each sign.
+/// Whether a sign is a small picture, or only says how the one before it looks.
+priv fn is_picture(c: u32) -> bool { c >= 0x1f000 && c <= 0x1faff || c >= 0xfe00 && c <= 0xfe0f || c >= 0xe0000 && c <= 0xe007f }
+
+/// Words of letters or digits. Scripts without spaces count each sign, and small pictures are no words.
 pub fn count_words(text: str) -> u64 {
     let (n, inside) = (0u64, false)
     for c in text.chars() {
@@ -18,7 +21,7 @@ pub fn count_words(text: str) -> u64 {
         }
         // An apostrophe or a hyphen goes on with a word, but starts none.
         let joins = c == '\'' || c == 0x2019 || c == '-' || c == '_'
-        let letter = c < 128 && std.text.is_ascii_alnum(c.to_u8()) || c >= 0xaa && !(c >= 0x2000 && c <= 0x2bff) && !(c >= 0x3000 && c <= 0x303f) && c != 0xab && c != 0xbb && c != 0xb7 && c != 0xd7 && c != 0xf7
+        let letter = c < 128 && std.text.is_ascii_alnum(c.to_u8()) || c >= 0xaa && !is_picture(c) && !(c >= 0x2000 && c <= 0x2bff) && !(c >= 0x3000 && c <= 0x303f) && c != 0xab && c != 0xbb && c != 0xb7 && c != 0xd7 && c != 0xf7
         if letter && !inside { n += 1 }
         inside = letter || (joins && inside)
     }
